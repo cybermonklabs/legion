@@ -208,6 +208,30 @@ test("parity reports a payload omitted by one server as different", async () => 
   expect(result.stdout).toContain("/delivered/merges: Dispatch 1, prototype <absent>");
 });
 
+test("parity reports missing role and session call reasons under calls", async () => {
+  const unpublished = { model_calls: null, unpriced: null };
+  const explained = { ...unpublished, calls_unknown: "no published hour" };
+  const dispatch = {
+    ...answer(window),
+    roles: [{ role: "worker", ...explained, top: [explained] }],
+    sessions: [explained],
+  };
+  const prototype = {
+    ...answer(window),
+    roles: [{ role: "worker", ...unpublished, top: [unpublished] }],
+    sessions: [unpublished],
+  };
+  const result = await compare(dispatch, prototype);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict sessions EQUAL:");
+  expect(result.stdout).toContain("verdict calls DIFFERENT:");
+  for (const path of ["/roles/0", "/roles/0/top/0", "/sessions/0"]) {
+    expect(result.stdout).toContain(
+      `${path}/calls_unknown: Dispatch "no published hour", prototype <absent>`
+    );
+  }
+});
+
 test("parity reports omitted per-proof payload as unknown with the three sources equal", async () => {
   const { per_proof: _dispatch, ...dispatch } = answer(window);
   const { per_proof: _prototype, ...prototype } = answer(window);

@@ -21,12 +21,13 @@ var _ = declareRow(func(s *server) routeRow {
 			" (400 INVALID_QUERY for a missing bound, for from not before to, and for " +
 			"a longer window). limit 1 to 200 (default 50) and offset page the labels (400 INVALID_LIMIT and 400 " +
 			"INVALID_OFFSET out of range). " +
-			item("Sessions") + " is null beside the reason in " + item("SessionsUnknown") + " where the store answered nothing: " +
-			"Dispatch never counts an unknown as zero. " + member("Telemetry", "State") + " is " + telemetryConfigured +
+			item("Sessions") + " is null beside the reason in " + item("SessionsUnknown") + " if no eligible tie was read " +
+			"or a page was withheld. " + member("Telemetry", "State") + " is " + telemetryConfigured +
 			" when the store answered, " + telemetryNotConfigured + " when the deployment sets no telemetry reader, and " +
-			telemetryFailed + " when a read failed, with the error in " + member("Telemetry", "Note") + "; the labels and " +
-			"their issue counts are served either way. " + member("Pages") + " reports the pages of session ids the store was " +
-			"read by and the first id of each. It writes nothing, and a read-only token may call it. 400 INVALID_PROJECT for a " +
+			telemetryFailed + " when a read failed, with the error in " + member("Telemetry", "Note") + ". The labels " +
+			"and their issue counts are still served. " + member("Pages") + " counts successful page reads and gives " +
+			"the empty first marker and only starts present in the authorized page. It writes nothing, and a read-only " +
+			"token may call it. 400 INVALID_PROJECT for a " +
 			"key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does " +
 			"not see.",
 		Handler:  s.listProjectExperiments,

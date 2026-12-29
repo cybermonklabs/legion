@@ -127,8 +127,8 @@ Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispat
 - `sessions` — `total`, `roles`, `sessions` and `others`, without their cost members,
   with the members checked on each side alone, and `sources.sessions.published_at`
 
-- `calls` — `cost`, and each `usd`, `usd_unknown`, `model_calls`, `unpriced` and `uncosted` in `total`, `roles`, `sessions` and `others`,
-  and `sources.calls.published_at`
+- `calls` — `cost` and the `usd`, `usd_unknown`, `model_calls`, `unpriced`, `uncosted` and `calls_unknown` fields in `total`, `roles`, `sessions` and `others`.
+  This includes role `top` rows and `sources.calls.published_at`.
 
 - `merges` — `delivered`, and `sources.merges.published_at`
 

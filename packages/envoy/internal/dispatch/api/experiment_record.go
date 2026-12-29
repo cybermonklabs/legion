@@ -48,6 +48,7 @@ type ExperimentSettings struct {
 const (
 	experimentMLflowExperiment  = "linux-proof-experiments"
 	experimentMLflowHistoryPage = "25000"
+	experimentMLflowMaxPages    = 8
 	experimentMLflowTimeout     = time.Minute
 	experimentMLflowAnswerBytes = 64 << 20
 	experimentMLflowLastMS      = 8_640_000_000_000_000
@@ -129,9 +130,11 @@ func (s *server) readExperimentRun(ctx context.Context, settings ExperimentSetti
 	if !experimentIDPattern.MatchString(id) {
 		return nil, nil, experimentRecordUnknown(experimentNoID)
 	}
+	ctx, cancel := context.WithTimeout(ctx, experimentMLflowTimeout)
+	defer cancel()
 	client := settings.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: experimentMLflowTimeout}
+		client = http.DefaultClient
 	}
 	client = redirects.Refused(client)
 	bearer, _, err := cipherclient.NewAccountIdentity(settings.MLflowAccount, settings.MLflowAudience, settings.IAMCredentialsURL, client).Token(ctx)
@@ -232,8 +235,6 @@ func experimentMLflowShape(method string) error {
 }
 
 func (m experimentMLflow) call(ctx context.Context, method string, query url.Values, body, answer any) error {
-	ctx, cancel := context.WithTimeout(ctx, experimentMLflowTimeout)
-	defer cancel()
 	target := m.base + "/api/2.0/mlflow/" + method
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -293,7 +294,8 @@ func (m experimentMLflow) histories(ctx context.Context, runID string) ([][]expe
 func (m experimentMLflow) history(ctx context.Context, runID, key string) ([]experimentMLflowPoint, error) {
 	var points []experimentMLflowPoint
 	query := url.Values{"run_id": {runID}, "metric_key": {key}, "max_results": {experimentMLflowHistoryPage}}
-	for {
+	seen := map[string]struct{}{}
+	for range experimentMLflowMaxPages {
 		var page struct {
 			Metrics       []experimentMLflowPoint `json:"metrics"`
 			NextPageToken string                  `json:"next_page_token"`
@@ -305,8 +307,13 @@ func (m experimentMLflow) history(ctx context.Context, runID, key string) ([]exp
 		if page.NextPageToken == "" {
 			return points, nil
 		}
+		if _, repeated := seen[page.NextPageToken]; repeated {
+			return nil, experimentRecordUnknown("MLflow returned a repeated token for the metric history")
+		}
+		seen[page.NextPageToken] = struct{}{}
 		query.Set("page_token", page.NextPageToken)
 	}
+	return nil, experimentRecordUnknown(fmt.Sprintf("MLflow did not finish the metric history within %d pages", experimentMLflowMaxPages))
 }
 
 func experimentReadingsOf(histories [][]experimentMLflowPoint) ([]experimentRecordPoint, error) {

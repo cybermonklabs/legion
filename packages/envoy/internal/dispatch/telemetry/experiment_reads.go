@@ -28,9 +28,10 @@ const ExperimentPageRank = 12000
 const DispatchReaderRowLimit = 100000
 
 const experimentArguments = "(issues = {issues:Array(String)}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, " +
-	"first_id = {first_id:String}, end_id = {end_id:String})"
+	"first_id = {first_id:String}, end_id = {end_id:String}, host_filter = {host_filter:String})"
 
-const experimentScoped = ")\nWHERE project = {project:String} AND has({visible:Array(String)}, project)"
+const experimentScoped = ")\nWHERE project = {project:String} AND has({visible:Array(String)}, project)" +
+	" AND ({host_filter:String} = '' OR host = {host_filter:String})"
 
 const experimentScopedTies = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentTiesView + experimentArguments + experimentScoped
 
@@ -129,16 +130,15 @@ type ExperimentSessionSum struct {
 // the first page and an empty EndID is the last, so one page of two empty ids is every session id.
 type ExperimentPage struct{ FirstID, EndID string }
 
-// ExperimentPageBounds reads the distinct session ids the scope's viewer may read of issues in the
-// window, and answers the pages the ties and the hours are then read by, in order and covering
-// every id once. A read that finds ExperimentPageRank ids or fewer, and a read that finds no
-// session id at all, each answer one page of two empty ids: an empty answer of the reads under it
-// is no session, not an error. No issue is no read and no page.
-func (r *Reader) ExperimentPageBounds(ctx context.Context, scope Scope, issues []string, since, until time.Time) ([]ExperimentPage, error) {
+// ExperimentPageBounds reads distinct authorized session ids in the window on hostFilter, or
+// across hosts when it is empty. It returns consecutive pages that cover every id once. Up to
+// ExperimentPageRank ids, including zero, yield one page with two empty bounds. No issue yields
+// no page or Store read.
+func (r *Reader) ExperimentPageBounds(ctx context.Context, scope Scope, issues []string, since, until time.Time, hostFilter string) ([]ExperimentPage, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	params, err := experimentParams(scope, issues, since, until, ExperimentPage{})
+	params, err := experimentParams(scope, issues, since, until, ExperimentPage{}, hostFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -158,16 +158,16 @@ func (r *Reader) ExperimentPageBounds(ctx context.Context, scope Scope, issues [
 	return pages, nil
 }
 
-// ExperimentPageMidpoint reads the distinct session ids the scope's viewer may read of issues in the
-// window and the page, and answers how many it found and the id at half their rank: the first id of
-// the page's upper half, so that [page.FirstID, the id) and [the id, page.EndID) each hold about half
-// of them. A page of one id answers that id, and a page of none answers no id and 0. No issue is no
-// read.
-func (r *Reader) ExperimentPageMidpoint(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage) (string, uint64, error) {
+// ExperimentPageMidpoint reads the distinct authorized session ids of issues in the window and
+// page on hostFilter, or across hosts when it is empty. It answers how many it found and the first
+// id in the page's upper half, so [page.FirstID, the id) and [the id, page.EndID) each hold about
+// half of them. A page of one id answers that id, and a page of none answers no id and 0. No issue
+// yields no Store read.
+func (r *Reader) ExperimentPageMidpoint(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) (string, uint64, error) {
 	if len(issues) == 0 {
 		return "", 0, nil
 	}
-	params, err := experimentParams(scope, issues, since, until, page)
+	params, err := experimentParams(scope, issues, since, until, page, hostFilter)
 	if err != nil {
 		return "", 0, err
 	}
@@ -183,13 +183,13 @@ func (r *Reader) ExperimentPageMidpoint(ctx context.Context, scope Scope, issues
 }
 
 // ExperimentSessionTies reads events.experiment_session_ties_public for issues, each an issue key
-// of the scope's project, over the window [since, until) and the page, by the stored rows' key
-// (session_id, host). No issue is no read.
-func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage) ([]ExperimentSessionTie, error) {
+// of the scope's project, over [since, until) and the page, ordered by (session_id, host). An empty
+// hostFilter reads across hosts. No issue is no read.
+func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentSessionTie, error) {
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	params, err := experimentParams(scope, issues, since, until, page)
+	params, err := experimentParams(scope, issues, since, until, page, hostFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -213,13 +213,13 @@ func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues 
 
 // ExperimentSessionSums reads events.experiment_session_hours_public for issues, each an issue key
 // of the scope's project, over the window [since, until) and the page, and answers each session's
-// hours summed in the store, one row a session, by the sessions' key (session_id, host). No issue,
-// and an empty window, is no read.
-func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage) ([]ExperimentSessionSum, error) {
+// hours summed in the store, ordered by (session_id, host). An empty hostFilter reads across hosts.
+// No issue or an empty window is no read.
+func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentSessionSum, error) {
 	if len(issues) == 0 || !since.Before(until) {
 		return nil, nil
 	}
-	params, err := experimentParams(scope, issues, since, until, page)
+	params, err := experimentParams(scope, issues, since, until, page, hostFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +267,7 @@ func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues 
 	return sums, nil
 }
 
-func experimentParams(scope Scope, issues []string, since, until time.Time, page ExperimentPage) (map[string]string, error) {
+func experimentParams(scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) (map[string]string, error) {
 	if err := checkScope(scope); err != nil {
 		return nil, err
 	}
@@ -279,6 +279,7 @@ func experimentParams(scope Scope, issues []string, since, until time.Time, page
 	return map[string]string{
 		"project": paramString(scope.Project), "visible": paramStrings(scope.Visible), "issues": paramStrings(issues),
 		"since": storeTime(since), "until": storeTime(until), "first_id": paramString(page.FirstID), "end_id": paramString(page.EndID),
+		"host_filter": paramString(hostFilter),
 	}, nil
 }
 

@@ -416,6 +416,168 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 			run(t, reverse)
 		})
 	}
+	row := func(evidence string, files ...telemetry.ExperimentMergeFile) telemetry.ExperimentMergeFact {
+		return experimentMergeFact("merge-a", 31, at, evidence, files...)
+	}
+	registered := func(fact telemetry.ExperimentMergeFact) telemetry.ExperimentMergeFact {
+		fact.RegistrationVersion = new("4")
+		return fact
+	}
+	elsewhere := row("declarations_complete", fallsElsewhere)
+	repeated := row("declarations_complete", experimentDeclaredFile("Sample/Read.lean", "theorem", "Sample.read", 1, 0))
+	differentDeclaration := experimentDeclaredFile("Sample/Read.lean", "theorem", "Sample.read_alternate", 1, 0)
+	reversedDeclarations := falls
+	reversedDeclarations.Declarations = slices.Clone(falls.Declarations)
+	slices.Reverse(reversedDeclarations.Declarations)
+	emptyDeclarations := unread
+	emptyDeclarations.Declarations = []telemetry.ExperimentMergeDeclaration{}
+	missingDeclarations := emptyDeclarations
+	missingDeclarations.HasDeclarations, missingDeclarations.Declarations = false, nil
+	partial := row("declarations_complete", falls, unread)
+	otherReason := unread
+	otherReason.Reason = "rocq_not_read"
+	partialRead := falls
+	partialRead.Complete, partialRead.Reason = false, "comparison_unavailable"
+	unreadElsewhere := noReason
+	unreadElsewhere.OldPath, unreadElsewhere.NewPath = new("Sample/write.v"), new("Sample/write.v")
+	staysElsewhere := experimentDeclaredFile("Sample/Write.lean", "theorem", "Sample.write", 1, 1)
+	definition := experimentDeclaredFile("Sample/Read.lean", "def", "Sample.read", 1, 0)
+
+	const (
+		fitGap     = "the file status, paths, or declaration counts of 1 merge do not agree"
+		countGap   = "a Lean or Rocq file in 1 merge has no certain count"
+		readPath   = `[{"path":"Sample/Read.lean","reason":null}]`
+		writePath  = `[{"path":"Sample/Write.lean","reason":null}]`
+		readWrite  = `[{"path":"Sample/Read.lean","reason":null},{"path":"Sample/Write.lean","reason":null}]`
+		readUnread = `[{"path":"Sample/Read.lean","reason":null},{"path":"Sample/Unread.v","reason":"comparison_too_large"}]`
+	)
+	for _, tc := range []struct {
+		name          string
+		pulls         []telemetry.ExperimentMergeFact
+		extraCoverage []telemetry.ExperimentMergeFact
+		kind          string
+		paths         string
+		reason        string
+	}{
+		{
+			name: "different complete files in one segment", pulls: []telemetry.ExperimentMergeFact{merge, elsewhere},
+			kind: "unknown", paths: `null`, reason: fitGap,
+		},
+		{
+			name: "different complete files with only measure changed", pulls: []telemetry.ExperimentMergeFact{merge, second(elsewhere)},
+			extraCoverage: []telemetry.ExperimentMergeFact{second(covered)}, kind: "unknown", paths: `null`, reason: fitGap,
+		},
+		{
+			name:  "different evidence with the same unread files",
+			pulls: []telemetry.ExperimentMergeFact{partial, row("declarations_incomplete", falls, unread)},
+			kind:  "unknown", paths: `null`, reason: fitGap,
+		},
+		{
+			name:  "different declaration name in the same file",
+			pulls: []telemetry.ExperimentMergeFact{merge, row("declarations_complete", differentDeclaration)},
+			kind:  "unknown", paths: `null`, reason: fitGap,
+		},
+		{
+			name:  "different declaration order in the same file",
+			pulls: []telemetry.ExperimentMergeFact{merge, row("declarations_complete", reversedDeclarations)},
+			kind:  "unknown", paths: `null`, reason: fitGap,
+		},
+		{
+			name: "missing and empty declarations in the same file",
+			pulls: []telemetry.ExperimentMergeFact{
+				row("declarations_complete", falls, missingDeclarations), row("declarations_complete", falls, emptyDeclarations),
+			},
+			kind: "unknown", paths: `null`, reason: fitGap,
+		},
+		{
+			name: "the other complete file alone", pulls: []telemetry.ExperimentMergeFact{elsewhere},
+			kind: "proof", paths: writePath,
+		},
+		{
+			name: "identical rows with separately allocated files and declarations", pulls: []telemetry.ExperimentMergeFact{merge, repeated},
+			kind: "proof", paths: readPath,
+		},
+		{
+			name: "file order alone",
+			pulls: []telemetry.ExperimentMergeFact{
+				row("declarations_complete", fallsElsewhere, falls), row("declarations_complete", falls, fallsElsewhere),
+			},
+			kind: "proof", paths: readWrite,
+		},
+		{
+			name: "file reason alone",
+			pulls: []telemetry.ExperimentMergeFact{
+				row("declarations_complete", falls, otherReason), row("declarations_complete", falls, noReason), partial,
+			},
+			kind: "unknown", paths: readUnread, reason: countGap,
+		},
+		{
+			name: "distinct registration with the same kind", pulls: []telemetry.ExperimentMergeFact{merge, registered(elsewhere)},
+			extraCoverage: []telemetry.ExperimentMergeFact{registered(covered)}, kind: "proof", paths: readWrite,
+		},
+		{
+			name:          "distinct registration with a different kind",
+			pulls:         []telemetry.ExperimentMergeFact{merge, registered(row("declarations_complete", staysElsewhere))},
+			extraCoverage: []telemetry.ExperimentMergeFact{registered(covered)}, kind: "unknown", paths: readWrite, reason: fitGap,
+		},
+		{
+			name: "a complete definition resolves another segment's unread path",
+			pulls: []telemetry.ExperimentMergeFact{
+				row("declarations_complete", fallsElsewhere, partialRead),
+				registered(row("declarations_complete", fallsElsewhere, definition)),
+			},
+			extraCoverage: []telemetry.ExperimentMergeFact{registered(covered)}, kind: "unknown", paths: readWrite, reason: fitGap,
+		},
+		{
+			name: "conflict drops only its own segment's paths", pulls: []telemetry.ExperimentMergeFact{merge, elsewhere, registered(merge)},
+			extraCoverage: []telemetry.ExperimentMergeFact{registered(covered)}, kind: "unknown", paths: readPath, reason: fitGap,
+		},
+		{
+			name: "path reasons across distinct registrations",
+			pulls: []telemetry.ExperimentMergeFact{
+				row("declarations_complete", falls, otherReason),
+				registered(row("declarations_complete", unreadElsewhere, partialRead, unread)),
+			},
+			extraCoverage: []telemetry.ExperimentMergeFact{registered(covered)}, kind: "unknown", reason: countGap,
+			paths: `[{"path":"Sample/Read.lean","reason":null},{"path":"Sample/Unread.v","reason":"comparison_too_large"},` +
+				`{"path":"Sample/write.v","reason":"the merge facts give no reason for this file"}]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := append([]telemetry.ExperimentMergeFact{covered}, tc.extraCoverage...)
+			for _, pull := range tc.pulls {
+				push := pushed
+				push.Measure, push.RegistrationVersion = pull.Measure, pull.RegistrationVersion
+				push.Evidence, push.Files = pull.Evidence, pull.Files
+				facts = append(facts, pull, push)
+			}
+			checkOrders(t, facts, func(t *testing.T, got experimentDeliveredRead) {
+				if got.Merges == nil || *got.Merges != 1 || len(got.Days) != 1 || got.Days[0].Merges != 1 ||
+					len(got.Pulls) != 1 || len(got.Commits) != 1 {
+					t.Fatalf("delivered = %s, want one merge and one direct push", experimentDeliveredJSON(t, got))
+				}
+				proofs, changes, unknown := "1", "0", "0"
+				if tc.kind == "unknown" {
+					proofs, changes, unknown = "null", "null", "1"
+				}
+				if experimentJSON(t, got.Proofs) != proofs || experimentJSON(t, got.ProofChanges) != changes ||
+					experimentJSON(t, got.Unknown) != unknown || experimentJSON(t, got.Days[0].Proofs) != proofs ||
+					experimentJSON(t, got.Days[0].ProofChanges) != changes || deref(got.Reason) != tc.reason ||
+					(got.Reason == nil) != (tc.reason == "") {
+					t.Errorf("delivered = %s, want proofs=%s, proof_changes=%s, unknown=%s and reason %q",
+						experimentDeliveredJSON(t, got), proofs, changes, unknown, tc.reason)
+				}
+				pull, push := got.Pulls[0], got.Commits[0]
+				if paths := experimentJSON(t, pull.ChangedPaths); pull.Kind != tc.kind || paths != tc.paths {
+					t.Errorf("pull kind=%q, changed_paths=%s, want kind=%q, changed_paths=%s", pull.Kind, paths, tc.kind, tc.paths)
+				}
+				if paths := experimentJSON(t, push.ChangedPaths); push.Kind != tc.kind || paths != tc.paths {
+					t.Errorf("direct push kind=%q, changed_paths=%s, want kind=%q, changed_paths=%s", push.Kind, paths, tc.kind, tc.paths)
+				}
+			})
+		})
+	}
+
 	t.Run("disagreeing merge and direct push", func(t *testing.T) {
 		t.Parallel()
 		partialMerge := second(experimentMergeFact("merge-a", 31, at, "declarations_incomplete", noReason, falls))
@@ -431,14 +593,13 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 				deref(got.Reason) != "the file status, paths, or declaration counts of 1 merge do not agree" {
 				t.Errorf("delivered = %s, want one unknown merge with a fit gap and unknown proof counts", experimentDeliveredJSON(t, got))
 			}
-			const wantUnread = `{"path":"Sample/Unread.v","reason":"comparison_too_large"}`
 			if pulls := experimentJSON(t, got.Pulls); len(got.Pulls) != 1 ||
-				!strings.Contains(pulls, `"kind":"unknown","changed_paths":[{"path":"Sample/Read.lean","reason":null},`+wantUnread+`]`) {
-				t.Errorf("pulls = %s, want one unknown merge with both paths and each file's reason", pulls)
+				!strings.Contains(pulls, `"kind":"unknown","changed_paths":null`) {
+				t.Errorf("pulls = %s, want one unknown merge with null changed_paths", pulls)
 			}
 			if commits := experimentJSON(t, got.Commits); len(got.Commits) != 1 ||
-				!strings.Contains(commits, `"kind":"unknown","changed_paths":[`+wantUnread+`]`) {
-				t.Errorf("commits = %s, want one unknown direct push with the unread file's reason", commits)
+				!strings.Contains(commits, `"kind":"unknown","changed_paths":null`) {
+				t.Errorf("commits = %s, want one unknown direct push with null changed_paths", commits)
 			}
 		})
 	})
@@ -454,6 +615,28 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 			}
 		})
 	})
+	t.Run("other commits with conflicting evidence", func(t *testing.T) {
+		t.Parallel()
+		noLean := experimentCommitFact("push-other", "direct", new(at), "no_lean_or_rocq_file")
+		onlyDefinition := experimentCommitFact("push-other", "direct", new(at), "declarations_complete", definition)
+		checkOrders(t, []telemetry.ExperimentMergeFact{covered, merge, noLean, onlyDefinition}, func(t *testing.T, got experimentDeliveredRead) {
+			if len(got.Commits) != 1 || got.Commits[0].Kind != "unknown" || experimentJSON(t, got.Commits[0].ChangedPaths) != "null" ||
+				experimentJSON(t, got.Proofs) != "1" || got.Reason != nil {
+				t.Errorf("delivered = %s, want the conflicting direct push with unknown kind and no changed paths beside one known proof",
+					experimentDeliveredJSON(t, got))
+			}
+		})
+		noLean.PRState, onlyDefinition.PRState = new("unresolved"), new("unresolved")
+		t.Run("unresolved", func(t *testing.T) {
+			checkOrders(t, []telemetry.ExperimentMergeFact{covered, merge, noLean, onlyDefinition}, func(t *testing.T, got experimentDeliveredRead) {
+				if len(got.Commits) != 0 || got.Proofs != nil || got.ProofChanges != nil || len(got.Days) != 1 ||
+					got.Days[0].Proofs != nil || got.Days[0].ProofChanges != nil ||
+					deref(got.Reason) != "1 commit may touch a proof declaration and has no resolved pull request" {
+					t.Errorf("delivered = %s, want unknown proof totals for an unresolved conflicting commit", experimentDeliveredJSON(t, got))
+				}
+			})
+		})
+	})
 	t.Run("repository rename keeps one revision", func(t *testing.T) {
 		t.Parallel()
 		otherMerge, otherPush := renamed(merge), renamed(pushed)
@@ -465,9 +648,10 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 			}
 			const wantPaths = `[{"path":"Sample/Read.lean","reason":null},{"path":"Sample/Write.lean","reason":null}]`
 			pull, commit := got.Pulls[0], got.Commits[0]
-			if pull.Repo != "example/archive" || pull.Number == nil || *pull.Number != 31 || commit.Repo != pull.Repo ||
+			if pull.Repo != "example/archive" || pull.Number == nil || *pull.Number != 31 || commit.Repo != "example/archive" ||
+				pull.Kind != "proof" || commit.Kind != "proof" ||
 				experimentJSON(t, pull.ChangedPaths) != wantPaths || experimentJSON(t, commit.ChangedPaths) != wantPaths {
-				t.Errorf("delivered = %s, want a stable repository label, pull number and both read paths", experimentDeliveredJSON(t, got))
+				t.Errorf("delivered = %s, want both kinds proof, both repository labels example/archive, pull number 31 and both read paths", experimentDeliveredJSON(t, got))
 			}
 		})
 	})

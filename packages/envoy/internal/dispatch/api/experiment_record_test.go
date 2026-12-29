@@ -387,6 +387,316 @@ func TestARunWithReadingsGivesThem(t *testing.T) {
 	}
 }
 
+type recordMLflowRequest struct {
+	path, metric, token string
+	deadline            time.Time
+	hasDeadline         bool
+}
+
+type pagedRecordRead struct {
+	recordAnswer
+	requests        []recordMLflowRequest
+	began           time.Time
+	iamRequestBegan time.Time
+}
+
+func readPagedRecord(t *testing.T, nextTokens []string) pagedRecordRead {
+	t.Helper()
+	standIn := recordStandIn(t, recordAnswers(`{"runs":[`+recordRun+`]}`, map[string]string{
+		"checked.points": recordPoints(recordPoint("checked.points", "29", 1965804417026)),
+	}))
+	rig := newRecordRig(t, standIn)
+	settings := rig.settings
+	var read pagedRecordRead
+	var mu sync.Mutex
+	var pages int
+	settings.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		origin := r.URL.Scheme + "://" + r.URL.Host
+		switch origin {
+		case rig.settings.IAMCredentialsURL:
+			read.iamRequestBegan = time.Now()
+			return http.DefaultTransport.RoundTrip(r)
+		case rig.settings.MLflowURL:
+		default:
+			return nil, fmt.Errorf("unexpected record request origin %s", origin)
+		}
+		if r.Body != nil {
+			defer r.Body.Close()
+		}
+		query := r.URL.Query()
+		deadline, hasDeadline := r.Context().Deadline()
+		call := recordMLflowRequest{
+			path: r.URL.Path, metric: query.Get("metric_key"), token: query.Get("page_token"),
+			deadline: deadline, hasDeadline: hasDeadline,
+		}
+		paged := call.path == "/api/2.0/mlflow/metrics/get-history" && call.metric == "total.points"
+		mu.Lock()
+		read.requests = append(read.requests, call)
+		requestCount := len(read.requests)
+		page := pages
+		if paged {
+			pages++
+		}
+		mu.Unlock()
+
+		reply := httptest.NewRecorder()
+		switch {
+		case requestCount > 16:
+			http.Error(reply, "request script exhausted", http.StatusConflict)
+		case r.Header.Get("Authorization") != "Bearer minted-id-token":
+			http.Error(reply, "missing the minted identity token", http.StatusUnauthorized)
+		case !paged:
+			standIn.ServeHTTP(reply, r)
+		case r.Method != http.MethodGet || query.Get("run_id") != "fixture-record-mockingbird" || query.Get("max_results") != "25000":
+			http.Error(reply, "unexpected metric history query", http.StatusBadRequest)
+		case page >= len(nextTokens):
+			http.Error(reply, "history script exhausted", http.StatusConflict)
+		default:
+			var wantToken string
+			if page > 0 {
+				wantToken = nextTokens[page-1]
+			}
+			if call.token != wantToken {
+				http.Error(reply, "unexpected page token", http.StatusBadRequest)
+				break
+			}
+			var point string
+			switch {
+			case page == 0:
+				point = recordPoint("total.points", "23", 1965804417026)
+			case nextTokens[page] == "":
+				point = recordPoint("total.points", "71", 1965807247871)
+			}
+			_, _ = fmt.Fprintf(reply, `{"metrics":[%s],"next_page_token":%q}`, point, nextTokens[page])
+		}
+		return reply.Result(), nil
+	})}
+	served := directServer(Deps{Experiments: settings, Clock: clocktest.WithNow(clock.Real(), func() time.Time { return recordObservedAt })})
+	read.began = time.Now()
+	record, observedAt, version, reason := served.experimentRecord(context.Background(), "larkspur-sweep", recordFrom, recordTo)
+	read.recordAnswer = recordAnswer{record: record, observedAt: observedAt, version: version, reason: reason}
+	return read
+}
+
+func assertRecordHistoryRequests(t *testing.T, read pagedRecordRead, wantPages int, wantTokens []string) {
+	t.Helper()
+	if len(read.requests) < 2 || read.requests[0].path != "/api/2.0/mlflow/experiments/get-by-name" ||
+		read.requests[1].path != "/api/2.0/mlflow/runs/search" {
+		t.Fatalf("request trace %+v, want lookup followed by run search", read.requests)
+	}
+	var tokens []string
+	for _, call := range read.requests[2:] {
+		if call.path != "/api/2.0/mlflow/metrics/get-history" {
+			t.Errorf("request after run search was %s, want metric history", call.path)
+		}
+		if call.metric == "total.points" {
+			tokens = append(tokens, call.token)
+		}
+	}
+	if len(tokens) != wantPages || !slices.Equal(tokens, wantTokens) {
+		t.Errorf("total.points requested %d pages with tokens %q, want %d with %q", len(tokens), tokens, wantPages, wantTokens)
+	}
+}
+
+func assertPagedRecordSuccess(t *testing.T, read pagedRecordRead, wantRequests int) {
+	t.Helper()
+	if len(read.requests) != wantRequests {
+		t.Errorf("MLflow received %d requests, want %d", len(read.requests), wantRequests)
+	}
+	if read.record == nil {
+		t.Fatal("record is null, want the run's record")
+	}
+	const readings = `[{"at":"2032-04-17T08:46:57.026Z","step":1965804417026,"values":{"checked.points":29,"total.points":23}},` +
+		`{"at":"2032-04-17T09:34:07.871Z","step":1965807247871,"values":{"total.points":71}}]`
+	if got := recordJSON(t, read.record.Readings); got != readings {
+		t.Errorf("readings %s, want %s", got, readings)
+	}
+	if read.record.Reason != nil || read.reason != nil || recordInstant(read.version) != "2032-04-17T09:34:07.871Z" {
+		t.Errorf("record reason %s, source reason %s, version %s, want null reasons and version 2032-04-17T09:34:07.871Z",
+			recordText(read.record.Reason), recordText(read.reason), recordInstant(read.version))
+	}
+}
+
+//nolint:paralleltest // it sets GCE_METADATA_HOST (t.Setenv) to the stand-in metadata server.
+func TestMLflowRecordHistoryPagination(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		nextTokens   []string
+		wantTokens   []string
+		wantPages    int
+		wantRequests int
+		reasonWords  []string
+	}{
+		{
+			name:        "immediate repeat",
+			nextTokens:  []string{"fixture-cursor-repeat", "fixture-cursor-repeat"},
+			wantTokens:  []string{"", "fixture-cursor-repeat"},
+			wantPages:   2,
+			reasonWords: []string{"repeat"},
+		},
+		{
+			name:        "two-token cycle",
+			nextTokens:  []string{"fixture-cursor-amber", "fixture-cursor-blue", "fixture-cursor-amber"},
+			wantTokens:  []string{"", "fixture-cursor-amber", "fixture-cursor-blue"},
+			wantPages:   3,
+			reasonWords: []string{"repeat"},
+		},
+		{
+			name:        "eight continuation pages",
+			nextTokens:  []string{"fixture-cursor-1", "fixture-cursor-2", "fixture-cursor-3", "fixture-cursor-4", "fixture-cursor-5", "fixture-cursor-6", "fixture-cursor-7", "fixture-cursor-8", ""},
+			wantTokens:  []string{"", "fixture-cursor-1", "fixture-cursor-2", "fixture-cursor-3", "fixture-cursor-4", "fixture-cursor-5", "fixture-cursor-6", "fixture-cursor-7"},
+			wantPages:   8,
+			reasonWords: []string{"8", "page"},
+		},
+		{
+			name:         "eighth page terminates",
+			nextTokens:   []string{"fixture-cursor-1", "fixture-cursor-2", "fixture-cursor-3", "fixture-cursor-4", "fixture-cursor-5", "fixture-cursor-6", "fixture-cursor-7", ""},
+			wantTokens:   []string{"", "fixture-cursor-1", "fixture-cursor-2", "fixture-cursor-3", "fixture-cursor-4", "fixture-cursor-5", "fixture-cursor-6", "fixture-cursor-7"},
+			wantPages:    8,
+			wantRequests: 15,
+		},
+		{
+			name:         "finite history",
+			nextTokens:   []string{"fixture-cursor-amber", "fixture-cursor-blue", ""},
+			wantTokens:   []string{"", "fixture-cursor-amber", "fixture-cursor-blue"},
+			wantPages:    3,
+			wantRequests: 10,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			read := readPagedRecord(t, test.nextTokens)
+			assertRecordHistoryRequests(t, read, test.wantPages, test.wantTokens)
+			if read.record == nil || recordText(read.record.RunID) != `"fixture-record-mockingbird"` ||
+				recordText(read.record.RunName) != `"larkspur-sweep"` || recordText(read.record.Repository) != `"example/larkspur-sweep"` {
+				t.Fatalf("record %s, want the known run header", recordJSON(t, read.record))
+			}
+			if len(test.reasonWords) == 0 {
+				assertPagedRecordSuccess(t, read, test.wantRequests)
+				return
+			}
+			if got := recordJSON(t, read.record.Readings); got != "[]" || read.version != nil {
+				t.Errorf("readings %s and version %s, want [] and null", got, recordInstant(read.version))
+			}
+			reason := recordText(read.record.Reason)
+			if read.record.Reason == nil || read.reason == nil || *read.record.Reason != *read.reason {
+				t.Errorf("record reason %s and source reason %s, want the same availability reason", reason, recordText(read.reason))
+			}
+			for _, word := range test.reasonWords {
+				if !strings.Contains(strings.ToLower(reason), word) {
+					t.Errorf("availability reason %s, want it to name %q", reason, word)
+				}
+			}
+			record := recordJSON(t, read.record)
+			sourceReason := recordText(read.reason)
+			for _, token := range test.nextTokens {
+				if token != "" && (strings.Contains(record, token) || strings.Contains(sourceReason, token)) {
+					t.Errorf("record or source reason exposes page token %q", token)
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it sets GCE_METADATA_HOST (t.Setenv) to the stand-in metadata server.
+func TestMLflowRecordSharesOneDeadline(t *testing.T) {
+	t.Run("MLflow requests", func(t *testing.T) {
+		read := readPagedRecord(t, []string{"fixture-cursor-amber", "fixture-cursor-blue", ""})
+		assertRecordHistoryRequests(t, read, 3, []string{"", "fixture-cursor-amber", "fixture-cursor-blue"})
+		assertPagedRecordSuccess(t, read, 10)
+
+		lookup := read.requests[0]
+		if !lookup.hasDeadline || lookup.deadline.IsZero() || !lookup.deadline.After(read.began) {
+			t.Errorf("lookup request deadline = %v (present %t), want a deadline after the record began", lookup.deadline, lookup.hasDeadline)
+		}
+		if read.iamRequestBegan.IsZero() || lookup.deadline.After(read.iamRequestBegan.Add(time.Minute)) {
+			t.Errorf("lookup deadline %v, want a ceiling within one minute of the record start, bracketed by %v and IAM request at %v",
+				lookup.deadline, read.began, read.iamRequestBegan)
+		}
+		for _, request := range read.requests[1:] {
+			if !request.hasDeadline || request.deadline.IsZero() || !request.deadline.Equal(lookup.deadline) {
+				t.Errorf("%s %s token %q deadline = %v (present %t), want lookup's absolute deadline %v",
+					request.path, request.metric, request.token, request.deadline, request.hasDeadline, lookup.deadline)
+			}
+		}
+	})
+	t.Run("metadata cancellation", testMLflowRecordMetadataCancellation)
+}
+
+func testMLflowRecordMetadataCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	arrived, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" ||
+			r.Header.Get("Metadata-Flavor") != "Google" {
+			http.NotFound(w, r)
+			return
+		}
+		close(arrived)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-release:
+			w.Header().Set("Metadata-Flavor", "Google")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(metadata.Close)
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadata.URL, "http://"))
+	settings := ExperimentSettings{
+		MLflowURL:         "https://mlflow.invalid",
+		MLflowAudience:    recordAudience,
+		MLflowAccount:     recordAccount,
+		IAMCredentialsURL: "https://iam.invalid",
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			err := fmt.Errorf("unexpected IAM or MLflow request: %s %s", r.Method, r.URL)
+			t.Error(err)
+			return nil, err
+		})},
+	}
+	served := directServer(Deps{Experiments: settings})
+	go func() {
+		defer close(release)
+		select {
+		case <-arrived:
+			cancel()
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-canceled:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+	record, observedAt, version, reason := served.experimentRecord(ctx, "larkspur-sweep", recordFrom, recordTo)
+	select {
+	case <-arrived:
+	default:
+		t.Fatalf("metadata access-token request never reached the stand-in, source reason %s", recordText(reason))
+	}
+	<-release
+	select {
+	case <-canceled:
+	default:
+		t.Fatalf("metadata access-token request stayed open after caller cancellation, source reason %s", recordText(reason))
+	}
+	if record == nil {
+		t.Fatal("record is null, want an unknown record")
+	}
+	if record.RunID != nil || record.RunName != nil || record.Repository != nil ||
+		recordJSON(t, record.Readings) != "[]" || observedAt != nil || version != nil {
+		t.Errorf("record %s, observed at %v, version %v, want no run, readings or timestamps",
+			recordJSON(t, record), observedAt, version)
+	}
+	if reason == nil || !strings.Contains(*reason, "no identity token to read MLflow with") || recordText(record.Reason) != recordText(reason) {
+		t.Errorf("record reason %s and source reason %s, want matching identity-token availability reasons",
+			recordText(record.Reason), recordText(reason))
+	}
+}
+
 // The window keeps a reading at its start and leaves out one at its end and one before its start.
 // The control widens the window's end by a millisecond, which takes the reading at the old end. A
 // bound inside a millisecond is exact too, as a reading at millisecond t is in the window when

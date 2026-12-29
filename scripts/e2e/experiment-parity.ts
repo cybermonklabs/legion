@@ -133,6 +133,7 @@ const callMembers: Record<string, true> = {
   model_calls: true,
   unpriced: true,
   uncosted: true,
+  calls_unknown: true,
 };
 
 const rfc3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;

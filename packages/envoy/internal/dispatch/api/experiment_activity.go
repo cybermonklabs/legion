@@ -160,10 +160,11 @@ type experimentRoleRead struct {
 	Tools            []experimentToolRead           `json:"tools" nullable:"false"`
 	ToolsUnknown     *string                        `json:"tools_unknown"`
 	ToolsWorkUnknown *string                        `json:"tools_work_unknown"`
-	ModelCalls       uint64                         `json:"model_calls"`
+	ModelCalls       *uint64                        `json:"model_calls"`
+	CallsUnknown     *string                        `json:"calls_unknown"`
 	USD              *float64                       `json:"usd"`
 	USDUnknown       *string                        `json:"usd_unknown"`
-	Unpriced         uint64                         `json:"unpriced"`
+	Unpriced         *uint64                        `json:"unpriced"`
 	Unmeasured       *int                           `json:"unmeasured"`
 	Top              []experimentSessionRead        `json:"top" nullable:"false"`
 }
@@ -258,8 +259,9 @@ type experimentSessionRead struct {
 	ToolsWorkUnknown *string                        `json:"tools_work_unknown"`
 	USD              *float64                       `json:"usd"`
 	USDUnknown       *string                        `json:"usd_unknown"`
-	ModelCalls       uint64                         `json:"model_calls"`
-	Unpriced         uint64                         `json:"unpriced"`
+	ModelCalls       *uint64                        `json:"model_calls"`
+	CallsUnknown     *string                        `json:"calls_unknown"`
+	Unpriced         *uint64                        `json:"unpriced"`
 }
 
 type experimentSourceRead struct {
@@ -505,12 +507,47 @@ func (s *server) experimentProjectLabels(ctx context.Context, viewer model.Viewe
 }
 
 type experimentReading struct {
-	ties         []telemetry.ExperimentSessionTie
-	labelTies    []experimentLabelTies
-	sums         []telemetry.ExperimentSessionSum
-	calledBefore map[experimentSessionKey]bool
-	pages        []telemetry.ExperimentPage
-	tiesAt       time.Time
+	ties          []telemetry.ExperimentSessionTie
+	labelTies     []experimentLabelTies
+	sums          []telemetry.ExperimentSessionSum
+	calledBefore  map[experimentSessionKey]bool
+	pagesRead     int
+	pageStarts    []string
+	withheldPages int
+	accessDenied  bool
+	tiesAt        time.Time
+}
+
+func (read *experimentReading) appendPages(next experimentReading) {
+	read.ties = append(read.ties, next.ties...)
+	read.labelTies = append(read.labelTies, next.labelTies...)
+	read.sums = append(read.sums, next.sums...)
+	if read.calledBefore == nil {
+		read.calledBefore = next.calledBefore
+	} else {
+		maps.Copy(read.calledBefore, next.calledBefore)
+	}
+	read.pagesRead += next.pagesRead
+	read.pageStarts = append(read.pageStarts, next.pageStarts...)
+	read.withheldPages += next.withheldPages
+	read.accessDenied = read.accessDenied || next.accessDenied
+}
+
+func (read experimentReading) pageSummary() experimentPagesRead {
+	return experimentPagesRead{Read: read.pagesRead, SessionIDs: nonNil(read.pageStarts)}
+}
+
+func (read experimentReading) incompleteReason() *string {
+	switch {
+	case read.withheldPages == 1:
+		return new("1 page was withheld because the caller could no longer read the project")
+	case read.withheldPages > 1:
+		return new(fmt.Sprintf("%d pages were withheld because the caller could no longer read the project", read.withheldPages))
+	case read.accessDenied:
+		return new("the caller could no longer read the project")
+	default:
+		return nil
+	}
 }
 
 type experimentSelection struct {
@@ -543,38 +580,35 @@ func (s *server) experimentKeys(
 }
 
 func (s *server) readExperimentWindow(
-	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf, from, to time.Time,
+	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf, from, to time.Time, hostFilter string,
 ) (experimentReading, error) {
 	from, to = experimentMilliBound(from), experimentMilliBound(to)
 	scope, selected, err := s.experimentKeys(ctx, r, project, selectionOf)
 	if errors.Is(err, errExperimentOutOfReach) {
-		return experimentReading{}, nil
+		return experimentReading{accessDenied: true}, nil
 	}
 	if err != nil {
-		return experimentReading{}, err
+		return experimentReading{}, experimentReadFailure("could not check access to the experiment window", err)
 	}
 	if len(selected.keys) == 0 {
 		return experimentReading{}, nil
 	}
-	read := experimentReading{tiesAt: s.clock().Now().UTC(), calledBefore: map[experimentSessionKey]bool{}}
-	pages, err := s.telemetry.ExperimentPageBounds(ctx, scope, selected.keys, from, to)
+	read := experimentReading{tiesAt: s.clock().Now().UTC()}
+	pages, err := s.telemetry.ExperimentPageBounds(ctx, scope, selected.keys, from, to, hostFilter)
 	if err != nil {
-		return experimentReading{}, err
+		return experimentReading{}, experimentReadFailure("could not read the session page bounds", err)
 	}
-	if len(pages) == 0 {
-		pages = []telemetry.ExperimentPage{{}}
-	}
-	reads := make([]experimentPageRead, len(pages))
+	reads := make([]experimentReading, len(pages))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(experimentPagesAtOnce)
 	for index, page := range pages {
 		readCtx, err := poolguard.ForConcurrentRead(groupCtx)
 		if err != nil {
 			_ = group.Wait()
-			return experimentReading{}, err
+			return experimentReading{}, experimentReadFailure("could not start a concurrent session page read", err)
 		}
 		group.Go(func() error {
-			pageRead, err := s.readExperimentPage(readCtx, r, project, selectionOf, from, to, page)
+			pageRead, err := s.readExperimentPage(readCtx, r, project, selectionOf, from, to, page, hostFilter)
 			reads[index] = pageRead
 			return err
 		})
@@ -583,57 +617,61 @@ func (s *server) readExperimentWindow(
 		return experimentReading{}, err
 	}
 	for _, page := range reads {
-		read.pages = append(read.pages, page.pages...)
-		read.ties = append(read.ties, page.ties...)
-		read.labelTies = append(read.labelTies, page.labelTies...)
-		read.sums = append(read.sums, page.sums...)
-		for _, sum := range page.before {
-			if sum.ModelCalls > 0 {
-				read.calledBefore[experimentSessionKey{host: sum.Host, id: sum.SessionID}] = true
-			}
-		}
+		read.appendPages(page)
 	}
 	return read, nil
 }
 
 const experimentReadLimit = 307
 
-type experimentPageRead struct {
-	pages     []telemetry.ExperimentPage
-	ties      []telemetry.ExperimentSessionTie
-	labelTies []experimentLabelTies
-	sums      []telemetry.ExperimentSessionSum
-	before    []telemetry.ExperimentSessionSum
+func experimentReadFailure(reason string, err error) error {
+	var refused *telemetry.Error
+	if errors.As(err, &refused) {
+		return fmt.Errorf("%s: clickhouse answered %d (exception %d)", reason, refused.Status, refused.Code)
+	}
+	return errors.New(reason)
 }
 
 func (s *server) readExperimentPage(
-	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf, from, to time.Time, page telemetry.ExperimentPage,
-) (experimentPageRead, error) {
-	read := experimentPageRead{pages: []telemetry.ExperimentPage{page}}
+	ctx context.Context, r *http.Request, project string, selectionOf experimentSelectionOf, from, to time.Time,
+	page telemetry.ExperimentPage, hostFilter string,
+) (experimentReading, error) {
 	scope, selected, err := s.experimentKeys(ctx, r, project, selectionOf)
-	if errors.Is(err, errExperimentOutOfReach) {
-		return read, nil
-	}
-	keys := selected.keys
-	if err != nil || len(keys) == 0 {
-		return read, err
+	switch {
+	case errors.Is(err, errExperimentOutOfReach):
+		return experimentReading{withheldPages: 1}, nil
+	case err != nil:
+		return experimentReading{}, experimentReadFailure("could not check access to the session page", err)
+	case len(selected.keys) == 0:
+		return experimentReading{}, nil
 	}
 	reader := s.telemetry
-	err = func() error {
-		var err error
-		if read.ties, err = reader.ExperimentSessionTies(ctx, scope, keys, from, to, page); err != nil {
-			return err
+	keys := selected.keys
+	var read experimentReading
+	read.ties, err = reader.ExperimentSessionTies(ctx, scope, keys, from, to, page, hostFilter)
+	if err == nil {
+		read.sums, err = reader.ExperimentSessionSums(ctx, scope, keys, from, to, page, hostFilter)
+	}
+	if err == nil && slices.ContainsFunc(read.sums, experimentToolsOnly) {
+		var before []telemetry.ExperimentSessionSum
+		before, err = reader.ExperimentSessionSums(ctx, scope, keys, from.Add(-time.Hour), from, page, hostFilter)
+		if err == nil {
+			read.calledBefore = map[experimentSessionKey]bool{}
+			for _, sum := range before {
+				if sum.ModelCalls > 0 {
+					read.calledBefore[experimentSessionKey{host: sum.Host, id: sum.SessionID}] = true
+				}
+			}
 		}
-		if read.sums, err = reader.ExperimentSessionSums(ctx, scope, keys, from, to, page); err != nil {
-			return err
+	}
+	if err == nil {
+		read.pagesRead = 1
+		if page.FirstID == "" || slices.ContainsFunc(read.ties, func(tie telemetry.ExperimentSessionTie) bool {
+			return tie.SessionID == page.FirstID
+		}) {
+			read.pageStarts = []string{page.FirstID}
 		}
-		if slices.ContainsFunc(read.sums, experimentToolsOnly) {
-			read.before, err = reader.ExperimentSessionSums(ctx, scope, keys, from.Add(-time.Hour), from, page)
-		}
-		return err
-	}()
-	if !telemetry.IsCode(err, experimentReadLimit) {
-		if err == nil && selected.labelsOfIssue != nil && len(read.ties) > 0 {
+		if selected.labelsOfIssue != nil && len(read.ties) > 0 {
 			labelsOfTiedIssues := map[string][]string{}
 			for _, tie := range read.ties {
 				if _, seen := labelsOfTiedIssues[tie.IssueKey]; !seen {
@@ -643,29 +681,38 @@ func (s *server) readExperimentPage(
 			read.labelTies = []experimentLabelTies{{ties: read.ties, labelsOfIssue: labelsOfTiedIssues}}
 			read.ties = nil
 		}
-		return read, err
+		return read, nil
 	}
-	middle, ids, midErr := reader.ExperimentPageMidpoint(ctx, scope, keys, from, to, page)
-	if midErr != nil {
-		return experimentPageRead{}, midErr
+	if !telemetry.IsCode(err, experimentReadLimit) {
+		return experimentReading{}, experimentReadFailure("could not read the session page", err)
 	}
-	switch ids {
-	case 0:
-		return experimentPageRead{pages: []telemetry.ExperimentPage{page}}, nil
-	case 1:
-		return experimentPageRead{}, fmt.Errorf("the store refuses a page of one session past its read limit: %w", err)
+	scope, selected, authErr := s.experimentKeys(ctx, r, project, selectionOf)
+	switch {
+	case errors.Is(authErr, errExperimentOutOfReach):
+		return experimentReading{withheldPages: 1}, nil
+	case authErr != nil:
+		return experimentReading{}, experimentReadFailure("could not check access again after the store refused the session page", authErr)
+	case len(selected.keys) == 0:
+		return experimentReading{}, nil
 	}
-	var split experimentPageRead
+	middle, ids, midErr := reader.ExperimentPageMidpoint(ctx, scope, selected.keys, from, to, page, hostFilter)
+	switch {
+	case midErr != nil:
+		return experimentReading{}, experimentReadFailure("could not read the midpoint after the store refused the session page", midErr)
+	case ids == 0:
+		return experimentReading{}, experimentReadFailure("the store refused a page and its midpoint read found no session", err)
+	case ids == 1:
+		return experimentReading{}, experimentReadFailure("the store refuses a page of one session past its read limit", err)
+	case middle <= page.FirstID || (page.EndID != "" && middle >= page.EndID):
+		return experimentReading{}, experimentReadFailure("the store refused a page and its midpoint was outside the open page bounds", err)
+	}
+	var split experimentReading
 	for _, half := range []telemetry.ExperimentPage{{FirstID: page.FirstID, EndID: middle}, {FirstID: middle, EndID: page.EndID}} {
-		halfRead, err := s.readExperimentPage(ctx, r, project, selectionOf, from, to, half)
+		next, err := s.readExperimentPage(ctx, r, project, selectionOf, from, to, half, hostFilter)
 		if err != nil {
-			return experimentPageRead{}, err
+			return experimentReading{}, err
 		}
-		split.pages = append(split.pages, halfRead.pages...)
-		split.ties = append(split.ties, halfRead.ties...)
-		split.labelTies = append(split.labelTies, halfRead.labelTies...)
-		split.sums = append(split.sums, halfRead.sums...)
-		split.before = append(split.before, halfRead.before...)
+		split.appendPages(next)
 	}
 	return split, nil
 }
@@ -781,9 +828,11 @@ func (group *experimentGroup) add(session *experimentSplit) {
 	}
 }
 
+const experimentNoTiedSessions = "the store answered no session of these issues in the window"
+
 func experimentSplitUnknown(group *experimentGroup) *string {
 	if group.sessions == 0 {
-		return new("the store answered no session of these issues in the window")
+		return new(experimentNoTiedSessions)
 	}
 	var causes []string
 	if group.withoutRow > 0 {
@@ -825,7 +874,7 @@ func experimentPartsOf(group *experimentGroup, splitUnknown *string) (experiment
 func experimentOpenMSOf(group *experimentGroup) (*uint64, *string) {
 	switch {
 	case group.sessions == 0:
-		return nil, new("the store answered no session of these issues in the window")
+		return nil, new(experimentNoTiedSessions)
 	case group.withoutRow > 0:
 		return nil, new(fmt.Sprintf("%d of %d sessions have no hour row in the window, which is unknown and not idle time",
 			group.withoutRow, group.sessions))
@@ -843,7 +892,7 @@ func experimentToolsUnknownOf(group *experimentGroup) *string {
 
 func experimentUSDOf(group *experimentGroup) (*float64, *string) {
 	if group.sessions == 0 {
-		return nil, new("the store answered no session of these issues in the window")
+		return nil, new(experimentNoTiedSessions)
 	}
 	if group.uncosted == 0 {
 		return experimentUSD(new(group.split.usd)), nil
@@ -863,6 +912,18 @@ func experimentUSDOf(group *experimentGroup) (*float64, *string) {
 	}
 	return nil, new(fmt.Sprintf("%d of %d sessions have no known cost (%s), so the cost is unknown, not lower",
 		group.uncosted, group.sessions, strings.Join(causes, "; ")))
+}
+
+func experimentCallsOf(group *experimentGroup) (modelCalls, unpriced *uint64, unknown *string) {
+	switch {
+	case group.sessions == 0:
+		return nil, nil, new(experimentNoTiedSessions)
+	case group.withoutRow > 0:
+		return nil, nil, new(fmt.Sprintf("%d of %d sessions have no hour row in the window, so their call counts are unknown",
+			group.withoutRow, group.sessions))
+	default:
+		return new(group.split.modelCalls), new(group.split.unpriced), nil
+	}
 }
 
 // experimentNoPartMayInclude is every parts_may_include Dispatch sends: it runs no rule whose
@@ -947,11 +1008,12 @@ func (sums *experimentSums) roleReads(sessions []experimentSessionRead) []experi
 		group := sums.roles[name]
 		parts, unknown := experimentPartsOf(group, experimentSplitUnknown(group))
 		usd, usdUnknown := experimentUSDOf(group)
+		modelCalls, unpriced, callsUnknown := experimentCallsOf(group)
 		roles = append(roles, experimentRoleRead{
 			Role: name, Sessions: group.sessions, Parts: parts, PartsUnknown: unknown, PartsMayInclude: experimentNoPartMayInclude(),
 			States: experimentStatesOf(&group.split), Tools: experimentToolsOf(&group.split),
 			ToolsUnknown: experimentToolsUnknownOf(group), ToolsWorkUnknown: new(experimentToolWorkUnknown), USD: usd, USDUnknown: usdUnknown,
-			ModelCalls: group.split.modelCalls, Unpriced: group.split.unpriced, Unmeasured: new(group.unmeasured),
+			ModelCalls: modelCalls, Unpriced: unpriced, CallsUnknown: callsUnknown, Unmeasured: new(group.unmeasured),
 			Top: experimentTopOf(sessions, name),
 		})
 	}
@@ -988,24 +1050,37 @@ func (sums *experimentSums) sessionReads() []experimentSessionRead {
 		parts, unknown := experimentPartsOf(one, experimentSplitUnknown(one))
 		openMS, openMSUnknown := experimentOpenMSOf(one)
 		usd, usdUnknown := experimentUSDOf(one)
+		modelCalls, unpriced, callsUnknown := experimentCallsOf(one)
 		reads = append(reads, experimentSessionRead{
 			Host: tie.Host, SessionID: tie.SessionID, IssueKey: tie.IssueKey, Role: tie.WorkerRole,
 			FoundBy: tie.FoundBy, StartedAt: tie.StartedAt, EndedAt: tie.EndedAt, TieVersion: tie.Version,
 			Hours: split.hours, OpenMS: openMS, OpenMSUnknown: openMSUnknown, Parts: parts, PartsUnknown: unknown,
 			PartsMayInclude: experimentNoPartMayInclude(), States: experimentStatesOf(split), Tools: experimentToolsOf(split),
 			ToolsUnknown: experimentToolsUnknownOf(one), ToolsWorkUnknown: new(experimentToolWorkUnknown),
-			USD: usd, USDUnknown: usdUnknown, ModelCalls: split.modelCalls, Unpriced: split.unpriced,
+			USD: usd, USDUnknown: usdUnknown, ModelCalls: modelCalls, Unpriced: unpriced, CallsUnknown: callsUnknown,
 		})
 	}
 	return reads
 }
 
-func (sums *experimentSums) hosts() []string {
+func (sums *experimentSums) hosts() ([]string, *string) {
 	hosts := map[string]struct{}{}
-	for _, tie := range sums.ties {
-		hosts[tie.Host] = struct{}{}
+	missingHost := false
+	for key := range sums.ties {
+		if key.host == "" {
+			missingHost = true
+			continue
+		}
+		hosts[key.host] = struct{}{}
 	}
-	return nonNil(slices.Sorted(maps.Keys(hosts)))
+	var unknown *string
+	switch {
+	case missingHost:
+		unknown = new("a tied session of the experiment has no host")
+	case len(hosts) == 0:
+		unknown = new("the experiment has no tied session in the window, so it has no known host")
+	}
+	return nonNil(slices.Sorted(maps.Keys(hosts))), unknown
 }
 
 func experimentPublication(at time.Time) *string {
@@ -1028,17 +1103,21 @@ func experimentSourceReads(status telemetryStatus, read experimentReading, sums 
 	merges, grades, record experimentSourceRead, to, now time.Time,
 ) experimentSourcesRead {
 	var hours experimentSourceRead
+	incomplete := read.incompleteReason()
 	switch {
 	case status.State != telemetryConfigured:
 		hours.Reason = status.Note
-	case len(read.pages) == 0:
-		hours = experimentSourceRead{ObservedAt: new(now), Reason: new("no session hours were read for the window")}
+	case read.pagesRead == 0:
+		hours = experimentSourceRead{ObservedAt: new(now), Reason: cmp.Or(incomplete, new("no session hours were read for the window"))}
 	default:
 		published := sums.total.split.published
 		hours = experimentSourceRead{
 			ObservedAt: new(read.tiesAt), Version: experimentPublication(published), PublishedAt: experimentPublishedAt(published),
 		}
 		var reasons []string
+		if incomplete != nil {
+			reasons = append(reasons, *incomplete)
+		}
 		if sums.total.sessions == 0 {
 			reasons = append(reasons, "no tied sessions were read, so there is no session-hour publication for the window")
 		}
@@ -1116,51 +1195,51 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 	if recordVersion != nil {
 		recordSource.Version, recordSource.PublishedAt = experimentPublication(*recordVersion), experimentPublishedAt(*recordVersion)
 	}
-	var read, others experimentReading
+	var read experimentReading
 	var readErr error
 	if s.telemetry != nil {
 		read, readErr = s.readExperimentWindow(ctx, r, project,
 			func(ctx context.Context, viewer model.Viewer) (experimentSelection, error) {
 				keys, err := s.experimentLabelKeys(ctx, viewer, project, label)
 				return experimentSelection{keys: keys}, err
-			}, from, to)
-		if readErr == nil {
-			others, readErr = s.readExperimentWindow(ctx, r, project,
-				func(ctx context.Context, viewer model.Viewer) (experimentSelection, error) {
-					keys, err := s.experimentOtherKeys(ctx, viewer, project, label)
-					return experimentSelection{keys: keys}, err
-				}, from, to)
-		}
+			}, from, to, "")
 	}
-	if readErr != nil {
-		read, others = experimentReading{}, experimentReading{}
-	}
-	status := telemetryStatusOf(s.telemetry, readErr)
+	readStatus := telemetryStatusOf(s.telemetry, readErr)
 	sums := experimentSumsOf(read)
-	splitUnknown := experimentSplitUnknown(&sums.total)
-	usd, usdUnknown := experimentUSDOf(&sums.total)
-	openMS, openMSUnknown := experimentOpenMSOf(&sums.total)
-	othersRead := experimentOthersOf(sums, others)
-	total := experimentTotalRead{
-		Sessions: new(sums.total.sessions), Hours: new(sums.total.split.hours), OpenMS: openMS, OpenMSUnknown: openMSUnknown,
-		Unmeasured: new(sums.total.unmeasured), Tools: experimentToolsOf(&sums.total.split),
-		ToolsUnknown: experimentToolsUnknownOf(&sums.total), ToolsWorkUnknown: new(experimentToolWorkUnknown),
-		PartsMayInclude: experimentNoPartMayInclude(),
+	incomplete := read.incompleteReason()
+	total, cost, splitUnknown := experimentTotalsOf(&sums.total, cmp.Or(readStatus.Note, incomplete))
+	perProof := experimentPerProofOf(delivered, total.Parts.Work, splitUnknown, cost.USD, cost.USDUnknown)
+	if incomplete != nil {
+		perProof.WorkMSReason, perProof.USDReason = incomplete, incomplete
 	}
-	cost := experimentCostRead{
-		USD: usd, USDUnknown: usdUnknown, ModelCalls: new(sums.total.split.modelCalls),
-		Unpriced: new(sums.total.split.unpriced), Uncosted: new(sums.total.uncosted),
+
+	hosts, hostUnknown := sums.hosts()
+	var others experimentReading
+	var othersErr error
+	if readStatus.State == telemetryConfigured && incomplete == nil && hostUnknown == nil {
+		others, othersErr = s.readExperimentOthers(ctx, r, project, label, from, to, hosts)
+		others.ties = slices.DeleteFunc(others.ties, func(tie telemetry.ExperimentSessionTie) bool {
+			_, selected := sums.ties[experimentSessionKey{host: tie.Host, id: tie.SessionID}]
+			return selected
+		})
 	}
-	if status.State != telemetryConfigured {
-		splitUnknown, cost.USDUnknown, total.OpenMSUnknown = status.Note, status.Note, status.Note
-		total.Sessions, total.Hours, total.Unmeasured, total.Tools = nil, nil, nil, []experimentToolRead{}
-		total.SessionsUnknown, total.HoursUnknown, total.ToolsUnknown = status.Note, status.Note, status.Note
-		cost.ModelCalls, cost.Unpriced, cost.Uncosted, cost.CallsUnknown = nil, nil, nil, status.Note
-		othersRead.Sessions, othersRead.SessionsUnknown = nil, status.Note
-		othersRead.USD, othersRead.USDUnknown = nil, status.Note
-		othersRead.Tools, othersRead.ToolsUnknown = []experimentToolRead{}, status.Note
+	status := readStatus
+	notes := experimentNotes(readStatus, sums, incomplete)
+	othersGap := others.incompleteReason()
+	if othersErr != nil {
+		status = telemetryStatusOf(s.telemetry, othersErr)
+		othersGap = status.Note
 	}
-	total.Parts, total.PartsUnknown = experimentPartsOf(&sums.total, splitUnknown)
+	othersRead := experimentOthersOf(hosts, others, cmp.Or(readStatus.Note, incomplete, othersGap, hostUnknown))
+	sources := experimentSourceReads(readStatus, read, sums, merges, grades, recordSource, to, s.clock().Now().UTC())
+	if othersGap != nil {
+		notes = append(notes, *othersGap)
+		reason := othersGap
+		if prior := sources.Sessions.Reason; prior != nil {
+			reason = new(*prior + ". " + *othersGap)
+		}
+		sources.Sessions.Reason, sources.Calls.Reason = reason, reason
+	}
 	sessions := sums.sessionReads()
 	answer := experimentActivityRead{
 		Experiment: new(id),
@@ -1168,17 +1247,17 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 		Window:     experimentWindowRead{From: from, To: to},
 		Issues:     experimentIssuesRead{Count: len(keys), Keys: keys},
 		Telemetry:  status,
-		Pages:      experimentPagesRead{Read: len(read.pages), SessionIDs: experimentPageIDs(read.pages)},
+		Pages:      read.pageSummary(),
 		Delivered:  delivered,
 		Grades:     graded,
 		Record:     record,
 		Total:      total,
 		Roles:      sums.roleReads(sessions),
 		Cost:       cost,
-		PerProof:   experimentPerProofOf(delivered, total.Parts.Work, splitUnknown, cost.USD, cost.USDUnknown),
+		PerProof:   perProof,
 		Others:     othersRead,
-		Sources:    experimentSourceReads(status, read, sums, merges, grades, recordSource, to, s.clock().Now().UTC()),
-		Notes:      experimentNotes(status, sums),
+		Sources:    sources,
+		Notes:      notes,
 	}
 	if slices.Contains(query.Include, experimentIncludeSessions) {
 		answer.Sessions = &sessions
@@ -1186,33 +1265,72 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func experimentOthersOf(sums *experimentSums, others experimentReading) experimentOthersRead {
-	hosts := sums.hosts()
-	read := experimentOthersRead{Hosts: hosts, Sessions: new(0), Tools: []experimentToolRead{}, ToolsWorkUnknown: new(experimentToolWorkUnknown)}
-	if len(hosts) == 0 {
-		read.USDUnknown = new("the experiment has no session in the window, so it has no host")
+func experimentTotalsOf(group *experimentGroup, unavailable *string) (experimentTotalRead, experimentCostRead, *string) {
+	total := experimentTotalRead{
+		Tools: []experimentToolRead{}, ToolsWorkUnknown: new(experimentToolWorkUnknown),
+		PartsMayInclude: experimentNoPartMayInclude(),
+	}
+	var cost experimentCostRead
+	splitUnknown := unavailable
+	if unavailable != nil {
+		total.SessionsUnknown, total.HoursUnknown, total.OpenMSUnknown, total.ToolsUnknown = unavailable, unavailable, unavailable, unavailable
+		cost.USDUnknown, cost.CallsUnknown = unavailable, unavailable
+	} else {
+		splitUnknown = experimentSplitUnknown(group)
+		total.OpenMS, total.OpenMSUnknown = experimentOpenMSOf(group)
+		total.Tools, total.ToolsUnknown = experimentToolsOf(&group.split), experimentToolsUnknownOf(group)
+		if group.sessions == 0 {
+			total.SessionsUnknown, total.ToolsUnknown = total.OpenMSUnknown, total.OpenMSUnknown
+		} else {
+			total.Sessions, total.Unmeasured = new(group.sessions), new(group.unmeasured)
+		}
+		if group.split.hours == 0 {
+			total.HoursUnknown = total.OpenMSUnknown
+		} else {
+			total.Hours = new(group.split.hours)
+		}
+		cost.USD, cost.USDUnknown = experimentUSDOf(group)
+		cost.ModelCalls, cost.Unpriced, cost.CallsUnknown = experimentCallsOf(group)
+		if cost.CallsUnknown == nil {
+			cost.Uncosted = new(group.uncosted)
+		}
+	}
+	total.Parts, total.PartsUnknown = experimentPartsOf(group, splitUnknown)
+	return total, cost, splitUnknown
+}
+
+func (s *server) readExperimentOthers(
+	ctx context.Context, r *http.Request, project, label string, from, to time.Time, hosts []string,
+) (experimentReading, error) {
+	selectionOf := func(ctx context.Context, viewer model.Viewer) (experimentSelection, error) {
+		keys, err := s.experimentOtherKeys(ctx, viewer, project, label)
+		return experimentSelection{keys: keys}, err
+	}
+	var others experimentReading
+	for _, host := range hosts {
+		read, err := s.readExperimentWindow(ctx, r, project, selectionOf, from, to, host)
+		if err != nil {
+			return experimentReading{}, err
+		}
+		others.appendPages(read)
+	}
+	return others, nil
+}
+
+func experimentOthersOf(hosts []string, others experimentReading, unknown *string) experimentOthersRead {
+	read := experimentOthersRead{Hosts: hosts, Tools: []experimentToolRead{}, ToolsWorkUnknown: new(experimentToolWorkUnknown)}
+	if unknown != nil {
+		read.SessionsUnknown, read.USDUnknown, read.ToolsUnknown = unknown, unknown, unknown
 		return read
 	}
-	kept := experimentReading{}
-	for _, tie := range others.ties {
-		if slices.Contains(hosts, tie.Host) {
-			kept.ties = append(kept.ties, tie)
-		}
-	}
-	for _, sum := range others.sums {
-		if slices.Contains(hosts, sum.Host) {
-			kept.sums = append(kept.sums, sum)
-		}
-	}
-	kept.calledBefore = others.calledBefore
-	sideways := experimentSumsOf(kept)
+	sideways := experimentSumsOf(others)
 	read.Sessions = new(sideways.total.sessions)
 	read.USD, read.USDUnknown = experimentUSDOf(&sideways.total)
 	read.Tools, read.ToolsUnknown = experimentToolsOf(&sideways.total.split), experimentToolsUnknownOf(&sideways.total)
 	return read
 }
 
-func experimentNotes(status telemetryStatus, sums *experimentSums) []string {
+func experimentNotes(status telemetryStatus, sums *experimentSums, incomplete *string) []string {
 	notes := []string{}
 	if status.Note != nil {
 		notes = append(notes, *status.Note)
@@ -1220,8 +1338,10 @@ func experimentNotes(status telemetryStatus, sums *experimentSums) []string {
 	if status.State != telemetryConfigured {
 		return notes
 	}
-	if sums.total.sessions == 0 {
-		notes = append(notes, "the store answered no session of these issues in the window")
+	if incomplete != nil {
+		notes = append(notes, *incomplete)
+	} else if sums.total.sessions == 0 {
+		notes = append(notes, experimentNoTiedSessions)
 	}
 	if sums.total.withoutRow > 0 {
 		notes = append(notes, fmt.Sprintf("%d of %d sessions have no hour in the window: "+
@@ -1301,12 +1421,10 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 					}
 				}
 				return experimentSelection{keys: slices.Sorted(maps.Keys(labelsOfIssue)), labelsOfIssue: labelsOfIssue}, nil
-			}, from, to)
-	}
-	if readErr != nil {
-		read = experimentReading{}
+			}, from, to, "")
 	}
 	status := telemetryStatusOf(s.telemetry, readErr)
+	unavailable := cmp.Or(status.Note, read.incompleteReason())
 	sessionsOfLabel := map[string]map[experimentSessionKey]struct{}{}
 	for _, page := range read.labelTies {
 		for _, tie := range page.ties {
@@ -1327,10 +1445,13 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 		if id, named := experimentOfLabel(label); named {
 			row.Experiment = new(id)
 		}
-		if status.State == telemetryConfigured {
-			row.Sessions = new(len(sessionsOfLabel[label]))
-		} else {
-			row.SessionsUnknown = status.Note
+		switch count := len(sessionsOfLabel[label]); {
+		case unavailable != nil:
+			row.SessionsUnknown = unavailable
+		case count == 0:
+			row.SessionsUnknown = new(experimentNoTiedSessions)
+		default:
+			row.Sessions = new(count)
 		}
 		rows = append(rows, row)
 	}
@@ -1338,14 +1459,6 @@ func (s *server) listProjectExperiments(w http.ResponseWriter, r *http.Request) 
 		page:      pageOf(rows, query.pageQuery),
 		Window:    experimentWindowRead{From: from, To: to},
 		Telemetry: status,
-		Pages:     experimentPagesRead{Read: len(read.pages), SessionIDs: experimentPageIDs(read.pages)},
+		Pages:     read.pageSummary(),
 	})
-}
-
-func experimentPageIDs(pages []telemetry.ExperimentPage) []string {
-	ids := make([]string, 0, len(pages))
-	for _, page := range pages {
-		ids = append(ids, page.FirstID)
-	}
-	return ids
 }

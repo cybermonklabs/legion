@@ -15,7 +15,7 @@ import (
 
 const experimentViewsSection = "## The store's experiment views"
 
-const experimentViewsArguments = "(issues = ['XA-1'], since = '2026-12-14 00:00:00.000', until = '2026-12-21 00:00:00.000', first_id = '', end_id = '')"
+const experimentViewsArguments = "(issues = ['XA-1'], since = '2026-12-14 00:00:00.000', until = '2026-12-21 00:00:00.000', first_id = '', end_id = '', host_filter = '')"
 
 type experimentViewItem struct{ name, kind string }
 
@@ -30,7 +30,7 @@ var (
 // store's experiment views" to the stand-ins of the two views that experimenttest.Create makes,
 // which Dispatch's reader is tested against. Each stand-in's CREATE statement must declare the
 // columns the page lists, with the same names, types and order, tuple element names included, and
-// take the five parameters the page lists, of the same types. legion_dispatch, the login Dispatch
+// take the six parameters the page lists, of the same types. legion_dispatch, the login Dispatch
 // reads with, must read from each stand-in (SELECT * ... LIMIT 0) the same column names in the same
 // order, of the page's types once each tuple's element names are removed from both: ClickHouse
 // answers a view's tuple columns as its body builds them, and the store's bodies, as the stand-ins'
@@ -44,6 +44,7 @@ var (
 // A change of the store's definition shows here only once the stand-ins and the page are updated
 // from it. Its controls: the comparison over a view's columns with two of them swapped and one
 // retyped reports each change, and the page without the section yields problems, not an empty list.
+// Recreating the stand-ins with five parameters must report the missing host_filter on both views.
 func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T) {
 	page, err := os.ReadFile("REFERENCE.md")
 	if err != nil {
@@ -62,6 +63,14 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 	experimenttest.Create(t, store)
 	byName := func(a, b experimentViewItem) int { return cmp.Compare(a.name, b.name) }
 	listedParameters := slices.SortedFunc(slices.Values(parameters), byName)
+	definitionOf := func(t *testing.T, view string) string {
+		t.Helper()
+		return tabSeparatedUnescape.Replace(store.Query(t, telemetrytest.Admin, "SELECT create_table_query FROM system.tables WHERE database = 'events' AND name = '"+strings.TrimPrefix(view, "events.")+"'"))
+	}
+	parameterProblems := func(view, definition string) []string {
+		taken, problems := viewParameters(view, definition)
+		return append(problems, experimentViewDifferences(view+" parameter", "the stand-in's declaration", listedParameters, slices.SortedFunc(slices.Values(taken), byName))...)
+	}
 	report := func(problems []string) {
 		t.Helper()
 		for _, problem := range problems {
@@ -69,13 +78,11 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 		}
 	}
 	for _, view := range views {
-		definition := tabSeparatedUnescape.Replace(store.Query(t, telemetrytest.Admin, "SELECT create_table_query FROM system.tables WHERE database = 'events' AND name = '"+strings.TrimPrefix(view, "events.")+"'"))
+		definition := definitionOf(t, view)
 		declared, problems := declaredColumns(view, definition)
 		report(problems)
 		report(experimentViewDifferences(view+" column", "the stand-in's declaration", columns[view], declared))
-		taken, problems := viewParameters(view, definition)
-		report(problems)
-		report(experimentViewDifferences(view+" parameter", "the stand-in's declaration", listedParameters, slices.SortedFunc(slices.Values(taken), byName)))
+		report(parameterProblems(view, definition))
 
 		answer, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT * FROM "+view+experimentViewsArguments+" LIMIT 0 FORMAT TSVWithNamesAndTypes")
 		if err != nil {
@@ -89,6 +96,15 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 		}
 		report(experimentViewDifferences(view+" column", "legion_dispatch's read (tuple element names removed from both)", withoutElementNames(columns[view]), withoutElementNames(answered)))
 	}
+	t.Run("the legacy declarations lack host_filter", func(t *testing.T) {
+		experimenttest.UseLegacyViews(t, store)
+		for _, view := range views {
+			want := "REFERENCE.md lists " + view + " parameter host_filter (String), which the stand-in's declaration lacks"
+			if got := parameterProblems(view, definitionOf(t, view)); !slices.Equal(got, []string{want}) {
+				t.Errorf("legacy declaration of %s gives %q, want only %q", view, got, want)
+			}
+		}
+	})
 }
 
 func experimentViewsControls(t *testing.T, page string, views []string, listed []experimentViewItem) {

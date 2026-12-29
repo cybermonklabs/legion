@@ -78,10 +78,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"no single pull request and merge time, evidence other than " + experimentDeclarationsComplete + ", " +
 			experimentDeclarationsIncomplete + " or " + experimentNoLeanOrRocqFile + " (an earlier version's included), " +
 			"an incomplete file list, a file with no declarations, a proof declaration with no name, a file with no " +
-			"certain count, or a file whose status, paths or declaration counts do not agree. " + merge("ChangedPaths") +
-			" lists its files that hold a proof declaration or that the facts did not count whole, each as its path and " +
-			"a reason, and is null when there is none. The reason is null when the proof rule read the file, and otherwise " +
-			"says why the file's kind is unknown: the merge facts' reason for the file, or \"" + experimentNoFileReason +
+			"certain count, a file whose status, paths or declaration counts do not agree, or inconsistent evidence " +
+			"within a registered segment. " + merge("ChangedPaths") +
+			" lists the paths with a proof declaration or an incomplete count from segments whose evidence agrees. " +
+			"Each path is listed once, with a null reason if the proof rule read it in any contributing segment. " +
+			"An unread path gives the first nonempty fact reason in byte order, or \"" + experimentNoFileReason +
 			"\" when they give none. The counts are evidence of a proof, not proof of a net rise in verified functions. " + merge("Number") +
 			" is null when the facts name two pull requests for the merge. A count of a kind (" + member("Delivered", "Proofs") +
 			", " + member("Delivered", "ProofChanges") + ", and each day's) is null while a merge it would hold is " +
@@ -154,8 +155,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"row of " + member("Sessions") + ". A session with no hour in the window, with a model call the store has no price " +
 			"for, or with tool calls and no model call in the window or the hour before it has no known cost, and makes its " +
 			"group's cost unknown, not lower: " + role("USD") + " is null, " + role("USDUnknown") + " says why, and " +
-			member("Cost", "Uncosted") + " counts those sessions. Every amount in US dollars is rounded to six decimal places, " +
-			"half away from zero, before it is sent. " + member("Others") + " is the same hosts' work on the project's other issues. " +
+			member("Cost", "Uncosted") + " counts those sessions when their call counts are known. Missing hours leave " +
+			"the cost counts null with calls_unknown. In each role and session row, calls_unknown gives the reason " +
+			"when model_calls and unpriced are null. A published zero is a known count. Every amount in US dollars " +
+			"is rounded to six decimal places, half away from zero, before it is sent. " + member("Others") +
+			" reads the project's other visible issues separately for each known experiment host and excludes sessions " +
+			"already counted in the experiment. A missing host or incomplete experiment read leaves the summary unknown. " +
 			"include=" + experimentIncludeSessions + " adds " + member("Sessions") + ", one row per tied session with its own split, " +
 			"tools and cost. " + member("Sources") + " gives each source's " + source("ObservedAt") + ", the time of " +
 			"Dispatch's read of it (the record: when Dispatch began its MLflow read), its " +
@@ -167,24 +172,23 @@ var _ = declareRow(func(s *server) routeRow {
 			"source: the same instant as its " +
 			source("Version") + "; null where the version is null), and, " +
 			"where it is behind or unknown, why, in " + source("Reason") + ". " +
+			"A failed or withheld other-issue read leaves a reason in the sessions and calls sources. " +
 			member("Total", "Unmeasured") + " and each role's " +
 			role("Unmeasured") + " count the sessions whose work the store did not measure, a session with no hour row or with " +
 			"an hour whose state list is empty. " +
 			"The store is read page by page over the session ids, and before each page Dispatch selects the authorized issue " +
-			"keys and the caller's projects again, so an issue that left the caller's reach while the read ran contributes no " +
-			"session and no hour to a later page. A page the store refuses past the reader's read limit splits at the session " +
-			"id at half its rank into two halves, each read again the same way, down to a page of one session, whose refusal " +
-			"fails the read; " + member("Pages") + " reports every page read and the first session id of each. Every read of " +
-			"the store is a constant statement whose values travel as bound parameters. " +
+			"keys and the caller's projects again. A withheld page contributes no row or boundary. Earlier authorized " +
+			"session and role rows remain visible. The affected totals, costs and per-proof figures are null with a reason " +
+			"that counts the withheld pages. " + member("Pages") + " counts successful page reads. It gives the empty " +
+			"first marker and only starts the authorized page actually returned. On a store read-limit refusal, " +
+			"Dispatch retries each half of the page. It fails the read if there is no interior split or a one-session page " +
+			"still fails. Every store read uses a constant statement with bound parameters. " +
 			member("Telemetry", "State") + " is " + telemetryConfigured + " when the store answered, " + telemetryNotConfigured +
 			" when the deployment sets no telemetry reader, and " + telemetryFailed + " when a read failed, with the error in " +
-			member("Telemetry", "Note") + "; each number a failed or absent read gives is then null beside that note, never " +
-			"zero, also with status 200: " + member("Total", "Sessions") + ", " + member("Total", "Hours") + " and " +
-			member("Total", "Unmeasured") + " beside " + member("Total", "SessionsUnknown") + " and " +
-			member("Total", "HoursUnknown") + "; " + member("Cost", "ModelCalls") + ", " + member("Cost", "Unpriced") + " and " +
-			member("Cost", "Uncosted") + " beside " + member("Cost", "CallsUnknown") + "; " + member("Others", "Sessions") +
-			" beside " + member("Others", "SessionsUnknown") + "; and " + member("Roles") + " is empty. The rest of the " +
-			"answer is served. " +
+			member("Telemetry", "Note") + ". These replies have status 200. When the experiment's read fails or is absent, " +
+			"its session, hour and call counts are null beside their reasons, and " + member("Roles") + " is empty. " +
+			"When only the other-issue read fails, its counts are null beside their reasons and the experiment's figures " +
+			"remain available. " +
 			"It writes nothing, and a read-only token may call it. 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see, and 404 NOT_FOUND for a " +
 			"label that no issue of the project the caller may read carries.",

@@ -4256,14 +4256,15 @@ No check of this repository holds the parameters, rules and columns below to the
 `TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists` holds this section to the stand-ins of the two views that Dispatch's reader is tested against (package `experimenttest`), which take the same parameters and declare the same columns.
 A read of either view answers each tuple column without its element names (as `Array(Tuple(Int64, Int64))`, for example), because the store's view bodies build unnamed tuples, so a JSON format writes each tuple as an array.
 
-Each view takes five parameters, and a read gives each of them:
+Each view takes six named parameters, and a read gives each of them.
 
 ```
-issues   Array(String)          issue keys, each one whole, no pattern
-since    DateTime64(3, 'UTC')   the window's start, included
-until    DateTime64(3, 'UTC')   the window's end, not included
-first_id String                 the page's first session id, included
-end_id   String                 the session id after the page, not included; '' on the last page
+issues      Array(String)          issue keys, each one whole, no pattern
+since       DateTime64(3, 'UTC')   the window's start, included
+until       DateTime64(3, 'UTC')   the window's end, excluded
+first_id    String                 the page's first session id, included
+end_id      String                 the session id after the page, excluded, or '' on the last page
+host_filter String                 the exact host to read, or '' for an intentional read across hosts
 ```
 
 The views apply these rules:
@@ -4273,6 +4274,8 @@ The views apply these rules:
 - A deleted tie and a shared session's tie are left out.
 
 - A session with a second live tie, even to an issue outside `issues`, is left out, and so is a descendant session whose claim root has one.
+  The ties view applies `host_filter` before collecting candidate rows and when looking for competing ties, including those outside `issues`.
+  The hours view passes the same `host_filter` when it reads the ties.
 
 - A tie is in the window when its `started_at` is before `until` and its `ended_at` is at or after `since`; a tie with no `ended_at` is in it only when its `started_at` is at or after `since`.
 
@@ -4295,6 +4298,9 @@ A reader of the views does these itself:
 
 - It passes in `issues` only the keys its viewer may read at the time of the read.
   The views check no viewer, and their public-project rule can drop a key but never makes one readable.
+
+- It passes the same `host_filter` to rank discovery, midpoint discovery, ties, hours and any prior-hour read for one selection.
+  The fixed reader queries also apply that filter to the rows returned by each view.
 
 - It passes as `since` and `until` the window's exact bounds, as Dispatch's experiment routes take them from the reader, each as the first whole millisecond at or after it, since the parameters are `DateTime64(3)`: a row at millisecond t is then read when `since <= t < until`.
   The views cut each edge hour and each tie's period at those bounds, so the reader reads no timed call or interval itself.

@@ -747,7 +747,11 @@ func (field queryField) parse(raw string, into reflect.Value) error {
 		into.Set(reflect.ValueOf(querySort{Field: name, Descending: descending}))
 	case into.Type() == timeType:
 		at, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
+		_, fraction, _ := strings.Cut(raw, ".")
+		if zone := strings.IndexAny(fraction, "Z+-"); zone >= 0 {
+			fraction = fraction[:zone]
+		}
+		if err != nil || strings.ContainsRune(raw, ',') || len(strings.TrimRight(fraction, "0")) > 9 {
 			return errorf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.key)
 		}
 		into.Set(reflect.ValueOf(at.UTC()))

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,73 +171,138 @@ func requireConfigured(t *testing.T, what string, status telemetryStatus) {
 	}
 }
 
-func partsOf(parts experimentPartsRead) map[string]*uint64 {
-	fields := reflect.ValueOf(parts)
-	values := make(map[string]*uint64, fields.NumField())
-	for index := range fields.NumField() {
-		values[fields.Type().Field(index).Name] = fields.Field(index).Interface().(*uint64)
+type experimentWire map[string]json.RawMessage
+
+func experimentWireAs[T any](t *testing.T, raw []byte) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
 	}
-	return values
+	return value
 }
 
-func partFields() []string {
-	t := reflect.TypeFor[experimentPartsRead]()
-	names := make([]string, 0, t.NumField())
-	for index := range t.NumField() {
-		names = append(names, t.Field(index).Name)
+func requireExperimentFields(t *testing.T, what string, got experimentWire, want map[string]string) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if value := string(got[name]); value != want[name] {
+			t.Errorf("%s.%s = %q, want JSON %s", what, name, value, want[name])
+		}
 	}
-	return names
 }
 
-func partsText(parts experimentPartsRead) string {
-	var text []string
-	for _, field := range partFields() {
-		name, value := experimentMember(parts, field), partsOf(parts)[field]
-		if value == nil {
-			text = append(text, name+"=null")
+func requireExperimentReason(t *testing.T, what string, got experimentWire, field, mention string) {
+	t.Helper()
+	var reason string
+	if err := json.Unmarshal(got[field], &reason); err != nil || strings.TrimSpace(reason) == "" || !strings.Contains(reason, mention) {
+		t.Errorf("%s.%s = %s, want a reason mentioning %q", what, field, got[field], mention)
+	}
+}
+
+func experimentWireRow(t *testing.T, rows []experimentWire, field, value string) experimentWire {
+	t.Helper()
+	var found experimentWire
+	for _, row := range rows {
+		if string(row[field]) != strconv.Quote(value) {
 			continue
 		}
-		text = append(text, fmt.Sprintf("%s=%d", name, *value))
+		if found != nil {
+			t.Fatalf("duplicate row for %s %q", field, value)
+		}
+		found = row
 	}
-	return strings.Join(text, " ")
+	if found == nil {
+		t.Fatalf("missing row for %s %q in %v", field, value, rows)
+	}
+	return found
 }
 
-func requireParts(t *testing.T, what string, got experimentPartsRead, want map[string]uint64) {
+var experimentUnavailablePartReasons = map[string]string{
+	"model_work":              "session hours give no model time net of failed requests",
+	"failed_request_in_model": "session hours give no model time net of failed requests",
+	"build_wait":              "events.experiment_session_hours_public carries no column and no R6 state for a build wait",
+	"ci_wait":                 "events.experiment_session_hours_public carries no column and no R6 state for a CI wait",
+	"merge_queue_wait":        "events.experiment_session_hours_public carries no column and no R6 state for a merge-queue wait",
+	"person_wait":             "events.experiment_session_hours_public carries no column and no R6 state for a wait on a person",
+	"refused_model_call":      "events.experiment_session_hours_public carries no column and no R6 state for a refused model call",
+	"failed_model_request":    "events.experiment_session_hours_public carries no column and no R6 state for a failed model request",
+	"agent_wait":              "events.experiment_session_hours_public carries no column and no R6 state for a wait on another agent",
+	"command_wait":            "events.experiment_session_hours_public carries no column and no R6 state for a wait on a command",
+	"idle":                    "events.experiment_session_hours_public carries no column and no R6 state for idle time",
+	"interrupted_other":       "events.experiment_session_hours_public carries no column and no R6 state for an interruption that is neither a refused call nor a failed request",
+	"cause_unknown":           "events.experiment_session_hours_public carries no column and no R6 state for time whose cause no record gives",
+}
+
+func requireExperimentParts(t *testing.T, what string, row experimentWire, measured map[string]uint64, splitReason string) {
 	t.Helper()
-	for field := range want {
-		if !experimentMeasuredParts[field] {
-			t.Fatalf("%s: want names %s, which is no measured part", what, field)
+	decoder := json.NewDecoder(strings.NewReader(string(row["parts"])))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		t.Fatalf("%s.parts = %s, want a JSON object", what, row["parts"])
+	}
+	parts := experimentWire{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			t.Fatalf("%s.parts: read member: %v", what, err)
+		}
+		name := token.(string)
+		if _, exists := parts[name]; exists {
+			t.Errorf("%s.parts repeats %q", what, name)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatalf("%s.parts.%s: %v", what, name, err)
+		}
+		parts[name] = value
+	}
+	if len(parts) != len(experimentPartPaths) {
+		t.Errorf("%s.parts has %d members, want %d", what, len(parts), len(experimentPartPaths))
+	}
+	wantValues := make(map[string]string, len(experimentPartPaths))
+	wantReasons := maps.Clone(experimentUnavailablePartReasons)
+	for _, part := range experimentPartPaths {
+		if wantReasons[part] == "" && splitReason != "" {
+			wantReasons[part] = splitReason
+		}
+		wantValues[part] = "null"
+		if wantReasons[part] == "" {
+			wantValues[part] = strconv.FormatUint(measured[part], 10)
 		}
 	}
-	for _, field := range partFields() {
-		value := partsOf(got)[field]
-		if experimentMeasuredParts[field] && (value == nil || *value != want[field]) || !experimentMeasuredParts[field] && value != nil {
-			t.Errorf("%s: parts %s, want %s=%d and every part with no fact null", what, partsText(got),
-				experimentMember(got, field), want[field])
-			return
+	requireExperimentFields(t, what+".parts", parts, wantValues)
+
+	type unavailablePart struct {
+		Part   string `json:"part"`
+		Reason string `json:"reason"`
+	}
+	seen := map[string]bool{}
+	for _, entry := range experimentWireAs[[]unavailablePart](t, row["parts_unknown"]) {
+		if seen[entry.Part] {
+			t.Errorf("%s.parts_unknown repeats %q", what, entry.Part)
+		}
+		seen[entry.Part] = true
+		want, expected := wantReasons[entry.Part]
+		if !expected {
+			t.Errorf("%s.parts_unknown unexpectedly names %q with reason %q", what, entry.Part, entry.Reason)
+		} else if entry.Reason != want {
+			t.Errorf("%s.parts_unknown[%s] = %q, want %q", what, entry.Part, entry.Reason, want)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(wantReasons)) {
+		if !seen[name] {
+			t.Errorf("%s.parts_unknown is missing %q", what, name)
 		}
 	}
 }
 
 func requireUnknownParts(t *testing.T, what string, got experimentPartsRead) {
 	t.Helper()
-	for _, value := range partsOf(got) {
-		if value != nil {
-			t.Errorf("%s: parts %s, want every part null", what, partsText(got))
-			return
-		}
+	parts := experimentWireAs[experimentWire](t, []byte(experimentJSON(t, got)))
+	want := make(map[string]string, len(experimentPartPaths))
+	for _, part := range experimentPartPaths {
+		want[part] = "null"
 	}
-}
-
-func unknownPartNames(parts []experimentUnknownPartRead) []string {
-	names := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part.Reason == "" {
-			continue
-		}
-		names = append(names, part.Part)
-	}
-	return names
+	requireExperimentFields(t, what+".parts", parts, want)
 }
 
 func roleOf(t *testing.T, answer experimentActivityRead, role string) experimentRoleRead {
@@ -339,14 +403,19 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	if experimentN(answer.Total.Sessions) != 3 || experimentN(answer.Total.Hours) != 4 || answer.Total.OpenMS == nil || *answer.Total.OpenMS != 4*3_600_000 {
 		t.Errorf("total = %d sessions, %d hours, open_ms %v; want 3, 4 and 14400000", experimentN(answer.Total.Sessions), experimentN(answer.Total.Hours), answer.Total.OpenMS)
 	}
-	requireParts(t, "the total", answer.Total.Parts, map[string]uint64{
-		"Work": 5000, "Waiting": 630, "Stalled": 100, "Interrupted": 40, "OutsideClassifier": 60, "ResidualGap": 50,
-	})
+	wire := experimentWireAs[experimentWire](t, body)
+	total := experimentWireAs[experimentWire](t, wire["total"])
+	roles := experimentWireAs[[]experimentWire](t, wire["roles"])
+	architectWire := experimentWireRow(t, roles, "role", "architect")
+	implementerWire := experimentWireRow(t, roles, "role", "implementer")
+	requireExperimentParts(t, "the total", total, map[string]uint64{
+		"work": 5000, "waiting": 630, "stalled": 100, "interrupted": 40, "outside_classifier": 60, "residual_gap": 50,
+	}, "")
 	architect, implementer := roleOf(t, answer, "architect"), roleOf(t, answer, "implementer")
-	requireParts(t, "the architect", architect.Parts, map[string]uint64{"Work": 3000, "Waiting": 600})
-	requireParts(t, "the implementers", implementer.Parts, map[string]uint64{
-		"Work": 2000, "Waiting": 30, "Stalled": 100, "Interrupted": 40, "OutsideClassifier": 60, "ResidualGap": 50,
-	})
+	requireExperimentParts(t, "the architect", architectWire, map[string]uint64{"work": 3000, "waiting": 600}, "")
+	requireExperimentParts(t, "the implementers", implementerWire, map[string]uint64{
+		"work": 2000, "waiting": 30, "stalled": 100, "interrupted": 40, "outside_classifier": 60, "residual_gap": 50,
+	}, "")
 	if want := []experimentToolRead{{Class: "bash", MS: 900, Starts: 5}, {Class: "edit", MS: 700, Starts: 3}}; !slices.Equal(answer.Total.Tools, want) ||
 		answer.Total.ToolsUnknown != nil {
 		t.Errorf("the total's tools = %+v (%v), want %+v and no reason", answer.Total.Tools, answer.Total.ToolsUnknown, want)
@@ -369,10 +438,8 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	if want := []experimentToolRead{{Class: "bash", MS: 100, Starts: 1}, {Class: "edit", MS: 700, Starts: 3}}; !slices.Equal(implementer.Tools, want) {
 		t.Errorf("the implementers' tools = %+v, want %+v", implementer.Tools, want)
 	}
-	if usdText(architect.USD) != "1" || usdText(implementer.USD) != "1.5" || architect.ModelCalls != 6 || implementer.ModelCalls != 6 {
-		t.Errorf("cost by role = architect %s over %d calls, implementer %s over %d; want 1 over 6 and 1.5 over 6",
-			usdText(architect.USD), architect.ModelCalls, usdText(implementer.USD), implementer.ModelCalls)
-	}
+	requireExperimentFields(t, "architect", architectWire, map[string]string{"usd": "1", "model_calls": "6"})
+	requireExperimentFields(t, "implementer", implementerWire, map[string]string{"usd": "1.5", "model_calls": "6"})
 	if usdText(answer.Cost.USD) != "2.5" || experimentN(answer.Cost.ModelCalls) != 12 || experimentN(answer.Cost.Uncosted) != 0 || answer.Cost.USDUnknown != nil {
 		t.Errorf("cost = %s (%v) over %d calls, %d uncosted; want 2.5 over 12, none uncosted", usdText(answer.Cost.USD), answer.Cost.USDUnknown,
 			experimentN(answer.Cost.ModelCalls), experimentN(answer.Cost.Uncosted))
@@ -380,11 +447,15 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 
 	sessions, usd, calls := 0, 0.0, uint64(0)
 	sums := map[string]uint64{}
-	for _, role := range answer.Roles {
-		sessions += role.Sessions
-		usd += *role.USD
-		calls += role.ModelCalls
-		for name, value := range partsOf(role.Parts) {
+	for _, role := range roles {
+		sessions += experimentWireAs[int](t, role["sessions"])
+		usd += experimentWireAs[float64](t, role["usd"])
+		if count := experimentWireAs[*uint64](t, role["model_calls"]); count != nil {
+			calls += *count
+		} else {
+			t.Errorf("role %s has null model_calls, want a known contribution to the total", role["role"])
+		}
+		for name, value := range experimentWireAs[map[string]*uint64](t, role["parts"]) {
 			if value != nil {
 				sums[name] += *value
 			}
@@ -394,9 +465,9 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 		t.Errorf("the roles add up to %d sessions, %v USD and %d calls; the total is %d, %v and %d",
 			sessions, usd, calls, experimentN(answer.Total.Sessions), *answer.Cost.USD, experimentN(answer.Cost.ModelCalls))
 	}
-	for field, value := range partsOf(answer.Total.Parts) {
-		if value != nil && sums[field] != *value {
-			t.Errorf("the roles' %s adds up to %d, the total's is %d", experimentMember(answer.Total.Parts, field), sums[field], *value)
+	for part, value := range experimentWireAs[map[string]*uint64](t, total["parts"]) {
+		if value != nil && sums[part] != *value {
+			t.Errorf("the roles' %s adds up to %d, the total's is %d", part, sums[part], *value)
 		}
 	}
 
@@ -433,23 +504,15 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 		t.Errorf("record = %s, want null while Dispatch's MLflow access is not configured", experimentJSON(t, answer.Record))
 	}
 	requireSources(t, answer, experimentPublished, false)
-	var raw map[string]any
-	if err := json.Unmarshal(body, &raw); err != nil {
-		t.Fatal(err)
+	tools := experimentWireAs[[]experimentWire](t, total["tools"])
+	if len(tools) == 0 {
+		t.Error("total.tools = [], want the fixture's bash and edit rows")
 	}
-	total, _ := raw["total"].(map[string]any)
-	tools, _ := total["tools"].([]any)
-	if len(tools) == 0 || total["tools_work_unknown"] != "session hours give no tool work by class" {
-		t.Errorf("total.tools = %v beside tools_work_unknown %v; want the tools beside \"session hours give no tool work by class\"",
-			total["tools"], total["tools_work_unknown"])
-	}
-	for index, item := range tools {
-		if work, present := item.(map[string]any)["work_ms"]; !present || work != nil {
-			t.Errorf("total.tools.%d.work_ms = %v (present %t), want null", index, work, present)
-		}
-	}
-	if may, present := total["parts_may_include"].([]any); !present || may == nil || len(may) != 0 {
-		t.Errorf("total.parts_may_include = %v, want []", total["parts_may_include"])
+	requireExperimentFields(t, "total", total, map[string]string{
+		"tools_work_unknown": `"session hours give no tool work by class"`, "parts_may_include": "[]",
+	})
+	for index, tool := range tools {
+		requireExperimentFields(t, fmt.Sprintf("total.tools[%d]", index), tool, map[string]string{"work_ms": "null"})
 	}
 }
 
@@ -494,7 +557,13 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 	repo := func(name string) string { return "example/" + name }
 	ids := []string{"exp-hidden", "exp-draft", "exp-walking", "exp-late", "exp-early", "exp-gap", "exp-twice", "exp-mixed", "exp-three", "exp-empty"}
 	for _, id := range ids {
-		experimentIssue(t, rig.handler, "SBX", "experiment:"+id)
+		key := experimentIssue(t, rig.handler, "SBX", "experiment:"+id)
+		if id == "exp-empty" {
+			experimenttest.WriteTies(t, rig.events, experimentTie(key, "h1", "published-session", "implementer"))
+			experimenttest.WriteHours(t, rig.events, experimentHour("h1", "published-session", 1, experimentHourShape{
+				states: []experimenttest.StateTime{{State: "model", MS: 100}}, usd: new(0.125), calls: 1,
+			}))
+		}
 		project := "SBX"
 		if id == "exp-hidden" {
 			project = "OTHER"
@@ -599,6 +668,16 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 		t.Errorf("a covered window with no merge: the merges' source = %s, want a read time, version v-e and no reason",
 			experimentJSON(t, answer.Sources.Merges))
 	}
+	checkActivity := func(t *testing.T, what string, answer experimentActivityRead) {
+		t.Helper()
+		if answer.Issues.Count != 1 || experimentN(answer.Total.Sessions) != 1 ||
+			experimentN(answer.Total.Hours) != 1 || experimentN(answer.Cost.ModelCalls) != 1 || answer.Cost.CallsUnknown != nil {
+			t.Errorf("%s: issues %d, sessions %d, hours %d and calls %d with reason %q, want one of each with no call reason",
+				what, answer.Issues.Count, experimentN(answer.Total.Sessions), experimentN(answer.Total.Hours),
+				experimentN(answer.Cost.ModelCalls), deref(answer.Cost.CallsUnknown))
+		}
+	}
+	checkActivity(t, "before removing merge access", answer)
 
 	admin := rig.events.Client(telemetrytest.Schema)
 	for _, refusal := range []struct {
@@ -613,9 +692,9 @@ func TestAnExperimentsMergesAreUnknownUntilTheMergeFactsCoverTheWindow(t *testin
 		refused, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:exp-empty", experimentDayWindow())
 		requireConfigured(t, "after "+refusal.statement, refused.Telemetry)
 		requireUnknownMerges(t, "after "+refusal.statement, refused, []string{}, refusal.code)
-		if refused.Issues.Count != 1 || experimentN(refused.Total.Sessions) != 0 || refused.Sources.Merges.Version != nil {
-			t.Errorf("after %s: issues %d, sessions %d and the merges' version %v; want the issue and its sessions served, no version",
-				refusal.statement, refused.Issues.Count, experimentN(refused.Total.Sessions), refused.Sources.Merges.Version)
+		checkActivity(t, "after "+refusal.statement, refused)
+		if refused.Sources.Merges.Version != nil {
+			t.Errorf("after %s: the merges' version is %q, want null", refusal.statement, deref(refused.Sources.Merges.Version))
 		}
 	}
 }
@@ -1032,7 +1111,7 @@ func TestSessionAndCallSourcesExplainTheSamePublicationGaps(t *testing.T) {
 			read := experimentReading{sums: tc.hours}
 			wantObserved := now
 			if !tc.unread {
-				read.pages = []telemetry.ExperimentPage{{}}
+				read.pagesRead = 1
 				read.tiesAt = observed
 				wantObserved = observed
 			}
@@ -1157,16 +1236,18 @@ func storeUnknownsFixture(t *testing.T, rig *experimentRig) {
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
-	rig := newExperimentRig(t, "SBX")
+	rig := newExperimentRig(t, "SBX", "HOST")
 	storeUnknownsFixture(t, rig)
 
-	control, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:priced", experimentDayWindow())
+	control, controlRaw := experimentRead(t, rig.handler, "alice", "SBX", "experiment:priced", experimentDayWindow())
 	requireConfigured(t, "the priced label's read", control.Telemetry)
 	if experimentN(control.Total.Sessions) != 1 || usdText(control.Cost.USD) != "0.4" || control.Cost.USDUnknown != nil || experimentN(control.Cost.Uncosted) != 0 {
 		t.Fatalf("control: the priced label's cost = %s (%v), %d sessions, %d uncosted; want 0.4 of one priced session",
 			usdText(control.Cost.USD), control.Cost.USDUnknown, experimentN(control.Total.Sessions), experimentN(control.Cost.Uncosted))
 	}
-	requireParts(t, "control: the priced label's total", control.Total.Parts, map[string]uint64{"Work": 1000})
+	controlWire := experimentWireAs[experimentWire](t, controlRaw)
+	requireExperimentParts(t, "control: the priced label's total", experimentWireAs[experimentWire](t, controlWire["total"]),
+		map[string]uint64{"work": 1000}, "")
 
 	answer, raw := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unknowns", experimentDayWindow())
 	requireConfigured(t, "the experiment's read", answer.Telemetry)
@@ -1180,85 +1261,38 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 	if tester := roleOf(t, answer, "tester"); tester.USD != nil || tester.USDUnknown == nil {
 		t.Errorf("the tester's cost = %s (%v), want null beside its reason", usdText(tester.USD), tester.USDUnknown)
 	}
-	reviewer := roleOf(t, answer, "reviewer")
-	requireUnknownParts(t, "the reviewer, whose hour has no state list", reviewer.Parts)
-	for _, name := range experimentPartNames {
-		if !slices.Contains(unknownPartNames(reviewer.PartsUnknown), name) {
-			t.Errorf("the reviewer's unknown parts %v do not name %s beside a reason", reviewer.PartsUnknown, name)
-		}
-	}
-	if usdText(reviewer.USD) != "0.2" {
+	wire := experimentWireAs[experimentWire](t, raw)
+	roles := experimentWireAs[[]experimentWire](t, wire["roles"])
+	requireExperimentParts(t, "reviewer", experimentWireRow(t, roles, "role", "reviewer"), nil,
+		"1 of 1 hours carry an empty state list, which is no measured split, so the time split is unknown, not lower")
+	requireExperimentFields(t, "reviewer", experimentWireRow(t, roles, "role", "reviewer"), map[string]string{
+		"model_calls": "1", "unpriced": "0", "calls_unknown": "null",
+	})
+	if reviewer := roleOf(t, answer, "reviewer"); usdText(reviewer.USD) != "0.2" {
 		t.Errorf("the reviewer's cost = %s, want 0.2: an hour with no state list still has its priced calls", usdText(reviewer.USD))
 	}
-	architect := roleOf(t, answer, "architect")
-	requireParts(t, "the architect", architect.Parts, map[string]uint64{"Work": 500, experimentUnknownPart: 250})
-	if want := map[string]uint64{"model": 500, "teleporting": 250}; !maps.Equal(architect.States, want) {
-		t.Errorf("the architect's states = %v, want %v", architect.States, want)
+	requireExperimentParts(t, "architect", experimentWireRow(t, roles, "role", "architect"), map[string]uint64{"work": 500, "unknown": 250}, "")
+	if architect := roleOf(t, answer, "architect"); !maps.Equal(architect.States, map[string]uint64{"model": 500, "teleporting": 250}) {
+		t.Errorf("the architect's states = %v, want model=500 and teleporting=250", architect.States)
 	}
-	requireUnknownParts(t, "the total, one of whose hours has an empty state list", answer.Total.Parts)
-	reasons := map[string]string{}
-	for _, part := range answer.Total.PartsUnknown {
-		reasons[part.Part] = part.Reason
-	}
-	for _, name := range experimentPartNames {
-		if !strings.Contains(reasons[name], "empty state list") {
-			t.Errorf("the total's %s reads unknown for %q, want the hour with an empty state list named", name, reasons[name])
-		}
-	}
-	for field, waits := range experimentPartsWithNoFact {
-		name := experimentMember(experimentPartsRead{}, field)
-		if !slices.Contains(unknownPartNames(answer.Total.PartsUnknown), name) {
-			t.Errorf("the total's unknown parts %v do not name %s beside a reason", answer.Total.PartsUnknown, name)
-		}
-		if !strings.Contains(reasons[name], waits) {
-			t.Errorf("the total's %s reads unknown for %q, want the fact it waits on, %s", name, reasons[name], waits)
-		}
-	}
-	var wire map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatal(err)
-	}
-	var total map[string]json.RawMessage
-	if err := json.Unmarshal(wire[experimentMember(answer, "Total")], &total); err != nil {
-		t.Fatal(err)
-	}
-	var parts map[string]json.RawMessage
-	if err := json.Unmarshal(total[experimentMember(answer.Total, "Parts")], &parts); err != nil {
-		t.Fatal(err)
-	}
-	if len(parts) != 20 {
-		t.Errorf("%s carries %d members, want the 20 parts", experimentMember(answer, "Total", "Parts"), len(parts))
-	}
-	for name, value := range parts {
-		if string(value) != "null" {
-			t.Errorf("%s.%s = %s, want null: every part of a split with an empty state list, or with no fact, is unknown",
-				experimentMember(answer, "Total", "Parts"), name, value)
-		}
-	}
+	requireExperimentParts(t, "total", experimentWireAs[experimentWire](t, wire["total"]), nil,
+		"1 of 4 hours carry an empty state list, which is no measured split, so the time split is unknown, not lower")
 
-	unbuilt, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unbuilt", experimentDayWindow())
+	unbuilt, unbuiltRaw := experimentRead(t, rig.handler, "alice", "SBX", "experiment:unbuilt", experimentDayWindow())
+	unbuiltWire := experimentWireAs[experimentWire](t, unbuiltRaw)
+	unbuiltTotal := experimentWireAs[experimentWire](t, unbuiltWire["total"])
+	requireExperimentFields(t, "unbuilt.total", unbuiltTotal, map[string]string{"sessions": "1", "hours": "null", "open_ms": "null"})
+	requireExperimentReason(t, "unbuilt.total", unbuiltTotal, "open_ms_unknown", "no hour row")
+	unbuiltCost := experimentWireAs[experimentWire](t, unbuiltWire["cost"])
+	requireExperimentFields(t, "unbuilt.cost", unbuiltCost, map[string]string{"usd": "null", "model_calls": "null", "unpriced": "null", "uncosted": "null"})
+	requireExperimentReason(t, "unbuilt.cost", unbuiltCost, "calls_unknown", "hour")
+	requireExperimentParts(t, "unbuilt.total", unbuiltTotal, nil,
+		"1 of 1 sessions have no hour row in the window, so the time split is unknown, not lower")
 	requireConfigured(t, "the unbuilt label's read", unbuilt.Telemetry)
-	if experimentN(unbuilt.Total.Sessions) != 1 || experimentN(unbuilt.Total.Hours) != 0 || unbuilt.Total.OpenMS != nil || unbuilt.Total.OpenMSUnknown == nil ||
-		unbuilt.Cost.USD != nil || experimentN(unbuilt.Cost.Uncosted) != 1 {
-		t.Errorf("the unbuilt session's total = %s, cost %s, %d uncosted; want one session with its open time and cost null beside reasons",
-			experimentJSON(t, unbuilt.Total), usdText(unbuilt.Cost.USD), experimentN(unbuilt.Cost.Uncosted))
-	}
-	requireUnknownParts(t, "the unbuilt session", unbuilt.Total.Parts)
 	if !slices.ContainsFunc(unbuilt.Notes, func(note string) bool { return strings.Contains(note, "no hour in the window") }) {
 		t.Errorf("notes = %q, want one naming the session with no hour", unbuilt.Notes)
 	}
 	requireSources(t, unbuilt, time.Time{}, true)
-
-	experimentIssue(t, rig.handler, "SBX", "experiment:empty-hours")
-	empty, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:empty-hours", experimentDayWindow())
-	requireConfigured(t, "the authorized label with no tied session", empty.Telemetry)
-	if empty.Issues.Count != 1 || empty.Pages.Read == 0 || experimentN(empty.Total.Sessions) != 0 || empty.Total.SessionsUnknown != nil ||
-		experimentN(empty.Cost.ModelCalls) != 0 || empty.Cost.CallsUnknown != nil || empty.Cost.USD != nil {
-		t.Errorf("the empty read found %d issues and read %d pages; sessions %d (%v), calls %d (%v), cost %s",
-			empty.Issues.Count, empty.Pages.Read, experimentN(empty.Total.Sessions), empty.Total.SessionsUnknown,
-			experimentN(empty.Cost.ModelCalls), empty.Cost.CallsUnknown, usdText(empty.Cost.USD))
-	}
-	requireSources(t, empty, time.Time{}, true)
 
 	early, _ := experimentRead(t, rig.handler, "alice", "SBX", "experiment:before", experimentDayWindow())
 	requireConfigured(t, "the label of the session called before the window", early.Telemetry)
@@ -1283,6 +1317,332 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 	}
 	if implementer := roleOf(t, partly, "implementer"); implementer.USD != nil || implementer.USDUnknown == nil {
 		t.Errorf("the implementers' cost = %s (%v), want null beside its reason", usdText(implementer.USD), implementer.USDUnknown)
+	}
+
+	t.Run("publication and hosts", func(t *testing.T) {
+		checkMountedExperimentPublication(t, rig)
+	})
+}
+
+func checkMountedExperimentPublication(t *testing.T, rig *experimentRig) {
+	t.Helper()
+	const project = "HOST"
+	empty := experimentIssue(t, rig.handler, project, "experiment:empty-hours")
+	unbuilt := experimentIssue(t, rig.handler, project, "experiment:unbuilt")
+	mixed := experimentIssue(t, rig.handler, project, "experiment:mixed-hours")
+	zero := experimentIssue(t, rig.handler, project, "experiment:fresh-zero")
+	missingHost := experimentIssue(t, rig.handler, project, "experiment:missing-host")
+	other := experimentIssue(t, rig.handler, project, "area")
+	keys := []string{empty, unbuilt, mixed, zero, missingHost, other}
+	early := experimentTie(other, "h-selected", "other-early", "tester")
+	early.StartedAt = experimentDay.Add(-time.Hour)
+	early.Periods = []experimenttest.Period{{FromMS: early.StartedAt.UnixMilli(), ToMS: early.EndedAt.UnixMilli()}}
+	experimenttest.WriteTies(t, rig.events,
+		experimentTie(unbuilt, "h-selected", "awaiting-hour", "architect"),
+		experimentTie(mixed, "h-mixed", "mixed-built", "implementer"),
+		experimentTie(mixed, "h-mixed", "mixed-unbuilt", "implementer"),
+		experimentTie(mixed, "h-mixed", "mixed-independent", "reviewer"),
+		experimentTie(zero, "h-zero", "fresh-zero", "tester"),
+		experimentTie(missingHost, "", "absent-host", "architect"),
+		experimentTie(missingHost, "h-present", "present-host", "architect"),
+		experimentTie(other, "h-selected", "other-built", "reviewer"),
+		early,
+	)
+	experimenttest.WriteHours(t, rig.events,
+		experimentHour("h-mixed", "mixed-built", 2, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 400}}, usd: new(0.375), calls: 7, unpriced: 2,
+		}),
+		experimentHour("h-mixed", "mixed-independent", 3, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 600}}, usd: new(0.25), calls: 3,
+		}),
+		experimentHour("h-zero", "fresh-zero", 4, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "parked", MS: 250}}, usd: new(0.0), calls: 0,
+		}),
+		experimentHour("", "absent-host", 4, experimentHourShape{usd: new(0.125), calls: 1}),
+		experimentHour("h-present", "present-host", 4, experimentHourShape{usd: new(0.25), calls: 2}),
+		experimentHour("h-selected", "other-built", 4, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "model", MS: 100}},
+			tools:  []experimenttest.ToolTime{{Class: "bash", MS: 41, Starts: 1}}, usd: new(0.125), calls: 1,
+		}),
+		experimentHour("h-selected", "other-early", -1, experimentHourShape{usd: new(0.75), calls: 1}),
+		experimentHour("h-selected", "other-early", 0, experimentHourShape{
+			states: []experimenttest.StateTime{{State: "tool_work", MS: 32}},
+			tools:  []experimenttest.ToolTime{{Class: "bash", MS: 32, Starts: 1}},
+		}),
+	)
+	segment := experimentSegment("empty-hours", "c-throughput", 4010, "example/empty-hours")
+	experimenttest.WriteLaunch(t, rig.events, project, "empty-hours", segment.RunKey)
+	experimenttest.WriteMergeCoverage(t, rig.events, experimentCovered(segment, "v-empty-hours"))
+	experimenttest.WriteMergeRows(t, rig.events,
+		experimentProofMerge(segment, "v-empty-hours", "coverage-proof", 742, experimentDay.Add(10*time.Hour), 1, 0))
+	experimenttest.WriteGradeCoverage(t, rig.events,
+		experimentStoredListing(segment.RunKey, "c-throughput", experimentDay.Add(-7*24*time.Hour), experimentDay),
+		experimentStoredListing(segment.RunKey, "c-throughput", experimentDay, experimentDay.Add(24*time.Hour)))
+	grade := experimentGradeStored(segment.RunKey, "c-throughput", "available-grade", "main", experimentDay.Add(time.Hour), 12, 6)
+	grade.Evidence = map[string]string{"build": "ok", "collector": "ok"}
+	experimenttest.WriteGradeRows(t, rig.events, grade)
+
+	read := func(t *testing.T, label string) (experimentWire, []experimentSent) {
+		t.Helper()
+		query := experimentDayWindow()
+		if label != "" {
+			query.Set("include", "sessions")
+		}
+		before := len(rig.proxy.statements())
+		response := dispatchRequest(t, rig.handler, http.MethodGet, experimentTarget(project, label, query), nil, "alice")
+		wantStatus(t, "read "+label, response, http.StatusOK)
+		return decodeBody[experimentWire](t, response), rig.proxy.statements()[before:]
+	}
+	unknownCalls := map[string]string{"model_calls": "null", "unpriced": "null"}
+	unknownCost := map[string]string{"model_calls": "null", "unpriced": "null", "uncosted": "null", "usd": "null"}
+
+	t.Run("no ties", func(t *testing.T) {
+		wire, sent := read(t, "experiment:empty-hours")
+		total := experimentWireAs[experimentWire](t, wire["total"])
+		cost := experimentWireAs[experimentWire](t, wire["cost"])
+		others := experimentWireAs[experimentWire](t, wire["others"])
+		requireExperimentFields(t, "item", wire, map[string]string{"roles": "[]", "sessions": "[]", "record": "null"})
+		requireExperimentFields(t, "issues", experimentWireAs[experimentWire](t, wire["issues"]), map[string]string{"count": "1"})
+		requireExperimentFields(t, "pages", experimentWireAs[experimentWire](t, wire["pages"]), map[string]string{
+			"read": "1", "session_ids": `[""]`,
+		})
+		requireExperimentFields(t, "total", total, map[string]string{"sessions": "null", "hours": "null", "open_ms": "null", "unmeasured": "null"})
+		requireExperimentFields(t, "cost", cost, unknownCost)
+		requireExperimentFields(t, "others", others, map[string]string{"hosts": "[]", "sessions": "null", "usd": "null", "tools": "[]"})
+		requireExperimentReason(t, "total", total, "sessions_unknown", "session")
+		requireExperimentReason(t, "total", total, "hours_unknown", "session")
+		requireExperimentReason(t, "cost", cost, "calls_unknown", "session")
+		requireExperimentReason(t, "cost", cost, "usd_unknown", "session")
+		requireExperimentReason(t, "others", others, "sessions_unknown", "host")
+		requireExperimentReason(t, "others", others, "usd_unknown", "host")
+		requireExperimentReason(t, "others", others, "tools_unknown", "host")
+
+		sources := experimentWireAs[experimentWire](t, wire["sources"])
+		for _, name := range []string{"sessions", "calls"} {
+			source := experimentWireAs[experimentWire](t, sources[name])
+			requireExperimentFields(t, "sources."+name, source, map[string]string{
+				"version": "null", "published_at": "null",
+				"reason": `"no tied sessions were read, so there is no session-hour publication for the window"`,
+			})
+		}
+		requireExperimentReason(t, "sources.record", experimentWireAs[experimentWire](t, sources["record"]), "reason", "MLflow access is not configured")
+		requireExperimentFields(t, "delivered", experimentWireAs[experimentWire](t, wire["delivered"]), map[string]string{
+			"merges": "1", "proofs": "1", "unknown": "0", "reason": "null",
+		})
+		requireExperimentFields(t, "per_proof", experimentWireAs[experimentWire](t, wire["per_proof"]), map[string]string{
+			"proofs": "1", "work_ms": "null", "usd": "null",
+		})
+		grades := experimentWireAs[experimentWire](t, wire["grades"])
+		measures := experimentWireAs[[]experimentWire](t, grades["measures"])
+		measure := experimentWireRow(t, measures, "measure", "c-throughput")
+		runs := experimentWireAs[[]experimentWire](t, measure["runs"])
+		requireExperimentFields(t, "grade", experimentWireRow(t, runs, "run_id", "available-grade"),
+			map[string]string{"state": `"graded"`, "build_functions": "12", "points": "6"})
+		requireExperimentFields(t, "telemetry", experimentWireAs[experimentWire](t, wire["telemetry"]), map[string]string{"state": `"configured"`})
+		checkExperimentHostScope(t, sent, []string{empty}, nil, "", false)
+	})
+
+	t.Run("unbuilt tie and other issues", func(t *testing.T) {
+		wantOthers := map[string]string{
+			"hosts": `["h-selected"]`, "sessions": "2", "sessions_unknown": "null",
+			"usd": "0.125", "usd_unknown": "null", "tools_unknown": "null",
+			"tools": `[{"class":"bash","ms":73,"work_ms":null,"starts":2}]`,
+		}
+		for _, withDistractor := range []bool{false, true} {
+			if withDistractor {
+				experimenttest.WriteTies(t, rig.events, experimentTie(other, "h-distractor", "other-distractor", "reviewer"))
+				experimenttest.WriteHours(t, rig.events, experimentHour("h-distractor", "other-distractor", 4, experimentHourShape{
+					tools: []experimenttest.ToolTime{{Class: "edit", MS: 900, Starts: 9}}, usd: new(9.0), calls: 9,
+				}))
+			}
+			wire, sent := read(t, "experiment:unbuilt")
+			total := experimentWireAs[experimentWire](t, wire["total"])
+			cost := experimentWireAs[experimentWire](t, wire["cost"])
+			requireExperimentFields(t, "total", total, map[string]string{"sessions": "1", "sessions_unknown": "null", "hours": "null", "open_ms": "null"})
+			requireExperimentReason(t, "total", total, "hours_unknown", "hour")
+			requireExperimentFields(t, "cost", cost, unknownCost)
+			requireExperimentReason(t, "cost", cost, "calls_unknown", "hour")
+			roles := experimentWireAs[[]experimentWire](t, wire["roles"])
+			role := experimentWireRow(t, roles, "role", "architect")
+			requireExperimentFields(t, "role", role, map[string]string{"sessions": "1"})
+			for _, check := range []struct {
+				where string
+				row   experimentWire
+			}{
+				{"role", role},
+				{"session", experimentWireRow(t, experimentWireAs[[]experimentWire](t, wire["sessions"]), "session_id", "awaiting-hour")},
+				{"top", experimentWireRow(t, experimentWireAs[[]experimentWire](t, role["top"]), "session_id", "awaiting-hour")},
+			} {
+				requireExperimentFields(t, check.where, check.row, unknownCalls)
+				requireExperimentReason(t, check.where, check.row, "calls_unknown", "hour")
+			}
+
+			others := experimentWireAs[experimentWire](t, wire["others"])
+			requireExperimentFields(t, fmt.Sprintf("others with distractor=%t", withDistractor), others, wantOthers)
+			excluded := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == unbuilt })
+			checkExperimentHostScope(t, sent, []string{unbuilt}, excluded, "h-selected", true)
+		}
+		t.Run("legacy views ignore host_filter", func(t *testing.T) {
+			experimenttest.UseLegacyViews(t, rig.events)
+			defer experimenttest.Create(t, rig.events)
+			wire, sent := read(t, "experiment:unbuilt")
+			others := experimentWireAs[experimentWire](t, wire["others"])
+			requireExperimentFields(t, "others with legacy views and a distractor", others, wantOthers)
+			excluded := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == unbuilt })
+			checkExperimentHostScope(t, sent, []string{unbuilt}, excluded, "h-selected", true)
+		})
+	})
+
+	t.Run("mixed publication", func(t *testing.T) {
+		wire, _ := read(t, "experiment:mixed-hours")
+		total := experimentWireAs[experimentWire](t, wire["total"])
+		cost := experimentWireAs[experimentWire](t, wire["cost"])
+		requireExperimentFields(t, "total", total, map[string]string{"sessions": "3", "sessions_unknown": "null", "open_ms": "null"})
+		requireExperimentFields(t, "cost", cost, unknownCost)
+		requireExperimentReason(t, "cost", cost, "calls_unknown", "hour")
+		roles := experimentWireAs[[]experimentWire](t, wire["roles"])
+		implementer := experimentWireRow(t, roles, "role", "implementer")
+		reviewer := experimentWireRow(t, roles, "role", "reviewer")
+		requireExperimentFields(t, "implementer", implementer, map[string]string{"sessions": "2", "model_calls": "null", "unpriced": "null"})
+		requireExperimentReason(t, "implementer", implementer, "calls_unknown", "hour")
+		requireExperimentFields(t, "reviewer", reviewer, map[string]string{"sessions": "1", "model_calls": "3", "unpriced": "0", "calls_unknown": "null", "usd": "0.25"})
+		sessions := experimentWireAs[[]experimentWire](t, wire["sessions"])
+		for _, check := range []struct {
+			where string
+			rows  []experimentWire
+		}{
+			{"sessions", sessions},
+			{"implementer.top", experimentWireAs[[]experimentWire](t, implementer["top"])},
+		} {
+			built := experimentWireRow(t, check.rows, "session_id", "mixed-built")
+			unbuilt := experimentWireRow(t, check.rows, "session_id", "mixed-unbuilt")
+			requireExperimentFields(t, check.where+".mixed-built", built, map[string]string{"hours": "1", "model_calls": "7", "unpriced": "2", "calls_unknown": "null"})
+			requireExperimentFields(t, check.where+".mixed-unbuilt", unbuilt, unknownCalls)
+			requireExperimentReason(t, check.where+".mixed-unbuilt", unbuilt, "calls_unknown", "hour")
+		}
+		for _, row := range []experimentWire{
+			experimentWireRow(t, sessions, "session_id", "mixed-independent"),
+			experimentWireRow(t, experimentWireAs[[]experimentWire](t, reviewer["top"]), "session_id", "mixed-independent"),
+		} {
+			requireExperimentFields(t, "mixed-independent", row, map[string]string{"hours": "1", "model_calls": "3", "unpriced": "0", "calls_unknown": "null"})
+		}
+	})
+
+	t.Run("current published zero and an empty other-issue read", func(t *testing.T) {
+		wire, sent := read(t, "experiment:fresh-zero")
+		requireExperimentFields(t, "total", experimentWireAs[experimentWire](t, wire["total"]), map[string]string{
+			"sessions": "1", "sessions_unknown": "null", "hours": "1", "hours_unknown": "null", "open_ms": "3600000",
+		})
+		requireExperimentFields(t, "cost", experimentWireAs[experimentWire](t, wire["cost"]), map[string]string{
+			"model_calls": "0", "unpriced": "0", "uncosted": "0", "calls_unknown": "null", "usd": "0", "usd_unknown": "null",
+		})
+		role := experimentWireRow(t, experimentWireAs[[]experimentWire](t, wire["roles"]), "role", "tester")
+		requireExperimentFields(t, "tester", role, map[string]string{"sessions": "1", "model_calls": "0", "unpriced": "0", "calls_unknown": "null"})
+		for _, row := range []experimentWire{
+			experimentWireRow(t, experimentWireAs[[]experimentWire](t, wire["sessions"]), "session_id", "fresh-zero"),
+			experimentWireRow(t, experimentWireAs[[]experimentWire](t, role["top"]), "session_id", "fresh-zero"),
+		} {
+			requireExperimentFields(t, "fresh-zero", row, map[string]string{"hours": "1", "model_calls": "0", "unpriced": "0", "calls_unknown": "null"})
+		}
+		sources := experimentWireAs[experimentWire](t, wire["sources"])
+		for _, name := range []string{"sessions", "calls"} {
+			requireExperimentFields(t, "sources."+name, experimentWireAs[experimentWire](t, sources[name]), map[string]string{
+				"version": `"2026-12-26T21:00:00Z"`, "published_at": `"2026-12-26T21:00:00Z"`, "reason": "null",
+			})
+		}
+		requireExperimentFields(t, "others", experimentWireAs[experimentWire](t, wire["others"]), map[string]string{
+			"hosts": `["h-zero"]`, "sessions": "0", "sessions_unknown": "null", "tools": "[]", "tools_unknown": "null",
+		})
+		excluded := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == zero })
+		checkExperimentHostScope(t, sent, []string{zero}, excluded, "h-zero", false)
+	})
+
+	t.Run("one of two ties has no host", func(t *testing.T) {
+		wire, sent := read(t, "experiment:missing-host")
+		requireExperimentFields(t, "total", experimentWireAs[experimentWire](t, wire["total"]), map[string]string{"sessions": "2", "hours": "2"})
+		sessions := experimentWireAs[[]experimentWire](t, wire["sessions"])
+		requireExperimentFields(t, "absent-host", experimentWireRow(t, sessions, "session_id", "absent-host"), map[string]string{"host": `""`})
+		requireExperimentFields(t, "present-host", experimentWireRow(t, sessions, "session_id", "present-host"), map[string]string{"host": `"h-present"`})
+		others := experimentWireAs[experimentWire](t, wire["others"])
+		requireExperimentFields(t, "others", others, map[string]string{"sessions": "null", "usd": "null", "tools": "[]"})
+		requireExperimentReason(t, "others", others, "sessions_unknown", "host")
+		requireExperimentReason(t, "others", others, "usd_unknown", "host")
+		requireExperimentReason(t, "others", others, "tools_unknown", "host")
+		checkExperimentHostScope(t, sent, []string{missingHost}, nil, "", false)
+	})
+
+	t.Run("collection", func(t *testing.T) {
+		wire, sent := read(t, "")
+		requireExperimentFields(t, "collection", wire, map[string]string{"total": "5"})
+		rows := experimentWireAs[[]experimentWire](t, wire["items"])
+		if len(rows) != 5 {
+			t.Errorf("collection has %d rows, want 5", len(rows))
+		}
+		emptyRow := experimentWireRow(t, rows, "label", "experiment:empty-hours")
+		requireExperimentFields(t, "empty-hours", emptyRow, map[string]string{"experiment": `"empty-hours"`, "issues": "1", "sessions": "null"})
+		requireExperimentReason(t, "empty-hours", emptyRow, "sessions_unknown", "session")
+		for _, check := range []struct{ id, sessions string }{
+			{"unbuilt", "1"}, {"mixed-hours", "3"}, {"fresh-zero", "1"}, {"missing-host", "2"},
+		} {
+			requireExperimentFields(t, check.id, experimentWireRow(t, rows, "label", "experiment:"+check.id),
+				map[string]string{"experiment": strconv.Quote(check.id), "issues": "1", "sessions": check.sessions, "sessions_unknown": "null"})
+		}
+		requireExperimentFields(t, "telemetry", experimentWireAs[experimentWire](t, wire["telemetry"]), map[string]string{"state": `"configured"`})
+		checkExperimentHostScope(t, sent, []string{empty, unbuilt, mixed, zero, missingHost}, nil, "", false)
+	})
+}
+
+func checkExperimentHostScope(t *testing.T, sent []experimentSent, experimentKeys, otherKeys []string, host string, wantPrior bool) {
+	t.Helper()
+	encodeKeys := func(keys []string) string {
+		return "['" + strings.Join(slices.Sorted(slices.Values(keys)), "','") + "']"
+	}
+	experimentIssues := encodeKeys(experimentKeys)
+	otherIssues := encodeKeys(otherKeys)
+	var experimentTies, otherRanks, otherTies, otherHours, priorHours int
+	for _, read := range sent {
+		isTies := strings.Contains(read.statement, "events.experiment_session_ties_public(")
+		isHours := strings.Contains(read.statement, "events.experiment_session_hours_public(")
+		if !isTies && !isHours {
+			continue
+		}
+		filter := read.params["param_host_filter"]
+		issues := read.params.Get("param_issues")
+		usesHost := strings.Contains(read.statement, "{host_filter:String}")
+		isRank := strings.Contains(read.statement, "WHERE rank > 1")
+		if issues == experimentIssues {
+			if isTies && !isRank {
+				experimentTies++
+			}
+			if !slices.Equal(filter, []string{""}) || !usesHost {
+				t.Errorf("experiment read for %s binds host %q, want an explicit empty host filter used by the view", issues, filter)
+			}
+			continue
+		}
+		if host == "" {
+			t.Errorf("unexpected other-issue read for %s with host %q", issues, filter)
+			continue
+		}
+		if issues != otherIssues || !slices.Equal(filter, []string{host}) || !usesHost {
+			t.Errorf("other-issue read for %s with host %q, want exact issues %s and view bound to %q", issues, filter, otherIssues, host)
+		}
+		switch {
+		case isHours && read.params.Get("param_until") == "2026-12-26 00:00:00.000":
+			priorHours++
+		case isHours:
+			otherHours++
+		case isRank:
+			otherRanks++
+		default:
+			otherTies++
+		}
+	}
+	if experimentTies == 0 {
+		t.Error("no experiment tie read reached the store, so the host check has no positive control")
+	}
+	if host != "" && (otherRanks != 1 || otherTies != 1 || (wantPrior && (otherHours != 1 || priorHours != 1)) || (!wantPrior && priorHours != 0)) {
+		t.Errorf("other-issue reads on %s: %d rank, %d ties, %d hours, %d prior hours, want rank and ties once and prior-hours activity %t",
+			host, otherRanks, otherTies, otherHours, priorHours, wantPrior)
 	}
 }
 
@@ -1561,6 +1921,51 @@ func TestTheExperimentRoutesRefuse(t *testing.T) {
 			t.Errorf("the label %s on no issue of SBX answered %d %s, want 404 NOT_FOUND", label, response.Code, response.Body.String())
 		}
 	}
+
+	t.Run("loss of timestamp precision", func(t *testing.T) {
+		failing := newFailingEventStore(t)
+		handler, _, _ := newTestServer(t, testServerOptions{
+			telemetry: telemetry.NewReader(telemetry.Config{URL: failing.server.URL, Read: telemetrytest.DispatchReader}),
+		})
+		seedLegionProjects(t, handler, "SBX")
+		experimentIssue(t, handler, "SBX", "experiment:vx")
+		for _, route := range []struct{ name, label string }{
+			{"item", "experiment:vx"}, {"collection", ""},
+		} {
+			t.Run(route.name, func(t *testing.T) {
+				good := url.Values{
+					"from": {"2026-12-26T05:00:00.000000001+05:00"},
+					"to":   {"2026-12-27T00:00:00.0000000010Z"},
+				}
+				before := failing.reads.Load()
+				control := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", route.label, good), nil, "alice")
+				wantStatus(t, route.name+" exact nanosecond window", control, http.StatusOK)
+				decoded := decodeBody[experimentWire](t, control)
+				requireExperimentFields(t, "window", experimentWireAs[experimentWire](t, decoded["window"]), map[string]string{
+					"from": `"2026-12-26T00:00:00.000000001Z"`, "to": `"2026-12-27T00:00:00.000000001Z"`,
+				})
+				if failing.reads.Load() <= before {
+					t.Fatal("the accepted window sent no event-store request to the receipt server")
+				}
+				for _, bound := range []struct{ field, value string }{
+					{"from", "2026-12-26T00:00:00.0000000001Z"}, {"to", "2026-12-27T00:00:00.0000000001Z"},
+				} {
+					t.Run(bound.field, func(t *testing.T) {
+						query := experimentDayWindow()
+						query.Set(bound.field, bound.value)
+						before := failing.reads.Load()
+						response := dispatchRequest(t, handler, http.MethodGet, experimentTarget("SBX", route.label, query), nil, "alice")
+						if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+							t.Errorf("%s=%s answered %d with code %q, want 400 INVALID_QUERY", bound.field, bound.value, response.Code, code)
+						}
+						if reads := failing.reads.Load() - before; reads != 0 {
+							t.Errorf("%s=%s sent %d event-store requests, want zero", bound.field, bound.value, reads)
+						}
+					})
+				}
+			})
+		}
+	})
 }
 
 // TestTheHoursThatCoverAWindowComeInPiecesOfAtMost168Hours holds the pieces a whole-hour store read

@@ -1,9 +1,18 @@
 {
   "additionalProperties": false,
   "properties": {
+    "calls_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "model_calls": {
       "minimum": 0,
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "parts": {
       "$ref": "#/components/schemas/ExperimentPartsRead"
@@ -65,7 +74,10 @@
     },
     "unpriced": {
       "minimum": 0,
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "usd": {
       "type": [
@@ -91,6 +103,7 @@
     "tools_unknown",
     "tools_work_unknown",
     "model_calls",
+    "calls_unknown",
     "usd",
     "usd_unknown",
     "unpriced",

@@ -41,7 +41,7 @@ func experimentPaths(t reflect.Type, prefix string, leaves map[string]bool) []st
 var experimentSessionRowPaths = []string{
 	"host", "session_id", "role", "issue_key", "found_by", "started_at", "ended_at", "tie_version", "hours", "open_ms",
 	"open_ms_unknown", "parts_unknown.part", "parts_unknown.reason", "parts_may_include.part", "parts_may_include.reason",
-	"states", "tools.class", "tools.ms", "tools.work_ms", "tools.starts", "tools_unknown", "tools_work_unknown", "model_calls",
+	"states", "tools.class", "tools.ms", "tools.work_ms", "tools.starts", "tools_unknown", "tools_work_unknown", "model_calls", "calls_unknown",
 	"usd", "usd_unknown", "unpriced",
 }
 
@@ -95,7 +95,7 @@ func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 		"total.parts_unknown.reason", "total.unmeasured", "total.tools.class", "total.tools.ms", "total.tools.starts",
 		"total.tools_unknown",
 		"roles.role", "roles.sessions", "roles.parts_unknown.part", "roles.parts_unknown.reason", "roles.states",
-		"roles.tools.class", "roles.tools.ms", "roles.tools.starts", "roles.tools_unknown", "roles.model_calls",
+		"roles.tools.class", "roles.tools.ms", "roles.tools.starts", "roles.tools_unknown", "roles.model_calls", "roles.calls_unknown",
 		"roles.usd", "roles.usd_unknown", "roles.unpriced", "roles.unmeasured",
 		"cost.usd", "cost.usd_unknown", "cost.model_calls", "cost.unpriced", "cost.uncosted", "cost.calls_unknown",
 		"per_proof.work_ms", "per_proof.work_ms_reason", "per_proof.usd", "per_proof.usd_reason", "per_proof.proofs",
@@ -297,7 +297,7 @@ func TestNoToolHasWorkByClassAndNoPartMayIncludeMore(t *testing.T) {
 	sessions := sums.sessionReads()
 	var answer map[string]any
 	if err := json.Unmarshal([]byte(experimentJSON(t, map[string]any{
-		"sessions": sessions, "roles": sums.roleReads(sessions), "others": experimentOthersOf(sums, read),
+		"sessions": sessions, "roles": sums.roleReads(sessions), "others": experimentOthersOf([]string{"h1"}, read, nil),
 	})), &answer); err != nil {
 		t.Fatal(err)
 	}

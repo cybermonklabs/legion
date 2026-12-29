@@ -224,7 +224,7 @@ type accountIdentity struct {
 // when empty) through client, with includeEmail, paid for with this machine's own access token
 // from the metadata server (GCE_METADATA_HOST names another).
 func NewAccountIdentity(account, audience, iamURL string, client *http.Client) Source {
-	return accountIdentity{account: account, audience: audience, iamURL: iamURL, http: client, access: metadataAccess()}
+	return accountIdentity{account: account, audience: audience, iamURL: iamURL, http: client}
 }
 
 func metadataAccess() oauth2.TokenSource {
@@ -232,7 +232,13 @@ func metadataAccess() oauth2.TokenSource {
 }
 
 func (a accountIdentity) Token(ctx context.Context) (string, string, error) {
-	access, err := a.access.Token()
+	var access *oauth2.Token
+	var err error
+	if a.access == nil {
+		access, err = googleidentity.AccessToken(ctx)
+	} else {
+		access, err = a.access.Token()
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w", a.account, err)
 	}

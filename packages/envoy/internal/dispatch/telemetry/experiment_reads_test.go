@@ -173,7 +173,7 @@ func experimentWholeSums(t *testing.T, store *telemetrytest.Store, login telemet
 			"groupArrayArray(tools) AS all_tools, sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls,\n"+
 			"sum(unpriced) AS unpriced, toString(max(published_at)) AS published_at\nFROM "+experimenttest.HoursView+
 			"(issues = ['"+issue+"'], since = '"+since.UTC().Format(layout)+"', until = '"+until.UTC().Format(layout)+
-			"', first_id = '', end_id = '')\nGROUP BY host, session_id\nORDER BY session_id, host\nFORMAT JSONEachRow")
+			"', first_id = '', end_id = '', host_filter = '')\nGROUP BY host, session_id\nORDER BY session_id, host\nFORMAT JSONEachRow")
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +275,7 @@ func TestExperimentReads(t *testing.T) {
 	issues := []string{"XA-1", "XA-2"}
 
 	t.Run("the reads answer the fixture's rows, every column decoded", func(t *testing.T) {
-		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -287,7 +287,7 @@ func TestExperimentReads(t *testing.T) {
 		if got := experimentTieLines(ties); got != want {
 			t.Errorf("the ties read answers\n%s\nwant\n%s", got, want)
 		}
-		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +298,7 @@ func TestExperimentReads(t *testing.T) {
 		if got := experimentSumLines(sums); got != wantSums {
 			t.Errorf("the summed hours read answers\n%s\nwant\n%s", got, wantSums)
 		}
-		pages, err := reader.ExperimentPageBounds(ctx, experimentsScope, issues, experimentsSince, experimentsUntil)
+		pages, err := reader.ExperimentPageBounds(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,7 +306,7 @@ func TestExperimentReads(t *testing.T) {
 			t.Errorf("the key-discovery read of 3 session ids answers pages %v, want one page of two empty ids", pages)
 		}
 		before := experimentsSince.AddDate(0, 0, -14)
-		empty, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, before, experimentsSince, telemetry.ExperimentPage{})
+		empty, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, before, experimentsSince, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -320,26 +320,26 @@ func TestExperimentReads(t *testing.T) {
 			var err error
 			switch read {
 			case "ties":
-				_, err = reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+				_, err = reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 			case "sums":
-				_, err = reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+				_, err = reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 			case "pages":
-				_, err = reader.ExperimentPageBounds(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil)
+				_, err = reader.ExperimentPageBounds(ctx, experimentsScope, []string{"XB-1"}, experimentsSince, experimentsUntil, "")
 			}
 			if err == nil || !strings.Contains(err.Error(), "is not an issue key of project XA") {
 				t.Errorf("the %s read of XB-1 as a viewer of XA answers %v, want a refusal of the key", read, err)
 			}
 		}
-		if _, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err != nil {
+		if _, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, ""); err != nil {
 			t.Errorf("control: the same read of XA-1 is refused too (%v), so the refusal above is not about the project of the key", err)
 		}
 		bad := telemetry.Scope{Project: "xa", Visible: []string{experimentsProject}}
-		if _, err := reader.ExperimentSessionTies(ctx, bad, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err == nil ||
+		if _, err := reader.ExperimentSessionTies(ctx, bad, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, ""); err == nil ||
 			!strings.Contains(err.Error(), "is not a project key") {
 			t.Errorf("a scope whose project is no project key answers %v, want a refusal", err)
 		}
 		hidden := telemetry.Scope{Project: experimentsProject, Visible: []string{"xb"}}
-		if _, err := reader.ExperimentSessionTies(ctx, hidden, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err == nil ||
+		if _, err := reader.ExperimentSessionTies(ctx, hidden, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, ""); err == nil ||
 			!strings.Contains(err.Error(), "is not a project key") {
 			t.Errorf("a scope whose visible project is no project key answers %v, want a refusal", err)
 		}
@@ -347,26 +347,26 @@ func TestExperimentReads(t *testing.T) {
 
 	t.Run("no issue reads nothing", func(t *testing.T) {
 		wire, sent, _ := experimentWire(t, store)
-		ties, err := wire.ExperimentSessionTies(ctx, experimentsScope, nil, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		ties, err := wire.ExperimentSessionTies(ctx, experimentsScope, nil, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil || len(ties) != 0 {
 			t.Errorf("the ties read of no issue answers %d rows and %v, want no row and no error", len(ties), err)
 		}
-		sums, err := wire.ExperimentSessionSums(ctx, experimentsScope, []string{}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		sums, err := wire.ExperimentSessionSums(ctx, experimentsScope, []string{}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil || len(sums) != 0 {
 			t.Errorf("the summed hours read of no issue answers %d rows and %v, want no row and no error", len(sums), err)
 		}
-		pages, err := wire.ExperimentPageBounds(ctx, experimentsScope, nil, experimentsSince, experimentsUntil)
+		pages, err := wire.ExperimentPageBounds(ctx, experimentsScope, nil, experimentsSince, experimentsUntil, "")
 		if err != nil || len(pages) != 0 {
 			t.Errorf("the key-discovery read of no issue answers %v and %v, want no page and no error", pages, err)
 		}
-		middle, ids, err := wire.ExperimentPageMidpoint(ctx, experimentsScope, nil, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		middle, ids, err := wire.ExperimentPageMidpoint(ctx, experimentsScope, nil, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil || ids != 0 || middle != "" {
 			t.Errorf("the midpoint read of no issue answers %q of %d ids and %v, want no id and no error", middle, ids, err)
 		}
 		if statements := sent(); len(statements) != 0 {
 			t.Errorf("the reads of no issue send %d statements, want none: %v", len(statements), statements)
 		}
-		some, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		some, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,11 +378,11 @@ func TestExperimentReads(t *testing.T) {
 
 	t.Run("a viewer who does not see the project reads no session", func(t *testing.T) {
 		unseen := telemetry.Scope{Project: experimentsHidden, Visible: []string{experimentsProject}}
-		ties, err := reader.ExperimentSessionTies(ctx, unseen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		ties, err := reader.ExperimentSessionTies(ctx, unseen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		sums, err := reader.ExperimentSessionSums(ctx, unseen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		sums, err := reader.ExperimentSessionSums(ctx, unseen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -390,7 +390,7 @@ func TestExperimentReads(t *testing.T) {
 			t.Errorf("a viewer who sees XA alone reads %d ties and %d sums of XB, want none", len(ties), len(sums))
 		}
 		seen := telemetry.Scope{Project: experimentsHidden, Visible: []string{experimentsHidden}}
-		theirs, err := reader.ExperimentSessionSums(ctx, seen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		theirs, err := reader.ExperimentSessionSums(ctx, seen, []string{"XB-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -401,17 +401,17 @@ func TestExperimentReads(t *testing.T) {
 
 	t.Run("each read is a constant statement whose values travel as parameters", func(t *testing.T) {
 		wire, sent, _ := experimentWire(t, store)
-		ties, err := wire.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		ties, err := wire.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "h1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := wire.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}); err != nil {
+		if _, err := wire.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "h1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := wire.ExperimentPageBounds(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil); err != nil {
+		if _, err := wire.ExperimentPageBounds(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, "h1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := wire.ExperimentPageMidpoint(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, experimentPage("s-a", "s-c")); err != nil {
+		if _, _, err := wire.ExperimentPageMidpoint(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, experimentPage("s-a", "s-c"), "h1"); err != nil {
 			t.Fatal(err)
 		}
 		first := sent()
@@ -421,15 +421,34 @@ func TestExperimentReads(t *testing.T) {
 		want := map[string]string{
 			"param_issues": "['XA-1']", "param_project": "XA", "param_visible": "['XA']",
 			"param_since": "2026-12-14 00:00:00.000", "param_until": "2026-12-21 00:00:00.000",
+			"param_host_filter": "h1",
 		}
-		values := []string{"XA", "2026-12-14", "2026-12-21", "s-a", "s-c"}
+		values := []string{"XA", "2026-12-14", "2026-12-21", "s-a", "s-c", "h1"}
+		wantKeys := []string{"param_end_id", "param_first_id", "param_host_filter", "param_issues", "param_project", "param_since", "param_until", "param_visible"}
 		for i, one := range first {
 			if one.statement != telemetry.ExperimentStatements[[]int{2, 3, 0, 1}[i]] {
 				t.Errorf("read %d sends a statement that is none of the reader's constants: %s", i, one.statement)
 			}
+			if !strings.Contains(one.statement, "host_filter = {host_filter:String}") {
+				t.Errorf("read %d does not pass host_filter as a named String view argument: %s", i, one.statement)
+			}
+			var keys []string
+			for key := range one.params {
+				if strings.HasPrefix(key, "param_") {
+					keys = append(keys, key)
+				}
+			}
+			expectedKeys := wantKeys
+			if i == 2 {
+				expectedKeys = slices.Insert(slices.Clone(wantKeys), 5, "param_rank")
+			}
+			slices.Sort(keys)
+			if !slices.Equal(keys, expectedKeys) {
+				t.Errorf("read %d binds keys %q, want %q", i, keys, expectedKeys)
+			}
 			for name, value := range want {
-				if got := one.params.Get(name); got != value {
-					t.Errorf("read %d binds %s = %q, want %q", i, name, got, value)
+				if got := one.params[name]; !slices.Equal(got, []string{value}) {
+					t.Errorf("read %d binds %s = %q, want one %q", i, name, got, value)
 				}
 			}
 			for _, value := range values {
@@ -449,7 +468,7 @@ func TestExperimentReads(t *testing.T) {
 				t.Errorf("the read of XA-1 alone names %s of session %s", tie.IssueKey, tie.SessionID)
 			}
 		}
-		both, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince.Add(time.Hour), experimentsUntil, telemetry.ExperimentPage{})
+		both, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince.Add(time.Hour), experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -461,24 +480,36 @@ func TestExperimentReads(t *testing.T) {
 			t.Errorf("control: the ties read of XA-1 and XA-2 an hour later sends %s with %v, want the same text with both keys and the later start bound",
 				last.statement, last.params)
 		}
+		if got := last.params["param_host_filter"]; !slices.Equal(got, []string{""}) {
+			t.Errorf("the cross-host ties read binds host_filter %q, want one explicit empty value", got)
+		}
+		const absentHost = "h\\ost\twith\nspace"
+		none, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, absentHost)
+		if err != nil || len(none) != 0 {
+			t.Fatalf("the unknown host %q returns %d ties (%v), want none", absentHost, len(none), err)
+		}
+		escaped := sent()[5]
+		if got := escaped.params["param_host_filter"]; !slices.Equal(got, []string{`h\\ost\twith\nspace`}) || escaped.statement != first[0].statement {
+			t.Errorf("the unknown host binds host_filter %q in %s, want the escaped host and the same fixed statement", got, escaped.statement)
+		}
 	})
 
 	t.Run("a missing hour and an empty state list are counted for the layer above", func(t *testing.T) {
-		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-2"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-2"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(sums) != 0 {
 			t.Errorf("s-ccc, a session with no hour row, reads %d sums, want none", len(sums))
 		}
-		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-2"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-2"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(ties) != 1 {
 			t.Errorf("control: s-ccc reads %d ties, want 1, so its reading no sum is a missing hour and not a missing session", len(ties))
 		}
-		ofOne, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		ofOne, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -496,7 +527,7 @@ func TestExperimentReads(t *testing.T) {
 		if ties[0].EndedAt == nil {
 			t.Error("control: s-ccc, an ended session, reads no end either, so a nil end is not the fixture's open session")
 		}
-		open, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		open, err := reader.ExperimentSessionTies(ctx, experimentsScope, []string{"XA-1"}, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -516,7 +547,7 @@ func TestExperimentReads(t *testing.T) {
 				UsageBatch: 1, PublishedAt: experimentsPublished}}
 		experimenttest.WriteSessions(t, store, fill)
 		paged := []string{"XA-3"}
-		pages, err := reader.ExperimentPageBounds(ctx, experimentsScope, paged, experimentsSince, experimentsUntil)
+		pages, err := reader.ExperimentPageBounds(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -532,7 +563,7 @@ func TestExperimentReads(t *testing.T) {
 					i, pages[i].FirstID, i-1, pages[i-1].EndID)
 			}
 		}
-		whole, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		whole, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -542,13 +573,13 @@ func TestExperimentReads(t *testing.T) {
 		var union []string
 		for i, page := range pages {
 			started := time.Now()
-			rows, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page)
+			rows, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page, "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			took := time.Since(started)
 			startedSums := time.Now()
-			sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page)
+			sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -580,7 +611,7 @@ func TestExperimentReads(t *testing.T) {
 		short := pages[1:]
 		var dropped []string
 		for _, page := range short {
-			rows, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page)
+			rows, err := reader.ExperimentSessionTies(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, page, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -589,18 +620,43 @@ func TestExperimentReads(t *testing.T) {
 		if len(dropped) == len(whole) {
 			t.Errorf("control: %d pages of %d read the same %d ids as all of them, so the cover check cannot fail", len(short), len(pages), len(dropped))
 		}
-		small, err := reader.ExperimentPageBounds(ctx, experimentsScope, issues, experimentsSince, experimentsUntil)
+		small, err := reader.ExperimentPageBounds(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(small) != 1 {
 			t.Errorf("control: the 3 session ids of XA-1 and XA-2 answer %v, want one page, so more than one page is not what every fixture gives", small)
 		}
+		distractor := fill.Tie
+		distractor.Host, distractor.SessionID = "h8", "p-"
+		experimenttest.WriteTies(t, store, distractor)
+		broad, err := reader.ExperimentPageBounds(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantBroad := []telemetry.ExperimentPage{experimentPage("", "p-11999"), experimentPage("p-11999", "")}
+		if !slices.Equal(broad, wantBroad) {
+			t.Errorf("with the distractor host, cross-host rank discovery yields %v, want %v", broad, wantBroad)
+		}
+		scoped, err := reader.ExperimentPageBounds(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, "h9")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantScoped := []telemetry.ExperimentPage{experimentPage("", "p-12000"), experimentPage("p-12000", "")}
+		if !slices.Equal(scoped, wantScoped) {
+			t.Errorf("rank discovery for h9 yields %v, want %v", scoped, wantScoped)
+		}
+		defer experimenttest.Create(t, store)
+		experimenttest.UseLegacyViews(t, store)
+		legacy, err := reader.ExperimentPageBounds(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, "h9")
+		if err != nil || !slices.Equal(legacy, wantScoped) {
+			t.Errorf("legacy-view rank discovery for h9 yields %v (%v), want %v", legacy, err, wantScoped)
+		}
 	})
 
 	t.Run("the tuple columns decode as objects too", func(t *testing.T) {
 		periods := "SELECT periods\nFROM " + experimenttest.TiesView + "(issues = ['XA-1'], since = '2026-12-14 00:00:00.000'," +
-			" until = '2026-12-21 00:00:00.000', first_id = '', end_id = '')\nORDER BY session_id, host\nLIMIT 1"
+			" until = '2026-12-21 00:00:00.000', first_id = '', end_id = '', host_filter = '')\nORDER BY session_id, host\nLIMIT 1"
 		asArrays, err := store.Client(telemetrytest.DispatchReader).Query(ctx, periods+"\nFORMAT JSONEachRow")
 		if err != nil {
 			t.Fatal(err)
@@ -617,7 +673,7 @@ func TestExperimentReads(t *testing.T) {
 			t.Fatalf("control: the views with each tuple cast to its declared element names write %s, which names no element, so the two forms are the same", asObjects)
 		}
 		t.Logf("the tuple columns on the wire: %s as arrays, %s as objects", strings.TrimSpace(asArrays), strings.TrimSpace(asObjects))
-		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -629,7 +685,7 @@ func TestExperimentReads(t *testing.T) {
 		if got := experimentTieLines(ties); got != want {
 			t.Errorf("the ties read of the named tuples answers\n%s\nwant\n%s", got, want)
 		}
-		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{})
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -674,7 +730,7 @@ func TestExperimentReads(t *testing.T) {
 			t.Fatalf("one sum of the window answers %d sessions, the first of %d hours, want the fixture's %d sessions of the %d hours the window touches, so the sums below compare an unknown set",
 				len(whole), whole[0].Hours, fill.Count, touched)
 		}
-		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-5"}, since, until, telemetry.ExperimentPage{})
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, []string{"XA-5"}, since, until, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -696,12 +752,12 @@ func TestExperimentReads(t *testing.T) {
 				PublishedAt: experimentsPublished}}
 		experimenttest.WriteSessions(t, store, fill)
 		paged := []string{"XA-6"}
-		whole, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{})
+		whole, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, "")
 		if err != nil || len(whole) != fill.Count {
 			t.Fatalf("UNKNOWN: the reader's sums of the page answer %d sessions (%v), want the fixture's %d", len(whole), err, fill.Count)
 		}
 		bytes := experimenttest.LastReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView)
-		middle, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{})
+		middle, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -711,7 +767,7 @@ func TestExperimentReads(t *testing.T) {
 		halves := []telemetry.ExperimentPage{experimentPage("", middle), experimentPage(middle, "")}
 		var most uint64
 		for _, half := range halves {
-			if _, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half); err != nil {
+			if _, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, ""); err != nil {
 				t.Fatal(err)
 			}
 			most = max(most, experimenttest.LastReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView))
@@ -722,16 +778,16 @@ func TestExperimentReads(t *testing.T) {
 		limit := most + (bytes-most)/2
 		within := experimenttest.LimitedReader(t, store, limit)
 		limited := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: within})
-		if _, err := limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}); !telemetry.IsCode(err, 307) {
+		if _, err := limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, ""); !telemetry.IsCode(err, 307) {
 			t.Fatalf("control: the page, which reads %d bytes, answers %v to a reader within %d, want ClickHouse's refusal past the read limit (code 307), so its halves prove nothing",
 				bytes, err, limit)
 		}
-		if again, _, err := limited.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}); err != nil || again != middle {
+		if again, _, err := limited.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, ""); err != nil || again != middle {
 			t.Fatalf("the page's midpoint under the limit is %q (%v), want %q", again, err, middle)
 		}
 		var sums []telemetry.ExperimentSessionSum
 		for _, half := range halves {
-			got, err := limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half)
+			got, err := limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, "")
 			if err != nil {
 				t.Fatalf("the half [%q, %q) of the refused page, under the same limit: %v", half.FirstID, half.EndID, err)
 			}
@@ -742,9 +798,54 @@ func TestExperimentReads(t *testing.T) {
 		if got, want := experimentSumLines(sums), experimentSumLines(whole); got != want {
 			t.Errorf("the two halves sum\n%s\nwant one read of the page by the reader's own login\n%s", got, want)
 		}
-		lone, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, paged, experimentsSince, experimentsUntil, experimentPage(fill.ID(7), fill.ID(8)))
+		lone, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, experimentPage(fill.ID(7), fill.ID(8)), "")
 		if err != nil || ids != 1 || lone != fill.ID(7) {
 			t.Errorf("the midpoint of a page of one id is %q of %d ids (%v), want %q of 1, which splits nothing", lone, ids, err, fill.ID(7))
+		}
+	})
+
+	t.Run("a host limits page contents and still sees competing ties from other issues", func(t *testing.T) {
+		page := experimentPage("s-aaa", "s-ccc")
+		competing := experimenttest.Tie{
+			IssueKey: "XB-1", Host: "h2", SessionID: "s-aaa", WorkerRole: "worker", FoundBy: "assign",
+			StartedAt: experimentTime(14, 1, 0), EndedAt: new(experimentTime(14, 2, 0)), Version: 1,
+		}
+		experimenttest.WriteTies(t, store, competing)
+
+		middle, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, page, "")
+		if err != nil || middle != "s-bbb" || ids != 2 {
+			t.Fatalf("cross-host midpoint is %q of %d ids (%v), want s-bbb of 2", middle, ids, err)
+		}
+		middle, ids, err = reader.ExperimentPageMidpoint(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, page, "h1")
+		if err != nil || middle != "s-aaa" || ids != 1 {
+			t.Errorf("h1 midpoint is %q of %d ids (%v), want s-aaa of 1", middle, ids, err)
+		}
+		ties, err := reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, page, "h1")
+		if err != nil || len(ties) != 1 || ties[0].SessionID != "s-aaa" || ties[0].Host != "h1" {
+			t.Errorf("h1 ties are %v (%v), want only s-aaa", ties, err)
+		}
+		sums, err := reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, page, "h1")
+		if err != nil || len(sums) != 1 || sums[0].SessionID != "s-aaa" || sums[0].Host != "h1" || sums[0].Hours != 2 {
+			t.Errorf("h1 hour sums are %v (%v), want two hours for s-aaa alone", sums, err)
+		}
+		t.Run("legacy view still limits the midpoint to h1", func(t *testing.T) {
+			defer experimenttest.Create(t, store)
+			experimenttest.UseLegacyViews(t, store)
+			legacy, count, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, page, "h1")
+			if err != nil || legacy != "s-aaa" || count != 1 {
+				t.Errorf("legacy-view midpoint for h1 is %q of %d ids (%v), want s-aaa of 1", legacy, count, err)
+			}
+		})
+
+		competing.Host = "h1"
+		experimenttest.WriteTies(t, store, competing)
+		ties, err = reader.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, page, "h1")
+		if err != nil || len(ties) != 0 {
+			t.Errorf("with a competing tie on h1 to XB-1, h1 ties are %v (%v), want none", ties, err)
+		}
+		sums, err = reader.ExperimentSessionSums(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, page, "h1")
+		if err != nil || len(sums) != 0 {
+			t.Errorf("with a competing tie on h1 to XB-1, h1 hour sums are %v (%v), want none", sums, err)
 		}
 	})
 }

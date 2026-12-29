@@ -9,17 +9,21 @@ body: |-
   with `400 INVALID_QUERY`. Dispatch selects the label's issue keys the
   caller may read and reads the store's `events.experiment_session_ties_public` and
   `events.experiment_session_hours_public` views with them, page by page, selecting the keys and
-  the caller's projects again before each page; the store sums each session's hours, so a page
-  answers one row a session, and a page the store refuses past the reader's read limit is split
-  in two halves of its session ids and read again. The session views get the window's exact bounds
-  and cut its edge hours themselves. Every read is a constant statement whose values
-  are bound parameters. The merges come from the store's `events.experiment_merge_facts_scoped`
+  the caller's projects again before each page. Withheld pages expose no session boundary.
+  Earlier authorized rows stay visible, and affected whole-window figures are null with the
+  number of withheld pages. Dispatch retries a refused page in two halves when the midpoint is
+  inside its range. The session views cut the edge hours to the requested bounds. Dispatch
+  refuses a fractional time bound that would lose precision below a nanosecond.
+  Every store read uses a constant statement with bound parameters. Other-issue sessions come
+  from exact hosts in the experiment's authorized ties and exclude those retained members.
+  The merges come from the store's `events.experiment_merge_facts_scoped`
   read for the project and the experiment ID, unchanged, each with its kind by the framework's
   delivered-proof rule, version 5: a merge adds a proof when a Lean or Rocq proof declaration,
   paired by full name or in a move group of names that share their last part, loses placeholders
-  or arrives with none, and a row of an earlier version's evidence reads unknown. Each merge lists
-  its changed paths, each with a reason that is null when the rule read the file and otherwise
-  says why the file's kind is unknown. The store's merge facts and grade reads take at most 168
+  or arrives with none. An earlier version of the evidence or conflicting facts in the same
+  segment make its kind unknown. A merge lists changed paths from segments with agreeing facts.
+  Each listed path has a null reason if any of those facts read it completely. Otherwise it
+  gives the reason the file was unread. The store's merge facts and grade reads take at most 168
   whole hours a request, so Dispatch asks each for the whole hours that cover its interval, in
   adjacent pieces of at most 168 hours, and keeps each merge, commit and graded run by its exact
   time inside the interval; a piece the store refuses or leaves uncovered makes that read unknown.
@@ -40,10 +44,12 @@ body: |-
   MLflow run and its readings of six keys in the window, read with an identity token minted for
   `DISPATCH_MLFLOW_ACCOUNT`; it is null beside its reason while `DISPATCH_MLFLOW_URL`,
   `DISPATCH_MLFLOW_AUDIENCE` and `DISPATCH_MLFLOW_ACCOUNT` are unset, and a partial set refuses
-  startup. A number the store cannot give, or refuses, is null beside its reason, never zero,
-  also with status 200: when the sessions read fails, the session, hour and call counts are null
-  beside the store's note and `roles` is empty,
-  and a store that is not configured or fails is a `telemetry.state` in the answer, not a 500.
+  startup. The record read has a one-minute deadline and uses at most eight history pages per
+  metric. A repeated continuation token or a page limit leaves the readings unknown.
+  A number the store cannot give is null beside its reason. Current published zero counts stay
+  numeric. If the sessions read fails, session, hour and call counts are null and `roles` is
+  empty. A failure reading other issues leaves the experiment's own figures available.
+  `telemetry.state` reports an absent or failed store with HTTP 200.
   `model_work` and `failed_request_in_model` are null beside their reason until the session hours
   carry model time net of failed requests; the raw model state is never sent as model work. Each
   tool class's `work_ms` is null beside `tools_work_unknown` until the session hours carry tool

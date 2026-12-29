@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "calls_unknown": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "ended_at": {
       "format": "date-time",
       "type": [
@@ -23,7 +29,10 @@
     },
     "model_calls": {
       "minimum": 0,
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "open_ms": {
       "minimum": 0,
@@ -94,7 +103,10 @@
     },
     "unpriced": {
       "minimum": 0,
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "usd": {
       "type": [
@@ -131,6 +143,7 @@
     "usd",
     "usd_unknown",
     "model_calls",
+    "calls_unknown",
     "unpriced"
   ],
   "type": "object"

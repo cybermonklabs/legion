@@ -32,6 +32,12 @@ const (
 	untilParameter   = "{until:DateTime64(3, 'UTC')}"
 	firstIDParameter = "{first_id:String}"
 	endIDParameter   = "{end_id:String}"
+	hostParameter    = "{host_filter:String}"
+)
+
+const (
+	hostFilterArgument  = ", host_filter = " + hostParameter
+	hostFilterPredicate = " AND (" + hostParameter + " = '' OR host = " + hostParameter + ")"
 )
 
 const tiesTable = "CREATE TABLE IF NOT EXISTS " + TiesTable + ` (
@@ -45,7 +51,7 @@ const tiesTable = "CREATE TABLE IF NOT EXISTS " + TiesTable + ` (
     ended_at Nullable(DateTime64(3, 'UTC')),
     periods Array(Tuple(Int64, Int64))
 ) ENGINE = ReplicatedMergeTree
-ORDER BY (session_id, host)
+ORDER BY (issue_key, host, session_id)
 SETTINGS replicated_deduplication_window = 0`
 
 const hoursTable = "CREATE TABLE IF NOT EXISTS " + HoursTable + ` (
@@ -100,30 +106,44 @@ var hourColumns = []viewColumn{
 	{"published_at", "DateTime64(6, 'UTC')", "hours.published_at"},
 }
 
-var keptTies = TiesView + "(issues = " + issuesParameter + ", since = " + sinceParameter + ", until = " + untilParameter +
-	", first_id = " + firstIDParameter + ", end_id = " + endIDParameter + ")"
-
-var tiesSource = "FROM " + TiesTable + `
-WHERE has(` + issuesParameter + `, issue_key)
-    AND splitByChar('-', issue_key)[1] IN (SELECT project_key FROM events.public_projects)
-    AND ` + onPage("session_id") + `
-    AND started_at < ` + untilParameter + `
-    AND (ended_at IS NULL OR ended_at >= ` + sinceParameter + `)
-    AND (host, session_id) NOT IN (
+func tiesSource(hostPredicate string) string {
+	return `FROM (
+    WITH
+        (SELECT groupArray((issue_key, host, session_id, worker_role, found_by, started_at, ended_at, version, periods))
+         FROM ` + TiesTable + `
+         WHERE issue_key IN ` + issuesParameter + hostPredicate + `
+             AND splitByChar('-', issue_key)[1] IN (SELECT project_key FROM events.public_projects)
+             AND ` + onPage("session_id") + `
+             AND started_at < ` + untilParameter + `
+             AND (ended_at IS NULL OR ended_at >= ` + sinceParameter + `)) AS page,
+        readable AS (
+            SELECT row.1 AS issue_key, row.2 AS host, row.3 AS session_id, row.4 AS worker_role, row.5 AS found_by,
+                row.6 AS started_at, row.7 AS ended_at, row.8 AS version, row.9 AS periods
+            FROM (SELECT arrayJoin(page) AS row)
+        )
+    SELECT * FROM readable
+    WHERE (host, session_id) NOT IN (
         SELECT host, session_id
         FROM ` + TiesTable + `
-        WHERE ` + onPage("session_id") + `
+        WHERE ` + onPage("session_id") + hostPredicate + `
+            AND session_id IN (SELECT session_id FROM readable)
         GROUP BY host, session_id
         HAVING count() > 1
-    )`
+    )
+)`
+}
 
-var hoursSource = "FROM " + HoursTable + ` AS hours
+func hoursSource(hostArgument string) string {
+	keptTies := TiesView + "(issues = " + issuesParameter + ", since = " + sinceParameter + ", until = " + untilParameter +
+		", first_id = " + firstIDParameter + ", end_id = " + endIDParameter + hostArgument + ")"
+	return "FROM " + HoursTable + ` AS hours
 INNER JOIN (SELECT host, session_id, issue_key, version FROM ` + keptTies + `) AS ties
     ON hours.host = ties.host AND hours.session_id = ties.session_id
 WHERE hours.hour_utc < ` + untilParameter + `
     AND hours.hour_utc > ` + sinceParameter + ` - INTERVAL 1 HOUR
     AND ` + onPage("hours.session_id") + `
     AND (hours.session_id, hours.host) IN (SELECT session_id, host FROM ` + keptTies + `)`
+}
 
 func onPage(sessionID string) string {
 	return sessionID + " >= " + firstIDParameter + " AND (" + endIDParameter + " = '' OR " + sessionID + " < " + endIDParameter + ")"
@@ -149,8 +169,8 @@ func create(t testing.TB, store *telemetrytest.Store, named bool) {
 	for _, statement := range []string{
 		tiesTable,
 		hoursTable,
-		viewStatement(TiesView, tieColumns, named, tiesSource),
-		viewStatement(HoursView, hourColumns, named, hoursSource),
+		viewStatement(TiesView, tieColumns, named, tiesSource(hostFilterPredicate)),
+		viewStatement(HoursView, hourColumns, named, hoursSource(hostFilterArgument)),
 		"GRANT ON CLUSTER events SELECT ON " + TiesView + ", SELECT ON " + HoursView + " TO " + telemetry.RoleDispatchReader,
 	} {
 		exec(t, store, statement)
@@ -167,6 +187,14 @@ func create(t testing.TB, store *telemetrytest.Store, named bool) {
 func Create(t testing.TB, store *telemetrytest.Store) {
 	t.Helper()
 	create(t, store, false)
+}
+
+// UseLegacyViews replaces the two stand-ins with five-parameter views over their existing rows.
+// It keeps the read grants and uses the default hour and tuple forms.
+func UseLegacyViews(t testing.TB, store *telemetrytest.Store) {
+	t.Helper()
+	exec(t, store, viewStatement(TiesView, tieColumns, false, tiesSource("")))
+	exec(t, store, viewStatement(HoursView, hourColumns, false, hoursSource("")))
 }
 
 // UseTimedCalls makes the hours view derive cost and tool time from synthetic calls in each
@@ -190,7 +218,7 @@ func UseTimedCalls(t testing.TB, store *telemetrytest.Store) {
 			columns[i].value = "arrayMap(call -> (call.1, toUInt64(" + duration + "), toUInt64(call.2 >= " + sinceParameter + ")), " + tools + ")"
 		}
 	}
-	exec(t, store, viewStatement(HoursView, columns, false, hoursSource))
+	exec(t, store, viewStatement(HoursView, columns, false, hoursSource(hostFilterArgument)))
 }
 
 // CreateNamedTuples does what Create does, but its views answer each tuple column with the element

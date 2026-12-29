@@ -133,6 +133,11 @@ func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
 	return email, nil
 }
 
+// AccessToken reads the metadata access token within the caller's context and the token timeout.
+func AccessToken(ctx context.Context) (*oauth2.Token, error) {
+	return metadataTokenSource{clk: clock.Real()}.token(ctx)
+}
+
 func AccessTokenSource() oauth2.TokenSource { return AccessTokenSourceOn(clock.Real()) }
 
 func AccessTokenSourceOn(clk clock.Clock) oauth2.TokenSource { return metadataTokenSource{clk: clk} }
@@ -140,8 +145,12 @@ func AccessTokenSourceOn(clk clock.Clock) oauth2.TokenSource { return metadataTo
 type metadataTokenSource struct{ clk clock.Clock }
 
 func (s metadataTokenSource) Token() (*oauth2.Token, error) {
+	return s.token(context.Background())
+}
+
+func (s metadataTokenSource) token(ctx context.Context) (*oauth2.Token, error) {
 	callURL, at := metadataURL(tokenPath), server()
-	ctx, cancel := s.clk.WithTimeout(context.Background(), tokenTimeout)
+	ctx, cancel := s.clk.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, callURL, nil)
 	if err != nil {

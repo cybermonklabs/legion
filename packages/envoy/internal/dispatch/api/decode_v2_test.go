@@ -237,6 +237,44 @@ func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 	}
 }
 
+func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
+	t.Parallel()
+	route := widgetListRoute(listBounds{})
+	for _, test := range []struct {
+		name  string
+		value string
+	}{
+		{name: "dot precision loss", value: "2026-11-17T09:00:00.0000000001Z"},
+		{name: "precision loss at the eleventh digit", value: "2026-11-17T09:00:00.00000000101Z"},
+		{name: "comma precision loss", value: "2026-11-17T09:00:00,0000000001Z"},
+		{name: "comma fraction", value: "2026-11-17T09:00:00,0000000010Z"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := decodeQuery(t, route, "/api/v2/widgets?from="+test.value)
+			if refusalCodeOf(err) != "INVALID_QUERY" {
+				t.Errorf("from=%s decoded to %v with %v, want INVALID_QUERY", test.value, got.From, err)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name  string
+		value string
+	}{
+		{name: "one nanosecond", value: "2026-11-17T09:00:00.000000001Z"},
+		{name: "lossless trailing zero", value: "2026-11-17T09:00:00.0000000010Z"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want := time.Date(2026, 11, 17, 9, 0, 0, 1, time.UTC)
+			got, err := decodeQuery(t, route, "/api/v2/widgets?from="+test.value)
+			if err != nil || got.From == nil || *got.From != want {
+				t.Errorf("from=%s decoded to %v with %v, want 2026-11-17T09:00:00.000000001Z in UTC", test.value, got.From, err)
+			}
+		})
+	}
+}
+
 func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 	t.Parallel()
 	bounded := widgetListRoute(listBounds{Default: 20, Max: 100})
