@@ -282,7 +282,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
 		}
 	}
-	if err != nil && answer.limited == nil {
+	if err != nil {
 		call.readErr = err
 		if status/100 != 2 {
 			call.readErr = &ResponseReadError{Status: status, err: err}
