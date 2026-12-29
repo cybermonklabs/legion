@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -39,21 +38,7 @@ func Start(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	sender := proxylessOverHTTP()
-	defer sender.CloseIdleConnections()
-	return start(ctx, req, dependencies{kube: client, http: sender, clock: clock.Real(), rule: natsversion.CurrentHubRule()})
-}
-
-func proxylessOverHTTP() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	proxy := transport.Proxy
-	transport.Proxy = func(request *http.Request) (*url.URL, error) {
-		if request.URL.Scheme == "http" {
-			return nil, nil
-		}
-		return proxy(request)
-	}
-	return &http.Client{Transport: transport}
+	return start(ctx, req, dependencies{kube: client, http: &http.Client{}, clock: clock.Real(), rule: natsversion.CurrentHubRule()})
 }
 
 func requestRefusal(req Request) *Reason {
