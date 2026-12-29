@@ -207,8 +207,10 @@ session, and why (sjawhar/legion#2366). The run has three steps. Every step only
    runs them, or `envoy-dispatch delivery-audit`, which embeds them and writes the same bytes.
 2. `tq receipts` (in example-org/deployment `transcript-store/`) reads
    `comments.csv` and the transcript store. It writes `receipts.tsv`, one status for each pair,
-   and `receipts-counts.txt`, its counts. It owns the transcript rules: which transcript row is a
-   receipt of a comment, which sessions count as the pair's session, and each pair's status.
+   and `receipts-counts.txt`, its counts. It owns this report's transcript rules: which transcript
+   row is a receipt of a comment, which sessions count as the pair's session, and each pair's
+   status. Only a row of Oh My Pi is a receipt, so a pair of a Claude Code or Codex session that
+   the store holds is `not_received`, unless a mention went to it as a BTW.
 3. `report.ts` reads the three files and writes one markdown document and one TSV file of the
    document's pairs.
 
@@ -365,10 +367,9 @@ first that applies:
 An unknown pair is one that the report cannot judge. The transcript store cannot show whether the
 pair got the comment. The reason is one of these:
 
-- `session_not_in_store`: the store does not hold the session. The store holds the Oh My Pi
-  sessions of the dev boxes and of the Legion pods, and no Claude Code session of either. It loads
-  each machine on its own schedule, so a session newer than its machine's last load is not in it
-  yet.
+- `session_not_in_store`: the store does not hold the session. The store holds sessions of Oh My
+  Pi, Claude Code and Codex, from the machines that it imports. It loads each machine on its own
+  schedule, so a session newer than its machine's last load is not in it yet.
 - `role`: the pair is a role, and no mention of the role resolved to a session. No session's
   transcript can show the receipt.
 - `btw`: Dispatch delivered a mention as a BTW, and has no reply from the side turn. A BTW side
@@ -563,3 +564,104 @@ the issue's own row because its key and title are the only text Dispatch indexes
 (`migrations/0088_issues_title_lexemes.up.sql`), and each query shares no lexeme with them. Each
 query does share lexemes with its issue's spec, so a hit on a document the issue owns would be a
 keyword match, not meaning search.
+
+## Cases of an older plugin
+
+`older-plugin-cases.ts` counts the comments that Dispatch sent to an agent's session and that the
+session was never shown, or was shown more than once, as can happen on an older plugin. It counts
+one window of time. For a window after a release it also counts the last working day before the
+release, so that the two can be compared. It reads Dispatch's database in read-only transactions
+and the stored transcripts, and writes nothing.
+
+It counts each comment on an issue or a document, and each message on an issue as a comment. A
+message on no issue is left out. A day before the release gives the same count whether the
+database still keeps messages apart or the release has already stored them as comments.
+
+### What the count needs
+
+- `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can
+  read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries`,
+  `delivery_intents` and `events`. It is read from the environment alone, so that it stands in no
+  process list, and `tq` does not get it. The count reads six hours of comments at a time, each over
+  a connection of its own that is closed before `tq` runs. A query that passes the login's own time
+  limit ends the count.
+- `tq` on the `PATH`, which reads the transcript store.
+- For a window after the release, the sessions of each hub, each a saved
+  `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is
+  required, and `--sessions-now` from the time of the count, without which no session counts as
+  live. Each repeats, one file for each hub.
+
+### Run the count
+
+```bash
+# One working day before the release.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z --day 2026-12-25
+
+# After the release, beside the last working day before it.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
+  --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z \
+  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json
+```
+
+`--release-at` is the time from which production runs the release. While that time is not known,
+give any time at or after the end of the window. Days are in UTC, and a working day is one from
+Monday to Friday; `--before-day` names another day to compare with, such as when that day was a
+holiday. `--json` prints the numbers and every pair as one JSON object. `--counted-at` sets the
+time of the count, which the report shows. A count after the release names case 2 among what it
+cannot see where that time is at most 72 hours after the release.
+
+To see that the count finds a missing card, put a `tq` of your own first on the `PATH`, which runs
+the real one and leaves out each line that holds the id of one comment. The count then has no card
+of that comment. Do not choose a reply to a question: its card holds no id of the comment.
+
+### Read the result
+
+Each number is a pair of a comment and a session. With two windows it reads
+`after the release / before it`. The windows differ in length and traffic, so compare each number
+with its `Comments read`, the comments whose cards the count could look for.
+
+A card is a row that a plugin writes for a delivery. It is matched by the id of the comment or of
+its event, never by its words, so the output of `dispatch read` is no card. On Claude Code a card
+is a prompt of the plugin, which can quote several messages that the agent has not read, or a row
+in a turn. Claude Code can also show a card in a turn as an attachment, which the store does not
+hold.
+
+A card that a person pastes into a message is no card, so the count takes a card only from the place
+where the plugin puts one. Codex marks no such place in two rows. In a row of its hook, the count
+takes a card only before the first message of a person, since a later one can be pasted. A Codex
+prompt that begins with a pasted card looks like the plugin's own, and counts as a card.
+
+A missing card counts as lost only where the session wrote a row at most 72 hours after the send,
+and then began a later turn or is live and in no turn. The stream keeps a message for 72 hours, so
+a session that wrote nothing for longer could no longer get it, whatever its plugin. A send can
+wait for hours, so its time is the one at which Dispatch recorded that it was sent. Where Dispatch
+sent a comment to one session more than once, the last send counts, except on Claude Code, where the
+comment is "Not seen" if any of the sends came during a turn.
+
+| Finding | What the count takes for it |
+| --- | --- |
+| Lost | No card, not expired, and neither case 6 nor case 7 |
+| Expired | No card, and the session's first stored row after the send came more than 72 hours after it. It counts here before it counts as lost, case 6 or case 7 |
+| Case 6 | No card, on Oh My Pi or Claude Code, where another session of the same program, host and working directory had one, and that session ended before this one's next turn or, where this one had no later turn, is not live |
+| Case 7 | No card of the session's own copy, where a mention of a role was sent to another session |
+| Case 1 | A second card on Claude Code or Codex that meets no other case |
+| Case 2 | A second card more than 72 hours after the last one |
+| Case 3 | A card in a fork on Claude Code or Codex, where its parent had a card of the same version of the comment before the fork |
+| Case 4 | A card after the card of a Retry |
+| Case 5 | The card of a Retry, after an attempt in the same mode that is queued, or that failed with a cause that says it may have been delivered, where the session had the card of a mention before it or was sent no copy of its own |
+| With the rules loaded | A second card, or none, in a session whose plugin registers `comment-once` |
+| No case, No loss | An edit, any other Retry or repeat, a send that was refused, or a card under another id |
+| To read again | No card, and the session is live, in a turn, and began no later turn after the send. If it did, the comment counts as lost |
+| Not seen | No card, and the count cannot tell: no transcript is stored, Dispatch recorded no time of the send, the transcript has no row after the send, a turn of Claude Code ran at one of the sends, or the session is not live and had no later turn |
+
+No plugin registers `comment-once` yet, so no session counts as one with the rules loaded.
+
+"Not seen" is not zero losses. The last part of the report says how many sessions it holds and what
+else the count cannot see. After a release, "Report at once" lists each comment that counts as
+lost, case 6 or case 7, with its session. It leaves out a session whose program is not known or has
+no plugin of ours. For a window before the release, only `--json` names the pairs.
+
+This count and `tq receipts`, above, can differ on one comment. `tq receipts` takes only a row of
+Oh My Pi for a receipt, reads only what a person wrote as a new comment, and takes a card in a fork
+for one of its parent. This count also reads Claude Code and Codex, messages, edits and the
+comments of agents, and it judges each session by its own cards.
