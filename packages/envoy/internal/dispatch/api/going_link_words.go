@@ -153,8 +153,8 @@ var (
 	goingAnswerCommentQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
 		where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
 		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.CommentClause("c", access.ItemClause("c", "$3"), "$3")
-	goingAnswerMessageQuery = `select c.body from comments c where c.id = ` + store.CastableUUID("$1::text") +
-		` and c.artifact_id is null and coalesce(c.issue_key, '') = $2 and ` + refs.VisibleKind("comment", "c.id::text", "$3") +
+	goingAnswerMessageQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
+		where c.id = ` + store.CastableUUID("$1::text") + ` and c.artifact_id is null and coalesce(c.issue_key, '') = $2 and ` + refs.VisibleKind("comment", "c.id::text", "$3") +
 		` and ` + access.CommentClause("c", access.ItemClause("c", "$4"), "$4")
 )
 
@@ -190,14 +190,14 @@ func (r *goingAnswerItems) ItemText(kind, issue, id string) (string, bool) {
 	switch kind {
 	case "ask":
 		found = r.read(goingAnswerAskQuery, []*string{&written}, id)
-	case "comment":
+	case "comment", "message":
+		query, args := goingAnswerCommentQuery, []any{id}
+		if kind == "message" {
+			query, args = goingAnswerMessageQuery, []any{id, issue}
+		}
 		var author model.Actor
-		found = r.read(goingAnswerCommentQuery, []*string{&written, &author.Kind, &author.ID}, id)
-		shown := []model.Comment{{Body: written, Author: author}}
-		projectStatusComments(r.ctx, shown)
-		written = shown[0].Body
-	case "message":
-		found = r.read(goingAnswerMessageQuery, []*string{&written}, id, issue)
+		found = r.read(query, []*string{&written, &author.Kind, &author.ID}, args...)
+		written = shownCommentBody(r.ctx, author, written)
 	}
 	return written, found
 }

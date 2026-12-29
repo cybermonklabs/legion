@@ -138,12 +138,12 @@ func loadMovedPostBlockNodes(ctx context.Context, q store.Queryer, who model.Act
 		asked[comment] = id
 		comments = append(comments, comment)
 	}
-	blocks, err := itemBlockNodes(ctx, q, who, ItemComment, comments, false, scopes)
-	if err != nil {
+	blocks := make(map[[2]string]resolvedNode, len(ids))
+	if err := loadItemBlockNodes(ctx, q, who, ItemComment, ItemComment.BlockKind(), scopes, comments, blocks); err != nil {
 		return err
 	}
-	for _, block := range blocks {
-		nodes[[2]string{kind, asked[block.node.ID]}] = resolvedNode{GraphNode: block.node, text: block.excerpt, documentName: block.documentName}
+	for key, node := range blocks {
+		nodes[[2]string{kind, asked[key[1]]}] = node
 	}
 	return nil
 }

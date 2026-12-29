@@ -41,6 +41,7 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 		{"comment", hidden + "/comment/" + created("/comments", map[string]any{"body": "The ferry is late."}), "ferry is late"},
 		{"message", hidden + "/message/" + created("/messages", map[string]any{"body": "Bring the spare anchor."}), "spare anchor"},
 		{"status comment", visible + "/comment/" + status, hidden + " waits"},
+		{"status comment by a message's address", visible + "/message/" + status, hidden + " waits"},
 	}
 	rig.makePrivate(t)
 

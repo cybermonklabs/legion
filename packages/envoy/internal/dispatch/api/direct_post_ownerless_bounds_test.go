@@ -152,6 +152,15 @@ func directPostReads(post, text, reply, replyText string) []directPostRead {
 		{"/api/v2/comments/" + reply, replyText, "COMMENT_NOT_FOUND"},
 		{"/api/v1/comments/" + post[:13], text, "NOT_FOUND"},
 		{"/api/v2/comments/" + post[:13], text, "COMMENT_NOT_FOUND"},
+		{"/api/v1/messages/" + post, text, "NOT_FOUND"},
+		{"/api/v1/messages/" + post + "/blocks", "", "NOT_FOUND"},
+		{"/api/v1/messages/" + post + "/history", "", "NOT_FOUND"},
+		{"/api/v2/messages/" + post, text, "MESSAGE_NOT_FOUND"},
+		{"/api/v2/messages/" + post + "/corrections", "", "MESSAGE_NOT_FOUND"},
+		{"/api/v1/messages/" + reply, replyText, "NOT_FOUND"},
+		{"/api/v2/messages/" + reply, replyText, "MESSAGE_NOT_FOUND"},
+		{"/api/v1/messages/" + post[:13], text, "NOT_FOUND"},
+		{"/api/v2/messages/" + post[:13], text, "MESSAGE_NOT_FOUND"},
 	}
 }
 
