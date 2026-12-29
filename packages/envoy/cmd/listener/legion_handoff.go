@@ -317,24 +317,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
-	var read legionEntryRead
-	if target.read != nil && target.read.made {
-		read = *target.read
-	} else {
-		agent, err := agents.Entry(ctx, target.session)
-		read = entryRead(agent, err)
-		if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
-			if unseen := cmp.Or(target.unseen, target.hold.agentRefusal(agent)); unseen != nil {
-				if errors.Is(unseen, errHidden) {
-					warnMalformedEntryHidden(h.logger, target.session, err)
-				}
-				read = legionEntryRead{made: true, unseen: unseen}
-			}
-		}
-		if target.read != nil {
-			*target.read = read
-		}
-	}
+	read := h.judgedEntry(ctx, agents, target)
 	if read.unseen != nil || errors.Is(read.err, legionagents.ErrNotFound) || errors.Is(read.err, legionagents.ErrInvalid) {
 		return nil, false, nil
 	}
@@ -343,6 +326,39 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	answers, err = legionProjectAnswers(ctx, agents, read.entry.LegionProject)
 	return read.entry, answers, err
+}
+
+func (h *legionHandoff) judgedEntry(ctx context.Context, agents *legionagents.Store, target legionHandoffTarget) legionEntryRead {
+	if target.read != nil && target.read.made {
+		return *target.read
+	}
+	agent, err := agents.Entry(ctx, target.session)
+	read := entryRead(agent, err)
+	if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
+		if unseen := cmp.Or(target.unseen, target.hold.agentRefusal(agent)); unseen != nil {
+			if errors.Is(unseen, errHidden) {
+				warnMalformedEntryHidden(h.logger, target.session, err)
+			}
+			read = legionEntryRead{made: true, unseen: unseen}
+		}
+	}
+	if target.read != nil {
+		*target.read = read
+	}
+	return read
+}
+
+func (h *legionHandoff) agentEntry(ctx context.Context, sessionID string, hold *privateHold) legionEntryRead {
+	if h == nil {
+		return legionEntryRead{}
+	}
+	agents := h.agents.store()
+	if agents == nil {
+		return legionEntryRead{}
+	}
+	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
+	defer cancel()
+	return h.judgedEntry(ctx, agents, legionHandoffTarget{session: sessionID, hold: hold})
 }
 
 func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool) {

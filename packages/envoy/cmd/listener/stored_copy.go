@@ -236,10 +236,19 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 		}
 		return nil, false
 	}
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+	lookup := func() (bus.StoredAck, error) {
 		seq, found, err := d.client.StoredUnderID(ctx, lane, keyed)
 		return bus.StoredAck{Sequence: seq, Duplicate: found}, err
-	})
+	}
+	var ack bus.StoredAck
+	var err error
+	if unseen {
+		if ack, err = lookup(); errors.Is(err, bus.ErrDuplicateInProcess) {
+			err = nil
+		}
+	} else {
+		ack, err = publishPastInProcess(ctx, clock.Real(), lookup)
+	}
 	if err != nil {
 		record.refuseBusUnavailable(w, fmt.Errorf("%w: %w", errKeyedLookupFailed, err))
 		return nil, true

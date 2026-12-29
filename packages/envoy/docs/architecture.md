@@ -360,6 +360,7 @@ Both this lookup and the subject-specific compatibility lookup retry only `bus.E
 These retries remain body-free lookups, with no message publish, publication charge or additional budget.
 If a lookup cannot settle after an in-process verdict, even because a later lookup is denied, it answers `503` with `Retry-After: 1`, `maybe_stored`, the earlier-attempt prefix and outcome `earlier_attempt_in_process`.
 That verdict is positive evidence that an earlier same-ID proposal may still commit, unlike an unanswered lookup alone.
+A send whose target the private-project rule hides or cannot place asks once, and takes an in-process verdict as no copy: no copy stored for such a target changes its answer (`README.md`, "Private projects on a shared listener").
 Each keyed send starts with one lookup of its keyed ID.
 Only a keyed hand-off attempt makes the additional compatibility lookup, once its hand-off subject is known.
 That lookup asks for `legion.handoff.<bus.MsgIDKey(envelope)>:<hand-off subject>`, so it finds a retained hand-off an earlier build wrote on the same subject within the same namespace.

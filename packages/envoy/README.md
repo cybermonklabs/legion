@@ -581,12 +581,14 @@ A token sees no private project unless it names it, whatever its project scope.
   Each of these reads that takes a session's id, and the send, goes on past a hidden session as past a missing one: it makes the same reads, so a store that does not answer gives both the same error.
   Where the listener's own copy holds a registration of the session or its deletion, the copy decides after such a read, since a replica of the bucket can answer from before a move.
   Hidden by the session's own record or by its Legion agent registry entry means hidden, with three exceptions: the agent routes judge the entry alone, a live session is judged by its registration alone, and the lookup of a stopped session, the registration view, the successors, the interests and a send to a task subagent judge the session's own record alone.
+  While the rule may hide anything from the caller, a session whose Legion agent registry entry cannot be read is answered by `GET /v1/registry/{session_id}` without `include=stopped`, and left out of the session list, as a missing one, with no probe of its relay subject.
   An error about a session that the listener found itself, from a role, a list or a handover, does not name it, and the listener logs which it was.
 
 - **Sends**: `POST /v1/messages/send` answers a target the rule hides, live or stopped, as a session no listener has heard of, `404`, before anything is stored, handed off or woken.
   The refusal costs the sender's limit what the same send to such a session costs: one message, and nothing where the target is a task subagent's address.
   A stopped Legion agent no session store knows is held to the project its Legion agent registry entry says it works for, its issue's or its role token's; a registry lookup of an agent the rule hides answers no `handoff`.
   A keyed retry of a stored hand-off to a different session names that actual `recipient` only where the edge and private-project rules show it; otherwise `recipient` is `""`, while the stored hand-off remains accepted.
+  While the rule may hide anything, a keyed send to a target that no entry, known-session record or Legion agent registry entry shown to the caller places, or that the rule hides, is answered with no copy stored under its key, and an earlier attempt still in process under that key is no copy either: the send asks the stream once, as for a missing target.
   While the rule may hide anything, a target whose Legion agent registry entry cannot be read - the registry not open, or its read failing or refused by the listener's NATS grant - is the `503` with `Retry-After: 1` before any hand-off, store or wake, whatever the read's failure, which the listener logs; a service credential's send keeps answering as without the entry.
   The send reads the target's own entry and no other agent's, and judges the caller before it reads whether the agent's project answers; an entry that does not decode is hidden as for a read.
 

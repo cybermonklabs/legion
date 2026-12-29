@@ -436,6 +436,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both keyed-ID lookups retry only `bus.ErrDuplicateInProcess` within the existing request deadline.
   The retries remain body-free lookups and acquire no publication charge or new budget.
   A lookup that cannot settle after that positive earlier-attempt evidence answers `503` with `maybe_stored` and the earlier-attempt prefix and outcome, even when a later lookup is denied.
+  A send whose target the private-project rule hides or cannot place asks once and takes that evidence as no copy, since no copy stored for such a target changes its answer.
   Without that evidence, an unanswered lookup remains not-sent and a denied lookup keeps its `403`.
   An unreadable stored copy returns generic client text under its existing prefix, status and uncertainty code, with the full cause in the server log.
   When the answer hides a holder, a separate warning retains the full cause and the request record keeps safe text.

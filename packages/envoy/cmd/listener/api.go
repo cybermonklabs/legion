@@ -749,7 +749,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		if item.Role == "" {
 			var answered bool
-			if repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed, sought.unseen != nil); answered {
+			if repeat, answered = lookUpKeyedRepeat(ctx, r, w, d, record, &item, sender, body.ExpectsReply, keyed, sought.unplaced(entryRead, hold)); answered {
 				return
 			}
 		}
@@ -1677,7 +1677,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
 			stopped := includes(include, sessionStateStopped)
-			if scope == nil && stopped && writeRecordedSession(ctx, w, d, hold, sessionID, entry, sought.known, sought.recorded, true) {
+			recordFirst := scope == nil && asked && (stopped || !hold.mayHide())
+			if recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, entry, sought.known, sought.recorded, stopped) {
 				return
 			}
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
@@ -1689,7 +1690,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			if scope == nil && asked && !stopped && writeRecordedSession(ctx, w, d, hold, sessionID, sought.entry, sought.known, sought.recorded, false) {
+			if scope == nil && asked && !recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, sought.entry, sought.known, sought.recorded, false) {
 				return
 			}
 			refusal := sought.refusal(d.sessions, sessionID, hold)

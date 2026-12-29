@@ -712,10 +712,17 @@ func unseenSession(why error) soughtSession {
 func (s soughtSession) held() bool { return s.recorded || weighsEntry(s.entry) }
 
 func (s soughtSession) withAgent(read legionEntryRead, hold *privateHold) (sought soughtSession, needsList bool) {
-	if read.unseen != nil {
+	switch {
+	case read.unseen != nil:
 		s = unseenSession(read.unseen)
+	case read.err != nil && !errors.Is(read.err, legionagents.ErrNotFound) && !errors.Is(read.err, legionagents.ErrInvalid) && hold.mayHide():
+		s = unseenSession(errLegionEntryUnread)
 	}
 	return s, errors.Is(s.unseen, errPrivateProjectsUnknown) || !s.held() && read.entry == nil && hold.blind()
+}
+
+func (s soughtSession) unplaced(read legionEntryRead, hold *privateHold) bool {
+	return s.unseen != nil || !s.held() && read.entry == nil && hold.mayHide()
 }
 
 func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID string, hold *privateHold) listenerwire.NoLiveSessionRefusal {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func taskSubagentOf(owner string) string {
@@ -1039,5 +1042,282 @@ func TestAKeyedRetryAnswersNoCopyOfATargetTheRuleNowHides(t *testing.T) {
 	requireAnsweredAs(t, "the keyed retry", moved, send(moved), missing, noTarget)
 	if last, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(moved)); err != nil || last.Sequence != stored.Sequence {
 		t.Errorf("after the retry the stream's last message to %s is %v (%v), want the first send's copy at %d", moved, last, err, stored.Sequence)
+	}
+}
+
+func (h *hiddenTargetRig) answerProbes(t *testing.T, ids ...string) map[string]*atomic.Int64 {
+	t.Helper()
+	probes := map[string]*atomic.Int64{}
+	for _, id := range ids {
+		heard := new(atomic.Int64)
+		probes[id] = heard
+		answering, err := h.tap.Subscribe(bus.DeliverSubject(id), func(probe *natsgo.Msg) {
+			heard.Add(1)
+			_ = probe.Respond(nil)
+		})
+		if err != nil {
+			t.Fatalf("answer the probes of %s: %v", id, err)
+		}
+		t.Cleanup(func() { _ = answering.Unsubscribe() })
+	}
+	if err := h.tap.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the answering subscriptions: %v", err)
+	}
+	return probes
+}
+
+func (h *hiddenTargetRig) agentReadsUnanswered(t *testing.T, ids ...string) {
+	t.Helper()
+	url, relays := h.url, []*testnats.UnansweredRelay(nil)
+	for _, id := range ids {
+		relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.DIRECT.GET.KV_"+bus.LegionAgentBucket+"."+testnats.KVSubject(bus.LegionAgentBucket, "session."+id))
+		url, relays = relay.URL(), append(relays, relay)
+	}
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	if err := h.agents.Reopen(testwait.Context(t), conn); err != nil {
+		t.Fatalf("open the registry through the relays: %v", err)
+	}
+	for _, relay := range relays {
+		relay.Arm(1000)
+	}
+	h.rebuildRoutes()
+}
+
+func TestAListOfUnresponsiveSessionsJudgesARecordedOneByItsAgentEntryAsTheLookupDoes(t *testing.T) {
+	t.Parallel()
+	const goneHidden, goneShown, recordedShown = "ses_infra_gone_priv_agent", "ses_infra_gone", "ses_infra_recorded"
+	h := newHiddenTargetRig(t)
+	agent := legionAgentEntry(goneHidden, "PRIV-6", "architect")
+	agent.LegionProject, agent.RoleToken = "priv", legionclaim.RoleToken("priv", "PRIV-6", "architect")
+	putLegionAgent(t, h.agents, agent)
+	registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, goneHidden, goneShown, recordedShown)
+	gone := h.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)).UnixMilli()
+	for _, id := range []string{goneHidden, goneShown} {
+		rawPut(t, h.privateRig, bus.SessionBucket, id, map[string]any{"session_id": id, "machine_id": "shared-listener",
+			"projects": []string{"INFRA"}, "broker_token": true, "updated_at": gone, "credential_at": gone})
+	}
+	testwait.Eventually(t, "the listener's copies of the gone entries and of the records", func() bool {
+		for _, id := range []string{goneHidden, goneShown, recordedShown} {
+			if record, recorded := h.deps.known.Get(id); !recorded || !record.ScopeRecorded() {
+				return false
+			}
+		}
+		for _, id := range []string{goneHidden, goneShown} {
+			if entry, state := h.deps.sessions.Lookup(id); state != session.Gone || entry.UpdatedAt != gone {
+				return false
+			}
+		}
+		return true
+	})
+	probed := h.answerProbes(t, shownHiddenAgent, goneHidden, recordedShown, goneShown)
+	ask := func(path string) *httptest.ResponseRecorder { return h.call(t, http.MethodGet, h.outsider, path, "") }
+	lookup := func(id string) *httptest.ResponseRecorder { return ask("/v1/registry/" + id + "?include=unresponsive") }
+	for _, id := range []string{shownHiddenAgent, goneHidden} {
+		requireAnsweredAs(t, "the lookup of an unresponsive session", id, lookup(id), lookup(noTarget), noTarget)
+	}
+	compare := func(when string) {
+		t.Helper()
+		for _, list := range []struct{ name, path, hidden, shown string }{
+			{"the list with ids", "/v1/sessions?include=unresponsive&ids=" + shownHiddenAgent + "," + recordedShown, shownHiddenAgent, recordedShown},
+			{"the whole list", "/v1/sessions?include=unresponsive", goneHidden, goneShown},
+		} {
+			answered := lookup(list.hidden)
+			before := probed[list.hidden].Load()
+			rows := listed(t, ask(list.path))
+			row, found := rows[list.hidden]
+			if found != (answered.Code == http.StatusOK) {
+				t.Errorf("%s, %s shows %s: %t (state %q), and its lookup answers %d %s", when, list.name, list.hidden, found, row.State, answered.Code, answered.Body.String())
+			}
+			if n := probed[list.hidden].Load() - before; answered.Code != http.StatusOK && n != 0 {
+				t.Errorf("%s, %s probed the relay subject of %s %d times, which its lookup answers %d", when, list.name, list.hidden, n, answered.Code)
+			}
+			if _, shown := rows[list.shown]; !shown {
+				t.Errorf("control: %s, %s does not show %s, recorded in INFRA and answering its probe", when, list.name, list.shown)
+			}
+		}
+	}
+	compare("with the agent read answering")
+	h.agentReadsUnanswered(t, shownHiddenAgent, goneHidden)
+	compare("with the agent read failing")
+}
+
+func TestALookupWhoseAgentReadFailsAnswersARecordedSessionAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	h := newHiddenTargetRig(t)
+	h.agentReadsUnanswered(t, noTarget, shownHiddenAgent)
+	probed := h.answerProbes(t, noTarget, shownHiddenAgent)
+	ask := func(token, id string) *httptest.ResponseRecorder {
+		return h.call(t, http.MethodGet, token, "/v1/registry/"+id+"?include=unresponsive", "")
+	}
+	missing := ask(h.outsider, noTarget)
+	requireStatus(t, missing, http.StatusNotFound, "the lookup of a missing session with the agent read failing")
+	requireAnsweredAs(t, "the lookup of an unresponsive session with the agent read failing", shownHiddenAgent, ask(h.outsider, shownHiddenAgent), missing, noTarget)
+	if n := probed[shownHiddenAgent].Load(); n != 0 {
+		t.Errorf("the relay subject of %s was probed %d times, want never", shownHiddenAgent, n)
+	}
+	if seen := ask(h.insider, shownHiddenAgent); seen.Code != http.StatusOK || !strings.Contains(seen.Body.String(), `"state":"unresponsive"`) {
+		t.Errorf("control: the lookup of %s by a token naming PRIV answers %d %s, want 200 unresponsive", shownHiddenAgent, seen.Code, seen.Body.String())
+	}
+}
+
+func TestAKeyedRetryAnswersNoCopyOfASessionTheRuleCannotPlace(t *testing.T) {
+	t.Parallel()
+	for _, damage := range []string{"no record", "an undecodable record"} {
+		t.Run(damage, func(t *testing.T) {
+			t.Parallel()
+			const moved = "ses_keyed_then_unplaced"
+			rig := newPrivateRig(t)
+			outsider := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.subscribe(t, outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
+			rig.placeElsewhere(t, moved, "PRIV")
+			send := func(target string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodPost, outsider, sendRoute,
+					fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the target","idempotency_key":"key-of-the-unplaced-retry"}`, target, privIntruder))
+			}
+			requireStatus(t, send(moved), http.StatusOK, "the keyed send while PRIV is public")
+			stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(moved))
+			if err != nil {
+				t.Fatalf("read the copy stored for %s: %v", moved, err)
+			}
+			if damage == "an undecodable record" {
+				registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, moved)
+				records, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+				if err != nil {
+					t.Fatalf("open the known-session bucket: %v", err)
+				}
+				if _, err := records.Put(moved, []byte(`{"session_id":`)); err != nil {
+					t.Fatalf("break the record of %s: %v", moved, err)
+				}
+			}
+			if err := rig.deps.sessions.Delete(t.Context(), moved); err != nil {
+				t.Fatalf("stop %s: %v", moved, err)
+			}
+			testwait.Eventually(t, "the listener's copies with no entry and no readable record", func() bool {
+				_, state := rig.deps.sessions.Lookup(moved)
+				_, recorded := rig.deps.known.Get(moved)
+				return state == session.Gone && !recorded
+			})
+			rig.makePrivate(t, "PRIV")
+			missing := send(noTarget)
+			requireStatus(t, missing, http.StatusNotFound, "the keyed send to a missing session")
+			requireAnsweredAs(t, "the keyed retry", moved, send(moved), missing, noTarget)
+			if last, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(moved)); err != nil || last.Sequence != stored.Sequence {
+				t.Errorf("after the retry the stream's last message to %s is %v (%v), want the first send's copy at %d", moved, last, err, stored.Sequence)
+			}
+		})
+	}
+}
+
+func TestAKeyedRetryOfAHandOffToAnAgentTheCallerSeesAnswersTheStoredHandOff(t *testing.T) {
+	t.Parallel()
+	const agentAlone = "ses_infra_agent_alone"
+	h := newHiddenTargetRig(t)
+	putLegionAgent(t, h.agents, legionAgentEntry(agentAlone, "INFRA-8", "architect"))
+	send := func(when string) listenerwire.SendResponse {
+		t.Helper()
+		sent := h.call(t, http.MethodPost, h.outsider, sendRoute,
+			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the agent","idempotency_key":"key-of-the-hand-off"}`, agentAlone, privIntruder))
+		requireStatus(t, sent, http.StatusOK, "the keyed send to "+agentAlone+" "+when)
+		var answer listenerwire.SendResponse
+		if err := json.Unmarshal(sent.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode the send's answer %s: %v", sent.Body.String(), err)
+		}
+		return answer
+	}
+	first := send("while its project answers")
+	if first.Duplicate || first.Recipient != agentAlone {
+		t.Fatalf("the keyed send to %s answers %+v, want it handed off to it", agentAlone, first)
+	}
+	stateAnswering(t, h.agents, "infra", false)
+	if again := send("after its project stopped answering"); !again.Duplicate || again.EventID != first.EventID || again.Recipient != agentAlone {
+		t.Errorf("the keyed retry to %s answers %+v, want the hand-off of %s as a duplicate", agentAlone, again, first.EventID)
+	}
+}
+
+func TestAKeyedSendToAHiddenTargetTakesAnEarlierAttemptInProcessForAMiss(t *testing.T) {
+	t.Parallel()
+	const visible = "ses_infra_visible"
+	h := newHiddenTargetRig(t)
+	requireStatus(t, h.subscribe(t, h.namedToken(visible, "INFRA"), visible), http.StatusOK, "the registration of the INFRA session")
+	laneOf := func(id string) string { return bus.ExceptionTopicPrefix + contracts.LegacyAgentSubject(id) }
+	ofHidden := testnats.StartUnansweredRelayOn(t, h.url, laneOf(hiddenRunning))
+	ofMissing := testnats.StartUnansweredRelayOn(t, ofHidden.URL(), laneOf(noTarget))
+	ofVisible := testnats.StartUnansweredRelayOn(t, ofMissing.URL(), laneOf(visible))
+	answered := map[string]*atomic.Int64{hiddenRunning: new(atomic.Int64), visible: new(atomic.Int64)}
+	for id, count := range answered {
+		inProcess, err := h.tap.Subscribe("test.in_process."+id, func(lookup *natsgo.Msg) {
+			count.Add(1)
+			_ = lookup.Respond([]byte(`{"error":{"code":503,"err_code":10158,"description":"duplicate message id is in process"}}`))
+		})
+		if err != nil {
+			t.Fatalf("answer the lookups of %s as in process: %v", id, err)
+		}
+		t.Cleanup(func() { _ = inProcess.Unsubscribe() })
+	}
+	if err := h.tap.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the in-process answers: %v", err)
+	}
+	client, err := bus.ConnectOwningStream([]string{ofVisible.URL()}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's client through the relays: %v", err)
+	}
+	t.Cleanup(client.Close)
+	h.deps.client, h.deps.handoff.client, h.deps.clock = client, client, clock.Real()
+	h.rebuildRoutes()
+	send := func(target, key string) *httptest.ResponseRecorder {
+		return h.call(t, http.MethodPost, h.outsider, sendRoute,
+			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the target","idempotency_key":%q}`, target, privIntruder, key))
+	}
+	missing := send(noTarget, "key-of-the-pending-send")
+	requireStatus(t, missing, http.StatusNotFound, "the keyed send to a missing session")
+	ofHidden.Misdirect(0, 100000, "test.in_process."+hiddenRunning)
+	ofVisible.Misdirect(0, 100000, "test.in_process."+visible)
+	requireAnsweredAs(t, "the keyed send with an earlier attempt in process", hiddenRunning, send(hiddenRunning, "key-of-the-pending-send"), missing, noTarget)
+	if n := answered[hiddenRunning].Load(); n != 1 {
+		t.Errorf("the send to %s looked up its key %d times, want once, as for a missing target", hiddenRunning, n)
+	}
+	if shown := send(visible, "key-of-the-pending-send"); shown.Code != http.StatusServiceUnavailable || !strings.Contains(shown.Body.String(), `"code":"maybe_stored"`) || shown.Header().Get("Retry-After") != "1" {
+		t.Errorf("control: the keyed send to %s with an earlier attempt in process answers %d %s (Retry-After %q), want 503 maybe_stored, Retry-After 1",
+			visible, shown.Code, shown.Body.String(), shown.Header().Get("Retry-After"))
+	}
+	ofHidden.PassThenDrop(0, 1000)
+	ofMissing.PassThenDrop(0, 1000)
+	unanswered := send(noTarget, "key-of-the-unanswered-send")
+	requireStatus(t, unanswered, http.StatusServiceUnavailable, "control: the keyed send to a missing session whose lookup is not answered")
+	requireAnsweredAs(t, "control: the keyed send whose lookup is not answered", hiddenRunning, send(hiddenRunning, "key-of-the-unanswered-send"), unanswered, noTarget)
+	h.requireNothingStored(t)
+}
+
+func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *testing.T) {
+	t.Parallel()
+	h := newHiddenTargetRig(t)
+	sessionRelay := testnats.StartUnansweredRelayOn(t, h.url, "$JS.API.DIRECT.GET.KV_"+bus.SessionBucket+"."+testnats.KVSubject(bus.SessionBucket, shownHiddenAgent))
+	conn := testnats.Connect(t, sessionRelay.URL())
+	t.Cleanup(conn.Close)
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(conn), session.WithSessionReplicas(1), session.WithSessionClock(h.harness.sessionClock.Now))
+	if err != nil {
+		t.Fatalf("open the session registry through the relay: %v", err)
+	}
+	testwait.Eventually(t, "that registry's copy of the sessions", func() bool {
+		_, state := sessions.Lookup(privIntruder)
+		return state != session.Gone
+	})
+	h.deps.sessions, h.deps.handoff.sessions, h.deps.clock = sessions, sessions, clock.Real()
+	h.rebuildRoutes()
+	h.answerProbes(t, shownHiddenAgent)
+	path := "/v1/registry/" + shownHiddenAgent + "?include=unresponsive"
+	if control := h.callShared(t, http.MethodGet, path, ""); control.Code != http.StatusOK || !strings.Contains(control.Body.String(), `"state":"unresponsive"`) {
+		t.Fatalf("control: the lookup by a caller no rule holds answers %d %s, want 200 unresponsive", control.Code, control.Body.String())
+	}
+	h.agentReadsUnanswered(t, shownHiddenAgent)
+	release := make(chan struct{})
+	sessionRelay.HoldNext(release)
+	held := time.AfterFunc(1900*time.Millisecond, func() { close(release) })
+	t.Cleanup(func() { held.Stop() })
+	started := time.Now()
+	if got := h.callShared(t, http.MethodGet, path, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
+		t.Errorf("the lookup by a caller no rule holds, with a slow session read and an agent read that does not answer, answers %d %s after %s, want 200 unresponsive inside the %s budget",
+			got.Code, got.Body.String(), time.Since(started), listenerSendRequestBudget)
 	}
 }

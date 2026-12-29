@@ -207,6 +207,10 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		candidates[id] = candidate{entry: entry, record: record}
 		probed = append(probed, id)
 	}
+	probed, err := shownByAgentEntry(ctx, d.handoff, hold, probed)
+	if err != nil {
+		return nil, err
+	}
 	probeCtx, cancel := d.clk().WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
 	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, id string) (relayProbe, error) {
@@ -249,6 +253,33 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		slices.SortFunc(rows, func(a, b listenerwire.SessionInfo) int { return cmp.Compare(a.SessionID, b.SessionID) })
 	}
 	return rows, nil
+}
+
+func shownByAgentEntry(ctx context.Context, h *legionHandoff, hold *privateHold, ids []string) ([]string, error) {
+	if !hold.mayHide() {
+		return ids, nil
+	}
+	reads := make([]legionEntryRead, len(ids))
+	var group errgroup.Group
+	group.SetLimit(listProbeConcurrency)
+	for i, id := range ids {
+		group.Go(func() error {
+			reads[i] = h.agentEntry(ctx, id, hold)
+			return nil
+		})
+	}
+	_ = group.Wait()
+	shown := ids[:0]
+	for i, id := range ids {
+		sought, needsList := soughtSession{state: session.Gone, recorded: true}.withAgent(reads[i], hold)
+		if needsList {
+			return nil, errPrivateProjectsUnknown
+		}
+		if sought.unseen == nil {
+			shown = append(shown, id)
+		}
+	}
+	return shown, nil
 }
 
 type sessionUnreadError struct {
