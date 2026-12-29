@@ -177,15 +177,24 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 }
 
 func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := c.p.pgxFor(ctx).BeginTx(ctx, options)
+	pool := c.p.pgxFor(ctx)
+	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
+	var tx pgx.Tx
+	var err error
+	var releaseConn func()
+	if acquireCtx == nil {
+		tx, err = pool.BeginTx(ctx, options)
+	} else {
+		tx, releaseConn, err = beginWithinAcquireBound(ctx, acquireCtx, pool, options)
+	}
 	if err != nil {
 		return nil, err
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if !poolguard.Tracked(ctx) && beforeCommit == nil {
+	if !poolguard.Tracked(ctx) && beforeCommit == nil && releaseConn == nil {
 		return tx, nil
 	}
-	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}, nil
+	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn}, nil
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -657,8 +666,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     event back.
 //
 // The other leased names are:
-//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
-//     request to answer, beside a reconcile pass that holds its own for minutes.
+//   - ci-verify: every CI verify pass (cireconcile.VerifyLease), apart from a reconcile pass
+//     that can hold its own lease for minutes.
 //   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
@@ -2044,6 +2053,48 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.conn.BeginTx(ctx, options)
 }
 
+// ErrAcquireWait reports that the pool waited for capacity or made a connection.
+var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
+
+type acquireBoundKey struct{}
+
+// BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
+// transaction with ctx. A pool wait releases the connection without beginning.
+func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.conn.BeginTx(context.WithValue(ctx, acquireBoundKey{}, acquireCtx), options)
+}
+
+func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+	waited := pool.Stat().EmptyAcquireCount()
+	conn, err := pool.Acquire(acquireCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	release := conn.Release
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := acquireCtx.Err(); err != nil {
+		return nil, nil, err
+	}
+	// The counter also includes other callers. Refresh when any wait overlaps
+	// this acquisition. Health pings and scheduling delays do not increment it.
+	if pool.Stat().EmptyAcquireCount() != waited {
+		return nil, nil, ErrAcquireWait
+	}
+	tx, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	release = nil
+	return tx, conn.Release, nil
+}
+
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
 // An error rolls the transaction back, and Commit returns that error.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
@@ -2135,6 +2186,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	releaseConn  func()
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -2157,6 +2209,10 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+	}
+	if t.releaseConn != nil {
+		t.releaseConn()
+		t.releaseConn = nil
 	}
 }
 

@@ -402,8 +402,6 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 	}
 }
 
-// The merge bot judges a staging push's run of ci.yaml by its jobs, and GitHub lists a skipped job
-// too: the workflow runs on pushes to automation/merge-bot/** alone, and ci is its one job.
 func TestRequiredSetRunsCIOnStagingPushes(t *testing.T) {
 	t.Parallel()
 	const workflow = `
@@ -454,16 +452,110 @@ jobs:
 	}
 }
 
-// The repository's own ci.yaml. Any change to it that this check refuses fails here, in the pull
-// request that makes it, and not later in an operator's reading of main: a new job or trigger, needs
-// on a job, a ci job that a ready pull request can skip, rename or never start, or a workflow that no
-// merge bot staging push runs.
+func TestRequiredSetPackageJobs(t *testing.T) {
+	t.Parallel()
+	const prepare = `  prepare-packages:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection
+    runs-on: ubuntu-24.04
+    steps: [{run: 'prepare'}]
+`
+	const worker = `  package-part:
+    needs: prepare-packages
+    if: github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.prepare-packages.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    steps: *checks
+`
+	const workflow = `on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+` + stagingPush + `jobs:
+  ci:
+    name: ` + ciReadyName + `
+    needs: [prepare-packages, package-part]
+    if: always() && (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    steps: &checks
+      - run: 'test'
+` + prepare + worker
+	const (
+		ciNeeds   = "    needs: [prepare-packages, package-part]\n"
+		partNeeds = "    needs: prepare-packages\n"
+		partSteps = "    steps: *checks\n"
+		ignore    = "    continue-on-error: true\n"
+		reuse     = "    uses: ./.github/workflows/shared.yml\n"
+		matrix    = "    strategy: {matrix: {part: [1, 2]}}\n"
+	)
+	for _, tc := range []struct {
+		name, old, replacement string
+		code                   int
+		fault                  string
+	}{
+		{"native jobs with shared steps", "", "", 0, ""},
+		{"only prepare", worker, "", 1, `unexpected job "prepare-packages"`},
+		{"only worker", prepare, "", 1, `unexpected job "package-part"`},
+		{"renamed ci", "  ci:\n", "  other:\n", 1, "has no job ci"},
+		{"renamed worker", "  package-part:\n", "  other:\n", 1, `unexpected job "other"`},
+		{"extra job", worker, worker + "  extra: {if: false}\n", 1, `unexpected job "extra"`},
+		{"named prepare", "  prepare-packages:\n", "  prepare-packages:\n    name: ci\n", 1, `job "prepare-packages" must not set a name`},
+		{"named worker", partNeeds, partNeeds + "    name: package-part\n", 1, `job "package-part" must not set a name`},
+		{"unnamed ci", "    name: " + ciReadyName + "\n", "", 1, `job "ci" must use the name`},
+		{"draft passes as ci", ciReadyName, "ci", 1, `job "ci" must use the name`},
+		{"prepare depends on ci", "  prepare-packages:\n", "  prepare-packages:\n    needs: ci\n", 1, `job "prepare-packages" must not depend`},
+		{"worker missing needs", partNeeds, "", 1, `job "package-part" must have needs: prepare-packages`},
+		{"worker depends on ci", partNeeds, "    needs: ci\n", 1, `job "package-part" must have needs`},
+		{"ci missing needs", ciNeeds, "", 1, `job "ci" must have needs`},
+		{"ci ignores worker", ciNeeds, "    needs: [prepare-packages]\n", 1, `job "ci" must have needs`},
+		{"ci repeats worker", ciNeeds, "    needs: [package-part, package-part]\n", 1, `job "ci" must have needs`},
+		{"prepare threshold", "!inputs.selection", "!inputs.selection && github.event.pull_request.changed_files >= 6", 1, `job "prepare-packages" must run with if:`},
+		{"prepare ignores selection", " && !inputs.selection", "", 1, `job "prepare-packages" must run with if:`},
+		{"worker on push", "github.event_name == 'pull_request' && needs.", "needs.", 1, `job "package-part" must run with if:`},
+		{"worker on empty parts", "outputs.parts != ''", "outputs.parts == ''", 1, `job "package-part" must run with if:`},
+		{"ci skips after skipped helpers", "always() && (" + ciReadyCondition + ")", ciReadyCondition, 1, `job "ci" must run with if: always()`},
+		{"ci skips on push", "always() && (github.event_name == 'push' || ", "always() && (", 1, `job "ci" must run with if:`},
+		{"ci skips on failure", "always()", "success()", 1, `job "ci" must run with if:`},
+		{"missing ci condition", "    if: " + ciJoinCondition + "\n", "", 1, `job "ci" must run with if:`},
+		{"missing prepare condition", "    if: " + ciPrepareCondition + "\n", "", 1, `job "prepare-packages" must run with if:`},
+		{"missing worker condition", "    if: " + ciPartCondition + "\n", "", 1, `job "package-part" must run with if:`},
+		{"missing ready trigger", ", ready_for_review", "", 1, "leaves out ready_for_review"},
+		{"missing staging trigger", stagingPush, "", 1, "has no push trigger"},
+		{"ci ignores errors", ciNeeds, ciNeeds + ignore, 1, `job "ci" must not set continue-on-error`},
+		{"prepare ignores errors", "  prepare-packages:\n", "  prepare-packages:\n" + ignore, 1, `job "prepare-packages" must not set continue-on-error`},
+		{"worker ignores errors", partNeeds, partNeeds + ignore, 1, `job "package-part" must not set continue-on-error`},
+		{"ci matrix", ciNeeds, ciNeeds + matrix, 1, `job "ci" must not set a strategy`},
+		{"prepare matrix", "  prepare-packages:\n", "  prepare-packages:\n" + matrix, 1, `job "prepare-packages" must not set a strategy`},
+		{"missing worker strategy", "    strategy:\n", "    other:\n", 1, "strategy.matrix.part"},
+		{"wrong matrix dimension", "        part:", "        other:", 1, "strategy.matrix.part"},
+		{"extra matrix dimension", "        part:", "        other: [1, 2]\n        part:", 1, "strategy.matrix.part"},
+		{"empty parts", "${{ fromJSON(needs.prepare-packages.outputs.parts) }}", "[]", 1, "strategy.matrix.part"},
+		{"reusable ci", ciNeeds, ciNeeds + reuse, 3, "jobs.ci.uses"},
+		{"reusable prepare", "    steps: [{run: 'prepare'}]\n", reuse, 3, "jobs.prepare-packages.uses"},
+		{"reusable worker", partSteps, reuse, 3, "jobs.package-part.uses"},
+		{"missing prepare steps", "    steps: [{run: 'prepare'}]\n", "", 3, "jobs.prepare-packages.steps"},
+		{"missing worker steps", partSteps, "", 3, "jobs.package-part.steps"},
+		{"conflicting shared step", "- run: 'test'", "- {run: 'test', uses: other}", 3, "jobs.package-part.steps[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.old != "" && strings.Count(workflow, tc.old) != 1 {
+				t.Fatalf("expected one occurrence of %q", tc.old)
+			}
+			record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(strings.Replace(workflow, tc.old, tc.replacement, 1))(&record)
+			code, output := runRequiredSet(t, record, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, output)
+		})
+	}
+}
+
 func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 	t.Parallel()
-	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
-	if err != nil {
-		t.Fatalf("read the repository's ci.yaml (the test's data names //:.github/workflows/ci.yaml): %v", err)
-	}
+	text := readRepositoryCIWorkflow(t)
+	_, ci, _ := strings.Cut(text, "\n  ci:\n")
+	_, guard, _ := strings.Cut(ci, "    if:")
+	prefix, _, _ := strings.Cut(guard, "github.event_name == 'push'")
 	for _, tc := range []struct {
 		name, old, new string
 		code           int
@@ -475,13 +567,13 @@ func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 		{"with paths: ['docs/**']", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    paths: ['docs/**']\n", 1, "has a paths filter"},
 		{"without the staging push trigger", "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1, "has no push trigger for automation/merge-bot/**"},
 		{"with pushes to main again", "branches: ['automation/merge-bot/**']", "branches: [main]", 1, "has a push trigger other than branches: ['automation/merge-bot/**'] alone"},
-		{"with ci kept off staging pushes", "      github.event_name == 'push'\n      || ", "      ", 1, "so it must run with if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"},
+		{"with ci kept off staging pushes", "    if:" + prefix + "github.event_name == 'push'", "    if:" + prefix + "false", 1, "must run with if:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			workflow := string(text)
+			workflow := text
 			if tc.old != "" {
-				if workflow = strings.Replace(workflow, tc.old, tc.new, 1); workflow == string(text) {
+				if workflow = strings.Replace(workflow, tc.old, tc.new, 1); workflow == text {
 					t.Fatalf("the repository's ci.yaml holds no %q to replace", tc.old)
 				}
 			}
@@ -522,6 +614,8 @@ jobs:
 		fault      string
 	}{
 		{"main's job skips drafts under the draft name", workflow, 0, ""},
+		{"the full check may also call this job", strings.Replace(workflow, "on:\n", "on:\n  workflow_call:\n", 1), 0, ""},
+		{"a call cannot replace a pull request", strings.Replace(workflow, "  pull_request:\n", "  workflow_call:\n", 1), 1, "has no pull_request trigger"},
 		{"the same job without the staging push trigger", strings.Replace(workflow, "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1), 1, "has no push trigger for automation/merge-bot/**"},
 		{"a condition that also skips a ready pull request", strings.Replace(workflow, draftCondition+"\n", draftCondition+" && github.actor != 'dependabot[bot]'\n", 1), 1, needsCondition},
 		{"a condition that skips every pull request", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'push' || github.event_name == 'pull_request' && false", 1), 1, needsCondition},

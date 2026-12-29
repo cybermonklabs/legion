@@ -1,10 +1,26 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, `ci` builds what the affected small tests need, runs those tests and then builds the other affected targets, until the first failure.
+On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+When a build or test fails, the required check stops instead of waiting for the remaining tests.
+Only the tests that finished before it stopped have results.
+The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
+For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
+The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
+The check fails if the package list is empty or either command fails.
+Remove a label from `KNOWN_FAILURES` with its repair.
+The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
+Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
+The check reports removed or renamed tests without blocking the change.
+For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
+They reject `FLAKY` and retries even when the final attempt passed.
+The separate `Full CI` workflow has one job, not required for merging.
+`Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-After a build that let no test start, `bep.json` holds the build's records.
-If a pull request's first build did not pass, `test-build.json` holds its records.
+On a pull request, download `bazel-bep` from `CI` and `bazel-bep-larger` from `Full CI`.
+On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
 `cachedLocally` and `executionInfo.cachedRemotely` distinguish cached results from tests that executed.
@@ -25,13 +41,16 @@ This step fails the job on its own, and does not change the result of `Build and
 ## Failed targets and interruptions
 
 Download `bazel-bep` from the run and read `ci-failed-targets.json` for the tests and `ci-failed-targets-build.json` for the build.
-If a pull request's first build did not pass, `ci-failed-targets-test-build.json` describes it, and `ci-failed-targets.json` also names its failures.
-`bazel test` builds a failed part again.
-If that second attempt succeeds, the job still fails, and the target's row has the phase `test-build`.
+In older `Full selection` jobs, `ci-failed-targets-test-build.json` describes a failed prerequisite build and `ci-failed-targets.json` also names its failures.
+If that job ran `//bazel/go:check_go_work_sum` separately, `go-work-sum-bep.json` holds its events and `ci-failed-targets-guard.json` describes the command.
+The combined `ci-failed-targets.json` can name a failure in the `guard` phase even when its own `exit_code` is 0.
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
+If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
+The failed inventory check keeps the run red, so the next run still compares against the last successful run.
+If the repair must start immediately, a person can cancel the run whose inventory check failed.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
 A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
@@ -42,8 +61,9 @@ Readers must match the producer, run and revision and reject versions they do no
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null if that command did not start.
 `termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
-With `timed_out`, `exit_code` is 124, or 137 if Bazel did not stop within 5 seconds and was killed.
+With `timed_out`, `exit_code` is 124, or 137 if Bazel did not stop within 5 seconds and was killed, or null if the job could not write it.
 A client that something else killed is `interrupted` with 137.
+A command that did not reach the deadline and whose exit code the job could not write, as on a full disk, is `interrupted` with a null `exit_code`, even if it ended by itself and later commands ran.
 `event_file` is `complete`, `incomplete` or `missing`.
 `complete` describes the event stream, not how many requested targets ran.
 An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.
@@ -53,8 +73,10 @@ If the job did not save the file's size at that moment, no event counts.
 `events_read` is false if no event of the file counts: then an empty list does not say that nothing failed.
 
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
-The `phase` of a row is `test-build` for a pull request's first build, `test` or `build`.
+The `phase` of a row is `test` or `build`, or in older jobs also `test-build` or `guard`.
 A build failure that `bazel test` repeats has one row, with the phase `test`.
+The older `Full selection` job wrote its records after the tests, after the separate workspace check if it ran, and again at its end.
+If a later write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that an earlier write named for that command.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
 The text can also hold the log of a test that failed at the same time, and it ends early if the action printed a line that starts like one of Bazel's own, such as `INFO` or `Target`.
@@ -63,7 +85,7 @@ A text over 4,000 characters loses its middle.
 `unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
 `tests_judged` counts observed target and configuration pairs with a judged test summary; it is a lower bound when the event file is incomplete, or null when an incomplete test invocation yielded no trusted summary.
 The record of a build reports `tests_judged: 0`.
-On a pull request it lists each target that the build did not finish after its first failure as `ABORTED:INCOMPLETE`.
+In older `Full selection` jobs it lists each target that the build did not finish after its first failure as `ABORTED:INCOMPLETE`.
 
 `test_attempts` identifies each observed attempt by label, configuration, run, shard and attempt, with its Bazel status, cache provenance and the report URIs Bazel emitted.
 Where available, `xml_path` points to the collected XML, and `case_signals` preserves the XML's retry and failure markers and any case file or line it names.

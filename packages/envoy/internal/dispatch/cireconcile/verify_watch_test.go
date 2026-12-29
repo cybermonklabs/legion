@@ -341,7 +341,7 @@ func TestARequestPurgedWithNoMarkerLeavesTheListingOnceItsDeleteFindsItGone(t *t
 	h := newVerifyHarness(t, verdictAppID)
 	head := verifyHead(1)
 	revision := h.mustPutVerifyRequest(h.ciBucket(), head, 1)
-	h.waitListed(head, revision)
+	request := h.waitListed(head, revision)
 
 	if err := h.bus.JS().PurgeStream("KV_"+bus.CIStateBucket, &nats.StreamPurgeRequest{Subject: testnats.KVSubject(bus.CIStateBucket, verifyRequestKey(head))}); err != nil {
 		t.Fatalf("purge the request's key: %v", err)
@@ -350,7 +350,7 @@ func TestARequestPurgedWithNoMarkerLeavesTheListingOnceItsDeleteFindsItGone(t *t
 	if err != nil {
 		t.Fatalf("bind a writer: %v", err)
 	}
-	if err := writer.DoneVerifying(h.ctx, head, revision); err != nil {
+	if err := writer.DoneVerifying(h.ctx, request); err != nil {
 		t.Fatalf("done verifying the purged request: %v", err)
 	}
 	if got := h.listing(); got.Err != nil || got.holdsHead(head) {

@@ -38,6 +38,18 @@ import (
 // Repo is the repository the harness's window judges: the origin fixture's, o/r.
 const Repo = "o/r"
 
+// RepositoryID is GitHub's id of Repo as the fake GitHub answers it: in its repository read
+// (GET /repos/o/r), as the base repository of each pull request read, and as the id Issue
+// records for each project that names Repo, as Dispatch records it from that repository read
+// (project_repository_ids). It is crc32.ChecksumIEEE(Repo)+1, the id the api tests' fixtures
+// (testPullIDs) give a repository, so the head rows of Repo they write agree with the harness.
+const RepositoryID int64 = 282951027
+
+// PullRequestID is GitHub's id of Repo's pull request number as the fake GitHub answers it and
+// the head rows the harness writes carry it: RepositoryID*1_000_000_000+number, as the api tests'
+// fixtures (testPullID) give it.
+func PullRequestID(number int) int64 { return RepositoryID*1_000_000_000 + int64(number) }
+
 // Review is one reviewer's latest opinion of a pull request as the fake GitHub holds it: the
 // reviewer, the commit it was given on, and WriteAccess, whether the reviewer can write to Repo. A
 // read that asks for the writers' reviews alone (latestOpinionatedReviews(writersOnly: true)) is
@@ -371,7 +383,9 @@ type PullRead struct{ Path, Token string }
 // commits, as GitHub does, where it answers 404 otherwise: the one read of a pull request
 // Dispatch's attribution makes (delivery.Attributor.RefreshPullRequestHead). The pull request is
 // open at the head it holds, its head repository Repo unless it is a fork's, its title Title, its
-// body Body and its commits' messages Commits. A number the fake does not hold is 404.
+// body Body and its commits' messages Commits, with GitHub's ids, as GitHub always answers them:
+// its own (PullRequestID) and its base repository's, Repo's (RepositoryID). A number the fake does
+// not hold is 404.
 func (g *GitHub) ServePullReads() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -517,11 +531,11 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 			updated = p.UpdatedAt.UTC().Format(time.RFC3339)
 		}
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
+			"id": PullRequestID(n), "number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
 			"state": "open", "merged": false, "updated_at": updated,
 			"changed_files": changed,
 			"head":          map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": headRepo},
-			"base":          map[string]any{"ref": p.BaseRef},
+			"base":          map[string]any{"ref": p.BaseRef, "repo": map[string]any{"id": RepositoryID, "full_name": Repo}},
 		})
 	}
 }
@@ -787,7 +801,9 @@ func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
 // rank rank, as a new issue or over the one there. The window ranks it by that board rank, then
 // its creation time, then its key; its priority orders nothing. A project Issue makes has Repo as
 // its default repository, so the issue is one of Repo's, which a pull request's claim or key must
-// name; a project the test made before keeps its own.
+// name; a project the test made before keeps its own. Issue records RepositoryID for each project
+// that names Repo (recordRepositoryID), as Dispatch records it when a project's default
+// repository is written, so a pull request of Repo credits the issue.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
 	h.t.Helper()
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
@@ -803,6 +819,19 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, stored, rank)
+	h.recordRepositoryID()
+}
+
+// recordRepositoryID records RepositoryID, GitHub's id of Repo, for each project that names Repo
+// as its default repository or as an issue's own, by the statement Dispatch records it with from
+// GitHub's repository read (delivery's recordProjectRepositoryIDs): a recorded id never changes.
+func (h *Harness) recordRepositoryID() {
+	h.t.Helper()
+	h.Exec(`insert into project_repository_ids (project, repo, repository_id)
+		select n.project, lower($1), nullif($2::bigint, 0) from (select key from projects where lower(default_repo) = lower($1)
+			union select project_key from issues where lower(repo) = lower($1)) n(project)
+		on conflict (project, repo) do update set repository_id = excluded.repository_id
+		where project_repository_ids.repository_id is null and excluded.repository_id is not null`, Repo, RepositoryID)
 }
 
 // SetPrivate makes Repo private, or public, as the fake answers the read of its queue and as the
@@ -862,9 +891,10 @@ func (h *Harness) Dependents(issue, project string, n int) {
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
-// pull request's head row (UpsertPullRequestHead), linked to the issue its harness-only field
-// issue_key names, a read that found none where that is ""; then the payload goes through
-// delivery.RecordWindowEnvelope.
+// pull request's head row (UpsertPullRequestHead) with GitHub's ids of it (RepositoryID,
+// PullRequestID), as the listener's envelope of every pull request event carries them, linked to
+// the issue its harness-only field issue_key names, a read that found none where that is ""; then
+// the payload goes through delivery.RecordWindowEnvelope.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -874,7 +904,8 @@ func (h *Harness) Deliver(payload map[string]any) {
 		head := delivery.PullRequestHead{
 			Repo: Repo, Number: number, HeadSHA: fmt.Sprint(payload["head_sha"]), HeadRef: fmt.Sprint(payload["head_ref"]),
 			BaseRef: fmt.Sprint(payload["base_ref"]), State: "open", Title: fmt.Sprint(payload["title"]),
-			URL: fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
+			URL:              fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
+			PullRepositoryID: RepositoryID, PullRequestID: PullRequestID(number),
 		}
 		now := time.Now()
 		head.CheckedAt, head.AttributionComplete = &now, true
@@ -1435,15 +1466,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.Count(path, "/") == 3:
 		repo := strings.TrimPrefix(path, "/repos/")
-		index := slices.Index(g.scopedRepos, repo)
-		if index < 0 {
-			index = len(g.scopedRepos)
-			g.scopedRepos = append(g.scopedRepos, repo)
-		}
-		g.encode(w, http.StatusOK, map[string]any{"id": index + 1, "full_name": repo})
+		g.encode(w, http.StatusOK, map[string]any{"id": g.repositoryID(repo), "full_name": repo})
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
 		var grant struct {
-			RepositoryIDs []int             `json:"repository_ids"`
+			RepositoryIDs []int64           `json:"repository_ids"`
 			Permissions   map[string]string `json:"permissions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&grant); err != nil || len(grant.Permissions) == 0 {
@@ -1462,12 +1488,13 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var scope []map[string]any
 		if len(grant.RepositoryIDs) > 0 {
 			id := grant.RepositoryIDs[0]
-			if len(grant.RepositoryIDs) != 1 || id <= 0 || id > len(g.scopedRepos) || len(grant.Permissions) != 1 {
+			name, known := g.scopedRepo(id)
+			if len(grant.RepositoryIDs) != 1 || !known || len(grant.Permissions) != 1 {
 				g.t.Errorf("invalid scoped mint: %+v", grant)
 				g.encode(w, http.StatusUnprocessableEntity, map[string]any{"message": "token must be scoped"})
 				return
 			}
-			scope = []map[string]any{{"id": id, "full_name": g.scopedRepos[id-1]}}
+			scope = []map[string]any{{"id": id, "full_name": name}}
 		}
 		switch {
 		case grant.Permissions["checks"] == "write":
@@ -1515,6 +1542,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
 		}
 		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/main" && commitid.Valid(g.base):
+		g.encode(w, http.StatusOK, map[string]any{
+			"ref":    "refs/heads/main",
+			"object": map[string]string{"sha": g.base, "type": "commit"},
+		})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/compare/"):
 		g.compareAnswer(w, path)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
@@ -1586,6 +1618,33 @@ func (g *GitHub) latestCheckName(id int64) string {
 		}
 	}
 	return ""
+}
+
+// repositoryID is GitHub's id of repo as the fake answers its repository read: RepositoryID for
+// Repo, and for another repository its place among the others the fake was asked of, from 1. The
+// caller holds g.mu.
+func (g *GitHub) repositoryID(repo string) int64 {
+	if strings.EqualFold(repo, Repo) {
+		return RepositoryID
+	}
+	index := slices.Index(g.scopedRepos, repo)
+	if index < 0 {
+		index = len(g.scopedRepos)
+		g.scopedRepos = append(g.scopedRepos, repo)
+	}
+	return int64(index + 1)
+}
+
+// scopedRepo is the repository whose repository read answered id (repositoryID), which a token
+// mint scoped to id covers. The caller holds g.mu.
+func (g *GitHub) scopedRepo(id int64) (string, bool) {
+	switch {
+	case id == RepositoryID:
+		return Repo, true
+	case id > 0 && id <= int64(len(g.scopedRepos)):
+		return g.scopedRepos[id-1], true
+	}
+	return "", false
 }
 
 func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {
