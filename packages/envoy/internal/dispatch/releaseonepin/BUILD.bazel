@@ -26,7 +26,6 @@ go_test(
         "base_payload_schema.go",  # keep
         "base_senders.go",  # keep
         "//packages/contracts:fixtures/base-dispatch-frame-schema.json",  # keep
-        "//packages/envoy-client:test/base-release-reader.ts",  # keep
         "//packages/envoy/scripts:dispatch-build-pins.txt",  # keep
         "@legion_release_one_base_280d0af4//:root_package_json",  # keep
         "@legion_release_one_base_280d0af4//:srcs",  # keep

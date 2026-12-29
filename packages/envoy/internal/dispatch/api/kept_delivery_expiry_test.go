@@ -22,7 +22,7 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	var id string
 	var claimed time.Time
-	relayed := func(postKind, reason string, attemptOf func(model.DeliveryIntent) relayedAttempt) func(sendOutcome) (string, error) {
+	relayed := func(postKind, reason string, comment model.Comment) func(sendOutcome) (string, error) {
 		intent := model.DeliveryIntent{PostKind: postKind, PostID: id, Target: target, Attempt: 1}
 		if err := database.Pool.QueryRow(ctx, `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at)
@@ -30,7 +30,7 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 		`, postKind, id, target, target, reason, "kept-"+id, claimed).Scan(&intent.ID); err != nil {
 			t.Fatalf("commit the intent of %s %s: %v", postKind, id, err)
 		}
-		attempt := attemptOf(intent)
+		attempt := &commentRelay{s: s, intent: intent, comment: comment, actor: actor}
 		return func(outcome sendOutcome) (string, error) {
 			in := relaySettle{claim: attemptClaim{attempt: 1, claimedAt: claimed}, updateAttempt: true}
 			in.intentState = intentStateForOutcome(outcome)
@@ -62,10 +62,8 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 			t.Fatalf("load comment %s: %v", id, err)
 		}
 		return keptAttempt{
-			post: listenerwire.DispatchPost{Kind: kind, ID: id},
-			settle: relayed(model.IntentPostComment, model.IntentReasonMention, func(intent model.DeliveryIntent) relayedAttempt {
-				return &commentRelay{s: s, intent: intent, comment: comment, actor: actor}
-			}),
+			post:   listenerwire.DispatchPost{Kind: kind, ID: id},
+			settle: relayed(model.IntentPostComment, model.IntentReasonMention, comment),
 			read: func() (string, *string, *string, string) {
 				var state string
 				var failure, envelope *string
@@ -95,10 +93,8 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 		t.Fatalf("load the comment of message %s: %v", id, err)
 	}
 	return keptAttempt{
-		post: listenerwire.DispatchPost{Kind: kind, ID: id},
-		settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) relayedAttempt {
-			return &commentRelay{s: s, intent: intent, comment: comment, actor: actor}
-		}),
+		post:   listenerwire.DispatchPost{Kind: kind, ID: id},
+		settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, comment),
 		read: func() (string, *string, *string, string) {
 			var state string
 			var failure, envelope *string

@@ -7,18 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
 
 func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
 	t.Helper()
-	const helper = "packages/envoy-client/test/base-release-reader.ts"
-	helperCommit := regexp.MustCompile(`(?m)^export const BASE_RELEASE_COMMIT = "([0-9a-f]{40})";`).FindSubmatch(readRepositoryFile(t, helper))
-	if len(helperCommit) != 2 || string(helperCommit[1]) != pin {
-		t.Fatalf("%s must name %s as BASE_RELEASE_COMMIT", helper, pin)
-	}
 	rootRunfile := os.Getenv("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON")
 	if rootRunfile == "" {
 		t.Fatal("RELEASE_ONE_BASE_ROOT_PACKAGE_JSON is unset: run releaseonepin_test through Bazel with its pinned archive data")

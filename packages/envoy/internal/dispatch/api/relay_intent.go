@@ -74,7 +74,7 @@ func isUndecodable(err error) bool {
 func (s *server) tryIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, endUnreadable bool,
 ) (model.IntentOutcome, error) {
-	attempt := s.relayedAttemptOf(intent)
+	attempt := &commentRelay{s: s, intent: intent}
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
 		return s.settleRelayIntent(ctx, intent, attempt, in, fence)
 	}
@@ -281,7 +281,7 @@ func loadPendingIntent(ctx context.Context, q queryer, id string) (model.Deliver
 }
 
 func (s *server) endUnsentTry(
-	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, untried relayAttemptState,
+	ctx context.Context, intent model.DeliveryIntent, attempt *commentRelay, untried relayAttemptState,
 	stamped, limit, sendBy time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
@@ -305,27 +305,6 @@ func (s *server) endUnsentTry(
 		return model.IntentOutcome{Retry: true, AwaitsRoleService: true, Error: "the post's send window is being decided again after an unsent try"}, nil
 	}
 	return model.IntentOutcome{}, model.ErrFencePassed
-}
-
-type relayedAttempt interface {
-	load(ctx context.Context) (found bool, err error)
-	inspectAndClaim(ctx context.Context) (relayAttemptState, error)
-	prepare(ctx context.Context, state relayAttemptState) (send resolvedDelivery, instead *relaySettle, err error)
-	undoStopped(ctx context.Context, fence model.Fence) error
-	refuseStale(ctx context.Context, target ResolvedMention) (instead *relaySettle, err error)
-	stampFirstTry(ctx context.Context, state relayAttemptState, fence model.Fence) (firstTried *time.Time, err error)
-	clearFirstTry(ctx context.Context, untried relayAttemptState, written time.Time, fence model.Fence) error
-	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
-	createdAt() time.Time
-	answer(ctx context.Context, outcome sendOutcome, state relayAttemptState) (relayAnswer, error)
-	post() listenerwire.DispatchPost
-	ownerEvents() []model.Event
-	settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error)
-	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (row settledAttempt, mine bool, err error)
-}
-
-func (s *server) relayedAttemptOf(intent model.DeliveryIntent) relayedAttempt {
-	return &commentRelay{s: s, intent: intent}
 }
 
 type relayAttemptState struct {
@@ -389,7 +368,7 @@ type settledAttempt struct {
 }
 
 func (s *server) settleRelayIntent(
-	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt *commentRelay, in relaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -477,7 +456,7 @@ func (s *server) endUnreadableIntent(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	state, lastError, err := s.relayedAttemptOf(intent).endUnreadable(ctx, tx, failure)
+	state, lastError, err := (&commentRelay{s: s, intent: intent}).endUnreadable(ctx, tx, failure)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		state, lastError = model.DeliveryStateFailed, &failure
@@ -639,7 +618,7 @@ func (s *server) deferHeldIntent(
 }
 
 func (s *server) settlePastBoundIntent(
-	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState, now time.Time,
+	ctx context.Context, intent model.DeliveryIntent, attempt *commentRelay, state relayAttemptState, now time.Time,
 	fence model.Fence,
 ) (model.IntentOutcome, error) {
 	var failure string

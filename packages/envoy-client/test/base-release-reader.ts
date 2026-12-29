@@ -3,8 +3,6 @@ import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const BASE_RELEASE_COMMIT = "280d0af413871e545b9f3bf81afdeb3483d7f64b";
-
 export interface BaseReleaseReader {
   readonly DispatchTargetedFrameSchema: {
     safeParse(value: unknown): { readonly success: boolean };
@@ -51,9 +49,7 @@ export async function loadBaseReleaseReader(directory: string): Promise<BaseRele
   const archived = (path: string): string => {
     const file = realpathSync(path);
     if (!within(archive, file)) {
-      throw new Error(
-        `the base reader at ${BASE_RELEASE_COMMIT} reached code outside its archive: ${file}`
-      );
+      throw new Error(`the base reader reached code outside its archive ${archive}: ${file}`);
     }
     return file;
   };
@@ -73,7 +69,7 @@ export async function loadBaseReleaseReader(directory: string): Promise<BaseRele
     const exported = exports[key];
     const target = typeof exported === "string" ? exported : exported?.bun;
     if (target === undefined) {
-      throw new Error(`the archive at ${BASE_RELEASE_COMMIT} has no Bun export for ${specifier}`);
+      throw new Error(`the archive ${archive} has no Bun export for ${specifier}`);
     }
     return archived(resolve(root, target));
   };
@@ -90,7 +86,7 @@ export async function loadBaseReleaseReader(directory: string): Promise<BaseRele
     format: "esm",
     plugins: [
       {
-        name: `base-release-${BASE_RELEASE_COMMIT}`,
+        name: "base-release-reader",
         setup(build) {
           build.onResolve({ filter: /.*/ }, ({ path, importer }) => {
             if (isBuiltin(path)) return { path, external: true };
@@ -122,10 +118,7 @@ export async function loadBaseReleaseReader(directory: string): Promise<BaseRele
     ],
   });
   if (!result.success) {
-    throw new AggregateError(
-      result.logs,
-      `could not load the archived base reader at ${BASE_RELEASE_COMMIT}`
-    );
+    throw new AggregateError(result.logs, `could not load the base reader archived at ${archive}`);
   }
   const [bundle] = result.outputs;
   if (bundle === undefined || result.outputs.length !== 1) {
