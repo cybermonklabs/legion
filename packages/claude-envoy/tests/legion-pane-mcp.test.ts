@@ -308,11 +308,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         payload_summary: "Start implementing",
       }),
     })
-    await waitFor(
-      async () => inboxLines.length > 0,
-      "the delivery to reach the inbox",
-      output,
-    )
+    await waitFor(async () => inboxLines.length > 0, "the delivery to reach the inbox", output)
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")
   } finally {
@@ -460,138 +456,160 @@ test("a restarted Claude Legion pane replays a bound report whose Dispatch reply
   }
 })
 
-test.each(["accepted", "refused"] as const)("a Claude pane repeats a report after its %s answer is lost and the checkout moves", async (outcome) => {
-  useRowGuard(45_000)
-  const pane = await legionPaneFixture({
-    role: "tester",
-    claimToken: "legion-legion-legion-208-tester",
-  })
-  const run = "00000000-0000-4000-8000-000000000201"
-  const binding = "00000000-0000-4000-8000-000000000202"
-  const commit = "a".repeat(40)
-  const summary = "Finished the assigned step."
-  const token = fixtureSecret("dsp")
-  const issue = "LEGION-208"
-  const reportPath = `/api/v2/issues/${issue}/runs/${run}/reports`
-  const refusal = { code: "RUN_REPORT_INPUT", error: "Correct the report input." }
-  const refusalMessage = `${refusal.code}: ${refusal.error}`
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000203",
-    issue,
-    run,
-    launch: 1,
-    session: SESSION,
-    summary,
-    body: "",
-    status: "accepted",
-    commit,
-  }
-  const sent: Array<{ key: string; body: string }> = []
-  const dispatch = Bun.serve({
-    port: 0,
-    hostname: loopbackHost(),
-    async fetch(request) {
-      if (request.method !== "PUT" || new URL(request.url).pathname !== reportPath) {
-        return new Response(null, { status: 404 })
-      }
-      if (request.headers.get("authorization") !== `Bearer ${token}`) {
-        return new Response(null, { status: 403 })
-      }
-      const key = request.headers.get("idempotency-key")
-      if (!key) return new Response(null, { status: 400 })
-      const body = await request.text()
-      sent.push({ key, body })
-      const original = sent[0]
-      if (original?.key !== key || original.body !== body) {
-        return Response.json({ code: "RUN_REPORT_CONFLICT", error: "report changed" }, { status: 409 })
-      }
-      return outcome === "accepted"
-        ? Response.json(receipt)
-        : Response.json(refusal, { status: 400 })
-    },
-  })
-  try {
-    const head = join(pane.root, "checkout-head")
-    await writeFile(head, commit)
-    await writeFile(
-      join(pane.root, "jj"),
-      '#!/bin/sh\nset -eu\n[ "$1" = "-R" ]\nshift 2\n' +
-        '[ "$*" = "log -r @- --no-graph -T commit_id" ]\n' +
-        'printf "read\\n" >> checkout-reads\nexec /bin/cat checkout-head\n',
-      { mode: 0o700 },
-    )
-    const env = {
-      DISPATCH_URL: dispatch.url.origin,
-      DISPATCH_TOKEN: token,
-      LEGION_ISSUE: issue,
-      LEGION_WORKSPACE: pane.root,
-      PATH: `${pane.root}:${process.env["PATH"] ?? ""}`,
-    }
-    const call = {
-      name: "legion",
-      arguments: {
-        op: "handoff_complete",
-        summary,
-        task_report: {
-          run,
-          launch: 1,
-          binding_id: binding,
-          phase: "step",
-          report_write_route: "reports",
-        },
-      },
-    }
-    const content = [{ type: "text", text: JSON.stringify(receipt) }]
-    const ready = () => pane.daemonCalls.filter(({ path }) => path === "/legion/v1/claims/ready")
-    await pane.writeTranscript()
-    const first = await pane.connect(env)
-    await waitFor(async () => ready().length === 1, "the reporting pane to register", first.output)
-    const dropped = Promise.withResolvers<unknown>()
-    const forward = first.transport.onmessage
-    first.transport.onmessage = (message) => {
-      if ("result" in message || "error" in message) {
-        dropped.resolve("result" in message ? message.result : message.error)
-        return
-      }
-      forward?.(message)
-    }
-    const unanswered = toolAnswer(first.client, "the first tool call to lose its reply", call).then(
-      (result) => ({ result }),
-      (error: unknown) => ({ error: String(error) }),
-    )
-    const droppedReply = await settled("the pane to emit its reply", dropped.promise).catch((error: unknown) => {
-      throw new Error(`${String(error)}; Dispatch saw ${sent.length} writes; pane stderr: ${first.output()}`)
+test.each(["accepted", "refused"] as const)(
+  "a Claude pane repeats a report after its %s answer is lost and the checkout moves",
+  async (outcome) => {
+    useRowGuard(45_000)
+    const pane = await legionPaneFixture({
+      role: "tester",
+      claimToken: "legion-legion-legion-208-tester",
     })
-    await first.close()
-    expect(droppedReply).toEqual(
-      outcome === "accepted"
-        ? { content }
-        : expect.objectContaining({ message: expect.stringContaining(refusalMessage) }),
-    )
-    expect(await unanswered).toEqual({ error: expect.stringContaining("Connection closed") })
-    expect(sent).toHaveLength(1)
-    expect(JSON.parse(sent[0]?.body ?? "null")).toEqual({
+    const run = "00000000-0000-4000-8000-000000000201"
+    const binding = "00000000-0000-4000-8000-000000000202"
+    const commit = "a".repeat(40)
+    const summary = "Finished the assigned step."
+    const token = fixtureSecret("dsp")
+    const issue = "LEGION-208"
+    const reportPath = `/api/v2/issues/${issue}/runs/${run}/reports`
+    const refusal = { code: "RUN_REPORT_INPUT", error: "Correct the report input." }
+    const refusalMessage = `${refusal.code}: ${refusal.error}`
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000203",
+      issue,
+      run,
       launch: 1,
-      binding_id: binding,
+      session: SESSION,
       summary,
+      body: "",
+      status: "accepted",
       commit,
+    }
+    const sent: Array<{ key: string; body: string }> = []
+    const dispatch = Bun.serve({
+      port: 0,
+      hostname: loopbackHost(),
+      async fetch(request) {
+        if (request.method !== "PUT" || new URL(request.url).pathname !== reportPath) {
+          return new Response(null, { status: 404 })
+        }
+        if (request.headers.get("authorization") !== `Bearer ${token}`) {
+          return new Response(null, { status: 403 })
+        }
+        const key = request.headers.get("idempotency-key")
+        if (!key) return new Response(null, { status: 400 })
+        const body = await request.text()
+        sent.push({ key, body })
+        const original = sent[0]
+        if (original?.key !== key || original.body !== body) {
+          return Response.json(
+            { code: "RUN_REPORT_CONFLICT", error: "report changed" },
+            { status: 409 },
+          )
+        }
+        return outcome === "accepted"
+          ? Response.json(receipt)
+          : Response.json(refusal, { status: 400 })
+      },
     })
-    await writeFile(head, "b".repeat(40))
+    try {
+      const head = join(pane.root, "checkout-head")
+      await writeFile(head, commit)
+      await writeFile(
+        join(pane.root, "jj"),
+        '#!/bin/sh\nset -eu\n[ "$1" = "-R" ]\nshift 2\n' +
+          '[ "$*" = "log -r @- --no-graph -T commit_id" ]\n' +
+          'printf "read\\n" >> checkout-reads\nexec /bin/cat checkout-head\n',
+        { mode: 0o700 },
+      )
+      const env = {
+        DISPATCH_URL: dispatch.url.origin,
+        DISPATCH_TOKEN: token,
+        LEGION_ISSUE: issue,
+        LEGION_WORKSPACE: pane.root,
+        PATH: `${pane.root}:${process.env["PATH"] ?? ""}`,
+      }
+      const call = {
+        name: "legion",
+        arguments: {
+          op: "handoff_complete",
+          summary,
+          task_report: {
+            run,
+            launch: 1,
+            binding_id: binding,
+            phase: "step",
+            report_write_route: "reports",
+          },
+        },
+      }
+      const content = [{ type: "text", text: JSON.stringify(receipt) }]
+      const ready = () => pane.daemonCalls.filter(({ path }) => path === "/legion/v1/claims/ready")
+      await pane.writeTranscript()
+      const first = await pane.connect(env)
+      await waitFor(
+        async () => ready().length === 1,
+        "the reporting pane to register",
+        first.output,
+      )
+      const dropped = Promise.withResolvers<unknown>()
+      const forward = first.transport.onmessage
+      first.transport.onmessage = (message) => {
+        if ("result" in message || "error" in message) {
+          dropped.resolve("result" in message ? message.result : message.error)
+          return
+        }
+        forward?.(message)
+      }
+      const unanswered = toolAnswer(
+        first.client,
+        "the first tool call to lose its reply",
+        call,
+      ).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error: String(error) }),
+      )
+      const droppedReply = await settled("the pane to emit its reply", dropped.promise).catch(
+        (error: unknown) => {
+          throw new Error(
+            `${String(error)}; Dispatch saw ${sent.length} writes; pane stderr: ${first.output()}`,
+          )
+        },
+      )
+      await first.close()
+      expect(droppedReply).toEqual(
+        outcome === "accepted"
+          ? { content }
+          : expect.objectContaining({ message: expect.stringContaining(refusalMessage) }),
+      )
+      expect(await unanswered).toEqual({ error: expect.stringContaining("Connection closed") })
+      expect(sent).toHaveLength(1)
+      expect(JSON.parse(sent[0]?.body ?? "null")).toEqual({
+        launch: 1,
+        binding_id: binding,
+        summary,
+        commit,
+      })
+      await writeFile(head, "b".repeat(40))
 
-    const reopened = await pane.connect(env)
-    await waitFor(async () => ready().length === 2, "the replacement to register", reopened.output)
-    const repeated = toolAnswer(reopened.client, "the repeated completion's tool reply", call)
-    if (outcome === "accepted") await expect(repeated).resolves.toMatchObject({ content })
-    else await expect(repeated).rejects.toThrow(refusalMessage)
-    expect(sent).toHaveLength(2)
-    expect(sent[1]).toEqual(sent[0])
-    expect(await readFile(join(pane.root, "checkout-reads"), "utf8")).toBe("read\n")
-    expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
-  } finally {
-    dispatch.stop(true)
-    await pane.close()
-  }
-})
+      const reopened = await pane.connect(env)
+      await waitFor(
+        async () => ready().length === 2,
+        "the replacement to register",
+        reopened.output,
+      )
+      const repeated = toolAnswer(reopened.client, "the repeated completion's tool reply", call)
+      if (outcome === "accepted") await expect(repeated).resolves.toMatchObject({ content })
+      else await expect(repeated).rejects.toThrow(refusalMessage)
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toEqual(sent[0])
+      expect(await readFile(join(pane.root, "checkout-reads"), "utf8")).toBe("read\n")
+      expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
+    } finally {
+      dispatch.stop(true)
+      await pane.close()
+    }
+  },
+)
 
 test("a launcher-managed pane suppresses legacy phase reminders, excluded ops and replay", async () => {
   const pane = await legionPaneFixture()
@@ -666,17 +684,13 @@ test("a launcher-managed pane suppresses legacy phase reminders, excluded ops an
       name: LEGION_TOOL_NAME,
       arguments: { op: "read_record", issue: "LEGION-208" },
     })
-    expect(record.content).toEqual([
-      expect.objectContaining({ type: "text" }),
-    ])
+    expect(record.content).toEqual([expect.objectContaining({ type: "text" })])
 
     const build = await toolAnswer(client, "the managed server's answer to read_build", {
       name: LEGION_TOOL_NAME,
       arguments: { op: "read_build" },
     })
-    expect(build.content).toEqual([
-      expect.objectContaining({ type: "text" }),
-    ])
+    expect(build.content).toEqual([expect.objectContaining({ type: "text" })])
   } finally {
     for (const conn of launcherConnections) conn.destroy()
     launcher.close()
@@ -780,8 +794,12 @@ test("a launcher-managed pane does not replay pending task reports left by an un
       "the managed replacement pane to register",
       restarted.output,
     )
-
-    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    const build = await toolAnswer(
+      restarted.client,
+      "the managed replacement pane's answer to read_build after registration",
+      { name: LEGION_TOOL_NAME, arguments: { op: "read_build" } },
+    )
+    expect(build.content).toEqual([expect.objectContaining({ type: "text" })])
     expect(answered).toEqual([])
   } finally {
     for (const conn of launcherConnections) conn.destroy()

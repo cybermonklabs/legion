@@ -36,7 +36,7 @@ function managedDescription(): string {
   const requestBackward = cut > 0 ? `${full.slice(0, cut).trimEnd()}\n\n` : full
   return (
     "Read your issue's record and report defects with `legion`. " +
-    "The launcher owns report delivery; use the launcher for completions and waits.\n\n" +
+    "Dispatch report delivery and Dispatch declare-wait are managed by the launcher.\n\n" +
     PHASE_OP_SENTENCES.readRecord +
     requestBackward +
     PHASE_OP_SENTENCES.reportDefect +

@@ -4184,7 +4184,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       if (launcherConfigured) {
         const args = request.params.arguments as Record<string, unknown> | undefined
-        const op = args?.op as string | undefined
+        const op = args?.["op"] as string | undefined
         if (op !== undefined && (MANAGED_EXCLUDED_OPS as readonly string[]).includes(op)) {
           throw new Error(
             `${op} is not available when the launcher socket is configured: the launcher owns report delivery`,
