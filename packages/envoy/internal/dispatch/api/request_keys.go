@@ -54,9 +54,9 @@ var requestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
 
 var maskedBoundary = []byte("\x00boundary\x00")
 
-var errRequestKeyTakenOver = &apiError{code: apicode.KeyInFlight, retryAfter: 1,
-	message: "another attempt under this " + contracts.IdempotencyKeyHeader +
-		" took the request over before this one ended: ask again under the same key"}
+var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
+	"another attempt under this %s took the request over; this attempt was not run: ask again under the same key",
+	contracts.IdempotencyKeyHeader)
 
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
