@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { asObject, field, stringField } from "./json.ts";
 import type { JudgeVerdict } from "./judge-stages.ts";
 
-export const ATTRIBUTION = "Written by the owner's proxy.";
+export const ATTRIBUTION = "The owner's proxy wrote this.";
 
 const HOLD_CATEGORIES = new Set([
   "destructive-act", "credential", "owner-only-setting", "outside-message", "outside-account",
   "changes-these-skills", "waiting-legion-root",
 ]);
+
+export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Return JSON with verdict (act, hold, or cannot_judge) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approvals, and answer for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. For cannot_judge include cannot_judge_reason naming the unreadable fact.`;
 
 export function parseVerdict(value: unknown, alwaysAsk: readonly string[]): JudgeVerdict {
   const raw = asObject(value);
@@ -59,27 +61,36 @@ interface SessionOptions {
   timeoutMs: number;
 }
 
+export interface JudgeModelSession {
+  pid: number;
+  prompt(message: string): Promise<unknown>;
+  cost(): number;
+  close(): Promise<string>;
+}
+
 async function* lines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
   let pending = "";
   try {
     for (;;) {
       const part = await reader.read();
       if (part.done) break;
-      pending += part.value;
+      pending += decoder.decode(part.value, { stream: true });
       const complete = pending.split("\n");
       pending = complete.pop() ?? "";
       yield* complete;
     }
+    pending += decoder.decode();
     if (pending) yield pending;
   } finally {
     reader.releaseLock();
   }
 }
 
-export function judgeModel(options: SessionOptions) {
+export function judgeModel(options: SessionOptions): JudgeModelSession {
   const { directory, session, model, timeoutMs } = options;
-  const env = { ...process.env, OWNER_PROXY_JUDGE_DIRECTORY: directory };
+  const env: NodeJS.ProcessEnv = { ...process.env, OWNER_PROXY_JUDGE_DIRECTORY: directory };
   delete env.OMP_SESSION_STORAGE;
   delete env.OMP_SESSION_SQL_DSN_FILE;
   const stderr = openSync(join(directory, "omp.stderr"), "a", 0o600);
@@ -98,6 +109,10 @@ export function judgeModel(options: SessionOptions) {
     closeSync(stderr);
   }
   const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  const exit = child.exited.then(() => {
+    clearTimeout(timer);
+    return new Date().toISOString();
+  });
   const stream = lines(child.stdout);
   let cost = 0;
   let turns = 0;
@@ -144,9 +159,12 @@ export function judgeModel(options: SessionOptions) {
     prompt,
     cost: () => cost,
     async close() {
-      await child.stdin.end();
-      await child.exited;
-      clearTimeout(timer);
+      try {
+        await child.stdin.end();
+      } catch {
+        child.kill("SIGKILL");
+      }
+      return exit;
     },
   };
 }

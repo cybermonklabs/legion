@@ -13,7 +13,7 @@ const item = {
   item: "dispatch://REC-1/ask/item",
   project: "REC",
   revision: { edited_at: "2026-12-10T23:59:00.000Z", answers: [1, 2] },
-  mode: "shadow",
+  mode: "shadow" as const,
   state: "in_progress",
 };
 const basis = {

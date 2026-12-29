@@ -18,26 +18,26 @@ test("argument transport opens only after the original verdict is fixed and read
     const fields = { kind: "questions", item: "dispatch://TEST-1/ask/item", revision: null, mode: "shadow",
       session: "test-session", actor: "test-session" };
     const ledger = openLedger(path);
-  const result = await judgeInStages({
-    initial: async () => before,
-    persistBefore: async (verdict, hash, at) => {
-      expect(verdict).toEqual(before);
-      await ledger.append(newEntry({
-        ...fields, type: "verdict_before", verdict_before: verdict, verdict_before_hash: hash, verdict_before_at: at,
-      }), { ifLatest: null });
-    },
-    readArgument: async () => {
-      const [saved] = await openLedger(path).readDays();
-      expect(saved?.type).toBe("verdict_before");
-      expect(saved?.verdict_before_hash).toBe(createHash("sha256").update(JSON.stringify(before)).digest("hex"));
-      return "The second project is an organization-wide setting.";
-    },
-    final: async (argument) => ({ verdict: after, new_fact: argument }),
-    now: () => new Date("2026-01-01T00:02:00Z"),
-  });
-  expect(result.verdict).toEqual(after);
-  expect(result.verdict_before).toEqual(before);
-  expect(result.verdict_before_at).toBe("2026-01-01T00:02:00.000Z");
+    const result = await judgeInStages({
+      initial: async () => before,
+      persistBefore: async (verdict, hash, at) => {
+        expect(verdict).toEqual(before);
+        await ledger.append(newEntry({
+          ...fields, type: "verdict_before", verdict_before: verdict, verdict_before_hash: hash, verdict_before_at: at,
+        }), { ifLatest: null });
+      },
+      readArgument: async () => {
+        const [saved] = await openLedger(path).readDays();
+        expect(saved?.type).toBe("verdict_before");
+        expect(saved?.verdict_before_hash).toBe(createHash("sha256").update(JSON.stringify(before)).digest("hex"));
+        return "The second project is an organization-wide setting.";
+      },
+      final: async (argument) => ({ verdict: after, new_fact: argument }),
+      now: () => new Date("2026-01-01T00:02:00Z"),
+    });
+    expect(result.verdict).toEqual(after);
+    expect(result.verdict_before).toEqual(before);
+    expect(result.verdict_before_at).toBe("2026-01-01T00:02:00.000Z");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

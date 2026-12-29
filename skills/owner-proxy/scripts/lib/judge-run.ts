@@ -4,14 +4,12 @@ import { effectiveMode, loadConfig } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { decisionContext, judgeInstructions } from "./judge-context.ts";
 import { readJudgeArgument, readJudgeFacts } from "./judge-files.ts";
-import { judgeModel, type JudgeModelSession, parseVerdict } from "./judge-model.ts";
+import { FIRST_PROMPT, judgeModel, type JudgeModelSession, parseVerdict } from "./judge-model.ts";
 import { judgeDirectory, loadJudgeJob } from "./judge-runtime.ts";
 import { judgeInStages, type JudgeVerdict } from "./judge-stages.ts";
 import { judgeDue, judgeFields, JUDGE_TIMEOUT_MS, matchesWork, stopIsCurrent } from "./judge-work.ts";
 import { field, stringField } from "./json.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
-
-const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Return a JSON object with verdict (act, hold, or cannot_judge) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approval requests, and answer for questions. For hold include hold_reason naming its category or the exact always_ask entry. For cannot_judge include cannot_judge_reason naming the unreadable fact.`;
 
 async function runJudge(session: string, resume: boolean) {
   const job = await loadJudgeJob(session);
@@ -34,11 +32,14 @@ async function runJudge(session: string, resume: boolean) {
     }
     return next;
   }
+  const cancel = () => ledger.append(newEntry({
+    ...fields, type: "cancelled", state: "final", finished: finished ?? new Date().toISOString(),
+  }), { ifLatest: latest.id });
   try {
-    if (stopIsCurrent(records)) return;
+    if (stopIsCurrent(records)) { await cancel(); return; }
     if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
     const config = loadConfig(job.configPath);
-    if (effectiveMode(config, records, work.kind, work.project) === "off") return;
+    if (effectiveMode(config, records, work.kind, work.project) === "off") { await cancel(); return; }
     const { item, facts, withheld } = await readJudgeFacts(job);
     const context = await decisionContext(item, facts, config.owner.email, job.checkout);
     const instructions = await judgeInstructions(config, work.project, item.evidence_at);
@@ -86,7 +87,7 @@ async function runJudge(session: string, resume: boolean) {
         return late.argument;
       },
       final: async (argument, before) => {
-        if (facts.cannotRead) return { verdict: before };
+        if (facts.cannotRead || before.verdict === "hold") return { verdict: before };
         const output = await activeModel.prompt(`${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}The first verdict is fixed. Use the same JSON fields. Change it only if the argument gives a fact absent from your first reads. Quote that fact in new_fact.\n${JSON.stringify({ before, argument, link: item.item })}`);
         return { verdict: parseVerdict(output, config.always_ask), new_fact: stringField(output, "new_fact") };
       },
@@ -95,7 +96,7 @@ async function runJudge(session: string, resume: boolean) {
     model = undefined;
     const latestRecords = await current();
     const mode = effectiveMode(loadConfig(job.configPath), latestRecords, work.kind, work.project);
-    if (stopIsCurrent(latestRecords) || mode === "off") return;
+    if (stopIsCurrent(latestRecords) || mode === "off") { await cancel(); return; }
     const { verdict, ...prior } = result;
     const sampleDraw = Math.random();
     await ledger.append(newEntry({ ...fields, ...prior, ...verdict, type: "verdict", state: "final",
@@ -105,7 +106,8 @@ async function runJudge(session: string, resume: boolean) {
     }), { ifLatest: latest.id });
   } catch (error) {
     if (model) finished = await model.close();
-    if (error instanceof LedgerConflictError || stopIsCurrent(await current())) return;
+    if (stopIsCurrent(await ledger.readDays())) { await cancel(); return; }
+    if (error instanceof LedgerConflictError) return;
     const reason = error instanceof Error ? error.message : String(error);
     const attempts = 1 + records.filter((entry) => entry.type === "retry" && matchesWork(entry, work)).length;
     await ledger.append(newEntry({ ...fields, type: "retry", state: "retry", reason,

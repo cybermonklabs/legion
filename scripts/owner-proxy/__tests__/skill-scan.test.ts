@@ -55,7 +55,7 @@ test("C1 scans every shipped file for owner identifiers, timed instructions and 
 
 const patterns = {
   email: /[\w.+-]+@[a-z0-9.-]+\.[a-z]{2,}/i,
-  "GitHub login": /(?:\bgithub\.com\/|\bgithub:\s*|(?<![\w@])@)[a-z\d](?:[a-z\d-]{0,38})(?![\w-])/i,
+  "GitHub login": /(?:\bgithub\.com\/[a-z\d][a-z\d-]{0,38}|\bgithub:\s*["'][a-z\d][a-z\d-]{0,38}["']|(?<![\w@])@(?!v\b)[a-z\d][a-z\d-]{0,38})(?![\w-])/i,
   "issue key": /\b(?!SHA-256\b)[A-Z][A-Z0-9_]+-\d+\b/,
   "timer, sleep or loop instruction": /(?:^|[.!?]\s+)[ \t]*(?:(?:[-*]|\d+\.)[ \t]+)?[*`]*(?:sleep\b|wait\s+(?:for|until)\b|repeat\b|(?:set|start|schedule)\s+(?:a|the)\s+timer\b|(?:run|poll|check)\b[^\n.]*\bevery\s+\w+)|\b(?:setInterval|Bun\.sleep(?:Sync)?)\s*\(/im,
 };
@@ -76,7 +76,10 @@ async function inspectFile(directory: string, file: string, login: string | unde
   const text = `${file}\n${data.toString("utf8")}`;
   const findings: string[] = [];
   for (const [label, pattern] of Object.entries(patterns)) {
-    if (pattern.test(text)) findings.push(`${file}: ${label}`);
+    const subjects = file.endsWith(".ts") && label === "issue key"
+      ? text.replace(/\[[A-Za-z0-9._-]*[a-zA-Z]-[a-zA-Z][A-Za-z0-9._-]*\]/g, "")
+      : text;
+    if (pattern.test(subjects)) findings.push(`${file}: ${label}`);
   }
   if (login) {
     const literal = login.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

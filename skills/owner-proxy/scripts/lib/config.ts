@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { type Credentials, credentialsOf } from "./config-credentials.ts";
 import {
   ConfigError,
   deploymentRepositories,
@@ -14,6 +15,7 @@ import {
 } from "./config-values.ts";
 import { type GraphConfig, graphConfigOf, type Mode, parseDuration } from "./graph-config.ts";
 
+export { credentialFor, type Credential, type CredentialPermission } from "./config-credentials.ts";
 export { effectiveMode, effectiveModeResult } from "./config-mode.ts";
 export { ConfigError } from "./config-values.ts";
 export type { Mode } from "./graph-config.ts";
@@ -34,9 +36,6 @@ type ProjectConfig = {
 
 type DeploymentRepository = string | { repository: string; preview_artifact?: string };
 
-export type Credential = string | { read?: string; write?: string };
-export type CredentialPermission = "read" | "write";
-
 export interface ProxyConfig {
   path: string;
   changed_at: string;
@@ -47,7 +46,7 @@ export interface ProxyConfig {
   model: string;
   kinds: Record<Kind, Mode>;
   github: { orgs: string[]; teams: string[]; deploy_repositories: DeploymentRepository[] };
-  credentials: { dispatch?: Credential; github?: string | Record<string, Credential>; grant_ttl: number };
+  credentials: Credentials;
   always_ask: string[];
   sample: number;
   shadow_minimum_answers: Record<Kind, number>;
@@ -100,46 +99,6 @@ function projectsOf(value: unknown): Record<string, ProjectConfig> {
     }];
   }));
 }
-
-function credentialOf(value: unknown, name: string): Credential {
-  if (typeof value === "string") return nonemptyString(value, name);
-  const fields = mapping(value, name);
-  const read = optionalString(fields.read, `${name}.read`);
-  const write = optionalString(fields.write, `${name}.write`);
-  if (Object.keys(fields).some((key) => key !== "read" && key !== "write") || (!read && !write)) {
-    throw new ConfigError(`${name} needs a secret name or a read/write mapping`);
-  }
-  return { read, write };
-}
-
-export function credentialFor(
-  config: ProxyConfig, source: "dispatch" | "github", permission: CredentialPermission, organization?: string
-): string | undefined {
-  const github = config.credentials.github;
-  const credential = source === "dispatch" ? config.credentials.dispatch :
-    typeof github === "string" ? github : organization ? github?.[organization] : undefined;
-  if (typeof credential === "string") return credential;
-  return credential?.[permission] ?? (permission === "read" ? credential?.write : undefined);
-}
-
-function credentialsOf(value: unknown): ProxyConfig["credentials"] {
-  const raw = optionalMapping(value, "credentials");
-  let github: ProxyConfig["credentials"]["github"];
-  if (typeof raw.github === "string") {
-    github = nonemptyString(raw.github, "credentials.github");
-  } else if (raw.github !== undefined) {
-    const byOrganization = mapping(raw.github, "credentials.github");
-    github = Object.fromEntries(Object.entries(byOrganization).map(([org, secret]) => [
-      org, credentialOf(secret, `credentials.github.${org}`),
-    ]));
-  }
-  return {
-    dispatch: raw.dispatch === undefined ? undefined : credentialOf(raw.dispatch, "credentials.dispatch"),
-    github,
-    grant_ttl: durationMs(raw.grant_ttl, "credentials.grant_ttl", 604_800_000),
-  };
-}
-
 export function loadConfig(path?: string): ProxyConfig {
   const filename = resolve(path ?? join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "legion", "owner-proxy.yaml"));
   try {
