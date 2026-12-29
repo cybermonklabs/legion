@@ -147,6 +147,12 @@ var (
 
 //carry:part posts_conditions.go
 
+// The condition of a take's promise of a write receipt (PUT
+// /api/v2/comments/{id}/deliveries/{attempt}/state with the state accepted).
+var (
+	WriteReceiptPromiseUnknown = Condition{"take promising a receipt by a value other than required"}
+)
+
 // The conditions of a write another write changed the ground under.
 var (
 	//carry:part documents_conditions.go

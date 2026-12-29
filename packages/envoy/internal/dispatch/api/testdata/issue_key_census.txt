@@ -419,6 +419,7 @@ api.commentTakeInput envoy_stored_at none
 api.commentTakeInput first_handling none
 api.commentTakeInput plugin_receipt_to_accept_ms none
 api.commentTakeInput state none
+api.commentTakeInput write_receipt none
 api.constraintInput actor.act.agent none
 api.constraintInput actor.act.run none
 api.constraintInput actor.act.scopes[] none

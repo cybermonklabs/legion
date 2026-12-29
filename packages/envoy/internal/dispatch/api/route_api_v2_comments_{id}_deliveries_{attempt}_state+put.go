@@ -28,8 +28,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 " +
 			"ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 " +
 			"ACCEPT_WITHDRAWN. Answers the attempt with accepted_at and accepted_as and the post's stored body under " +
-			"comment_id, and appends comment.accepted. The same session taking an attempt it already took answers the " +
-			"same and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
+			"comment_id, and appends comment.accepted. write_receipt required promises the session's write receipt: the " +
+			"take stores and answers write_receipt pending with write_receipt_at. Any other string is 400 " +
+			"WRITE_RECEIPT_INPUT, and null is the member left out. A take without it leaves write_receipt null, which says " +
+			"nothing of whether the session saved the post; a build that predates receipts ignores the member and " +
+			"answers no write_receipt, so a caller counts on a receipt only where the answer says pending. The same " +
+			"session taking an attempt it already took answers the attempt as stored, its write_receipt included, and " +
+			"writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and 404 " +
 			"DELIVERY_NOT_FOUND at /api/v2. A process of a build that has no such route answers it as no route.",
 		Handler:     s.takeCommentDelivery,
 		GoingExempt: goingWriteNoToolYet,
@@ -55,6 +60,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.AcceptOfFailedAttempt, Code: apicode.AcceptFailed},
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
 			{Condition: apicode.AcceptOfWithdrawnAttempt, Code: apicode.AcceptWithdrawn},
+			{Condition: apicode.WriteReceiptPromiseUnknown, Code: apicode.WriteReceiptInput},
 		},
 	}
 })

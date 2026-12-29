@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,14 +19,17 @@ import (
 
 // commentTakeInput is the body of PUT /comments/{id}/deliveries/{attempt}/state: the state
 // accepted, the session in actor, the token the listener recorded with the attempt's first
-// handoff to that session (first_handling), and the plugin's timing fields, left unparsed so a bad
-// sample refuses no take, as the message accept takes them (acceptDeliveryInput).
+// handoff to that session (first_handling), the plugin's timing fields, left unparsed so a bad
+// sample refuses no take, as the message accept takes them (acceptDeliveryInput), and
+// write_receipt, required where the session promises to report the post saved in its
+// conversation (writeReceiptPromise).
 type commentTakeInput struct {
 	State                   string          `json:"state"`
 	Actor                   *model.Actor    `json:"actor"`
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
 	FirstHandling           string          `json:"first_handling,omitempty"`
+	WriteReceipt            *string         `json:"write_receipt,omitempty" enum:"required" nullable:"true"`
 }
 
 // DirectSendReceiptWait is how long the accept of a direct Send older than a minute waits for the
@@ -45,6 +47,7 @@ type acceptReceipt struct {
 	token      string
 	receivedAt time.Time
 	eventID    string
+	promise    bool
 }
 
 type commentTake struct {
@@ -106,15 +109,13 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
+	promise, ok := writeReceiptPromise(w, r, input.WriteReceipt)
+	if !ok {
+		return
+	}
 	storedAt, elapsedMs := (&acceptDeliveryInput{EnvoyStoredAt: input.EnvoyStoredAt, PluginReceiptToAcceptMS: input.PluginReceiptToAcceptMS}).logTiming()
 	id := r.PathValue("id")
-	missing := func() {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			writeError(w, r, apicode.CommentNotFound, fmt.Sprintf("comment %s has no delivery attempt %s", id, r.PathValue("attempt")))
-			return
-		}
-		writeError(w, r, apicode.DeliveryNotFound, fmt.Sprintf("comment %s has no delivery attempt %s", id, r.PathValue("attempt")))
-	}
+	missing := missingCommentAttempt(w, r)
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		missing()
@@ -143,7 +144,7 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	}
 	s.takeCommentDeliveryLocked(w, r, commentTake{
 		actor: actor, comment: comment, target: target, number: number, storedAt: storedAt, elapsedMs: elapsedMs, missing: missing,
-	}, acceptReceipt{token: input.FirstHandling})
+	}, acceptReceipt{token: input.FirstHandling, promise: promise})
 }
 
 // takeCommentDeliveryLocked is the take's transaction. An attempt requested more than a minute ago
@@ -276,7 +277,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 				stale()
 				return
 			}
-			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID})
+			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID, promise: receipt.promise})
 			return
 		}
 		if attempt.EnvelopeID != nil && *attempt.EnvelopeID != receipt.eventID {
@@ -308,11 +309,12 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		receivedAt = &receipt.receivedAt
 	}
 	accepted, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries set accepted_at = now(), accepted_as = $4, session_id = $5
+		update comment_deliveries set accepted_at = now(), accepted_as = $4, session_id = $5,
+			`+model.WriteReceiptStepSQL("case when $7::boolean then '"+model.WriteReceiptPending+"' end")+`
 		where comment_id = $1 and target = $2 and attempt = $3
 		  and ($6::timestamptz is null or $6::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, attempt.Target, number, acceptedAsUserTurn, actor.ID, receivedAt,
+		comment.ID, attempt.Target, number, acceptedAsUserTurn, actor.ID, receivedAt, receipt.promise,
 	))
 	if !fresh && errors.Is(err, pgx.ErrNoRows) {
 		stale()

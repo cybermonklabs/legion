@@ -5,6 +5,7 @@ import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
+  WRITE_RECEIPTS,
 } from "./dispatch-api-constants";
 import {
   ActorSchema,
@@ -59,6 +60,8 @@ export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDelivery
   urgency: z.enum(ASK_URGENCIES).nullable().optional(),
   connected_only: z.boolean().optional(),
   command_outcome: z.enum(["ran", "refused", "not_sent"]).nullable().optional(),
+  write_receipt: z.enum(WRITE_RECEIPTS).nullable().optional(),
+  write_receipt_at: z.string().nullable().optional(),
   first_tried_at: z.string().optional(),
   stopped_at: z.string().optional(),
 }));
