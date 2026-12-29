@@ -72,7 +72,7 @@ func TestDispatchGitHubReaderUsesTheProjectedAccount(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()
 	inputs["agentSecretsUrl"] = property.New(dispatchBrokerURL)
-	inputs["agentSecretsAudience"] = property.New("example-broker-audience")
+	inputs["agentSecretsAudience"] = property.New("example-broker-audience:$(HOME)$$")
 	inputs["migrateStep"] = property.New(true)
 	inputs["mergeWindowRepos"] = stringArray("Example/Widgets")
 	inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
@@ -93,9 +93,11 @@ func TestDispatchGitHubReaderUsesTheProjectedAccount(t *testing.T) {
 	require.Equal(t, "example-dispatch-reader", env["DISPATCH_GITHUB_READ_BROKER_SERVICE"])
 	require.Equal(t, "EXAMPLE_GITHUB_FETCH", env["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"])
 	require.Equal(t, "/var/run/secrets/dispatch/agent-secrets-account-token", env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"])
+	require.Equal(t, "example-broker-audience:$$(HOME)$$$$", env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_AUDIENCE"])
 	require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
 	requireOnlyTheAppEnvDiffers(t, defaults, configured, "DISPATCH_GITHUB_READ_BROKER_PROFILE",
-		"DISPATCH_GITHUB_READ_REPOSITORY", "DISPATCH_GITHUB_READ_BROKER_SERVICE", "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE")
+		"DISPATCH_GITHUB_READ_REPOSITORY", "DISPATCH_GITHUB_READ_BROKER_SERVICE", "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE",
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_AUDIENCE")
 }
 
 func TestDispatchRefusesIncompleteGitHubReaderInputs(t *testing.T) {
