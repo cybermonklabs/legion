@@ -403,7 +403,8 @@ fn a_file_that_the_host_has_locked_keeps_its_lock() {
     for question in questions() {
         lock();
         assert!(is_locked());
-        assert!(matches!(world.answer(&question), Some(Answer::Found(_))), "{question:?}");
+        // `Unknown`, since the host has it open for writing. To find that out the engine opens it.
+        assert_eq!(world.answer(&question), Some(Answer::Unknown), "{question:?}");
         assert!(!is_locked(), "the look at {question:?} took the lock: else this test shows nothing");
     }
     never_open(scratch.path("db/lock"));
