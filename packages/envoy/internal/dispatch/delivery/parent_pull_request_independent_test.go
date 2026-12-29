@@ -136,6 +136,30 @@ func TestIndependentStoredPassRechecksTheGoneForkOverrideUnderLock(t *testing.T)
 	}
 }
 
+func TestAPreviouslyCreditedForkWithoutARepositoryIDWaitsForRefresh(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 699, headRepo: forkRepo, headRef: "legion/" + r.issue})
+	r.seed(p, writerSeed{headRepo: forkRepo, issue: r.issue})
+	if old := r.row(p.repo, p.number); !old.found || old.issue != r.issue || old.headRepoID != 0 {
+		t.Fatalf("control: expected stored credit %q with no repository ID, got %+v", r.issue, old)
+	}
+	if err := r.event(p, false); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.row(p.repo, p.number); !row.found || row.issue != "" {
+		t.Fatalf("fork head with no repository ID after an updated envelope: %+v, want its row with no issue credit", row)
+	}
+	p.headID = writerForkID
+	r.serve(p)
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.row(p.repo, p.number); row.issue != r.issue || row.headRepoID != writerForkID {
+		t.Fatalf("fork head after the refresh supplies the recorded repository ID: %+v, want credit %q", row, r.issue)
+	}
+}
+
 func TestIndependentCompletedMergeWithUnknownForkKeepsTheHeadsCredit(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)

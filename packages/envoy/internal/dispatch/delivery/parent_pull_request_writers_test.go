@@ -25,7 +25,6 @@ import (
 const (
 	writerRenamed  = "acme/omp"
 	writerStranger = "stranger/widgets"
-	writerForkID   = int64(4242)
 	writerOtherID  = int64(9999)
 	writerBaseID   = int64(1111)
 	writerOmpIssue = "OMP-1"
@@ -33,6 +32,8 @@ const (
 	writerReadAt   = "2026-12-10T05:13:17Z"
 	writerLaterAt  = "2026-12-10T06:00:00Z"
 )
+
+var writerForkID = testRepositoryID(forkRepo)
 
 type writerRig struct {
 	t      *testing.T
@@ -84,10 +85,11 @@ func (p writerPull) json() map[string]any {
 		state = "open"
 	}
 	return map[string]any{
+		"id":     testPullRequestID(p.repo, p.number),
 		"number": p.number, "title": p.title, "body": p.body, "html_url": p.url(),
 		"state": state, "merged": false, "updated_at": writerReadAt,
 		"head": map[string]any{"ref": p.headRef, "sha": p.sha(), "repo": head},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": p.repo}},
+		"base": map[string]any{"ref": "main", "repo": repositoryJSON(p.repo, testRepositoryID(p.repo))},
 	}
 }
 
@@ -113,6 +115,7 @@ func newWriterRig(t *testing.T, installed bool) *writerRig {
 		commitReads: map[string]*atomic.Int32{}, commitToken: map[string][]int64{},
 	}
 	seedProjectRepository(t, ctx, pool, "OMP", "Omp", writerRenamed)
+	seedProjectRepositoryID(t, ctx, pool, "OMP", writerRenamed, writerForkID)
 	if _, err := pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, created_by, rank)
 		values ($1, 'OMP', 1, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1) on conflict do nothing
