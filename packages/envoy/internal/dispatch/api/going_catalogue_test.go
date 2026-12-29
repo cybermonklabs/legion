@@ -579,23 +579,6 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	return answer, nil
 }
 
-func jsonMembersOf(body requestBody) map[string]bool {
-	members := map[string]bool{}
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value == nil {
-			continue
-		}
-		for name := range membersDeclaredBy(reflect.TypeOf(value)) {
-			members[name] = true
-		}
-	}
-	return members
-}
-
 func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 	t.Parallel()
 	for _, version := range []apiVersion{apiV1, apiV2} {
