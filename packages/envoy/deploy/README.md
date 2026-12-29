@@ -423,6 +423,8 @@ A delivery that changed a record logs `github recorded` with the status's state,
 
 A caller without its own broker token, including one with the listener's shared bearer, gets no private project's messages, agents, topics or roles.
 Dispatch's verified `ENVOY_DISPATCH_PRINCIPAL` keeps the access its lists, claims and sends need.
+The listener beside Dispatch reads no private-project list, so it serves its lists, role and session reads, claims, publishes and sends to that principal alone.
+Keep Dispatch's account token mounted, with the listener's audience.
 Every other service needs its own project token.
 Wildcard interests stay accepted so public messages continue; an explicit private-project topic still requires the project.
 The listener judges every frame when it hands it out.

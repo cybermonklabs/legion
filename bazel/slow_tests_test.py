@@ -104,14 +104,14 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("read no test.xml", output)
 
-    def test_bep_reports_a_test_that_never_started_and_judges_a_cached_one(self):
-        result = {"id": {"testResult": {"label": "//pkg:go_test", "run": 1, "shard": 1, "attempt": 1}},
-                  "testResult": {"cachedLocally": True, "testActionOutput": [{"name": "test.xml"}]}}
-        never = {"id": {"testSummary": {"label": "//pkg:never_test"}}, "testSummary": {"overallStatus": "NO_STATUS"}}
-        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=[result, never])
+    def test_bep_reports_targets_without_results_and_judges_a_cached_one(self):
+        interrupted = {"id": {"testSummary": {"label": "//pkg:interrupted"}}, "aborted": {"reason": "USER_INTERRUPTED"}}
+        events = [result("//pkg:go_test", cachedLocally=True), summary("//pkg:unknown", "NO_STATUS"), interrupted]
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
         self.assertEqual(status, 1)
         self.assertIn("this job did not run it", output)
-        self.assertIn("never started, so none is judged: //pkg:never_test", output)
+        self.assertIn("2 target(s) without a test result, not judged: //pkg:interrupted, //pkg:unknown", output)
+        self.assertNotIn("never started", output)
 
     def test_a_build_event_file_cut_inside_an_event_is_unreadable(self):
         started = json.dumps({"id": {"started": {}}, "started": {"command": "test"}}) + "\n"
