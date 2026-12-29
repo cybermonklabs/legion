@@ -26,6 +26,11 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
+var laterMigrationLocks = []struct{ migration, table, lockMode string }{
+	{"20261225215433_search_omit_plan_bindings.up.sql", "artifact_versions", "ShareRowExclusiveLock"},
+	{"20261228110421_qualified_need_reader_floor.up.sql", "server_processes", "ShareRowExclusiveLock"},
+}
+
 var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
@@ -102,11 +107,33 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		err := store.Migrate(ctx)
-		took := time.Since(start)
-		if err != nil {
-			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
+		for _, migration := range shippedMigrations(t) {
+			blocks := func(holder heldLock) bool { return holder.blocks(migration) }
+			if !slices.ContainsFunc(holders, blocks) {
+				continue
+			}
+			if err := store.MigrateThrough(ctx, migrationBefore(t, migration.Version)); err != nil {
+				t.Fatalf("Migrate beside the held locks, below %s, returned after %s: %v", migration.Name, time.Since(start).Round(time.Millisecond), err)
+			}
+			for _, problem := range heldLockProblems(t, store, holders) {
+				t.Errorf("after the migrations below %s: %s", migration.Name, problem)
+			}
+			holders = slices.DeleteFunc(holders, func(holder heldLock) bool {
+				if !blocks(holder) {
+					return false
+				}
+				var ended bool
+				if err := store.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 60000)`, int32(holder.pid)).Scan(&ended); err != nil || !ended {
+					t.Fatalf("end pid %d, which holds %s: %t, %v", holder.pid, holder.table, ended, err)
+				}
+				t.Logf("pid %d held %s on %s through the migrations below %s", holder.pid, holder.lockMode, holder.table, migration.Name)
+				return true
+			})
 		}
+		if err := store.Migrate(ctx); err != nil {
+			t.Fatalf("Migrate beside the held locks returned after %s: %v", time.Since(start).Round(time.Millisecond), err)
+		}
+		took := time.Since(start)
 		after := recordedVersions(t, store)
 		var applied []string
 		for _, migration := range shippedMigrations(t) {
@@ -473,6 +500,15 @@ func heldTableLockFindings(locks []relationLock) []lockFinding {
 type heldLock struct {
 	table, lockMode string
 	pid             uint32
+}
+
+func (h heldLock) blocks(migration pgmigrate.Migration) bool {
+	for _, lock := range laterMigrationLocks {
+		if lock.migration == migration.Name && lock.table == h.table && (lock.lockMode == "AccessExclusiveLock" || h.lockMode == "RowExclusiveLock") {
+			return true
+		}
+	}
+	return false
 }
 
 func holdThePreviousReleasesLocks(t *testing.T, store *Store) []heldLock {
