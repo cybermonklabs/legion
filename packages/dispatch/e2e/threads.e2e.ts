@@ -401,9 +401,7 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = await expandedThread(page, root.id);
-    const deliveries = card
-      .getByRole("list", { name: "Mention deliveries" })
-      .getByRole("listitem");
+    const deliveries = card.getByRole("list", { name: "Mention deliveries" }).getByRole("listitem");
     const edits = card.getByRole("button", { exact: true, name: "Edit" });
     await expect(deliveries).toHaveCount(2);
     await expect(edits).toHaveCount(2);
