@@ -1,10 +1,17 @@
 import { flag, flags } from "./graph/args.ts";
 import { graphAskLine } from "./graph/ask-marker.ts";
-import type { GraphConfig } from "./graph/config.ts";
+import type { GraphConfig, Mode } from "./graph/config.ts";
+import {
+  CoverageUnreadable,
+  type GhGet,
+  type PullRequest,
+  reviewCoverage,
+} from "./graph/coverage.ts";
 import type { RunCtx } from "./graph/ctx.ts";
 import type { GraphEntry } from "./graph/entry.ts";
 import { recordFacts } from "./graph/frontmatter.ts";
 import type { RecordChange } from "./graph/record-edit.ts";
+import type { DispatchGet } from "./graph/source.ts";
 import { runWrite, type ShownRecord, showRecord, type WriteResult } from "./graph/writer.ts";
 
 export interface GraphCliDeps {
@@ -13,6 +20,11 @@ export interface GraphCliDeps {
   readEntry: (id: string) => Promise<GraphEntry[]>;
   appendEntry: (entry: GraphEntry) => Promise<void>;
   now: () => Date;
+  gh: GhGet;
+  dispatchGet: DispatchGet;
+  modeOf: (owner: string, repo: string) => Promise<{ mode: Mode; project: string | null }>;
+  orgs: readonly string[];
+  teams: readonly string[];
 }
 
 const EXIT: Record<string, number> = {
@@ -143,12 +155,50 @@ async function settleCommand(argv: string[], deps: GraphCliDeps): Promise<number
   );
 }
 
+const PR = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/;
+
+async function coveredCommand(
+  argv: string[],
+  deps: GraphCliDeps,
+  configPath: string | undefined
+): Promise<number> {
+  const named = PR.exec(flag(argv, "--pr") ?? "");
+  if (named === null) return usage("--pr <owner>/<repo>#<n> is required");
+  const pr: PullRequest = {
+    owner: named[1] as string,
+    repo: named[2] as string,
+    number: Number(named[3]),
+  };
+  const config = await deps.readConfig(configPath);
+  try {
+    const coverage = await reviewCoverage(
+      pr,
+      {
+        orgs: deps.orgs,
+        teams: deps.teams,
+        ownerGithub: config.ownerGithub,
+        ownerEmail: config.ownerEmail,
+        recordsProject: config.recordsProject,
+        modeOf: deps.modeOf,
+      },
+      deps.gh,
+      deps.dispatchGet
+    );
+    return answer({ ...coverage }, 0);
+  } catch (error) {
+    if (!(error instanceof CoverageUnreadable)) throw error;
+    return answer({ result: "unknown", error: error.message }, EXIT.unknown as number);
+  }
+}
+
 export async function main(argv: string[], deps: GraphCliDeps): Promise<number> {
+  const configPath = argv[0] === "--config" ? argv[1] : undefined;
   const rest = argv[0] === "--config" ? argv.slice(2) : argv;
   const command = rest[0];
   if (command === "read") return readCommand(rest, deps);
   if (command === "write") return writeCommand(rest, deps, false);
   if (command === "reverse") return writeCommand(rest, deps, true);
   if (command === "settle-unknown") return settleCommand(rest, deps);
+  if (command === "covered") return coveredCommand(rest, deps, configPath);
   return usage(`unknown subcommand ${command ?? ""}`);
 }

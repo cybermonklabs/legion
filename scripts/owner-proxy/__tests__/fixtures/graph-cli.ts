@@ -112,6 +112,11 @@ export function fakeCtx(
         appended.push(entry);
       },
       now: () => NOW,
+      gh: async () => ({ status: 404, body: {} }),
+      dispatchGet: async () => ({ status: 200, body: { asks: [] } }),
+      modeOf: async () => ({ mode: "shadow", project: "ACME" }),
+      orgs: ["acme"],
+      teams: ["acme/infra"],
     },
   };
 }
