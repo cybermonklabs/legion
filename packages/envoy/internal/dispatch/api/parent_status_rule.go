@@ -50,10 +50,6 @@ func (rule ParentStatusRule) holds(project string) bool {
 	return listed
 }
 
-func (rule ParentStatusRule) locksDependencies(project string, closes, reparents bool) bool {
-	return reparents || closes && rule.holds(project)
-}
-
 func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string) (ParentStatusRule, error) {
 	if len(projects) == 0 {
 		return ParentStatusRule{}, nil
@@ -121,6 +117,7 @@ type issueWriteStep struct {
 	parentBefore *string
 	reparent     bool
 	parentAfter  *string
+	fold         bool
 }
 
 func (step issueWriteStep) changesStatus() bool {
@@ -191,11 +188,13 @@ type issueWriteRow struct {
 	parent                      *string
 	lastSeq                     int
 	private, provenSessions     bool
+	closed                      bool
 }
 
 func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[string]issueWriteRow, error) {
 	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions
+		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions,
+		       i.closed_at is not null
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -205,7 +204,7 @@ func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[stri
 	}
 	collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueWriteRow, error) {
 		var read issueWriteRow
-		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private, &read.provenSessions)
+		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private, &read.provenSessions, &read.closed)
 		return read, err
 	})
 	if err != nil {

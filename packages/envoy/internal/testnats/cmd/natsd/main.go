@@ -102,9 +102,16 @@ func run(args []string) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	defer srv.WaitForShutdown()
-	defer srv.Shutdown()
-	go srv.Start()
+	returned := make(chan struct{})
+	defer func() {
+		<-returned
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	}()
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
 	ready := make(chan struct{})
 	go func() {
 		for !srv.ReadyForConnections(readyPace) {

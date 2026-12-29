@@ -43,12 +43,14 @@ type bootConfig struct {
 	EnvoyURL                      string
 	GitHubAPIBase                 string
 	ResultsGitHubTokenSource      githubapp.RepositoryTokenSource
+	ResultsGitHubRepository       string
 	GitHubLink                    routes.GitHubLink
 	VerdictAppID                  string
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
+	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
@@ -146,6 +148,7 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	InvocationsDeclared       bool
 	IssueCreateScope          bool
+	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string

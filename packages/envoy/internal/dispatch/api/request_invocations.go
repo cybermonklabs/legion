@@ -151,8 +151,8 @@ func (s *server) claimInvocationStep(ctx context.Context, owner string, input *i
 		insert into request_keys (login, idempotency_key, request_digest, method, path, created_at, leased_at)
 		values ($1, $2, $3, $4, $5, statement_timestamp(), statement_timestamp())
 		on conflict do nothing
-		returning attempt
-	`, owner, claim.key, requestDigest, method, path).Scan(&claim.attempt)
+		returning attempt, created_at
+	`, owner, claim.key, requestDigest, method, path).Scan(&claim.attempt, &claim.createdAt)
 	if err == nil {
 		inserted = true
 		if _, err := tx.Exec(ctx, `

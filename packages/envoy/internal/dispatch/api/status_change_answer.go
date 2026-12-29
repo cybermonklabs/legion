@@ -23,8 +23,10 @@ func (s *server) projectStatusChange(ctx context.Context, issue *model.Issue, ch
 	}
 	keys := make([]*string, len(changed))
 	fields := make([]**string, 0, 2+4*len(changed))
+	lists := make([]*[]string, 0, 1+len(changed))
 	if issue != nil {
 		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
+		lists = append(lists, &issue.UnmetBlockers)
 	}
 	for i := range changed {
 		entry := &changed[i]
@@ -35,9 +37,10 @@ func (s *server) projectStatusChange(ctx context.Context, issue *model.Issue, ch
 		fields = append(fields, &entry.Parent)
 		if entry.Issue != nil {
 			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
+			lists = append(lists, &entry.Issue.UnmetBlockers)
 		}
 	}
-	projectIssueKeyFields(ctx, s.deps.Store.Pool, fields...)
+	projectIssueKeys(ctx, s.deps.Store.Pool, lists, fields...)
 	seen := make([]statusChangeEntry, 0, len(changed))
 	for i, entry := range changed {
 		if keys[i] != nil {

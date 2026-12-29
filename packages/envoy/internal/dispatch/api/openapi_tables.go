@@ -36,6 +36,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issues.StateInput{}):               "IssueStateInput",
 	reflect.TypeOf(invocations.Response{}):            "InvocationRead",
 	reflect.TypeOf(invocations.Step{}):                "InvocationStep",
+	reflect.TypeOf(issueWorkflowRead{}):               "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",
