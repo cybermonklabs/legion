@@ -24,7 +24,7 @@ tree() { local side=$1 sha=$2 c t; git fetch -q --no-tags $URL $sha 2>/dev/null;
   git worktree remove --force /work/tmp/$side 2>/dev/null; rm -rf /work/tmp/$side; git worktree prune
   t=$(git merge-tree --write-tree $B $sha | head -1) && c=$(mc $t $B $sha) || { echo "PROVES NOTHING: $sha conflicts with $B"; return 1; }
   git worktree add -q /work/tmp/$side $c && { [ $side != base ] || (cd /work/tmp/base && fix_build); }; overlay /work/tmp/$side || return 1
-  if [ $side = final ]; then python3 - /work/tmp/final/$A/search_as_of.go <<'P' || return 1
+  if [ $side = final ] || [ $side = finaln ]; then python3 - /work/tmp/$side/$A/search_as_of.go <<'P' || return 1
 import re,sys
 p=sys.argv[1]; s=open(p).read()
 if re.search(r'\bstrings\.', s) and '\t"strings"\n' not in s: open(p,'w').write(s.replace('\t"strconv"\n', '\t"strconv"\n\t"strings"\n', 1)); print('NAMED final: the import of strings is put back in search_as_of.go, which the merge of the two drops')
@@ -103,6 +103,10 @@ do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || r
   AT="early,middle,recent,8 minutes" QUERIES=2 EXACT=exact PLANS=$([ $N = Rs ] && echo all || echo differ) python3 $L/turns3.py same $O/places-$N.json $O/$T-same.jsonl main=18201 $two rank=18203 exact=18204 2>&1 | tee $O/$T-same.txt | say $T-same; [ ${PIPESTATUS[0]} = 0 ] || rc=1; grep -q 'PROVES NOTHING' $O/$T-same.txt && rc=1; down; emit $O/$T-same.jsonl; }
 do_lists() { local p=$(tip $SMALL); rm -rf /work/tmp/next; mkdir -p /work/tmp/next; cp -r $L/probe /work/tmp/next/ && cp $L/probe-next/* /work/tmp/next/probe/ && KIT=/work/tmp/next tree small $p && KIT=/work/tmp/next tree mainl $B || return 1; serve small small 18206 Z_NO_QUERIES=1 && serve main mainl 18201 Z_NO_QUERIES=1 || return 1  # its probe is compiled here alone, so a fault of it stops nothing else
   python3 $L/listplans.py "$(dsn)" $O/$T-lists.json main=18201 small=18206 2>&1 | say $T-lists; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-lists.json; }  # the pull request of the lists on the newest main it is compared with
+do_prev() { local p=$(tip $SMALL) x t c; [ -e /work/tmp/next/probe ] && [ -e /work/tmp/bins/mainl.test ] || return 1; git fetch -q --no-tags $URL $p; t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) || return 1; KIT=/work/tmp/next tree finaln $c || return 1
+  for x in a51a15f3ab6154bf2df7bf963a96640f78b2cc2f 00ee8b51d7565514b501ae88c483987efb5e2fe4; do B=$x KIT=/work/tmp/next tree prev $x && break; x=; done; [ -n "$x" ] || { echo "NAMED COMPARATOR unavailable: neither older commit builds with this rig"; return 1; }
+  echo "NAMED COMPARATOR $x as it stood, without the main of today"; serve main mainl 18201 Z_NO_QUERIES=1 && serve prev prev 18207 Z_NO_QUERIES=1 && serve final finaln 18205 Z_NO_QUERIES=1 || return 1
+  PAGES_ALONE=1 python3 $L/listplans.py "$(dsn)" $O/$T-prev.json main=18201 prev=18207 final=18205 2>&1 | say $T-prev; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-prev.json; }  # the lists of #15868 as they were first timed, on this database
 do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --no-tags $URL $p; git merge-base --is-ancestor $p $H || { t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) && echo "NAMED final is $H with $p of $SMALL" || { c=$H; echo "NAMED final is $H alone: $p of $SMALL conflicts"; }; }; }
   tree final $c && migrate final && serve main base 18201 Z_NO_QUERIES=1 && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18205 $SCALE 2>&1 | say $T-fixture; [ ${PIPESTATUS[0]} = 0 ] || rc=1  # adds what an earlier kit did not know, and nothing where all of it stands
   python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl main=18201 final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
@@ -123,5 +127,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$2} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in equal load five eight one same matrix lanes slow hand base lists; do stage $s; done
+for s in equal load five eight one same matrix lanes slow hand base lists prev; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
