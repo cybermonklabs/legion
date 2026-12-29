@@ -512,3 +512,29 @@ fn a_file_that_a_look_at_its_directory_kept_is_for_a_look_at_it_alone_what_it_is
     let of_the_tree = |name: &str| world.answer(&file(name));
     assert_eq!((of_the_tree("out/run.sh"), of_the_tree("out/plain.txt"), of_the_tree("out/odd.txt")), expected);
 }
+
+/// What the kernel makes up has another content and no other time, so it is read each time, also where a link of the project
+/// leads there.
+#[test]
+fn a_file_that_the_kernel_makes_up_is_read_each_time() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    let name = "/proc/uptime";
+    std::os::unix::fs::symlink(name, scratch.path("kernel")).unwrap();
+    scratch.write("plain", "a");
+    let world = World::new(scratch.path(""));
+    let time = || fs::metadata(name).unwrap().modified().unwrap();
+    let answers = || [file("kernel"), file(name), file("plain")].map(|question| world.answer(&question).unwrap());
+    // The kernel can forget the file between two looks, and gives it a new time then.
+    let has_kept_its_time = (0..50).any(|_| {
+        let before = time();
+        later();
+        let first = answers();
+        later();
+        let second = answers();
+        let is_same: Vec<_> = first.iter().zip(&second).map(|(first, second)| first == second).collect();
+        assert_eq!(is_same, [false, false, true], "{first:?} {second:?}");
+        time() == before
+    });
+    assert!(has_kept_its_time);
+}
