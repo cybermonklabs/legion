@@ -3,6 +3,11 @@
 This package decides a caller that presents an access token the secrets broker issued (`brokertoken.go`'s package comment says how).
 Its directory also holds `revocation.qnt`, the revocation model that `tests/models/manifest.json` registers as `revocation`.
 
+Live answers are reused until the monotonic request-send time plus `min(valid_for, 6 seconds)`.
+The producer emits at most six seconds.
+`ValidFor` accepts the historical integer range 0…8 before clamping, so mixed broker copies, either rollout order and broker rollback work.
+Missing validity, negative or fractional values and values above eight admit nobody.
+
 ## The revocation model
 
 `revocation.qnt` states the revocation bound: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.
@@ -15,7 +20,9 @@ It is a bounded Quint simulation, not an exhaustive proof.
 - One step is one second of the commit clock, the broker's and the primary database's time.
 - Each holder has a monotonic clock of its own.
   It never runs back, and at every second it reads within 1 second of the commit clock (`SKEW`), so an interval it measures may be up to 2 seconds off.
-- A holder sends an introspection, and the broker writes the answer from the primary as it stands at that second: live, holding `MAX_VALID` = 8 seconds, until the revocation commits, and not live after it.
+- A holder sends an introspection, and the broker writes the answer from the primary as it stands at that second: live until the revocation commits, and not live after it.
+  Alternating sends carry six seconds (`MAX_VALID`) or the historical eight (`MAX_ACCEPTED_VALID`).
+  Both have at most six seconds of usable lifetime.
   The answer is on its way for 1 to 4 seconds (`MAX_FLIGHT`), under the 5-second window ciphertoken gives one introspection.
 - A verifier makes one request a second.
   A request that finds no kept answer before its deadline sends an introspection and waits on it.
@@ -68,7 +75,7 @@ go -C packages/envoy test -tags testhooks -count=1 -run '^(TestTheRevocationMode
   No TLC run checks it, so it is not exhaustive verification.
 - One token and one grant.
   It has no cache capacity, no single flight between holders, no rate limit, no broker that fails or refuses an introspection, and no answer that names no validity.
-  A live answer always holds 8 seconds, as for a token far from its expiry.
+  Live answers carry six or eight seconds; both are reused for at most six.
 - Whole seconds: one request a second, and answers that take whole seconds on their way.
 - The broker reads the primary at the moment of the send.
   A later read only shortens what a live answer covers, because its deadline stays the send plus its validity.

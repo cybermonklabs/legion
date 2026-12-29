@@ -7,8 +7,8 @@
 // revocation of the token and the grant may commit. README.md says what the model leaves out and
 // how revocation_model_test.go replays it against the actual verifier.
 module revocationRules {
-  // MAX_VALID is oauthwire.MaxValidFor in seconds: the longest a live answer holds.
-  pure val MAX_VALID = 8
+  pure val MAX_VALID = 6
+  pure val MAX_ACCEPTED_VALID = 8
   // MAX_FLIGHT is the longest an answer takes on its way, in whole seconds: under the 5-second
   // window ciphertoken gives one introspection (introspectTimeout).
   pure val MAX_FLIGHT = 4
@@ -105,13 +105,14 @@ module revocationRules {
     sentClock: clock,
     sentAt: at,
     active: live,
-    validFor: if (live) MAX_VALID else 0,
+    validFor: if (live) (if (at % 2 == 0) MAX_ACCEPTED_VALID else MAX_VALID) else 0,
     arrivesAt: at + delay
   }
 
-  // deadlineOf is the clock reading an arriving answer holds until under rule r.
+  pure def usable(f: Flight): int = if (f.validFor < MAX_VALID) f.validFor else MAX_VALID
+
   pure def deadlineOf(r: str, f: Flight, clock: int): int =
-    if (r == FROM_ANSWER) clock + f.validFor else f.sentClock + f.validFor
+    if (r == FROM_ANSWER) clock + usable(f) else f.sentClock + usable(f)
 
   // verifierSecond is one second of a ciphertoken.Verifier holder. It makes one request a second.
   // A request waits on the introspection it started, and is decided when the answer arrives: it is

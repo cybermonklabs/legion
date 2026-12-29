@@ -157,8 +157,7 @@ type trip struct {
 	took time.Duration
 }
 
-// recentFlights is how many of a token's latest flights transportMeasure keeps: a token is
-// validated once every 8 s, so four reach back past the flight before its latest validation.
+// recentFlights retains the preceding refreshes of each token.
 const recentFlights = 4
 
 func newTransportMeasure() *transportMeasure {
