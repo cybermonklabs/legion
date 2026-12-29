@@ -528,7 +528,7 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
 // that sees every row, one hash for two people who see the same projects alike, and another for a
-// viewer that sees others, for a restricted member and for a credential held to one project, and
+// viewer that sees others, for each restricted member and for a credential held to one project, and
 // keys a request that carries no viewer apart from all of them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
@@ -547,6 +547,8 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 		{"A and B", one},
 		{"A alone", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}})},
 		{"A and B, restricted", sight(model.Viewer{Restricted: true, Sees: []string{"A", "B"}})},
+		{"A and B, restricted, alice", sight(model.Viewer{Person: "alice", Restricted: true, Sees: []string{"A", "B"}})},
+		{"A and B, restricted, bob", sight(model.Viewer{Person: "bob", Restricted: true, Sees: []string{"A", "B"}})},
 		{"A and B, held to A", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}, HeldTo: "A"})},
 		{"no viewer", listAnswerSight(context.WithValue(context.Background(), expectsLostReader{}, new(atomic.Pointer[string])))},
 	} {
