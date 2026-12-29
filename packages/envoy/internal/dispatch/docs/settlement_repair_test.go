@@ -84,7 +84,7 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 	service, artifactID := newTestService(t)
 	load := service.srv.OnLoadDocument
 	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
-		if ledger := ledgerFrom(ctx); ledger != nil && ledger.writer != nil {
+		if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes != nil {
 			t.Error("the settlement loaded its document again while its transaction held the document's lock")
 		}
 		return load(ctx, room, doc)
