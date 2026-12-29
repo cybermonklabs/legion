@@ -21,12 +21,12 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 	firstStep(t, pool, engine, root.Key)
 	assertAttestationRun(t, pool, root.Key, root.Generation)
 
-	nodes := planWrites(t, pool, root.Key)
-	if len(nodes) != 1 || len(nodes[0].Tasks) != 2 {
-		t.Fatalf("the plan nodes of %s at its gate's opening = %+v, want one node of tasks a and b", root.Key, nodes)
+	node := retainedPlanNode(t, pool, root.Key, root.Generation)
+	if len(node.Tasks) != 2 {
+		t.Fatalf("the plan of %s at its gate's opening = %+v, want tasks a and b", root.Key, node)
 	}
 	want := map[string][]record.PlanAttester{"a": {{Task: "a", Place: 2}, {Task: "b", Place: 1}}, "b": {}}
-	for _, task := range nodes[0].Tasks {
+	for _, task := range node.Tasks {
 		if task.Attesters == nil || !reflect.DeepEqual(*task.Attesters, want[task.ID]) {
 			t.Errorf("task %s of the node carries attesters %v, want %v", task.ID, task.Attesters, want[task.ID])
 		}
