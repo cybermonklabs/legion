@@ -426,6 +426,20 @@ describe("a handoff's values are drawn as lists and keys", () => {
       drawn.unmount();
     }
   });
+
+  test("H10: the fold control is a shared button in the page's palette", async () => {
+    const drawn = await drawBody({ summary: "First pass" });
+    try {
+      const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
+      expect(toggle).toHaveAttribute("data-palette", "page");
+      expect(toggle).toHaveAttribute("data-design-focus");
+      expect(toggle.className, "the control keeps a look of its own").not.toContain(
+        "dispatch-inline-link"
+      );
+    } finally {
+      drawn.unmount();
+    }
+  });
 });
 
 function HistoryWithHandoff(): ReactNode {

@@ -295,7 +295,7 @@ func stepStandsFence(issue, generation, token, current, taskMatches string) stri
 			else (` + runPhase + `) end) = ` + current + taskMatches + `
 		and (joined.lead_role is null or not r.place = any(joined.join_reported))
 		and not exists (select 1 from retained_tasks t where t.issue = r.issue and t.generation = r.generation
-			and t.task = r.task and t.state in ('held', 'stopped')))`
+			and t.task = r.task and (t.state in ('held', 'stopped') or (r.kind = 'merge' and t.state = 'done'))))`
 }
 
 func queuedStartClaimSQL(row string) string {

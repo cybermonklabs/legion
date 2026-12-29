@@ -106,30 +106,21 @@ func TestTheReadRefusesAStaticUserThatCanPublishABarrier(t *testing.T) {
 }
 
 func handWritten(publish string) string {
-	return "authorization {\n  users = [\n    # example-hand\n    { nkey: " + handKey + ", permissions: { publish: " + publish +
-		", subscribe: \"_INBOX.>\" } }\n  ]\n}\n"
+	return "authorization {\n  users: [\n    # example-hand\n    { nkey: \"" + handKey + "\", permissions: { publish: " + publish +
+		", subscribe: { allow: [\"_INBOX.>\"] } } }\n  ]\n}\n"
 }
 
-// A user written by hand whose allow list overlaps none of the four subjects passes, with no
-// deny: the read judges the text nats-server reads, in each form it takes.
+// A user written by hand whose allow list overlaps none of the four subjects passes, with no deny.
 func TestAHandWrittenUserWhoseAllowOverlapsNonePasses(t *testing.T) {
-	for name, publish := range map[string]string{
-		"subject": `"notifications.github.>"`,
-		"list":    `["notifications.ci.>", "_INBOX.>"]`,
-		"map":     `{ allow: "notifications.github.>" }`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := newStack(t, handWritten(publish), mainRender(t))
-			result, err := s.read()
-			requirePassed(t, result, err)
-		})
-	}
+	s := newStack(t, handWritten(`{ allow: ["notifications.ci.>", "_INBOX.>"] }`), mainRender(t))
+	result, err := s.read()
+	requirePassed(t, result, err)
 }
 
 // Under --role-lease-keys the barrier read also holds every rendered static user, hand-written
 // ones included, to the three role-lease keys, by condition 1's rule. Each fault row's only fault
-// is one user that admits exactly one key: a user written by hand for each key, the three in the
-// three forms nats-server reads (list, map, string), and one core renders for two of them. With
+// is one user that admits exactly one key: a user written by hand for each key, and one core
+// renders for two of them. With
 // the flag it is refused, naming the key and the user; without it the read passes and its result
 // names no coverage. A stack where every user refuses the keys passes with the flag, its result
 // naming that it covered them.
@@ -143,10 +134,10 @@ func TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag(t *testing.T) {
 		name, authConf, user, key string
 	}{
 		{"dropped-rebuilt", releaseRender(t, keyUser("$KV.envoy_role_leases.dropped.>")), "example-lease-writer", keys[0]},
-		{"dropped-rebuilt-hand-written", handWritten(`["notifications.github.>", "$KV.envoy_role_leases.dropped.>"]`), "example-hand", keys[0]},
+		{"dropped-rebuilt-hand-written", handWritten(`{ allow: ["notifications.github.>", "$KV.envoy_role_leases.dropped.>"] }`), "example-hand", keys[0]},
 		{"hold-barrier", releaseRender(t, keyUser("$KV.envoy_role_leases.hold.*")), "example-lease-writer", keys[1]},
-		{"hold-barrier-hand-written", handWritten(`{ allow: "$KV.envoy_role_leases.hold.*" }`), "example-hand", keys[1]},
-		{"accounts-moved", handWritten(`"$KV.envoy_role_leases.accounts.>"`), "example-hand", keys[2]},
+		{"hold-barrier-hand-written", handWritten(`{ allow: ["$KV.envoy_role_leases.hold.*"] }`), "example-hand", keys[1]},
+		{"accounts-moved", handWritten(`{ allow: ["$KV.envoy_role_leases.accounts.>"] }`), "example-hand", keys[2]},
 		{"every-user-refuses", releaseRender(t, operator(append(requiredSubjects(), keys...)...)), "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -179,9 +170,9 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 		name, publish string
 		admitted      []string
 	}{
-		{"barrier", `"notifications.envoy.>"`, []string{holdBarrier, mailboxBarrier}},
-		{"flow-control-form", `{ allow: "$JS.FC.>", deny: ["` + holdBarrier + `", "` + mailboxBarrier + `"] }`, []string{firstForm, secondForm}},
-		{"one-consumer", `"$JS.FC.KV_envoy_context_records.example-consumer.>"`, []string{firstForm}},
+		{"barrier", `{ allow: ["notifications.envoy.>"] }`, []string{holdBarrier, mailboxBarrier}},
+		{"flow-control-form", `{ allow: ["$JS.FC.>"], deny: ["` + holdBarrier + `", "` + mailboxBarrier + `"] }`, []string{firstForm, secondForm}},
+		{"one-consumer", `{ allow: ["$JS.FC.KV_envoy_context_records.example-consumer.>"] }`, []string{firstForm}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := newStack(t, handWritten(row.publish), mainRender(t))
@@ -432,33 +423,33 @@ func TestTheBarrierReadSkipsTheFloorWithNoCallout(t *testing.T) {
 	requirePassed(t, result, err)
 }
 
-// nats-server reads an authorization block's callout under either of two names, auth_callout and
-// auth_hook, so each read takes an auth_hook block for the callout: the barrier read holds the
-// auth service to the floor on a hub that names one, and the step's read passes such a hub and
-// such an expected render.
-func TestTheReadReadsAnAuthHookAsTheCallout(t *testing.T) {
+// A render names its callout auth_callout. nats-server also reads auth_hook, so a file edited to hold that
+// name is one that no read takes, rather than a hub without a callout.
+func TestTheReadsRefuseAnAuthHook(t *testing.T) {
 	hooked := func(t *testing.T, text string) string {
 		t.Helper()
 		require.Equal(t, 1, strings.Count(text, "auth_callout"), "the render names its callout once")
 		return strings.Replace(text, "auth_callout", "auth_hook", 1)
 	}
-	t.Run("barrier-read-floor", func(t *testing.T) {
-		s := newStack(t, hooked(t, releaseRender(t)), mainRender(t))
-		s.imageOf(firstAuthPod, olderImage)
-		s.imageOf(secondAuthPod, olderImage)
-		result, err := s.read()
-		requireRefused(t, result, err, Refusal{Rule: RuleAuthBeforeFloor, Commits: []string{olderRevision}, Compared: Behind})
+	requireInvalid := func(t *testing.T, err error, rule Rule) {
+		t.Helper()
+		var refused *Refusal
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, rule, refused.Rule)
+		require.ErrorContains(t, err, "authorization holds the key auth_hook")
+	}
+	t.Run("the hub's file", func(t *testing.T) {
+		s := newRolledStack(t, hooked(t, releaseRender(t)), releaseRender(t), mainRender(t))
+		_, err := s.read()
+		requireInvalid(t, err, RuleAuthConfInvalid)
+		_, err = s.stepRead()
+		requireInvalid(t, err, RuleAuthConfInvalid)
 	})
-	t.Run("step-read-hub", func(t *testing.T) {
-		s := newStack(t, hooked(t, releaseRender(t)), mainRender(t))
-		result, err := s.stepRead()
-		requirePassed(t, result, err)
-	})
-	t.Run("step-read-expected-render", func(t *testing.T) {
+	t.Run("the expected render", func(t *testing.T) {
 		s := releaseStack(t)
 		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(hooked(t, stepRender(t))), 0o600))
-		result, err := s.stepRead()
-		requirePassed(t, result, err)
+		_, err := s.stepRead()
+		requireInvalid(t, err, RuleExpectedRenderInvalid)
 	})
 }
 
@@ -468,7 +459,7 @@ func TestTheReadReadsAnAuthHookAsTheCallout(t *testing.T) {
 func TestTheReadRefusesAnAuthConfWithNoUser(t *testing.T) {
 	for _, row := range []struct{ name, authConf string }{
 		{"empty", ""},
-		{"empty-users-list", "authorization {\n  users = []\n}\n"},
+		{"empty-users-list", "authorization {\n  users: []\n}\n"},
 		{"callout-alone", calloutOnly},
 		{"account-without-users", "accounts {\n  CLIENTS {\n    jetstream: enabled\n  }\n}\n"},
 	} {
@@ -757,7 +748,7 @@ func TestTheStepReadRefusesAnUnusableRenderRelease(t *testing.T) {
 	}
 }
 
-const calloutOnly = "authorization {\n  auth_callout {\n    issuer: AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\n    auth_users: [ example-auth ]\n  }\n}\n"
+const calloutOnly = "authorization {\n  auth_callout {\n    issuer: \"AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\"\n    auth_users: [ \"example-auth\" ]\n  }\n}\n"
 
 // The step's read checks the render its apply writes, from the file --expected-render names, by
 // condition 1: an overlapping custom allow with all four denies passes; each deny left out alone
