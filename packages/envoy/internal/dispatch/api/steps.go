@@ -374,19 +374,29 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
-	q := s.deps.Store.Pool
+	var read model.IssueSteps
+	err := s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := snapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		project, _, err := issueProject(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if project == "" || !projectSeen(ctx)(project) {
+			return pgx.ErrNoRows
+		}
+		read, err = issueStepsInSnapshot(ctx, tx, key)
+		return err
+	})
+	return read, err
+}
+
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
 	steps, err := workflowstore.IssueSteps(ctx, q, key)
 	if err != nil {
 		return model.IssueSteps{}, err
-	}
-	if len(steps) == 0 {
-		var held bool
-		if err := q.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			return model.IssueSteps{}, err
-		}
-		if !held {
-			return model.IssueSteps{}, pgx.ErrNoRows
-		}
 	}
 	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
 	if err != nil {

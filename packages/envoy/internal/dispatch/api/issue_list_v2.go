@@ -87,8 +87,15 @@ func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 	}
 	var read map[string]firstStepRecords
 	err := s.inReadSnapshot(r.Context(), func(tx pgx.Tx) error {
-		var err error
-		read, err = issuesFirstStepRecords(r.Context(), tx, keys, maxListLimit, referenceSeen(r.Context()))
+		ctx, _, err := snapshotViewerOf(r.Context(), tx)
+		if err != nil {
+			return err
+		}
+		seen, err := seenIssueKeys(ctx, tx, keys)
+		if err != nil || len(seen) == 0 {
+			return err
+		}
+		read, err = issuesFirstStepRecords(ctx, tx, seen, maxListLimit, referenceSeen(ctx))
 		return err
 	})
 	if err != nil {
@@ -96,8 +103,9 @@ func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 		return false
 	}
 	for index := range items {
-		first := read[items[index].Key]
-		items[index].Steps, items[index].StepCount = &first.records, &first.runs
+		if first, seen := read[items[index].Key]; seen {
+			items[index].Steps, items[index].StepCount = &first.records, &first.runs
+		}
 	}
 	return true
 }

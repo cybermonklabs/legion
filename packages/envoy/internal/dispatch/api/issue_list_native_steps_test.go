@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -124,23 +126,20 @@ func TestIssueListsKeepNativeStepsInTheirOrderedPrefix(t *testing.T) {
 	checkNativeStepListParity(t, rig, reader, steps, checkHistoricalStepVisits(t, rig, trace, 199))
 }
 
-func tracedStepParityRig(t *testing.T, trace *returnedRows) taskWorkflowRig {
+func tracedStepParityRig(t *testing.T, trace pgx.QueryTracer) taskWorkflowRig {
 	t.Helper()
 	tour := newRouteTourTracing(t, trace)
 	issue := tour.issue(t)
 	return taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
 }
 
-func TestIssueListsKeepNativeAttemptsBehindTheTeamSightRule(t *testing.T) {
-	t.Parallel()
-	source := newTaskWorkflowRig(t)
+func takeNativeStepFromPrivateTeam(t *testing.T, source taskWorkflowRig) (taker taskWorkflowRig, team, attempt string) {
+	t.Helper()
 	source.setPlan(t, graphTask("work"))
 	setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), "acme/source")
-	taker, team := activeTaskTeam(t, source.routeTour)
+	taker, team = activeTaskTeam(t, source.routeTour)
 	takerProject := legionProjectOf(taker.issue.Key)
 	seedExec(t, source.database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
-	outsider := outageByItsDaemon(t, source.routeTour, source.project(t), nil).As
-	wantStatus(t, "verify denied reads of the private team's issue", taker.call(t, http.MethodGet, "/workflow", outsider, nil), http.StatusNotFound)
 	const architect = "native-private-team-architect"
 	wantStatus(t, "record the taking team's architect", taker.call(t, http.MethodPut,
 		"/role-holder-session-set", taker.daemon, map[string]any{
@@ -149,15 +148,24 @@ func TestIssueListsKeepNativeAttemptsBehindTheTeamSightRule(t *testing.T) {
 	take := outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, "work"), "acme/source", "implementer")
 	take["architect_session"] = architect
 	grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the source task from the private team", source.call(t, http.MethodPost, "/tasks/work/take", taker.daemon, take), http.StatusOK))
+	return taker, team, grant.Attempt
+}
+
+func TestIssueListsKeepNativeAttemptsBehindTheTeamSightRule(t *testing.T) {
+	t.Parallel()
+	source := newTaskWorkflowRig(t)
+	taker, team, attempt := takeNativeStepFromPrivateTeam(t, source)
+	outsider := outageByItsDaemon(t, source.routeTour, source.project(t), nil).As
+	wantStatus(t, "verify denied reads of the private team's issue", taker.call(t, http.MethodGet, "/workflow", outsider, nil), http.StatusNotFound)
 	worker := taker.worker(t, "native-private-team-worker")
-	wantStatus(t, "confirm the private team's launch", source.call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+durableReportBind, taker.daemon,
-		map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": source.launchRevision(t, grant.Attempt)}), http.StatusOK)
+	wantStatus(t, "confirm the private team's launch", source.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, taker.daemon,
+		map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": source.launchRevision(t, attempt)}), http.StatusOK)
 	for _, test := range []struct {
 		name   string
 		reader tourCaller
 		want   []string
 	}{
-		{"executing team may see its attempt", taker.daemon, []string{grant.Attempt}},
+		{"executing team may see its attempt", taker.daemon, []string{attempt}},
 		{"unrelated daemon cannot see the team attempt", outsider, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -166,6 +174,107 @@ func TestIssueListsKeepNativeAttemptsBehindTheTeamSightRule(t *testing.T) {
 				t.Fatalf("dedicated steps returned %v of %d, want %v", ids, steps.Total, test.want)
 			}
 			checkNativeStepListParity(t, source, test.reader, steps, nil)
+		})
+	}
+}
+
+type nativeStepViewerReadKey struct{}
+
+type nativeStepViewerRead struct{ afterTheViewerRead }
+
+func (h *nativeStepViewerRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(nativeStepViewerReadKey{}) != h {
+		return ctx
+	}
+	return h.afterTheViewerRead.TraceQueryStart(ctx, conn, data)
+}
+
+func TestNativeStepsHideLaunchAfterExecutingProjectGrantRevocation(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct{ name, pattern string }{
+		{"global", "/issues"},
+		{"project", "/projects/{key}/issues"},
+		{"dedicated", "/issues/{key}/steps"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			hook := &nativeStepViewerRead{}
+			source := tracedStepParityRig(t, hook)
+			taker, team, attempt := takeNativeStepFromPrivateTeam(t, source)
+			seedSnapshotReader(t, source.database)
+			reader := tourPerson(snapshotReader)
+			grantPath := "/api/v2/projects/" + legionProjectOf(taker.issue.Key) + "/access/persons/" + url.PathEscape(reader.Login)
+			wantStatus(t, "read the executing team's issue before the grant", taker.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
+			wantStatus(t, "grant access to the executing project", dispatchRequest(t, source.handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
+			wantStatus(t, "read the executing team's issue with the grant", taker.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusOK)
+
+			mounted := source.requireMounted(t, http.MethodGet, route.pattern)
+			key, query := source.issue.Key, url.Values{"key": {source.issue.Key}, "include": {"steps"}}
+			switch route.name {
+			case "project":
+				key = legionProjectOf(key)
+			case "dedicated":
+				query = url.Values{"limit": {"200"}}
+			}
+			request := func(caller tourCaller) *http.Request {
+				return source.request(t, mounted, tourRequest{As: caller, Path: map[string]string{"key": key}, Query: query}, "")
+			}
+			readPage := func(what string, response *httptest.ResponseRecorder) nativeParityStepPage {
+				t.Helper()
+				wantStatus(t, what, response, http.StatusOK)
+				if route.name == "dedicated" {
+					return decodeBody[nativeParityStepPage](t, response)
+				}
+				list := decodeBody[struct {
+					Items []includedStepsRow `json:"items"`
+				}](t, response)
+				if len(list.Items) != 1 || list.Items[0].Key != source.issue.Key || list.Items[0].Steps == nil || list.Items[0].StepCount == nil {
+					t.Fatalf("%s did not return the source issue with steps and step_count: %s", what, response.Body)
+				}
+				row := list.Items[0]
+				return nativeParityStepPage{Items: *row.Steps, Total: *row.StepCount}
+			}
+			if before := readPage("read source steps before confirmation", source.serve(request(reader))); before.Total != 0 || len(before.Items) != 0 {
+				t.Fatalf("before confirmation got %d of %d steps, want zero", len(before.Items), before.Total)
+			}
+
+			worker := taker.worker(t, "native-after-grant-revocation-worker")
+			launch := source.requestFor(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, taker.daemon,
+				map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": source.launchRevision(t, attempt)})
+			confirmations := 0
+			hook.act = func() {
+				wantStatus(t, "revoke access to the executing project", dispatchRequest(t, source.handler, http.MethodDelete, grantPath, nil, "alice"), http.StatusOK)
+				wantStatus(t, "confirm the launch after revocation", source.serve(launch), http.StatusOK)
+				confirmations++
+			}
+			racing := request(reader)
+			hook.armed.Store(true)
+			revoked := source.serve(racing.WithContext(context.WithValue(racing.Context(), nativeStepViewerReadKey{}, hook)))
+			retained := readPage("read source steps with retained access", source.serve(request(taker.daemon)))
+			if !hook.ran.Load() || confirmations != 1 {
+				t.Fatalf("the viewer-read hook completed %d launch confirmations, want one", confirmations)
+			}
+			if retained.Total != 1 || len(retained.Items) != 1 {
+				t.Fatalf("retained reader got %d of %d steps, want one", len(retained.Items), retained.Total)
+			}
+			var step model.StepRecord
+			if err := json.Unmarshal(retained.Items[0], &step); err != nil {
+				t.Fatal(err)
+			}
+			if step.ID != attempt || step.Session != worker.Token {
+				t.Fatalf("retained reader did not get attempt %s with worker %s: %s", attempt, worker.Token, retained.Items[0])
+			}
+			if persisted := countRows(t, source.database, `
+				select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2 and session <> ''`,
+				source.issue.Key, attempt); persisted != 1 {
+				t.Fatalf("persisted %d launches with worker sessions for attempt %s, want one", persisted, attempt)
+			}
+			wantStatus(t, "read the executing team's issue after revocation", taker.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
+			hidden := readPage("read source steps with revoked executing-project access", revoked)
+			body := revoked.Body.String()
+			if hidden.Total != 0 || len(hidden.Items) != 0 || strings.Contains(body, attempt) || strings.Contains(body, worker.Token) {
+				t.Errorf("revoked reader got %d of %d steps, want zero and no mention of attempt %s or worker %s: %s",
+					len(hidden.Items), hidden.Total, attempt, worker.Token, body)
+			}
 		})
 	}
 }
