@@ -1702,7 +1702,8 @@ func TestMain(m *testing.M) {
 	}
 	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
 	if databaseURL := os.Getenv(killedBuildChildEnv); databaseURL != "" {
-		os.Exit(buildSearchIndexUntilKilled(databaseURL, os.Getenv(killedBuildIndexEnv)))
+		buildSearchIndexUntilKilled(databaseURL, os.Getenv(killedBuildIndexEnv))
+		os.Exit(1)
 	}
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
 		os.Exit(1)

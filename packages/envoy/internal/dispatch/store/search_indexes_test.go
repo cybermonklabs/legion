@@ -1092,20 +1092,20 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 // buildSearchIndexUntilKilled is the child process that
 // TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts and kills. TestMain runs
 // it in place of the package's tests where killedBuildChildEnv is set, so no test skips in the
-// parent's run. It returns only if the build answers, which the parent's writer never lets it do.
-func buildSearchIndexUntilKilled(databaseURL, name string) int {
+// parent's run. It returns only when it cannot start the build or the build answers; the parent
+// fails either way, since it waits for the build to wait on its writer and then kills this process.
+func buildSearchIndexUntilKilled(databaseURL, name string) {
 	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
 	if at < 0 {
 		fmt.Fprintf(os.Stderr, "no search index is named %q\n", name)
-		return 1
+		return
 	}
 	ctx := context.Background()
 	store, err := Open(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "open the database: %v\n", err)
-		return 1
+		return
 	}
 	built, err := store.buildSearchIndexes(ctx, []SearchIndex{searchIndexes[at]})
 	fmt.Fprintf(os.Stderr, "the build the parent kills returned %+v, %v; want it killed while it waits\n", built, err)
-	return 1
 }
