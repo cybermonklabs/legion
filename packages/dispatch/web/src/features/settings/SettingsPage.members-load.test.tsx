@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { api } from "../../api/client";
 import * as push from "../push/browser-push";
 import * as resilience from "../shell/DeploymentResilience";
@@ -13,7 +14,7 @@ const code = Promise.withResolvers<never>();
 const deviceQuery = push.pushDeviceQuery;
 const spies = [
   spyOn(resilience, "importWhenOnline").mockImplementation(() => code.promise),
-  spyOn(console, "error").mockImplementation(() => undefined),
+  quietConsoleError(),
   spyOn(api, "getMe").mockResolvedValue({
     admin: true,
     cut: null,
