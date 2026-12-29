@@ -231,8 +231,8 @@ func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Eve
 }
 
 func storedResultsOfState(event model.Event) ([]string, error) {
-	raw, ok := event.Payload.(json.RawMessage)
-	if event.Type != model.CheckStateChangedEventType || !ok {
+	raw, _ := event.Payload.(json.RawMessage)
+	if event.Type != model.CheckStateChangedEventType || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
 		return nil, nil
 	}
 	var fields struct {

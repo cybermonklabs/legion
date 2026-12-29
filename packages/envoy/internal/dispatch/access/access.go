@@ -176,7 +176,7 @@ func StoredRowReadable(table, alias, viewerParam string) string {
 	if err != nil {
 		panic(err)
 	}
-	return predicate
+	return fragment("StoredRowReadable", predicate)
 }
 
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so

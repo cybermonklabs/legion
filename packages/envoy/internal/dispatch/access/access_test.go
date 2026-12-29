@@ -288,6 +288,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.parties", "$1"),
 		"StoredProjectClause":        StoredProjectClause("c.project_key", "$1"),
+		"StoredRowReadable":          StoredRowReadable("messages", "m", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
