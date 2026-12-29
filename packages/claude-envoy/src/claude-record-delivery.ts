@@ -41,6 +41,7 @@ import {
   type CommandPayload,
   type ConfirmedHostRecords,
   type ConfirmedOutcome,
+  type Debt,
   type DeliveryWork,
   type DispatchAnswer,
   type DurableEffect,
@@ -94,6 +95,7 @@ const ROW_POLL_MS = 1_000
 const OUTAGE_LINE_MS = 60_000
 const WITHDRAWAL_SAVE_MS = 1_500
 const RECORDS_CLOSE_MS = 50
+const ANSWER_SAVE_MS = 5_000
 const INBOX_LIMIT = 50
 const ROW_TAGS_MAX = 1_000
 
@@ -108,6 +110,15 @@ export class DeliveryVisitEndedError extends Error {
 class UnpreparedDeliveryError extends Error {}
 
 export type RecordedOutcome = ConfirmedOutcome | ImportedOutcome
+
+type OwedAnswer = Extract<Debt, { readonly kind: "answer" }>
+
+type PostAnswer = (result: DeliveryReplyArgs, client: DispatchClientOptions) => Promise<void>
+
+function owedAnswer(view: RecordView, identity: HandledIdentity): OwedAnswer | undefined {
+  const debt = view.owed.find((owed) => joins(owed.identity, identity))?.debt
+  return debt?.kind === "answer" ? debt : undefined
+}
 
 export interface DeliveryRecords extends ConfirmedHostRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
@@ -128,6 +139,8 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly now?: () => number
   readonly storeRetryMs?: number
   readonly rowPollMs?: number
+  /** How long an answer that is ready waits for its save before it is sent. */
+  readonly answerSaveMs?: number
   readonly tell?: (card: string) => Promise<void>
   readonly log?: (line: string) => void
 }
@@ -169,7 +182,24 @@ export interface ClaudeRecordRuntime {
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     post: (client: DispatchClientOptions) => Promise<void>,
+    mayBeStored?: boolean,
   ): Promise<DispatchAnswer | { readonly refused: string }>
+  /**
+   * Saves the last answer to a person's side question or command, and sends it until Dispatch has it.
+   * If this process ends first, the next one that gets the message sends the same answer.
+   */
+  answerOnce(
+    identity: HandledIdentity,
+    delivery: DispatchDelivery,
+    reply: DeliveryReplyArgs,
+    post: PostAnswer,
+  ): Promise<ConfirmedOutcome>
+  /** Sends an answer that an earlier process saved, word for word and under the same key. */
+  answerAgain(
+    delivery: DispatchDelivery,
+    owed: OwedAnswer,
+    post: PostAnswer,
+  ): Promise<ConfirmedOutcome>
   observe(event: ModEvent): void
   messageOf(row: string): string | undefined
   displaysConfirmed(): Promise<void>
@@ -333,6 +363,28 @@ export function createClaudeRecordRuntime(
 
   const coordinator = createDeliveryCoordinator({ records, now, awaitRetry: outageWait, hold })
 
+  const sendOwed = async (
+    delivery: DispatchDelivery,
+    { key, reply }: OwedAnswer,
+    post: PostAnswer,
+    mayBeStored: boolean,
+  ): Promise<ConfirmedOutcome> => {
+    const result = { ...reply, key }
+    const answer = await runtime.answer(
+      delivery,
+      result,
+      (client) => post(result, client),
+      mayBeStored,
+    )
+    if (reply.error !== undefined) return { kind: "failed", shown: false, reason: reply.error }
+    if ("refused" in answer) return { kind: "failed", shown: false, reason: answer.refused }
+    if (delivery.mode === "btw") return { kind: "answered-side-question", shown: true, answer }
+    const { body, command_outcome: told } = reply
+    const commandOutcome =
+      told === "ran" ? "completed" : told === undefined ? "not-known" : "failed"
+    return { kind: "answered-command", shown: false, answer: { ...answer, body, commandOutcome } }
+  }
+
   const confirmDisplays = async (): Promise<void> => {
     for (const [completionId, identity] of undisplayed) {
       const effect = await find(identity)
@@ -454,7 +506,7 @@ export function createClaudeRecordRuntime(
         .catch(() => undefined)
       return work
     },
-    async answer(delivery, result, post) {
+    async answer(delivery, result, post, mayBeStored) {
       signal.throwIfAborted()
       const end = await sendDispatchAnswer({
         delivery,
@@ -463,6 +515,7 @@ export function createClaudeRecordRuntime(
         signal,
         tell: tellAnswer,
         log: options.log,
+        mayBeStored,
       })
       if (end.kind === "refused") return { refused: messageFor(end.error) }
       return {
@@ -475,6 +528,14 @@ export function createClaudeRecordRuntime(
         confirmedAt: now(),
       }
     },
+    async answerOnce(identity, delivery, reply, post) {
+      const owed: OwedAnswer = { kind: "answer", key: randomUUID(), reply }
+      const saving = append([{ ...record("owed", { identity, debt: owed }), required: false }])
+      const saveMs = options.answerSaveMs ?? ANSWER_SAVE_MS
+      await Promise.race([saving, delay(saveMs, undefined, { ref: false, signal })])
+      return await sendOwed(delivery, owed, post, false)
+    },
+    answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),
     observe(event) {
       if (event.kind !== "append") return
       if (event.message.type !== "user" && event.message.role !== "user") return
@@ -711,6 +772,18 @@ export function createClaudeRecordDelivery(
           input.reply(delivery, result, recipient, client),
         )
 
+      const sendAgain = async (
+        delivery: DispatchDelivery,
+        owed: OwedAnswer,
+      ): Promise<ConfirmedOutcome> => {
+        check()
+        if (entry !== undefined) entry.state = "handed"
+        lifetime.started()
+        return await runtime.answerAgain(delivery, owed, (result, client) =>
+          input.reply(delivery, result, recipient, client),
+        )
+      }
+
       const saveNotKnown = async (): Promise<ConfirmedOutcome> => {
         const answer = await notKnown
         if (answer === undefined) throw new Error("the Stop's answer named this message")
@@ -749,6 +822,11 @@ export function createClaudeRecordDelivery(
         check()
         if (decideDelivery(view, identity, undefined, runtime.now()).kind === "handled") {
           return { kind: "handled" }
+        }
+        const owed = owedAnswer(view, identity)
+        if (target !== undefined && owed !== undefined) {
+          const work = () => settledWork(sendAgain(target, owed))
+          return { kind: "turn", turn: { kind: "stopped", work } }
         }
         if (target === undefined || passedOver || rendered.rejectedDelivery !== undefined) {
           return { kind: "card" }
@@ -898,7 +976,7 @@ export function createClaudeRecordDelivery(
           if (rendered.skip) {
             return { kind: "passed-over", shown: false, reason: "the event shows to nobody here" }
           }
-          if (passedOver) {
+          if (passedOver && prepared.kind === "card") {
             input.stderr(
               `envoy-channel: passing over late BTW ${rendered.envelope?.event_id ?? "unknown"}: it was asked while this session was not taking messages\n`,
             )
@@ -920,7 +998,10 @@ export function createClaudeRecordDelivery(
         settledWork(
           (async (): Promise<ConfirmedOutcome> => {
             if (target === undefined) throw new Error("a recorded command names no Dispatch item")
-            const stopped = await input.router()?.stopOutcome?.(identity, await runtime.read())
+            const view = await runtime.read()
+            const owed = owedAnswer(view, identity)
+            if (owed !== undefined) return await sendAgain(target, owed)
+            const stopped = await input.router()?.stopOutcome?.(identity, view)
             check()
             if (stopped !== undefined) return stopped
             lifetime.started()
@@ -972,9 +1053,11 @@ export function createClaudeRecordDelivery(
           })
           return "done"
         }
-        const isUnhandled = async (): Promise<boolean> =>
-          decideDelivery(await runtime.read(), identity, undefined, runtime.now()).kind !==
-          "handled"
+        const isUnhandled = async (): Promise<boolean> => {
+          const view = await runtime.read()
+          const { kind } = decideDelivery(view, identity, undefined, runtime.now())
+          return kind !== "handled" && owedAnswer(view, identity) === undefined
+        }
         lifetime.replyOnClose(async () => {
           if (withdrawn()) return await withdrawalSaved()
           if (joined) return "nak"

@@ -223,30 +223,38 @@ test.each([
   },
 )
 
-test("outside a pod, a message in the queue of an interrupted thread stays there at a /new, and shows once when that thread is resumed", async () => {
-  const run = open(THREAD)
-  const first = run.rollout({ made: 1 })
-  await run.start(first)
-  first.append(turnStarted, turnInterrupted)
-  const frame = run.mail("evt-interrupted", "the build is green")
-  const sent = run.send(frame)
-  const queued = await run.nextRun()
-  queued.end()
+test.each(["the same", "a new"] as const)(
+  "outside a pod, a message in the queue of an interrupted thread stays there at a /new, and shows once when that thread is resumed in %s plugin process",
+  async (resumedIn) => {
+    const run = open(THREAD)
+    const first = run.rollout({ made: 1 })
+    await run.start(first)
+    first.append(turnStarted, turnInterrupted)
+    const frame = run.mail("evt-interrupted", "the build is green")
+    const sent = run.send(frame)
+    const queued = await run.nextRun()
+    queued.end()
 
-  await run.record(run.rollout({ thread: NEXT, made: 2 }))
-  await run.until("the next session to register", run.subscribed)
-  expect(sent.answers()).not.toContain("done")
-  expect(queued.waits()).toBe(true)
+    await run.record(run.rollout({ thread: NEXT, made: 2 }))
+    await run.until("the next session to register", run.subscribed)
+    expect(sent.answers()).not.toContain("done")
+    expect(queued.waits()).toBe(true)
 
-  await run.record(first)
-  await run.until("the first session to register again", run.subscribed)
-  const again = run.relay(frame)
-  await span(LOOKS_MS, NO_ANSWER_COMES)
-  expect({ runs: run.queuedRuns(), waits: queued.waits() }).toEqual({ runs: 1, waits: true })
-  first.append(...inputRows(queued.message, queued.clientId))
-  expect(await again).toBe("done")
-  expect(run.queuedRuns()).toBe(1)
-})
+    if (resumedIn === "a new") {
+      await run.end()
+      await run.start(first)
+    } else {
+      await run.record(first)
+      await run.until("the first session to register again", run.subscribed)
+    }
+    const again = run.relay(frame)
+    await span(LOOKS_MS, NO_ANSWER_COMES)
+    expect({ runs: run.queuedRuns(), waits: queued.waits() }).toEqual({ runs: 1, waits: true })
+    first.append(...inputRows(queued.message, queued.clientId))
+    expect(await again).toBe("done")
+    expect(run.queuedRuns()).toBe(1)
+  },
+)
 
 test("the lines of an outage start no turn and leave no record, and a restart that finds them waiting holds up no message", async () => {
   const run = open(THREAD)

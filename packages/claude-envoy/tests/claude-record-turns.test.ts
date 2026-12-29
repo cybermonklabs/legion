@@ -734,7 +734,7 @@ function relayedSession(
   const started: string[] = []
   const reply = async (
     _target: unknown,
-    result: DeliveryReplyArgs,
+    { key: _, ...result }: DeliveryReplyArgs,
     from?: string,
   ): Promise<void> => {
     told.push({ result, from })
@@ -1252,7 +1252,7 @@ test.each([
     if (prepared === undefined) throw new Error("expected a command")
     const outcome = await f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
       .effect
-    expect(replies).toEqual([told])
+    expect(replies).toEqual([{ ...told, key: expect.any(String) }])
     expect(outcome).toMatchObject({ kind: "answered-command", answer: { commandOutcome } })
   },
 )
@@ -1293,50 +1293,65 @@ test("a command sent before the upgrade is answered once as not known and never 
   ])
 })
 
-test.each(["Claude Code", "Codex"] as const)(
+const HOSTS = ["Claude Code", "Codex"] as const
+
+function sideQuestionsOn(
+  host: (typeof HOSTS)[number],
+  f: Awaited<ReturnType<typeof fixture>>,
+  runtime: ClaudeRecordRuntime,
+  options: {
+    readonly ask: () => Promise<string>
+    readonly reply: UserTurnRouterOptions["reply"]
+  },
+) {
+  const { ask, reply } = options
+  const unused = async () => {
+    throw new Error("a side question must only ask")
+  }
+  const router =
+    host === "Claude Code"
+      ? routerOn(f, runtime, { fork: ask, reply })
+      : createCodexUserTurnRouter({
+          records: runtime,
+          sessionId: () => sessionId,
+          ask,
+          deliver: unused,
+          dispatch: unused,
+          reply,
+          warn: () => undefined,
+        })
+  return createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => runtime,
+    notifier: {
+      async notification() {
+        throw new Error("a side question must not become a card")
+      },
+    },
+    router: () => router,
+    reply,
+    stderr: () => undefined,
+  })
+}
+
+test.each([...HOSTS])(
   "on %s, a side question is done only once Dispatch has its answer, and a repeat asks nothing, also after a restart",
   async (host) => {
     const f = await fixture("what blocks it?", { mode: "btw" })
     const posted = Promise.withResolvers<void>()
     let asked = 0
     let answered = 0
-    const ask = async () => {
-      asked++
-      return "the migration guard"
-    }
-    const reply = async () => {
-      answered++
-      await posted.promise
-    }
-    const unused = async () => {
-      throw new Error("a side question must only ask")
-    }
-    const deliveryOn = (runtime: ClaudeRecordRuntime) => {
-      const router =
-        host === "Claude Code"
-          ? routerOn(f, runtime, { fork: ask, reply })
-          : createCodexUserTurnRouter({
-              records: runtime,
-              sessionId: () => sessionId,
-              ask,
-              deliver: unused,
-              dispatch: unused,
-              reply,
-              warn: () => undefined,
-            })
-      return createClaudeRecordDelivery({
-        identity: new SessionIdentity(sessionId, "/tmp"),
-        runtime: () => runtime,
-        notifier: {
-          async notification() {
-            throw new Error("a side question must not become a card")
-          },
+    const deliveryOn = (runtime: ClaudeRecordRuntime) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: async () => {
+          asked++
+          return "the migration guard"
         },
-        router: () => router,
-        reply: async () => undefined,
-        stderr: () => undefined,
+        reply: async () => {
+          answered++
+          await posted.promise
+        },
       })
-    }
     const delivery = deliveryOn(f.runtime)
     const pending = delivery.enqueue({ subject, raw: f.raw }, openDelivery)
     await until("the side question's answer starts posting", () => answered > 0)
@@ -1361,3 +1376,215 @@ test.each(["Claude Code", "Codex"] as const)(
     })
   },
 )
+
+/** Dispatch keeps the first answer to a message, and of the follow-ups under it each text once. */
+function answersAtDispatch(...stored: DeliveryReplyArgs[]) {
+  const sent: DeliveryReplyArgs[] = []
+  let refusal: Error | undefined
+  return {
+    sent,
+    stored,
+    answers(error?: Error): void {
+      refusal = error
+    },
+    reply: async (_target: unknown, result: DeliveryReplyArgs): Promise<void> => {
+      sent.push(result)
+      if (refusal !== undefined) throw refusal
+      const { key: _, followUp, ...words } = result
+      const isRepeat = stored.some(({ body }) => followUp !== true || body === words.body)
+      if (!isRepeat) stored.push(words)
+    },
+  }
+}
+
+function runtimeUntilKilled(
+  f: Awaited<ReturnType<typeof fixture>>,
+  at: "completion" | "owed",
+): ClaudeRecordRuntime {
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      append: async (address, batch) =>
+        batch.some(({ kind }) => kind === at)
+          ? { kind: "unavailable", reason: "the process is killed" }
+          : await f.records.append(address, batch),
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    answerSaveMs: 1,
+  })
+  runtimes.add(runtime)
+  return runtime
+}
+
+test.each([
+  ["", []],
+  [", after a line that it still runs", [{ body: "/version still runs" }]],
+] as const)(
+  "a command whose result Dispatch stored before a kill gets no second answer%s",
+  async (_, before) => {
+    const f = await fixture("/version")
+    const dispatch = answersAtDispatch(...before)
+    let launched = 0
+    const deliveryOn = (runtime: ClaudeRecordRuntime) => {
+      const router = routerOn(f, runtime, {
+        command: async () => {
+          launched++
+          return "version 2"
+        },
+        reply: dispatch.reply,
+      })
+      return createClaudeRecordDelivery({
+        identity: new SessionIdentity(sessionId, "/tmp"),
+        runtime: () => runtime,
+        notifier: {
+          async notification() {
+            throw new Error("a command must not become a card")
+          },
+        },
+        router: () => router,
+        reply: dispatch.reply,
+        stderr: () => undefined,
+      })
+    }
+    const killed = runtimeUntilKilled(f, "completion")
+    const cutOff = deliveryOn(killed)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+    const result = { body: "version 2", command_outcome: "ran" as const }
+    await until("Dispatch to have the result", () => dispatch.stored.length > before.length)
+    await killed.close()
+    await cutOff
+
+    await deliveryOn(f.runtime).enqueue({ subject, raw: f.raw }, openDelivery)
+    expect(launched).toBe(1)
+    expect(dispatch.stored).toEqual([...before, result])
+    expect(new Set(dispatch.sent.map(({ key }) => key))).toEqual(new Set([expect.any(String)]))
+    const { completions, owed } = await f.runtime.read()
+    expect(completions.map(({ outcome }) => outcome)).toMatchObject([
+      { kind: "answered-command", answer: { body: "version 2", commandOutcome: "completed" } },
+    ])
+    expect(owed).toEqual([])
+  },
+)
+
+test.each(HOSTS.flatMap((host) => [false, true].map((late) => ({ host, late }))))(
+  "on $host, a side question's answer that waits for Dispatch when its process ends is sent by the next one, which asks nothing (late: $late)",
+  async ({ host, late }) => {
+    const f = await fixture("what blocks it?", { mode: "btw" })
+    const dispatch = answersAtDispatch()
+    dispatch.answers(new Error("Dispatch does not answer"))
+    let asked = 0
+    const deliveryOn = (runtime: ClaudeRecordRuntime) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: async () => {
+          asked++
+          return `answer ${asked}`
+        },
+        reply: dispatch.reply,
+      })
+    const ended = createClaudeRecordRuntime({ binding, records: f.records, now: () => 100 })
+    const cutOff = deliveryOn(ended)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+    await until("the answer to be sent once", () => dispatch.sent.length > 0)
+    await ended.close()
+    await cutOff
+    dispatch.answers()
+
+    await deliveryOn(f.runtime).enqueue({ subject, raw: f.raw, late }, openDelivery)
+    expect(asked).toBe(1)
+    expect(dispatch.stored).toEqual([{ body: "answer 1" }])
+    expect((await f.runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+      "answered-side-question",
+    ])
+  },
+)
+
+test("an answer goes out although the store does not save it", async () => {
+  const f = await fixture("what blocks it?", { mode: "btw" })
+  const dispatch = answersAtDispatch()
+  const runtime = runtimeUntilKilled(f, "owed")
+  const asked = sideQuestionsOn("Claude Code", f, runtime, {
+    ask: async () => "the migration guard",
+    reply: dispatch.reply,
+  })
+    .enqueue({ subject, raw: f.raw }, openDelivery)
+    .catch(() => undefined)
+  await until("the answer to be stored", () => dispatch.stored.length > 0)
+  expect(dispatch.stored).toEqual([{ body: "the migration guard" }])
+  await runtime.close()
+  await asked
+})
+
+async function owing(f: Awaited<ReturnType<typeof fixture>>, identity = f.identity) {
+  await f.runtime.append([
+    {
+      ...f.runtime.record("owed", {
+        identity,
+        debt: { kind: "answer", key: "the-first-key", reply: { body: "the saved answer" } },
+      }),
+      required: false,
+    },
+  ])
+}
+
+test("a question whose words were changed gets an answer of its own, not the one saved for the old words", async () => {
+  const f = await fixture("what blocks it?", { mode: "btw" })
+  const { person } = f.identity
+  if (person === undefined) throw new Error("the question names its person's message")
+  await owing(f, { ...f.identity, person: { ...person, edited_at: "2026-12-28T00:00:00Z" } })
+  const dispatch = answersAtDispatch()
+  await sideQuestionsOn("Claude Code", f, f.runtime, {
+    ask: async () => "the new answer",
+    reply: dispatch.reply,
+  }).enqueue({ subject, raw: f.raw }, openDelivery)
+  expect(dispatch.stored).toEqual([{ body: "the new answer" }])
+})
+
+test("a saved answer that Dispatch refuses for good is told to the session as one that it may have stored", async () => {
+  const f = await fixture("what blocks it?", { mode: "btw" })
+  await owing(f)
+  const cards: string[] = []
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: f.records,
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    tell: async (card) => {
+      cards.push(card)
+    },
+  })
+  runtimes.add(runtime)
+  const dispatch = answersAtDispatch()
+  dispatch.answers(new DispatchServiceError("REPLY_FORBIDDEN", 403, "not this session's"))
+  const refused = sideQuestionsOn("Claude Code", f, runtime, {
+    ask: async () => "another answer",
+    reply: dispatch.reply,
+  })
+    .enqueue({ subject, raw: f.raw }, openDelivery)
+    .catch(() => undefined)
+  await until("the session to be told", () => cards.length > 0)
+  expect(cards).toEqual([expect.stringMatching(/may have stored[\s\S]*the saved answer/)])
+  await runtime.close()
+  await refused
+})
+
+test("a /clear refuses no side question whose saved answer still has to be sent", async () => {
+  const f = await fixture("which file?", { mode: "btw" })
+  await owing(f)
+  const accept = heldStep()
+  const session = relayedSession(f, f.runtime, { accepts: accept.wait })
+  const first = session.send(behindIt("77777777-7777-4777-8777-777777777777", "ship it"))
+  await accept.reached
+  const question = session.send(f.raw)
+  session.clear()
+  const answer = question.answer()
+  accept.release()
+  expect(await answer).toBe("nak")
+  await first.ended
+  expect(session.told.filter(({ result }) => result.error !== undefined)).toEqual([])
+})
