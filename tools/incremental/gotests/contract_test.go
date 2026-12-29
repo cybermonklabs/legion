@@ -170,7 +170,9 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 	needsCompiler(t)
 	var cc madeCompiler
 	w := watch(t, foreign)
-	w.env = append(w.env, "CGO_ENABLED=1")
+	// A cache of its own: Go knows a compiler by its version alone, so in the one that all tests share, what go test says
+	// below would depend on which test compiled first.
+	w.env = append(w.env, "CGO_ENABLED=1", "GOCACHE="+t.TempDir())
 	withCompiler(&cc, "1.2", "2")(w.host)
 	w.settled()
 	madeCompiler{cc.file, "1.2", "1"}.put(w.host, cc.file, "")
