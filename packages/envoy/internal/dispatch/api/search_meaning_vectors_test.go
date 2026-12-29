@@ -145,8 +145,13 @@ func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer uninde
 
 func (w *vectorArmWorld) recordedShape(t *testing.T, answer unindexedKindsAnswer) string {
 	t.Helper()
-	w.served.detached.Wait()
-	return oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape
+	return searchShapeOf(t, w.served, w.database, answer.record)
+}
+
+func searchShapeOf(t *testing.T, served *server, database *store.Store, searchID string) string {
+	t.Helper()
+	served.detached.Wait()
+	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
 }
 
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over
