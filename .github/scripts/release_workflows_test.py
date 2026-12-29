@@ -527,15 +527,15 @@ class ReleaseFixtures:
             directory.mkdir(parents=True)
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
-            "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
-            "cipher-manifest", "dispatch-host-manifest",
+            "pi-legion-version", "claude-envoy-version", "codex-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
+            "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pack-decision",
+            "pi-dispatch-manifest", "cipher-manifest", "dispatch-host-manifest",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh"] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        for name in ("release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in ("release-bump.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
@@ -1733,8 +1733,11 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         })
         placed = {
             "worker-image.yaml": {
-                "Publish Pi Envoy": "publish", "Publish Pi Legion": "publish", "Publish Claude Envoy to npm": "publish",
-                "Publish Codex Envoy to npm": "publish", "Publish the Claude and Codex Envoy release": "publish",
+                "Publish Pi Envoy": "publish", "Publish Pi Legion": "publish", "Publish Pi Dispatch": "publish",
+                "Publish Claude Envoy to npm": "publish", "Publish Codex Envoy to npm": "publish",
+                "Publish the Claude Envoy release": "publish", "Publish the Codex Envoy release": "publish",
+                "Publish Pi Cipher": "publish", "Publish Claude Code Cipher": "publish", "Publish Codex Cipher": "publish",
+                "Publish Claude Code Dispatch": "publish", "Publish Codex Dispatch": "publish",
                 "Publish the attested worker commit tag": "publish_worker",
                 "Tag the verified worker image with the Legion version": "publish_worker", "Publish Legion": "publish_worker",
             },

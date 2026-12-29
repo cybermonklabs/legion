@@ -454,7 +454,10 @@ filegroup(
 )
 
 exports_files(
-    ["package.json"],
+    [
+        ".changie.yaml",
+        "package.json",
+    ],
     visibility = ["//visibility:public"],
 )
 

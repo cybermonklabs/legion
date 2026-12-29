@@ -1,4 +1,5 @@
 import atexit
+import fcntl
 import hashlib
 import json
 import os
@@ -88,9 +89,26 @@ _STAGE_DIRS = [
 _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
 
 # ---- Module-level shared staging ----
-# Built once, reused by every test class in the module.
+# Built once per module load, reused by every test class in the same process.
+# Across separate Bazel test targets (each a distinct Python process), the
+# working copy and baselines are shared through a cache directory keyed by
+# the PACK_SCRIPT hash.  An advisory lock serialises the first build;
+# subsequent processes find the cache ready.
 
 _stage = {"tmpdir": None, "work": None, "baselines": None}
+
+
+def _cache_root():
+    """Return a stable directory for caching staging artifacts across targets."""
+    # Bazel's TEST_TMPDIR is per-target; its parent is shared among no-sandbox
+    # targets in the same invocation.  Fall back to the system temp dir.
+    test_tmpdir = os.environ.get("TEST_TMPDIR", "")
+    if test_tmpdir:
+        parent = Path(test_tmpdir).parent
+    else:
+        parent = Path(tempfile.gettempdir())
+    key = hashlib.sha256(PACK_SCRIPT.read_bytes()).hexdigest()[:16]
+    return parent / f"pack-content-cache-{key}"
 
 
 def _stage_node_modules(source_nm, dest_nm, bun_cache=None):
@@ -196,27 +214,74 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
                 shutil.rmtree(path)
 
 
-def _ensure_stage():
-    """Build the shared staging tree and baselines once, reuse across classes."""
-    if _stage["tmpdir"] is not None:
-        return
-    _stage["tmpdir"] = tempfile.TemporaryDirectory()
-    atexit.register(_stage["tmpdir"].cleanup)
-    tmpdir_path = _stage["tmpdir"].name
-    work = _stage_working_copy(tmpdir_path)
-    _stage["work"] = work
+def _build_baselines(tmpdir_path, work):
+    """Pack every family and return a dict of {family: tarball_path}."""
     baselines = {}
     base = Path(tmpdir_path) / "baselines"
-    base.mkdir()
+    base.mkdir(exist_ok=True)
     for family, pkg_dir, npm_name, pre_build in FAMILIES:
         dest = base / family
-        dest.mkdir()
+        dest.mkdir(exist_ok=True)
         full_pkg = work / pkg_dir
         _pack_family(work, tmpdir_path, full_pkg, pre_build, dest)
         tarballs = list(dest.glob("*.tgz"))
         assert tarballs, f"no tarball for {family}"
         baselines[family] = tarballs[0]
+    return baselines
+
+
+def _ensure_stage():
+    """Build the shared staging tree and baselines once, reuse across classes.
+
+    When Bazel runs each test class as a separate process (all with
+    tags = ["no-sandbox"]), the working copy and baselines are cached in a
+    directory keyed by the PACK_SCRIPT hash.  An advisory lock serialises
+    the initial build; subsequent processes find the cache populated and
+    copy the working copy (fast copytree vs. a full bun-install rebuild).
+
+    Each process gets its own copy of the working copy so that mutation
+    tests can modify files without corrupting other processes or the cache.
+    The baselines are read-only tarballs that all processes share directly.
+    """
+    if _stage["tmpdir"] is not None:
+        return
+    cache = _cache_root()
+    cache.mkdir(parents=True, exist_ok=True)
+    lock_path = cache / ".lock"
+    ready_marker = cache / ".ready"
+    baselines_dir = cache / "baselines"
+    cached_work = cache / "work"
+    with open(lock_path, "w") as lock_fd:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            if ready_marker.exists() and baselines_dir.is_dir() and cached_work.is_dir():
+                ok = all(list((baselines_dir / f).glob("*.tgz")) for f, *_ in FAMILIES)
+                if not ok:
+                    ready_marker.unlink(missing_ok=True)
+            if not ready_marker.exists():
+                if cached_work.exists():
+                    shutil.rmtree(cached_work)
+                if baselines_dir.exists():
+                    shutil.rmtree(baselines_dir)
+                work = _stage_working_copy(str(cache))
+                _build_baselines(str(cache), work)
+                ready_marker.write_text("ok\n")
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    # Copy the cached working copy so mutations are isolated per process.
+    own = tempfile.TemporaryDirectory()
+    atexit.register(own.cleanup)
+    work = Path(own.name) / "work"
+    shutil.copytree(cached_work, work, symlinks=True)
+    baselines = {}
+    for family, *_ in FAMILIES:
+        tarballs = list((baselines_dir / family).glob("*.tgz"))
+        assert tarballs, f"cached baselines missing tarball for {family}"
+        baselines[family] = tarballs[0]
+    _stage["tmpdir"] = own
+    _stage["work"] = work
     _stage["baselines"] = baselines
+
 
 
 def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
