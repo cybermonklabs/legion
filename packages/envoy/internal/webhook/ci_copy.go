@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -53,7 +54,7 @@ func copyIsThePublish(event string) bool {
 }
 
 type storedCIPublisher interface {
-	PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error)
+	PublishStoredEachWithin(context.Context, contracts.Envelope, string, func(string) string, func(string, bool, bool, int)) (uint64, error)
 	PublishStoredOnceWithin(context.Context, contracts.Envelope, string) (uint64, error)
 	CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error)
 }
@@ -76,7 +77,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher"), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
-	copyID := ciWebhookStoreKey(secret, item.DedupeKey)
+	copyID := ciCopyID(secret, item.DedupeKey)
 	observe := func(series *metrics.HistogramSeries) func(string, bool, bool, int) {
 		logPublish := published(item.DedupeKey)
 		return func(topic string, duplicate, resent bool, bytes int) {
@@ -135,7 +136,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	if _, ok := sameStream(); !ok {
 		return true, false
 	}
-	receiptID := ciWebhookStoreKey(secret, contracts.GitHubCIReceiptDedupeKey(input.Delivery))
+	referenceID, receiptID := ciNotificationID(secret, item.DedupeKey), ciNotificationID(secret, contracts.GitHubCIReceiptDedupeKey(input.Delivery))
 	if o.ciSessionFollowers == nil {
 		return true, true
 	}
@@ -152,7 +153,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 			return true, false
 		}
 		reference := contracts.GitHubCICopyReference(delivery, receipt)
-		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, copyID, nil); err != nil {
+		if _, err = store.PublishStoredEachWithin(ctx, reference, bus.Stream, referenceID, nil); err != nil {
 			failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, reference.Topic})
 			return true, false
 		}
@@ -207,10 +208,29 @@ func publishCIReceipt(ctx context.Context, w http.ResponseWriter, failures *fail
 	return true
 }
 
-func ciWebhookStoreKey(secret, key string) string {
+// ciWebhookMAC is the HMAC-SHA256 under the webhook's secret over input, which names a CI record.
+func ciWebhookMAC(secret, input string) []byte {
 	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte("envoy-ci-publish-id\x00" + key))
-	return "ci-webhook." + hex.EncodeToString(mac.Sum(nil))
+	_, _ = mac.Write([]byte("envoy-ci-publish-id\x00" + input))
+	return mac.Sum(nil)
+}
+
+// ciNotificationID gives the Nats-Msg-Id a CI reference or receipt of key takes on ENVOY_NOTIFICATIONS:
+// ci-webhook., the hex HMAC of the key, a colon and the subject it is stored under, so the reference
+// under a repository's former name (ghrename) takes an id of its own.
+func ciNotificationID(secret, key string) func(string) string {
+	stored := "ci-webhook." + hex.EncodeToString(ciWebhookMAC(secret, key))
+	return func(subject string) string { return bus.ForwardMsgID(stored, subject) }
+}
+
+// ciCopyID gives the Nats-Msg-Id the copy of key takes on ENVOY_CI_COPIES: the first 128 bits of the
+// same HMAC over the key and the subject, as 22 base64url characters. The stream keeps each id for
+// its duplicate window, so the id's length sizes the hub's memory for that window. Only a holder of
+// the secret can make the id, so a session cannot store a message under a copy's id first.
+func ciCopyID(secret, key string) func(string) string {
+	return func(subject string) string {
+		return base64.RawURLEncoding.EncodeToString(ciWebhookMAC(secret, key+"\x00"+subject)[:16])
+	}
 }
 
 func WithCISessionFollowers(match func(context.Context, string) (bool, error)) GitHubOption {

@@ -577,7 +577,7 @@ func (sink *readinessWebhookSink) PublishEachWithin(ctx context.Context, e contr
 	return nil
 }
 
-func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e contracts.Envelope, stream, _ string, published func(string, bool, bool, int)) (uint64, error) {
+func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e contracts.Envelope, stream string, _ func(string) string, published func(string, bool, bool, int)) (uint64, error) {
 	if stream != cievidence.CopiesStream && stream != cievidence.ReceiptsStream {
 		return 0, fmt.Errorf("unexpected stored GitHub topic %q", e.Topic)
 	}
@@ -589,7 +589,7 @@ func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e c
 }
 
 func (sink *readinessWebhookSink) PublishStoredOnceWithin(ctx context.Context, e contracts.Envelope, stream string) (uint64, error) {
-	return sink.PublishStoredEachWithin(ctx, e, stream, "", nil)
+	return sink.PublishStoredEachWithin(ctx, e, stream, nil, nil)
 }
 
 // CIStreamInfo answers epoch 1, the copy stream identity WithCICopies gives the handler below.

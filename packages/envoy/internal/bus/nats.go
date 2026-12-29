@@ -2127,9 +2127,12 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
 
-func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+// PublishStoredEachWithin stores item on stream under the Nats-Msg-Id that msgID gives its subject.
+// A caller that stores one item on more than one subject (ghrename's copy under a repository's
+// former name) passes the same msgID, and each subject takes an id of its own.
+func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream string, msgID func(subject string) string, published func(string, bool, bool, int)) (uint64, error) {
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
-	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
+	ack, err := c.publishAckOnAs(ctx, item, true, header, msgID(item.Topic))
 	if err != nil {
 		return 0, err
 	}

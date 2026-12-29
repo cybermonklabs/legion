@@ -45,7 +45,7 @@ func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envel
 
 func (b *recordingBus) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
 
-func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ string, _ func(string) string, published func(string, bool, bool, int)) (uint64, error) {
 	if err := b.PublishEachWithin(ctx, item, nil); err != nil {
 		return 0, err
 	}
