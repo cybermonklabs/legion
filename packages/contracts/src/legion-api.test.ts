@@ -68,6 +68,7 @@ import {
   LegionProjectP0BoundRequest,
   LegionProjectPauseRequest,
   LegionProjectPauseResponse,
+  type LegionProjectRelease,
   LegionProjectReleaseResponse,
   LegionProjectResumeRequest,
   LegionProjectResumeResponse,
@@ -449,7 +450,7 @@ function droppedFromState(state: unknown): string | undefined {
 const goWrittenFixtures = readdirSync(fixtureDir).filter((name) => name.endsWith(".json"));
 
 for (const name of goWrittenFixtures) {
-  test(`every Go-written fixture parses to a value equal to the file: ${name}`, () => {
+  test(`the Go-written fixture has the expected parsed value: ${name}`, () => {
     const schema = schemas[name];
     expect(schema, `${name} has no schema in legion-api.test.ts`).toBeDefined();
     const file = readContractFixture(name);
@@ -457,6 +458,20 @@ for (const name of goWrittenFixtures) {
     expect(parsed?.error?.issues ?? [], `${name} failed the schema`).toEqual([]);
     const dropped = firstDroppedKey(file, parsed?.data);
     expect(dropped, `${name}: the Go field ${dropped} has no line in its schema`).toBeUndefined();
+    if (name === "project-release.json") {
+      const release = file as LegionProjectRelease;
+      const sandboxes = release.result?.sandboxes ?? [];
+      expect(sandboxes.map(({ outcome }) => outcome)).toEqual([
+        "left",
+        "deleted",
+        "deleted_clean",
+        "deleted_lost",
+        "deleted_read_refused",
+        "deleted_unread",
+        "left",
+      ]);
+      for (const sandbox of sandboxes.slice(2, 6)) sandbox.outcome = "deleted";
+    }
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
   });
 }

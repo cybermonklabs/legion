@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -54,6 +56,12 @@ const releaseAskAtBound = "the ask to its running roles was written only at the 
 
 const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
 
+const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
+
+const releaseLauncherRead = "no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), not the issue's unpushed work as a role's shim reads it"
+
+const releaseLauncherUnread = "no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): "
+
 const releaseNoMachine = "the daemon supervises no machine for it"
 
 const reasonSeparator = "; "
@@ -69,10 +77,56 @@ type projectReleaseStore interface {
 	ProjectReleaseStopSet(ctx context.Context, project string) ([]store.ProjectReleaseClaim, error)
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
+	IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
+	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]supervise.Hold, error)
+	PullRequestMerged(ctx context.Context, issue string) (bool, error)
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	EndPodHoldStreaks(ctx context.Context, project, issue string) error
 	PodReplacements(ctx context.Context, project string) ([]store.PodReplacement, error)
 	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
+}
+
+type releasingStore struct{ *store.Store }
+
+func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bool, error) {
+	var merged bool
+	err := store.TransactWith(ctx, s.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		held, err := records.Issue(ctx, tx, issue)
+		if err != nil || held == nil {
+			return err
+		}
+		planned, err := records.Plan(ctx, tx, issue, held.Generation)
+		if err != nil {
+			return err
+		}
+		want := 1
+		if planned != nil {
+			want = len(planned.MergingTasks())
+		}
+		rows, err := records.MergeRunPullRequestRows(ctx, tx, issue)
+		if err != nil || len(rows) == 0 || len(rows) != want {
+			return err
+		}
+		for _, row := range rows {
+			if row.State != record.PullRequestMerged {
+				return nil
+			}
+		}
+		merged = true
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("read the merge pull requests of %s: %w", issue, err)
+	}
+	return merged, nil
+}
+
+func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error) {
+	return store.ReadOnly(ctx, s.Pool(), "read the claims of "+issue, func(ctx context.Context, tx pgx.Tx) ([]record.IssueClaim, error) {
+		return record.NewStore().IssueClaims(ctx, tx, project, issue)
+	})
 }
 
 type projectReleaser struct {
@@ -102,7 +156,7 @@ type projectReleaser struct {
 
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
-		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: st, machines: s.supervisor,
+		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
 		noWorkflow:   w == nil,
 		taskWorkflow: w,
 		enqueue:      s.plan.enqueue,
@@ -175,11 +229,26 @@ type releaseAsk struct {
 	reached bool
 }
 
+type podClass int
+
+const (
+	releaseReads podClass = iota
+	releaseByLauncher
+)
+
 type releasePod struct {
 	line    int
 	sandbox runtime.ProjectSandbox
 	stop    []store.ProjectReleaseClaim
+	class   podClass
 	nudge   chan struct{}
+}
+
+type releaseRead struct {
+	read     bool
+	launcher bool
+	work     runtime.UnpushedWork
+	refusal  string
 }
 
 func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {

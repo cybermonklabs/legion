@@ -130,17 +130,20 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 		claims = append(claims, line)
 	}
 	answered, finished, ended := at.Add(10*time.Minute), at.Add(31*time.Minute), at.Add(2*time.Hour)
+	lost, changed := 2, true
 	return &ProjectReleaseResponse{
 		ID: 9, StartedAt: at, BoundAt: at.Add(30 * time.Minute), Bound: (30 * time.Minute).String(),
 		FinishedAt: &finished, EndedAt: &ended, EndedBy: store.ProjectReleaseEndedByBoot,
 		Result: ProjectReleaseResult{
 			Sandboxes: []ReleasedSandbox{
 				{Name: "legion-values-values-1", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-1", Outcome: ReleaseWaiting, Asked: asked},
-				{Name: "legion-values-values-2", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-2", Outcome: "deleted_clean"},
-				{Name: "legion-values-values-3", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-3", Outcome: "deleted_unread"},
-				{Name: "legion-values-values-4", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-4", Outcome: "deleted_lost",
+				{Name: "legion-values-values-2", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-2", Outcome: ReleaseDeletedClean},
+				{Name: "legion-values-values-3", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-3", Outcome: ReleaseDeletedUnread},
+				{Name: "legion-values-values-4", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-4", Outcome: ReleaseDeletedLost,
+					Commits: &lost, WorkingCopyChanged: &changed,
 					Asked: []ReleasedAsk{{Token: "legion-values-values-4-implementer", Role: claim.RoleImplementer, AnsweredAt: &answered}}},
-				{Name: "legion-values-values-5", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-5", Outcome: "deleted_read_refused",
+				{Name: "legion-values-values-5", Kind: runtime.ProjectSandboxIssue, Issue: "VALUES-5", Outcome: ReleaseDeletedReadRefused,
+					Refusal: "Unknown command: read-unpushed", OtherImage: true,
 					Asked: []ReleasedAsk{{Token: "legion-values-values-5-tester", Role: claim.RoleTester, Bound: true}}},
 				{Name: "legion-values-controller", Kind: runtime.ProjectSandboxController, Outcome: ReleaseDeleted},
 				{Name: "legion-values-cache-acme-widgets", Kind: runtime.ProjectSandboxCache, Outcome: ReleaseLeft, Reason: "its delete was refused"},
@@ -156,6 +159,8 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 func goldenProjectRelease() ProjectReleaseResponse {
 	started := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	answered, finished := started.Add(4*time.Minute), started.Add(31*time.Minute)
+	one, changed, unchanged := 1, true, false
+	none := 0
 	return ProjectReleaseResponse{
 		ID: 7, StartedAt: started, BoundAt: started.Add(30 * time.Minute), Bound: (30 * time.Minute).String(), FinishedAt: &finished,
 		Result: ProjectReleaseResult{
@@ -163,12 +168,15 @@ func goldenProjectRelease() ProjectReleaseResponse {
 				{Name: "legion-legion-cache-legion-legion", Kind: "cache", Outcome: ReleaseLeft,
 					Reason: "sandbox runtime: refused to delete a Sandbox whose volume holds session files"},
 				{Name: "legion-legion-controller", Kind: "controller", Outcome: ReleaseDeleted},
-				{Name: "legion-legion-legion-208", Kind: "issue", Issue: "LEGION-208", Outcome: ReleaseDeleted},
-				{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: ReleaseDeleted,
+				{Name: "legion-legion-legion-208", Kind: "issue", Issue: "LEGION-208", Outcome: ReleaseDeletedClean,
+					Commits: &none, WorkingCopyChanged: &unchanged},
+				{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: ReleaseDeletedLost,
+					Commits: &one, WorkingCopyChanged: &changed,
 					Asked: []ReleasedAsk{{Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer, AnsweredAt: &answered}}},
-				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: ReleaseDeleted, OtherImage: true,
+				{Name: "legion-legion-legion-210", Kind: "issue", Issue: "LEGION-210", Outcome: ReleaseDeletedReadRefused,
+					Refusal: "Unknown command: read-unpushed", OtherImage: true,
 					Asked: []ReleasedAsk{{Token: "legion-legion-legion-210-tester", Role: claim.RoleTester, Bound: true}}},
-				{Name: "legion-legion-legion-211", Kind: "issue", Issue: "LEGION-211", Outcome: ReleaseDeleted},
+				{Name: "legion-legion-legion-211", Kind: "issue", Issue: "LEGION-211", Outcome: ReleaseDeletedUnread},
 				{Name: "legion-legion-legion-212", Kind: "issue", Issue: "LEGION-212", Outcome: ReleaseLeft,
 					Reason: "the ask to its running roles could not be written"},
 			},
@@ -184,32 +192,6 @@ func goldenProjectRelease() ProjectReleaseResponse {
 					Ended: "working", Detail: "not stopped by the release within 20s: it stands working"},
 			},
 		},
-	}
-}
-
-func TestProjectReleaseReadsHistoricalResultsWithoutCheckoutReports(t *testing.T) {
-	t.Parallel()
-	for _, legacy := range []ReleaseOutcome{"deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused"} {
-		body := fmt.Sprintf(`{"name":"old-pod","outcome":%q,"reason":"a read failed","commits":2,"workingCopyChanged":true,
-			"refusal":"unavailable","asked":[{"role":"tester","bound":true}]}`, legacy)
-		var restored ReleasedSandbox
-		if err := json.Unmarshal([]byte(body), &restored); err != nil {
-			t.Fatal(err)
-		}
-		got, err := json.Marshal(restored)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := `{"name":"old-pod","kind":"","outcome":"deleted","asked":[{"token":"","role":"tester","bound":true}]}`; string(got) != want || !restored.Deleted() {
-			t.Errorf("historical %s marshals as %s, want %s", legacy, got, want)
-		}
-	}
-	var left ReleasedSandbox
-	if err := json.Unmarshal([]byte(`{"name":"kept-pod","outcome":"left","reason":"the delete timed out"}`), &left); err != nil || left.Deleted() || left.Reason != "the delete timed out" {
-		t.Fatalf("a left pod decodes as %+v, %v", left, err)
-	}
-	if err := json.Unmarshal([]byte(`{"outcome":3}`), &left); err == nil {
-		t.Fatal("a numeric outcome decoded without an error")
 	}
 }
 
@@ -232,7 +214,7 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 		Ended:    ReleasedClaimEnds,
 	}
 	want := projectReleaseWords{
-		Outcomes: []ReleaseOutcome{"waiting", "deleted", "left"},
+		Outcomes: []ReleaseOutcome{"waiting", "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused", "deleted", "left"},
 		EndedBy:  []store.ProjectReleaseEnder{"boot"},
 		Ended: []ReleasedClaimEnd{"queued", "launching", "shim_connected", "registered", "ready", "working", "idle",
 			"failed", "project_release", "unrecorded"},

@@ -13,7 +13,7 @@ import (
 
 func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 	t.Parallel()
-	plan := idleRigPlan{TakeTurn: true, AnswerRelease: true}
+	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}
 	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}, podLoadSettle: idleRigFastPodLoadSettle},
 		idleRigSeed{name: "pair", roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, pull: true, plan: &plan})
 	pair := rig.issue("pair")
@@ -22,8 +22,8 @@ func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 	rig.startRelease("45s")
 	release, _ := rig.awaitReleaseFinished()
 	line := releaseLine(t, release, pair.pod)
-	if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 2 {
-		t.Fatalf("the pod's line is %+v, want deleted with both roles asked", line)
+	if line.Outcome != api.ReleaseDeletedLost || len(line.Asked) != 2 {
+		t.Fatalf("the pod's line is %+v, want deleted_lost with both roles asked", line)
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		asks := rig.releaseAsks(pair.key, role)

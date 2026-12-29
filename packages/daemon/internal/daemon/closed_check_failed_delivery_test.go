@@ -88,6 +88,22 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 						}
 					}
 				}
+				if req.URL.Query().Get("exclude") == "artifacts" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key {
+							issue := map[string]any{"key": key, "project": snapshot.Project, "title": key,
+								"status": snapshot.Status, "last_seq": snapshot.Revision}
+							if snapshot.Labeled {
+								issue["labels"] = []string{"legion"}
+							}
+							if snapshot.Parent != nil {
+								issue["parent"] = snapshot.Parent.Issue
+							}
+							_ = json.NewEncoder(w).Encode(issue)
+							return
+						}
+					}
+				}
 			}
 			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("ids") {
 				if key, ok = strings.CutSuffix(key, "/events"); ok {

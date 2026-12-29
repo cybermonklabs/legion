@@ -33,6 +33,8 @@ const movePoll = 40 * time.Millisecond
 
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
+const moveRefusal = "Unknown command: read-unpushed"
+
 type projectMove struct {
 	rig                                                                    *idleWakeRig
 	legion                                                                 string
@@ -100,10 +102,10 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
 		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
 		idleRigSeed{name: "silent", roles: implementer},
-		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
+		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
-		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
+		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, RefuseRead: moveRefusal, AnswerRelease: true}},
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
@@ -456,7 +458,7 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
 	if during != nil {
-		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
+		m.awaitLine(t, m.clean.pod, api.ReleaseDeletedClean)
 		during(rd)
 	}
 	m.advanceReleaseToBound(t, name, previous.ID, atBound)

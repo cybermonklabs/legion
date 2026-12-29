@@ -21,13 +21,17 @@
         "name": "legion-legion-legion-208",
         "kind": "issue",
         "issue": "LEGION-208",
-        "outcome": "deleted"
+        "outcome": "deleted_clean",
+        "commits": 0,
+        "workingCopyChanged": false
       },
       {
         "name": "legion-legion-legion-209",
         "kind": "issue",
         "issue": "LEGION-209",
-        "outcome": "deleted",
+        "outcome": "deleted_lost",
+        "commits": 1,
+        "workingCopyChanged": true,
         "asked": [
           {
             "token": "legion-legion-legion-209-implementer",
@@ -40,7 +44,8 @@
         "name": "legion-legion-legion-210",
         "kind": "issue",
         "issue": "LEGION-210",
-        "outcome": "deleted",
+        "outcome": "deleted_read_refused",
+        "refusal": "Unknown command: read-unpushed",
         "otherImage": true,
         "asked": [
           {
@@ -54,7 +59,7 @@
         "name": "legion-legion-legion-211",
         "kind": "issue",
         "issue": "LEGION-211",
-        "outcome": "deleted"
+        "outcome": "deleted_unread"
       },
       {
         "name": "legion-legion-legion-212",
