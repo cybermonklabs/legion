@@ -37,7 +37,7 @@ func newDependencyPlanIssue(t *testing.T, tour *routeTour, tasks ...string) depe
 	spec.WriteString("## Prose\n\nThis passage is not a task.\n\n")
 	var planTasks []map[string]any
 	for _, task := range tasks {
-		spec.WriteString(":::plan_task{#" + task + "}\nCarry out " + task + ".\n:::\n\n")
+		spec.WriteString(":::plan_task{#" + task + " role=\"implementer\" merges=\"false\"}\nCarry out " + task + ".\n:::\n\n")
 		planTasks = append(planTasks, graphTask(task))
 	}
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -51,6 +51,9 @@ func newDependencyPlanIssue(t *testing.T, tour *routeTour, tasks ...string) depe
 }
 
 func graphTask(id string, needs ...string) map[string]any {
+	if needs == nil {
+		needs = []string{}
+	}
 	return map[string]any{"id": id, "role": "implementer", "needs": needs, "merges": false}
 }
 
@@ -132,6 +135,7 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 	consumer := newDependencyPlanIssue(t, tour, "work")
 	candidate := uuid.NewString()
 	task := graphTask("work", producer.need("work"))
+	authorNeed := editDependencyTask("work", "Carry out work.", "Carry out work.", producer.need("work"))
 	withWriter := func(t *testing.T, version int) {
 		t.Helper()
 		restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, version))
@@ -140,27 +144,31 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 		}
 		t.Cleanup(restore)
 	}
+	withWriter(t, 26)
+	editToVersion(t, tour.handler, consumer.issue.Document, 2, authorNeed)
 
 	t.Run("staged need at version 25", func(t *testing.T) {
 		withWriter(t, 25)
-		got := tour.serve(consumer.selection(t, candidate, 2, task))
+		got := tour.serve(consumer.versionSelection(t, candidate, 2, 2, task))
 		assertPlanDependencyRefusal(t, got, "cannot introduce needs into other issues")
 		consumer.assertSelected(t, consumer.plan)
 	})
 	t.Run("enabled need at version 26", func(t *testing.T) {
 		withWriter(t, 26)
-		wantStatus(t, "select the same qualified need", tour.serve(consumer.selection(t, candidate, 2, task)), http.StatusOK)
+		wantStatus(t, "select the same qualified need", tour.serve(consumer.versionSelection(t, candidate, 2, 2, task)), http.StatusOK)
 		consumer.assertSelected(t, candidate)
+		assertSelectedTaskNeed(t, consumer, "work", producer)
 	})
 	t.Run("retained need at version 25", func(t *testing.T) {
 		withWriter(t, 25)
 		consumer.plan = candidate
-		editToVersion(t, tour.handler, consumer.issue.Document, 2, map[string]any{
+		editToVersion(t, tour.handler, consumer.issue.Document, 3, map[string]any{
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
 		})
 		wantStatus(t, "select a later version retaining the same need",
-			tour.serve(consumer.versionSelection(t, candidate, 2, 2, task)), http.StatusOK)
-		consumer.assertSelectedVersion(t, 2)
+			tour.serve(consumer.versionSelection(t, candidate, 2, 3, task)), http.StatusOK)
+		consumer.assertSelectedVersion(t, 3)
+		assertSelectedTaskNeed(t, consumer, "work", producer)
 	})
 }
 
@@ -169,17 +177,50 @@ func useQualifiedPlanWriter(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 }
 
+func editDependencyTask(task, before, body, need string) map[string]any {
+	attribute := ""
+	if need != "" {
+		attribute = ` needs="` + need + `"`
+	}
+	return map[string]any{
+		"op": "replace", "find": before,
+		"with": ":::plan_task{#" + task + ` role="implementer" merges="false"` + attribute + "}\n" + body + "\n:::",
+	}
+}
+
+func assertSelectedTaskNeed(t *testing.T, waiting dependencyPlanIssue, task string, producer dependencyPlanIssue) {
+	t.Helper()
+	plan, err := workflowstore.NewestPlan(t.Context(), waiting.database.Pool, waiting.issue.Key)
+	if err != nil || plan == nil {
+		t.Fatalf("read the selected plan for %s: plan=%+v err=%v", waiting.issue.Key, plan, err)
+	}
+	found := false
+	for _, definition := range plan.Tasks {
+		needs := definition.QualifiedNeeds
+		if definition.ID == task {
+			found = true
+			if len(needs) != 1 || needs[0].Reference != producer.need("work") || needs[0].Issue != producer.issue.Key {
+				t.Errorf("task %s has stored needs %+v, want only %s", task, needs, producer.need("work"))
+			}
+		} else if len(needs) != 0 {
+			t.Errorf("independent task %s has unexpected stored needs %+v", definition.ID, needs)
+		}
+	}
+	if !found {
+		t.Errorf("selected plan %s has no task %s: %+v", plan.ID, task, plan.Tasks)
+	}
+}
+
 func TestPlanDependencyConcurrentSelections(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)
 	activateQualifiedNeedFixture(t, tour.database)
 	a := newDependencyPlanIssue(t, tour, "work")
 	b := newDependencyPlanIssue(t, tour, "work", "independent")
-	for _, rig := range []dependencyPlanIssue{a, b} {
-		editToVersion(t, tour.handler, rig.issue.Document, 2, map[string]any{
-			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
-		})
-	}
+	editToVersion(t, tour.handler, a.issue.Document, 2,
+		editDependencyTask("work", "Carry out work.", "Carry out the revised work.", b.need("work")))
+	editToVersion(t, tour.handler, b.issue.Document, 2,
+		editDependencyTask("work", "Carry out work.", "Carry out the revised work.", a.need("work")))
 	first, second := queueDependencyWrites(t, tour,
 		a.versionSelection(t, a.plan, 1, 2, graphTask("work", b.need("work"))),
 		b.versionSelection(t, b.plan, 1, 2, graphTask("work", a.need("work")), graphTask("independent")),
@@ -187,10 +228,16 @@ func TestPlanDependencyConcurrentSelections(t *testing.T) {
 	wantStatus(t, "first selection reaches the other issue's original task", first, http.StatusOK)
 	assertPlanDependencyRefusal(t, second, "cycle")
 	a.assertSelectedVersion(t, 2)
+	assertSelectedTaskNeed(t, a, "work", b)
 	b.assertSelectedVersion(t, 1)
-	independent := b.versionSelection(t, b.plan, 1, 2, graphTask("work"), graphTask("independent", a.need("work")))
+	applyEdits(t, tour.handler, b.issue.Document, []map[string]any{
+		editDependencyTask("work", "Carry out the revised work.", "Keep the original work independent.", ""),
+		editDependencyTask("independent", "Carry out independent.", "Wait for the other issue's work.", a.need("work")),
+	})
+	independent := b.versionSelection(t, b.plan, 1, 3, graphTask("work"), graphTask("independent", a.need("work")))
 	wantStatus(t, "the reverse issue direction uses independent tasks", tour.serve(independent), http.StatusOK)
-	b.assertSelectedVersion(t, 2)
+	b.assertSelectedVersion(t, 3)
+	assertSelectedTaskNeed(t, b, "independent", a)
 }
 
 func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
@@ -206,7 +253,10 @@ func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
 			a := newDependencyPlanIssue(t, tour, "work")
 			b := newDependencyPlanIssue(t, tour, "work")
 			planID := uuid.NewString()
-			selection := a.selection(t, planID, 2, graphTask("work", "dispatch://"+b.issue.Key))
+			need := "dispatch://" + b.issue.Key
+			editToVersion(t, tour.handler, a.issue.Document, 2,
+				editDependencyTask("work", "Carry out work.", "Wait for the other issue.", need))
+			selection := a.versionSelection(t, planID, 2, 2, graphTask("work", need))
 			patch := b.requestFor(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{"blocked_by": []string{a.issue.Key}})
 			if planFirst {
 				first, second := queueDependencyWrites(t, tour, selection, patch)
@@ -289,13 +339,19 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 			producer := newDependencyPlanIssue(t, tour, "target", "independent")
 			consumer := newDependencyPlanIssue(t, tour, "wait")
 			secondConsumer := newDependencyPlanIssue(t, tour, "wait")
+			need := producer.need("target")
+			editToVersion(t, tour.handler, consumer.issue.Document, 2,
+				editDependencyTask("wait", "Carry out wait.", "Wait for the producer's target.", need))
 			if !removalFirst {
-				wantStatus(t, "register another waiting architect", tour.serve(secondConsumer.selection(t, uuid.NewString(), 2,
-					graphTask("wait", producer.need("target")))), http.StatusOK)
+				editToVersion(t, tour.handler, secondConsumer.issue.Document, 2,
+					editDependencyTask("wait", "Carry out wait.", "Wait for the same target.", need))
+				wantStatus(t, "register another waiting architect", tour.serve(secondConsumer.versionSelection(t, uuid.NewString(), 2, 2,
+					graphTask("wait", need))), http.StatusOK)
 			}
+			editToVersion(t, tour.handler, producer.issue.Document, 2, map[string]any{"op": "delete", "block": "target"})
 			removeID, waitID := uuid.NewString(), uuid.NewString()
-			remove := producer.selection(t, removeID, 2, graphTask("independent"))
-			register := consumer.selection(t, waitID, 2, graphTask("wait", producer.need("target")))
+			remove := producer.versionSelection(t, removeID, 2, 2, graphTask("independent"))
+			register := consumer.versionSelection(t, waitID, 2, 2, graphTask("wait", need))
 			if removalFirst {
 				first, second := queueDependencyWrites(t, tour, remove, register)
 				wantStatus(t, "remove before registration", first, http.StatusOK)
@@ -600,7 +656,10 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 			child := newDependencyPlanIssue(t, tour, "work")
 			attach := child.requestFor(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{"parent": parent.issue.Key})
 			waitID := uuid.NewString()
-			wait := child.selection(t, waitID, 2, graphTask("work", "dispatch://"+parent.issue.Key))
+			need := "dispatch://" + parent.issue.Key
+			editToVersion(t, tour.handler, child.issue.Document, 2,
+				editDependencyTask("work", "Carry out work.", "Wait for the parent's close.", need))
+			wait := child.versionSelection(t, waitID, 2, 2, graphTask("work", need))
 			if planFirst {
 				first, second := queueDependencyWrites(t, tour, wait, attach)
 				wantStatus(t, "unrelated issue can wait for the parent", first, http.StatusOK)
@@ -1521,8 +1580,11 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 	tour := newRouteTour(t)
 	child := newDependencyPlanIssue(t, tour, "work")
 	parent := tour.issue(t)
-	doc := createIssueDocument(t, tour.handler, parent.Key, "plan.md", ":::plan_task{#delegate issue=\"dispatch://"+child.issue.Key+
-		"\"}\nDelegate to the existing child.\n:::\n\n:::plan_task{#left}\nLeft work.\n:::\n\n:::plan_task{#right}\nRight work.\n:::\n")
+	delegatedNeed := "dispatch://" + parent.Key + "/artifact/plan-md#b-delegate"
+	doc := createIssueDocument(t, tour.handler, parent.Key, "plan.md",
+		`:::plan_task{#delegate role="implementer" merges="false" issue="dispatch://`+child.issue.Key+"\"}\nDelegate to the existing child.\n:::\n\n"+
+			`:::plan_task{#left role="implementer" merges="false" needs="`+delegatedNeed+"\"}\nLeft work.\n:::\n\n"+
+			`:::plan_task{#right role="implementer" merges="false" needs="`+delegatedNeed+"\"}\nRight work.\n:::\n")
 	rig := dependencyPlanIssue{taskWorkflowRig{tour, tourIssue{Key: parent.Key, Document: doc.ID},
 		outageByItsDaemon(t, tour, legionProjectOf(parent.Key), nil).As}, uuid.NewString()}
 	wantStatus(t, "attach the child before selecting the original plan", child.call(t, http.MethodPatch, "", tourPerson("alice"),
@@ -1541,11 +1603,12 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 	}
 	child.confirm(t, attempt, team, child.worker(t, "session-original-child"))
 
-	editToVersion(t, tour.handler, doc.ID, 2, map[string]any{"op": "replace", "find": "Left work.", "with": "Revised left work."})
+	editToVersion(t, tour.handler, doc.ID, 2, editDependencyTask("left", "Left work.", "Revised left work.", ""))
+	revised := []map[string]any{delegate, graphTask("left"), graphTask("right", "delegate")}
 	older, winner := uuid.NewString(), uuid.NewString()
 	first, second := queueDependencyWrites(t, tour,
-		rig.versionSelection(t, older, 2, 2, delegate, graphTask("left", "delegate"), graphTask("right")),
-		rig.versionSelection(t, winner, 2, 2, delegate, graphTask("left"), graphTask("right", "delegate")),
+		rig.versionSelection(t, older, 2, 2, revised...),
+		rig.versionSelection(t, winner, 2, 2, revised...),
 	)
 	wantStatus(t, "first selection of the observed version", first, http.StatusOK)
 	wantStatus(t, "second selection of the observed version", second, http.StatusOK)

@@ -103,6 +103,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	testTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}}
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"), testTask)
+	f.recordCurrentPullProof(t, taskWorkflowHead)
 	join := f.take(t, "join", f.team)
 	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
 	reviewer := f.worker(t, tourRecipient)

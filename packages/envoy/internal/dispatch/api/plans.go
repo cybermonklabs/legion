@@ -303,6 +303,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 		pullReads, pullReadErr = s.prepareTaskPullRequests(ctx, key, writer.callerProject, tasks, func(preview []workflowstore.PlanTask) {
+			keepFixedPlanRoleTypes(current, document, preview)
 			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, preview)
 			_ = current.TransferTaskSlotKeys(preview, input.Transfers)
 		})
@@ -336,9 +337,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
-			_ = current.TransferTaskSlotKeys(tasks, input.Transfers)
-			waiting, err = planRemovalWaiters(ctx, tx, current, tasks)
+			candidate := slices.Clone(tasks)
+			keepFixedPlanRoleTypes(current, document, candidate)
+			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, candidate)
+			_ = current.TransferTaskSlotKeys(candidate, input.Transfers)
+			waiting, err = planRemovalWaiters(ctx, tx, current, candidate)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -444,6 +447,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			WriteJSON(w, http.StatusOK, reply)
 			return
 		}
+		keepFixedPlanRoleTypes(previous, document, tasks)
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
 		if err := previous.TransferTaskSlotKeys(tasks, input.Transfers); err != nil {
 			writeError(w, r, apicode.PlanInput, err.Error())
@@ -816,6 +820,18 @@ func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanT
 		}
 	}
 	return compared
+}
+
+func keepFixedPlanRoleTypes(previous *workflowstore.Plan, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) {
+	if document.ArtifactID == "" || !previous.FixedGroup() || len(previous.Tasks) != len(tasks) {
+		return
+	}
+	for i, held := range previous.Tasks {
+		task := &tasks[i]
+		if task.ID == held.ID && task.Role == held.Role && held.Type == "" && task.Type == builtinPlanRoleType(task.Role) {
+			task.Type = ""
+		}
+	}
 }
 
 func (s *server) bindPlanTaskIdentities(ctx context.Context, q queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {

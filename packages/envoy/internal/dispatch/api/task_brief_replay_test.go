@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 
 func TestTaskBriefBackfillsSameSelectedVersion(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
-	document := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", `:::plan_role{#prober type="testing" model="fixture-unavailable"}
+	const authored = `:::plan_role{#prober type="testing" model="fixture-unavailable"}
 Check the error response.
 :::
 
@@ -27,14 +29,15 @@ Skills: using-dispatch
 :::plan_task{#inspect role="inspector"}
 Inspect the stored payload.
 :::
-`)
+`
+	document := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", authored)
 	project := legionProjectOf(rig.issue.Key)
 	planID := uuid.NewString()
 	audit := workflowstore.PlanTask{
 		ID: "audit", BlockID: document.RefKey + "#audit@1", Role: "prober", Type: "testing",
 		Agent: "probe-team", Model: "fixture-unavailable", Guidance: model.PlanTaskGuidance{Skills: "Stored skill guidance."},
 	}
-	inspect := workflowstore.PlanTask{ID: "inspect", BlockID: document.RefKey + "#inspect@1", Role: "inspector", Type: "testing"}
+	inspect := workflowstore.PlanTask{ID: "inspect", BlockID: document.RefKey + "#inspect@1", Role: "inspector"}
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
 		plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
@@ -47,6 +50,16 @@ Inspect the stored payload.
 		return workflowstore.SyncTaskPlan(ctx, tx, rig.issue.Key, nil, &plan, nil)
 	}); err != nil {
 		t.Fatalf("record an earlier selected plan: %v", err)
+	}
+
+	draft := strings.NewReplacer(
+		"Check the error response.", "Check the unselected draft's error.",
+		"Probe the stored revision.", "Probe the unselected draft.",
+		"docs/second.md", "docs/draft.md",
+	).Replace(authored)
+	latest := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue.Key, "plan.md", draft)
+	if latest.Artifact.ID != document.ID || latest.Version.Number != 2 {
+		t.Fatalf("want an unselected version 2 of %s, got %+v", document.ID, latest)
 	}
 
 	readPlan := func() model.PlanRecord {
@@ -65,9 +78,14 @@ Inspect the stored payload.
 			"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
 			"tasks": []map[string]any{
 				{"id": "audit", "block_id": audit.BlockID, "role": "prober", "type": "testing", "agent": "probe-team", "model": "fixture-unavailable", "needs": []string{}},
-				{"id": "inspect", "block_id": inspect.BlockID, "role": inspectRole, "type": "testing", "needs": []string{}},
+				{"id": "inspect", "block_id": inspect.BlockID, "role": inspectRole, "needs": []string{}},
 			},
 		}), status)
+	}
+
+	replay("prober", http.StatusBadRequest)
+	if refused := readPlan(); !reflect.DeepEqual(refused, before) {
+		t.Fatalf("the refused replay changed the plan before backfill: before=%+v after=%+v", before, refused)
 	}
 
 	replay("inspector", http.StatusOK)
@@ -86,6 +104,9 @@ Inspect the stored payload.
 	rebuilt := readPlan()
 	if len(rebuilt.Tasks) != 2 {
 		t.Fatalf("replayed plan = %+v, want both selected tasks", rebuilt)
+	}
+	if !reflect.DeepEqual(rebuilt.Tasks[0], got) {
+		t.Errorf("the refused replay changed the audit task's evidence: before=%+v after=%+v", got, rebuilt.Tasks[0])
 	}
 	wrongRole := rebuilt.Tasks[1]
 	if wrongRole.Role != "inspector" || wrongRole.RolePrompt != nil || wrongRole.Text != "Inspect the stored payload." {

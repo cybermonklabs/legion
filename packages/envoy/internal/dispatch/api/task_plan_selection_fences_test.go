@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -101,13 +102,25 @@ func TestUnselectedTaskPlanWriteStillRefusesDependencyCycle(t *testing.T) {
 	b := newDependencyPlanIssue(t, tour, "work")
 	active := uuid.NewString()
 	wantStatus(t, "select an independent newer plan", tour.serve(a.selection(t, active, 2, graphTask("work"))), http.StatusOK)
-	wantStatus(t, "select B's wait on A", tour.serve(b.selection(t, uuid.NewString(), 2, graphTask("work", a.need("work")))), http.StatusOK)
+	recordNeed := func(consumer, producer dependencyPlanIssue) string {
+		t.Helper()
+		need := producer.need("work")
+		editToVersion(t, tour.handler, consumer.issue.Document, 2, map[string]any{
+			"op": "replace", "find": "Carry out work.",
+			"with": ":::plan_task{#work role=\"implementer\" merges=\"false\" needs=\"" + need + "\"}\nCarry out work.\n:::",
+		})
+		return need
+	}
+	needA := recordNeed(b, a)
+	wantStatus(t, "select B's wait on A",
+		tour.serve(b.versionSelection(t, uuid.NewString(), 2, 2, graphTask("work", needA))), http.StatusOK)
 
 	wantStatus(t, "an independent plan can be recorded at an older generation",
 		tour.serve(a.selection(t, uuid.NewString(), 1, graphTask("work"))), http.StatusOK)
 	id := uuid.NewString()
-	response := tour.serve(a.selection(t, id, 1, graphTask("work", b.need("work"))))
-	wantStatus(t, "refuse the older plan that would form A to B to A", response, http.StatusBadRequest)
+	needB := recordNeed(a, b)
+	response := tour.serve(a.versionSelection(t, id, 1, 2, graphTask("work", needB)))
+	assertPlanDependencyRefusal(t, response, "cycle")
 	if code, _ := refusalOf(t, response); code != "PLAN_INPUT" {
 		t.Fatalf("cycle returned %s, want PLAN_INPUT", code)
 	}
@@ -118,29 +131,60 @@ func TestUnselectedTaskPlanWriteStillRefusesDependencyCycle(t *testing.T) {
 }
 
 func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
-	for _, group := range []string{"default", "owner-alone"} {
-		t.Run(group, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, group string
+		boundPull   bool
+	}{
+		{name: "default", group: "default"},
+		{name: "owner-alone", group: "owner-alone"},
+		{name: "default_with_bound_pull", group: "default", boundPull: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
 			path := "/plans/" + uuid.NewString()
 			tasks := []map[string]any{
 				{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner", "needs": []string{}},
 				{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}},
 			}
+			const repo, number, acceptanceKey = "acme/widgets", 73, "default/acceptance"
+			pullAttribute := ""
+			if tc.boundPull {
+				t.Cleanup(pmdoc.CreateStagedForTest())
+				rig.serveRepositoryRead(repo)
+				setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+				serveOriginalPull(t, rig, http.StatusOK, repo)
+				tasks[1]["repository"], tasks[1]["pull_request"] = repo, number
+				pullAttribute = ` pull_request="https://github.com/acme/widgets/pull/73"`
+			}
 			put := func(body map[string]any) *httptest.ResponseRecorder {
 				t.Helper()
 				return rig.call(t, http.MethodPut, path, rig.daemon, body)
 			}
-			seed := map[string]any{"source": "default", "generation": 1, "plan_group": group, "tasks": tasks}
+			seed := map[string]any{"source": "default", "generation": 1, "plan_group": tc.group, "tasks": tasks}
 			wantStatus(t, "record the fixed plan from the issue's assigned group", put(seed), http.StatusOK)
 			read := func() *workflowstore.Plan {
 				t.Helper()
 				p, err := workflowstore.NewestPlan(t.Context(), rig.database.Pool, rig.issue.Key)
-				if err != nil || p == nil || p.Group != group || len(p.Tasks) != 2 {
+				if err != nil || p == nil || p.Group != tc.group || len(p.Tasks) != 2 {
 					t.Fatalf("read the selected fixed plan: %+v (%v)", p, err)
 				}
 				return p
 			}
 			held := read()
+			checkPullBinding := func() {
+				t.Helper()
+				var issue, key string
+				err := rig.database.Pool.QueryRow(t.Context(), `select issue_key, task_key from workflow_task_pull_requests
+					where repo = $1 and number = $2`, repo, number).Scan(&issue, &key)
+				if err != nil || issue != rig.issue.Key || key != acceptanceKey {
+					t.Fatalf("pull assignment for %s#%d = %s/%s (%v), want %s/%s", repo, number, issue, key, err, rig.issue.Key, acceptanceKey)
+				}
+			}
+			var attempt string
+			if tc.boundPull {
+				checkPullBinding()
+				attempt = rig.take(t, "implementer", uuid.NewString())
+			}
 			writeDoc := func(name, work, acceptance string, definitions []map[string]any) *httptest.ResponseRecorder {
 				t.Helper()
 				ref := "dispatch://" + rig.issue.Key + "/artifact/" + strings.TrimSuffix(name, ".md") + "-md#b-implementer"
@@ -150,7 +194,7 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 				}
 				doc := createIssueDocument(t, rig.handler, rig.issue.Key, name,
 					":::plan_task{#implementer role=\"implementer\" agent=\"owner\""+merges+"}\n"+work+"\n:::\n\n"+
-						":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\" needs=\""+ref+"\"}\n"+acceptance+"\n:::\n")
+						":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\" needs=\""+ref+"\""+pullAttribute+"}\n"+acceptance+"\n:::\n")
 				return put(withFields(seed, map[string]any{
 					"source": "owner", "artifact_id": doc.ID, "version": 1, "tasks": definitions,
 				}))
@@ -167,7 +211,55 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 				after.Tasks[0].TaskKey() != held.Tasks[0].TaskKey() || after.Tasks[1].TaskKey() != held.Tasks[1].TaskKey() {
 				t.Fatalf("reloading the edit did not keep the fixed task identities: %+v", after)
 			}
+			if tc.boundPull {
+				checkPullBinding()
+				acceptance := after.Tasks[1]
+				if acceptance.TaskKey() != acceptanceKey || acceptance.Repository != repo || acceptance.PullRequest != number {
+					t.Fatalf("stored acceptance task lost %s#%d on %s: %+v", repo, number, acceptanceKey, acceptance)
+				}
+				current := readNativePlanWorkflow(t, rig)
+				if current.Plan == nil || current.Plan.ID != held.ID || current.TaskWorkflow == nil {
+					t.Fatalf("workflow lost edited plan %s and its tasks: %+v", held.ID, current)
+				}
+				slot := taskSlotIn(t, *current.TaskWorkflow, "implementer")
+				run := taskAttemptIn(t, *current.TaskWorkflow, attempt)
+				if slot.Key != "default/implementer" || slot.Attempt != attempt || slot.Cancelled ||
+					!run.Current || run.TaskKey != slot.Key {
+					t.Fatalf("the edit lost current implementation attempt %s: slot=%+v attempt=%+v", attempt, slot, run)
+				}
+			}
 		})
+	}
+}
+
+func TestFixedPlanDocumentlessWriteCannotAddReviewType(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	original, candidate := uuid.NewString(), uuid.NewString()
+	tasks := []map[string]any{
+		{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner", "needs": []string{}},
+		{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}},
+	}
+	body := map[string]any{"source": "default", "generation": 1, "plan_group": "default", "tasks": tasks}
+	wantStatus(t, "select the fixed default plan without a document", rig.call(t, http.MethodPut, "/plans/"+original, rig.daemon, body), http.StatusOK)
+	before := readNativePlanWorkflow(t, rig)
+	if before.Plan == nil || before.Plan.ID != original || before.Plan.ArtifactID != nil ||
+		len(before.Plan.Tasks) != 2 || before.Plan.Tasks[1].Type != "" {
+		t.Fatalf("fixture must select a documentless plan with typeless acceptance: %+v", before.Plan)
+	}
+
+	changed := []map[string]any{tasks[0], withFields(tasks[1], map[string]any{"type": "review"})}
+	response := rig.call(t, http.MethodPut, "/plans/"+candidate, rig.daemon, withFields(body, map[string]any{"tasks": changed}))
+	if response.Code != http.StatusBadRequest {
+		t.Errorf("a documentless write added a review type without refusal: status=%d body=%s", response.Code, response.Body.String())
+	} else {
+		requireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
+	}
+	after := readNativePlanWorkflow(t, rig)
+	if !reflect.DeepEqual(after.Plan, before.Plan) {
+		t.Errorf("the documentless write changed the selected plan: before=%+v after=%+v", before.Plan, after.Plan)
+	}
+	if _, found, err := workflowstore.PlanOfIssue(t.Context(), rig.database.Pool, rig.issue.Key, candidate); err != nil || found {
+		t.Errorf("the documentless write stored candidate %s: found=%t err=%v", candidate, found, err)
 	}
 }
 
