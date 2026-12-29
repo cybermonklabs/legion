@@ -232,14 +232,6 @@ The three share one module, which pins their dependency versions, and one image;
   A limited member's personal token can place an unplaced session only while that person alone has used it, and after the session's first use only where the complete history of its use proves that.
   By the same proof a session's person reads what is sent to it: `session_history_complete` says since when the deployment's record is complete, the session began after that, and no earlier use of it is marked, a mark that stays for good.
   That table is empty until the deployment enables it, and the people of a thread or named on a row read without it.
-  The report of an edge listener only hides a session, because an edge stands at a public address, and whoever breaks into it can report any session with any credential.
-  It adds its projects to those that a reader of the transcript must see, and it ends another sole person.
-  A session with no row gets one in the project that the edge names, marked `placed_by_edge`, so that an honest outside agent is hidden from its first report.
-  The first use by a broker's credential that no edge reports proves the session, takes the mark away and decides the row as a first use does; a use that only names the session proves nothing.
-  Until then nobody reads the transcript while a project is private.
-  A message to the session is refused while anything is restricted, like one whose receiving registration cannot be read, because a message takes its project when it is stored.
-  Dispatch never answers an edge's report as settled, because the listener in the cluster where the same credential registers would then not send the report that proves the session.
-  An operator can end the mark of a session that never gets a broker's credential (`docs/site/src/content/docs/dispatch/server/project-ownership.md`).
   Before transcript visibility switches to `agent_sessions`, migrations copy the earlier recorded project restrictions into its cumulative targets and mark older sessions.
 
 - An answer names an agent only where neither the project that Dispatch stores for the agent nor the one on the actor is hidden from the reader.
@@ -538,34 +530,17 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
   A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
-  The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
   A frame waits for its connection before that verdict and never after it, since a wait for the next connection has no bound: a frame that the connection fails is judged again.
-  The application gives the outbox its access checks as callbacks, so the outbox imports no project policy.
   Dispatch's own refusal, to the credential that still holds the registration, ends an event on a topic that the session follows: the listener acknowledges it and counts it as `recipient_refused`.
   A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
   The verdict on an item that a cluster listener asks about carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
   That verdict also says where the envelope's `in_reply_to` leaves that frame, which is where the projected payload does not name the item that it answers.
   The rest of the envelope follows the projected content: the listener asks no second question about a session that a field names.
-  An edge listener gets a verdict and no content, because its server stands at a public address and Dispatch cannot check the credential that a question names.
-  It asks on a subject of its own and reads the answer at an address of its own; its NATS grant alone holds both, and Dispatch knows from the subject that an edge asks, never from what the request says.
   It asks about the event as its own projection leaves it, without the followers, writers and references that the session may not see.
   Where Dispatch's projection would still change that event the verdict is no, and the edge listener ends the event, counts it as `recipient_part_hidden` and logs its id and type.
   The reference to an earlier message is the one exception: the verdict says that it has to go, and the edge listener takes it out with the words that it quotes (`contracts.WithoutReplyParent`), so that a person's reply arrives.
-  A projection that fails, or that has no receiver to project for, is an unread verdict.
-  Dispatch's announcement of the build it serves has no stored item to judge and names no project, so it passes without a verdict.
   A role's kept copy stays private until a current eligible holder can take it.
   A hand-over of an item to a stopped agent's Legion daemon is a delivery as well, because the daemon answers from that agent's conversation: Dispatch judges it for the project of the agent's registry entry, and judges whether the writer of a post may see that agent.
-
-- Dispatch judges a post's stored writer before it asks the listener: a session, or the project of a role's name, that the writer may not see is answered as one that does not exist.
-  A message to a session that nobody knows waits on that session's subject, except from a limited member, who does not see such a session.
-  For a session that the writer may not see, Dispatch publishes an envelope without the text on `bus.UnseenSessionSubject`, which no consumer reads, so both messages read as queued and a second try gets the stream's own duplicate answer.
-  An answer keeps each session that its text names as typed.
-  The outbox judges at each try whether the answer's writer may see a session that nothing but the text names, and an unread verdict keeps the copy pending.
-  A role that nothing but the text names is judged by its holder in the same way, there and at the listener, and counts as vacant where the writer may not see that session.
-  Only a session that a write names or adds as a follower can refuse the write; one that merely receives its event is judged when its copy is sent.
-
-- A control reply of an agent checks that the caller may see the named session before it judges the requested turn, and checks the recipient's access again after the producer answers.
-  An admitted stop records its withdrawals before that last check, even if the caller disconnects or loses access.
 
 - Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
   A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
@@ -573,18 +548,7 @@ The three share one module, which pins their dependency versions, and one image;
   A transient hub failure keeps the last valid answer until 30 seconds after its read started, on either the monotonic or wall clock; a reconnection neither ends nor extends it.
   A refused read, an invalid or server-written record, and a missing answer after a stored one was seen make the answer unknown at once.
   Only Dispatch writes the answer, in its own provisioned bucket, which an older private-projects writer cannot erase.
-  Every restricting write takes one transaction lock before other locks and stores `restricted` anew, and the first one waits 35 seconds before it changes the database.
-  Later code that starts closing a project uses that same guard.
-  An enabled restricting route must outlive the caller's request, the 30-second shutdown grace and the API's five-second transaction bound; none may end its write before the guard finishes.
-  The reconcilers of several processes share that lock with each other and never with a restricting write.
-  A reconciler opens the answer only under that lock, after reading its revision and the database on the lock's own connection in a new snapshot, and only over the unchanged revision.
-  The reconciler never waits for the lock at startup or during a periodic check.
   Use reports and item checks retain separate bounded service capacity.
-
-- Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
-  Where the sources of a summary stay unknown for ten minutes, only a reader who sees every project reads it, its message events and the replies that quote it.
-  Retries attach only verified source identities and retain protection already copied.
-  An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.

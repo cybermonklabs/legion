@@ -344,7 +344,7 @@ func TestKeptGoingReviewRefusalsHideEachIssueMadePrivate(t *testing.T) {
 				if _, _, err := access.SetOwner(t.Context(), tx, w.server.deps.Events, "VAULT", commandWitnessBob, by); err != nil {
 					return err
 				}
-				_, _, err := access.SetVisibility(t.Context(), tx, w.server.deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction)
+				_, _, err := access.SetVisibility(t.Context(), tx, w.server.deps.Events, "VAULT", model.ProjectPrivate, by)
 				return err
 			})
 			requireCommandStatus(t, "read the source once its project is private", dispatchRequest(t, w.alice, http.MethodGet,

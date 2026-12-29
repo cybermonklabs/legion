@@ -34,7 +34,7 @@ func TestTheNumberOfP0HoldersTellsOfNoHiddenOne(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "VAULT", by.ID, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPrivate, by)
 		return err
 	})
 	seedMember(t, database, deps, member, "full", "")

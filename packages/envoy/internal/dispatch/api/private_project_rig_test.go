@@ -161,7 +161,7 @@ func (rig *privateProjectRig) makePrivate(t *testing.T) {
 			if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
 				return fmt.Errorf("give %s to %s: %w", project, brokerTestPerson, err)
 			}
-			if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by, noWaitRestriction); err != nil {
+			if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by); err != nil {
 				return fmt.Errorf("make %s private: %w", project, err)
 			}
 		}

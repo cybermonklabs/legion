@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -121,13 +120,6 @@ type rewriteListener struct {
 	lookupsHeld  int
 	sendHold     <-chan struct{}
 	sendArrived  chan<- struct{}
-	credential   *listenerwire.SessionCredential
-}
-
-func (l *rewriteListener) register(credential listenerwire.SessionCredential) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.credential = &credential
 }
 
 func (l *rewriteListener) setState(state string) {
@@ -175,7 +167,7 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 				return
 			}
 			listener.mu.Lock()
-			state, hold, credential := listener.state, listener.lookupHold, listener.credential
+			state, hold := listener.state, listener.lookupHold
 			if hold != nil {
 				listener.lookupsHeld++
 			}
@@ -188,12 +180,6 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 				listener.mu.Lock()
 				listener.lookupsHeld--
 				listener.mu.Unlock()
-			}
-			if credential != nil && r.URL.Query().Get("view") == listenerwire.SessionAccessView {
-				WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
-					SessionID: askWriter, Registration: "the-writers-registration", Credential: credential,
-				})
-				return
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{
 				"session_id": askWriter, "state": state, "machine_id": "m1", "host": "m1",
@@ -1748,15 +1734,7 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	anchorGone := fmt.Errorf("edit the block: %w", docs.ErrAnchorMissing)
 	unrepresentable := fmt.Errorf("edit the block: %w", &docs.ErrAskBlockUnrepresentable{Field: "question", Reason: "it drops the picture"})
 	invalid := fmt.Errorf("edit the block: %w", &docs.ErrInvalidAskBlock{Reason: errors.New("the block holds no question")})
-	_, database, _, s := newRegisteredTestServer(t, testServerOptions{})
-	hidden := "VAULT"
-	seedExec(t, database, "the project of the agent that deleted the document", `insert into projects (key, name, default_assignee, owner, visibility)
-		values ($1, 'Vault', 'alice', 'alice', 'private')`, hidden)
-	deleted := &artifactDeletedRefusal{artifact: model.Artifact{
-		Slug: "design-md", Name: "design.md", DeletedAt: &time.Time{},
-		DeletedBy: &model.Actor{Kind: "session", ID: "hidden-deleter", Project: &hidden},
-	}}
-	asker := s.requestContext(withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN"}}))
+	s := &server{}
 	for name, test := range map[string]struct {
 		err    error
 		code   string
@@ -1773,15 +1751,13 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},
 		"the handler's own 500":        {errorf(apicode.InternalError, "internal server error"), "", ""},
 		"a server fault":               {errors.New("connection reset by peer"), "", ""},
-		"a document a hidden agent deleted": {deleted, "", "artifact design-md (design.md) was deleted by system " + contracts.DispatchHiddenWorkflowActorID +
-			" at 0001-01-01T00:00:00Z; this Dispatch does not restore documents yet"},
 	} {
 		if test.code != "" {
 			if refusal := s.handlerRefusalOf(test.err); refusal.code != test.code {
 				t.Errorf("%s: the edit route answers %s, want %s", name, refusal.code, test.code)
 			}
 		}
-		if got := s.askRewriteRefusal(asker, test.err); got != test.reason {
+		if got := s.askRewriteRefusal(test.err); got != test.reason {
 			t.Errorf("%s: the failed rewrite's reason is %q, want %q", name, got, test.reason)
 		}
 	}

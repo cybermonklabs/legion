@@ -547,7 +547,7 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 			if _, _, err := access.SetOwner(ctx, tx, w.deps.Events, key, "alice", by); err != nil {
 				return err
 			}
-			_, _, err := access.SetVisibility(ctx, tx, w.deps.Events, key, model.ProjectPrivate, by, noWaitRestriction)
+			_, _, err := access.SetVisibility(ctx, tx, w.deps.Events, key, model.ProjectPrivate, by)
 			return err
 		})
 	}

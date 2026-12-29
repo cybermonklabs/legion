@@ -146,7 +146,7 @@ func TestAKindPastTheCapIsNamedToAFullMemberForItsPublicItems(t *testing.T) {
 			if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, later, brokerTestPerson, by); err != nil {
 				return err
 			}
-			_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, later, visibility, by, noWaitRestriction)
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, later, visibility, by)
 			return err
 		})
 	}

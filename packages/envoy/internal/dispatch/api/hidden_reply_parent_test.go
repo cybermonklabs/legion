@@ -7,9 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
@@ -68,26 +66,6 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 			client := rig.dialBuild(t, "dev", asUser(login))
 			subscribeEvents(t, client, "events", &before)
 			return createdEvent(t, client, reply)
-		}},
-		{"its frame", func(t *testing.T, _ string, viewer model.Viewer) string {
-			item := contracts.Envelope{Source: "dispatch", EventID: "dispatch-1", InReplyTo: parent}
-			if err := rig.database.Pool.QueryRow(t.Context(), `
-				select jsonb_build_object('id', id, 'type', type, 'issue_key', issue_key, 'project', '', 'actor', actor, 'payload', payload)::text
-				from events where type = 'message.answered' and payload->>'id' = $1
-			`, reply).Scan(&item.Payload); err != nil {
-				t.Fatal(err)
-			}
-			projection, err := rig.served.projectListenerItem(rig.served.requestContext(withHeldViewer(t.Context(), viewer)), item, outbox.ProjectedSummary)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if projection.payload != "" {
-				item.Payload = projection.payload
-			}
-			if projection.omitInReplyTo {
-				item.InReplyTo = ""
-			}
-			return item.Payload + " in reply to " + item.InReplyTo
 		}},
 	}
 	for _, place := range places {

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -192,9 +191,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 	database := storetest.Open(t)
 	seedPeople(t, database, readers...)
 	fake := clocktest.New(time.Now())
-	server, uri := testnats.Start(t)
-	createPrivacyAnswerBucket(t, uri)
-	answer := privacyAnswerOn(t, server, fake)
+	answer := newPrivacyAnswer(t, fake)
 	gate, writes, notices := storetest.NewStatementGate(), &heldWrites{}, newNoticeHub(database)
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: tracePublicSocketStore(t, database, gate), notices: notices.hub, clock: fake, privacyAnswer: answer,
@@ -264,7 +261,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 			testwait.Receive(t, login+"'s replay to come to the read of its events", read)
 		}
 	}
-	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, fake.Now(), answer, privacyAnswerOn(t, server, fake), before == nothingPrivateBefore,
+	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, fake.Now(), answer, before == nothingPrivateBefore,
 		func() { relayHeld.Store(true) })
 	if noticeLost {
 		if epochEnded(epoch) {
@@ -310,12 +307,11 @@ func giveVaultItsOwner(t *testing.T, rig *liveSocketRig) {
 	})
 }
 
-// turnPrivateFromAnotherProcess makes VAULT private through the guard of another process, so that rig learns of it as
+// turnPrivateFromAnotherProcess makes VAULT private from another process, which holds the restriction's lock until every open answer has ended, so that rig learns of it as
 // from a deployment's other replica. The first refresh after rig's start is still to come. beforeCommit runs once no
 // refresh is due before the commit. It answers the access epoch at the commit and when the next refresh is due.
 func turnPrivateFromAnotherProcess(
-	t *testing.T, rig *liveSocketRig, fake *clocktest.Fake, started time.Time, answer, another *privacyanswer.Guard, first bool,
-	beforeCommit func(),
+	t *testing.T, rig *liveSocketRig, fake *clocktest.Fake, started time.Time, answer *privacyanswer.Guard, first bool, beforeCommit func(),
 ) (epoch <-chan struct{}, refresh time.Time) {
 	t.Helper()
 	refresh = started.Add(socketAccessRefreshInterval)
@@ -326,25 +322,9 @@ func turnPrivateFromAnotherProcess(
 		beforeCommit()
 	}
 	epoch = rig.served.socketAccess.Epoch()
-	commit := fake.Now().Add(privacyanswer.RestrictWait)
-	turned := make(chan error, 1)
-	go func() {
-		var err error
-		// The write is refused while a transaction from before the switch is open, before it waits for the open answers.
-		for again := true; again; again = errors.Is(err, store.ErrRowSecurityNotReady) {
-			err = pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
-				_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPrivate,
-					model.Actor{Kind: "user", ID: "alice"}, another.Restrict)
-				return err
-			})
-		}
-		if err != nil {
-			t.Errorf("turn VAULT private: %v", err)
-		}
-		turned <- err
-	}()
+	tx := beginRestriction(t, rig.database)
 	if first {
-		fake.AwaitArmedAt(t, "the restriction to wait for every open answer to end", commit)
+		commit := fake.Now().Add(privacyanswer.ListenerLifetime + 5*time.Second)
 		for ; refresh.Before(commit); refresh = refresh.Add(socketAccessRefreshInterval) {
 			passAccessRefreshAt(t, fake, refresh)
 			if err := answer.Check(t.Context(), rig.database); err != nil {
@@ -358,10 +338,34 @@ func turnPrivateFromAnotherProcess(
 		epoch = rig.served.socketAccess.Epoch()
 		fake.Set(commit)
 	}
-	if err := testwait.Receive(t, "VAULT to turn private", turned); err != nil {
-		t.Fatal(err)
+	if _, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPrivate,
+		model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("turn VAULT private: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit that VAULT is private: %v", err)
 	}
 	return epoch, refresh
+}
+
+// beginRestriction is a transaction that holds the lock of a write which hides rows. The lock is refused while a
+// transaction from before the switch of row security is open.
+func beginRestriction(t *testing.T, database *store.Store) pgx.Tx {
+	t.Helper()
+	for {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = store.RequireRowSecurity(t.Context(), tx); err == nil {
+			t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+			return tx
+		}
+		_ = tx.Rollback(context.WithoutCancel(t.Context()))
+		if !errors.Is(err, store.ErrRowSecurityNotReady) {
+			t.Fatalf("take the lock of a restriction: %v", err)
+		}
+	}
 }
 
 func requireReplayThenLive(t *testing.T, client *socketClient, login string, since, last int64, want []int64) {

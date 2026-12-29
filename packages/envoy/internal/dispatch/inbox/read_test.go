@@ -520,7 +520,7 @@ func TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
 	reach("the first transaction has ended", stops.exporterEnded)
 	testwait.Until(t, "CORE may turn private while the second transaction is open", func() (string, bool) {
 		err := pgx.BeginFunc(t.Context(), s.db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob), func(context.Context, pgx.Tx) error { return nil })
+			_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
 			return err
 		})
 		if err == nil {
