@@ -255,6 +255,8 @@ Playwright checks that download against no hash, so nothing it writes may reach 
 only the launch's one line, `webkit: Playwright <version> launched WebKit <version>`, crosses, as a marker file the runtime stage binds, prints and checks right after the toolchain step and the Claude Code pin.
 That bind is what makes BuildKit build the stage at all.
 The stage reads Node from the toolchain stage's `/opt/node` and `playwright-core` from the plugin-deps stage by bind mount, and BuildKit reads a bind mount's source by content, so it reruns only when the base or its packages, the Node pin, the locked Playwright or `webkit-launch.mjs` changes, never for a change to the plugins, the skills, the toolchain step or `legion`.
+The runtime stage's last step checks the fonts as `legion`: `packages/daemon/docker/fonts/check.sh` asks `fc-match` for `sans-serif`, `system-ui`, `serif` and `monospace`, each by its literal name (`:family=<name>`, since fontconfig parses a bare `system-ui` as the family `system`), and fails the build unless each gets the font `/etc/fonts/local.conf` names for it ([Worker image](worker-image.md#worker-image)).
+It runs as the runtime user, so it reads what a role's browser reads, a fontconfig file in that user's home included, and it keeps fontconfig's cache in a scratch mount, so it leaves nothing in the image.
 To check a published image's toolchain end to end, a project Python install included:
 
 ```sh

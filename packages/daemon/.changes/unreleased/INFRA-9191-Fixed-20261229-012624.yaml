@@ -1,0 +1,5 @@
+kind: Fixed
+body: The worker image's fontconfig gives `sans-serif` and `system-ui` Liberation Sans and `serif` Liberation Serif, where it gave all three Liberation Mono, so a browser in a worker no longer draws a page's proportional text in a monospace font. The build fails unless `fc-match` names the right font for each of those and `monospace`.
+time: 2026-12-29T01:26:24Z
+custom:
+    Issue: INFRA-9191
