@@ -42,7 +42,7 @@ func GitRepository(t *testing.T, owner, name, defaultBranch string) *GitRepo {
 		dir:           filepath.Join(root, name+".git"),
 		env:           fixtureenv.Isolated(filepath.Join(root, "home")),
 	}
-	fixturegit.Runner{TB: t, Env: g.env}.Run(root, fixturegit.InitBare(g.dir, defaultBranch)...)
+	fixturegit.Runner{TB: t, Env: g.env}.Run(root, testerFormat(fixturegit.InitBare(g.dir, defaultBranch))...)
 	g.Commit(t, defaultBranch, map[string]string{"README.md": "# " + name + "\n"}, "Initial commit")
 	return g
 }
@@ -747,6 +747,9 @@ func refAnswer(ref, sha string) map[string]any {
 
 func orZero(old string) string {
 	if old == "" {
+		if os.Getenv("LEGION_TESTER_OBJECT_FORMAT") == "sha256" {
+			return strings.Repeat("0", 64)
+		}
 		return strings.Repeat("0", 40)
 	}
 	return old
@@ -759,7 +762,16 @@ func firstLine(out string) string {
 
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*(?:/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)*$`)
 
-var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func testerFormat(argv []string) []string {
+	format := os.Getenv("LEGION_TESTER_OBJECT_FORMAT")
+	if format == "" {
+		return argv
+	}
+	fmt.Fprintf(os.Stderr, "TESTER ORIGIN %s %s\n", format, argv[len(argv)-1])
+	return slices.Insert(slices.Clone(argv), 2, "--object-format="+format)
+}
 
 func lockOrHead(name string) bool {
 	return name == "HEAD" || strings.HasSuffix(name, ".lock") || strings.Contains(name, ".lock/")

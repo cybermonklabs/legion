@@ -517,8 +517,8 @@ var (
 	phaseLinePattern       = regexp.MustCompile(`Issue: \S+\. Phase: (\w+)\.`)
 	taskLinePattern        = regexp.MustCompile(` Task: ([a-z0-9-]+)\.`)
 	stepLinePattern        = regexp.MustCompile(` Step (\d+) of \d+: `)
-	inputRevisionsLine     = regexp.MustCompile(" Input revisions:(?: (?:work:)?[a-z0-9-]+ at `[0-9a-f]{40}`\\.)+")
-	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `([0-9a-f]{40})`")
+	inputRevisionsLine     = regexp.MustCompile(" Input revisions:(?: (?:work:)?[a-z0-9-]+ at `(?:[0-9a-f]{40}|[0-9a-f]{64})`\\.)+")
+	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `((?:[0-9a-f]{40}|[0-9a-f]{64}))`")
 )
 
 func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
