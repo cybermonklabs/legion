@@ -126,25 +126,27 @@ function noticeOf(
   return `Dispatch may have stored ${what} ${post}\n${text}\nRead the conversation first: ${read}\nIf it is not there, ${again}: ${send}`;
 }
 
+export function deliveryReplyReadBack({ id, resource, issueKey }: DispatchDelivery): string {
+  const base =
+    resource === "message" && issueKey !== null
+      ? `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`
+      : `/api/v1/${resource === "message" ? "messages" : "comments"}`;
+  return dispatchReadBack(`${base}/${encodeURIComponent(id)}`);
+}
+
 export function lostAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
   error: unknown
 ): string | undefined {
   if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
-    const { id, resource, issueKey } = delivery;
-    const base =
-      resource === "message" && issueKey !== null
-        ? `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`
-        : `/api/v1/${resource === "message" ? "messages" : "comments"}`;
-    const read = dispatchReadBack(`${base}/${encodeURIComponent(id)}`);
     const commands = commandsOfEach(delivery);
     const words = lostWords(delivery, result, error, /^[/!]/) ?? REPLY;
     const detail = error.status === undefined ? error.code : `${error.status} ${error.code}`;
     return [
       `Dispatch may have stored ${words.what} ${postNamed(commands, delivery)} (${detail}).`,
       quotedAnswer(words.held, result),
-      `Read the conversation before sending another reply with ${read}`,
+      `Read the conversation before sending another reply with ${deliveryReplyReadBack(delivery)}`,
     ]
       .filter(Boolean)
       .join("\n");

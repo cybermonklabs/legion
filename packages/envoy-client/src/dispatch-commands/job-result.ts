@@ -7,6 +7,7 @@ import {
   AirlockTunnelRefusedError,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
+  DispatchServiceError,
   DispatchWriteOperation,
   DispatchWriteUnsettledError,
   writeOutcomeUnknown,
@@ -50,6 +51,7 @@ function airlockRefused(status: number, code: string | undefined, said: string):
 interface JobResultRecovery {
   readonly code: string;
   readonly status?: number | undefined;
+  readonly detail?: string | undefined;
   readonly readBack: string;
 }
 
@@ -59,6 +61,7 @@ export const jobResultRecoveryAdvice = {
       JSON.stringify({
         write_outcome_unknown: recovery.code,
         status: recovery.status,
+        detail: recovery.detail,
         read_back: recovery.readBack,
         advice:
           "Use a signed-in credential authorized to read this project before submitting another write.",
@@ -142,7 +145,15 @@ export async function jobResultCommand(
           continue;
         }
         return refuse(
-          jobResultRecoveryAdvice.render({ code: error.code, status: error.status, readBack }),
+          jobResultRecoveryAdvice.render({
+            code: error.code,
+            status: error.status,
+            detail:
+              error.last instanceof DispatchServiceError && error.last.code === "SPEC_FILES_REFUSED"
+                ? error.last.message
+                : undefined,
+            readBack,
+          }),
           REFUSED,
           parsed.tool
         );

@@ -61,7 +61,7 @@ import {
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
-import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
+import { deliveryReplyReadBack, lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID } from "@legion/envoy-client/machine"
 import {
   type RegistrationLane,
@@ -1513,8 +1513,15 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
       await input.reply(target, result, recipient)
       return true
     } catch (error) {
-      input.stderr(`envoy-channel: ${replyWarning(target.id, error)}\n`)
+      const warning = replyWarning(target.id, error)
       const terminal = error instanceof DispatchWriteUnsettledError && error.terminalReply
+      if (terminal && recipient !== input.identity.id) {
+        input.stderr(
+          `envoy-channel: ${warning}\nRead the conversation before sending another reply with ${deliveryReplyReadBack(target)}\n`,
+        )
+        return "unconfirmed"
+      }
+      input.stderr(`envoy-channel: ${warning}\n`)
       if (!terminal && !(error instanceof DispatchWriteLandedError)) return false
       const notice = lostAnswerNotice(target, result, error)
       if (notice !== undefined) {

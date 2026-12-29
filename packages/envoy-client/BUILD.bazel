@@ -522,10 +522,10 @@ bun_test(
         api = True,
         bun_args = [test] + args,
         candidates = _TEST_SUPPORT,
-        data = _STALL_DATA + ([":dispatch_cli_bundle"] if name == "bun_test_ci_report" else []),
+        data = _STALL_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if name == "bun_test_ci_report" else []),
         env = dict(
             _STALL_ENV,
-            BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE = "$(rlocationpath :dispatch_cli_bundle)",
+            BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE = "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
         ) if name == "bun_test_ci_report" else _STALL_ENV,
         reads = _RUNTIME_READS,
         script = None,
