@@ -482,12 +482,15 @@ def fixture_placements(path, calls):
 
 
 def source_evidence(ids, scanned):
-    anchors, grants, hooks = {}, {}, {}
+    anchors, grants, hooks, phase_anchors = {}, {}, {}, {}
     for path, key in ids.items():
         answer = scanned[key]
         for address, anchor in answer["anchors"].items():
             line, column = map(int, address.split(":"))
             anchors[path, line, column] = anchor
+        for address, anchor in answer["phaseAnchors"].items():
+            line, column = map(int, address.split(":"))
+            phase_anchors[path, line, column] = anchor
         placements = fixture_placements(path, answer["calls"]) if any(
             fixture[0] == path for fixture in _FIXTURE_HOOK_BOUNDS
         ) else {}
@@ -506,7 +509,7 @@ def source_evidence(ids, scanned):
                 scope = call.get("scopeSite")
                 if scope is not None or len(family[2]) == 1:
                     grants[address] = family, bound, call["literal"], (path, *scope) if scope else None
-    return anchors, grants, hooks
+    return anchors, grants, hooks, phase_anchors
 
 
 def receipt_tree(ref):
@@ -726,8 +729,8 @@ def runtime_findings(receipts, commands, before_sources, after_sources, scanned)
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
     base, head = receipts
-    before_anchors, before_grants, before_hooks = source_evidence(before_ids, scanned)
-    head_anchors, head_grants, head_hooks = source_evidence(after_ids, scanned)
+    before_anchors, before_grants, before_hooks, before_phase_anchors = source_evidence(before_ids, scanned)
+    head_anchors, head_grants, head_hooks, head_phase_anchors = source_evidence(after_ids, scanned)
     prior = {}
     for target, receipt in base.items():
         command, preloads = old_launches[target]
@@ -749,6 +752,7 @@ def runtime_findings(receipts, commands, before_sources, after_sources, scanned)
                 base.get(target), receipt, before, after, before_anchors, head_anchors,
                 before_grants, head_grants, before_hooks=before_hooks, head_hooks=head_hooks,
                 fallback_limits=limits,
+                phase_anchors=(before_phase_anchors, head_phase_anchors),
                 before_evidence=before_evidence, head_evidence=phase_evidence(receipt, current[3], head_hooks),
             )
         except ValueError as error:

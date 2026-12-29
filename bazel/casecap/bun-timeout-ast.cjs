@@ -27,6 +27,8 @@ function scan(file, text, positions = []) {
   );
   const types = program.getTypeChecker();
   const symbol = (node) => types.getSymbolAtLocation(node);
+  const valueSymbol = (node) => ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+    ? types.getShorthandAssignmentValueSymbol(node.parent) : symbol(node);
   const aliases = new Map();
   const binds = [];
   const calls = [];
@@ -36,6 +38,8 @@ function scan(file, text, positions = []) {
   const suitePositions = new Map();
   const functionPositions = new Map();
   const anchors = new Map();
+  const callbackWrites = new Map();
+  let hasDirectEval = false;
   const starts = source.getLineStarts();
   const wanted = positions.flatMap(([line, column]) => {
     const offset = starts[line - 1] + column - 1;
@@ -55,16 +59,20 @@ function scan(file, text, positions = []) {
     while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) tokens.push(scanner.getTokenText());
     return tokens;
   }
-  function anchor(node, context, timeoutSlot = -1) {
+  function anchor(node, context, timeoutSlot = -1, callbackSlot = -1, eager = false) {
     const start = node.getStart(source);
     const match = wanted.filter(([position]) => position >= start && position < node.expression.end);
     if (!match.length) return;
-    const address = JSON.stringify([file, context, syntax(node.expression),
-      node.arguments.flatMap((arg, index) => index === timeoutSlot ? [] : [syntax(arg)])]);
+    const prefix = [file, context, syntax(node.expression)];
+    const args = node.arguments.flatMap((arg, index) => index === timeoutSlot ? [] : [syntax(arg)]);
+    const address = JSON.stringify([...prefix, args]);
+    const callback = callbackSlot >= 0 ? callbackIdentity(node.arguments[callbackSlot], eager) : null;
+    const phaseAddress = callback && JSON.stringify([...prefix, node.arguments.flatMap((arg, index) =>
+      index === timeoutSlot ? [] : [index === callbackSlot ? callback : syntax(arg)])]);
     for (const [, key] of match) {
       const previous = anchors.get(key);
       if (!previous || node.end - start < previous.size)
-        anchors.set(key, { size: node.end - start, address });
+        anchors.set(key, { size: node.end - start, address, phaseAddress });
     }
   }
   function directModule(expr) {
@@ -138,6 +146,14 @@ function scan(file, text, positions = []) {
         }
       }
     }
+    if (wanted.length && ts.isIdentifier(node) && ts.isWriteAccess(node)) {
+      const binding = valueSymbol(node);
+      const writes = callbackWrites.get(binding) ?? [];
+      writes.push(node);
+      callbackWrites.set(binding, writes);
+    }
+    if (wanted.length && ts.isCallExpression(node) && simple(ts.skipParentheses(node.expression)) === "eval")
+      hasDirectEval = true;
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
     ts.forEachChild(node, collect);
   }
@@ -162,6 +178,64 @@ function scan(file, text, positions = []) {
       declaration.parent.flags & ts.NodeFlags.Const
       ? declaration.initializer
       : undefined;
+  }
+  function closureIdentity(callback) {
+    const captures = [];
+    let ambiguous = false;
+    function visit(node) {
+      const binding = ts.isIdentifier(node) && valueSymbol(node);
+      const declaration = binding?.valueDeclaration;
+      if (declaration && (declaration.pos < callback.pos || declaration.end > callback.end)) {
+        let scope = declaration;
+        while (scope && !ts.isBlockScope(scope, scope.parent)) scope = scope.parent;
+        if (scope !== source) {
+          const value = ts.isVariableDeclaration(declaration) && declaration.parent.flags & ts.NodeFlags.Const &&
+            declaration.initializer && ts.skipOuterExpressions(declaration.initializer);
+          if (!value || callbackWrites.has(binding) ||
+              !(ts.isStringLiteral(value) || ts.isNumericLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value) ||
+                [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(value.kind))) {
+            ambiguous = true;
+            return;
+          }
+          captures.push([node.text, syntax(value)]);
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(callback);
+    return ambiguous ? null : ["function", syntax(callback), captures];
+  }
+  function callbackIdentity(argument, eager, seen = new Set()) {
+    if (!argument) return null;
+    const value = ts.skipOuterExpressions(argument);
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return closureIdentity(value);
+    if (!ts.isIdentifier(value)) return null;
+    const binding = symbol(value);
+    const declaration = binding?.valueDeclaration;
+    if (!declaration || seen.has(binding) || binding.declarations.length !== 1) return null;
+    const writes = callbackWrites.get(binding) ?? [];
+    if (ts.isFunctionDeclaration(declaration) && declaration.parent === source) {
+      return !hasDirectEval && !writes.length ? closureIdentity(declaration) : null;
+    }
+    if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name) ||
+        !ts.isVariableStatement(declaration.parent.parent) || declaration.parent.parent.parent !== source ||
+        declaration.end > value.getStart(source)) return null;
+    const mutable = !!(declaration.parent.flags & ts.NodeFlags.Let);
+    if (!(declaration.parent.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) ||
+        (mutable && hasDirectEval) || (writes.length && (!mutable || !eager))) return null;
+    // A mutable alias has a known value only along a straight-line module execution.
+    let selected = declaration.initializer;
+    for (const write of writes) {
+      const assignment = write.parent;
+      if (!ts.isBinaryExpression(assignment) || assignment.left !== write ||
+          assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+          !ts.isExpressionStatement(assignment.parent) || assignment.parent.parent !== source) return null;
+      if (assignment.end < value.getStart(source)) selected = assignment.right;
+    }
+    seen.add(binding);
+    const identity = callbackIdentity(selected, true, seen);
+    return identity && selected && !ts.isIdentifier(ts.skipOuterExpressions(selected))
+      ? ["binding", declaration.name.text, identity] : identity;
   }
   function literalOf(node) {
     if (!node || !ts.isNumericLiteral(node)) return null;
@@ -335,7 +409,9 @@ function scan(file, text, positions = []) {
     }
     const table = kind === "row" && api.split(".").includes("each");
     const slot = kind === "hook" ? 1 : kind === "default" ? 0 : optionsSlot;
-    anchor(node, context, kind === "describe" ? -1 : slot);
+    const phaseSlot = kind === "row" ? callbackSlot : kind === "hook" ? 0 : -1;
+    const atModule = ts.isExpressionStatement(node.parent) && node.parent.parent === source;
+    anchor(node, context, kind === "describe" ? -1 : slot, phaseSlot, atModule);
     let operand = node.arguments[slot];
     const spread = node.arguments.find(ts.isSpreadElement);
     const spreadCall =
@@ -444,6 +520,8 @@ function scan(file, text, positions = []) {
     calls,
     problems,
     anchors: Object.fromEntries([...anchors].map(([key, value]) => [key, value.address])),
+    phaseAnchors: Object.fromEntries([...anchors].flatMap(([key, value]) =>
+      value.phaseAddress ? [[key, value.phaseAddress]] : [])),
     // Whether any name of this file is one the code computes. The rows below are the ones the
     // source does name literally, which a file with a computed name beside them still has: only
     // the computed name is left out, not every literal name beside it.

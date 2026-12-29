@@ -512,43 +512,46 @@ def reserve_budget(index, candidates, owners):
     return False
 
 
-def registration_declarations(previous, groups):
+def registration_declarations(previous, groups, *, by_name=False):
     declarations = defaultdict(lambda: ([], []))
     for side, registrations in enumerate((previous, groups)):
         for key in registrations:
             *identity, (_, declaration) = key
-            declarations[(*identity, declaration)][side].append(key)
+            family = tuple(identity) if by_name else (*identity, declaration)
+            declarations[family][side].append(key)
     return declarations.values()
 
 
-def separate_repeated_cases(previous, groups, before_anchors, head_anchors, process_moves, target):
-    for old_keys, new_keys in registration_declarations(previous, groups):
+def separate_repeated_registrations(previous, groups, before_anchors, head_anchors, process_moves, target):
+    for old_keys, new_keys in registration_declarations(previous, groups, by_name=True):
         if (not old_keys or not new_keys or any(key in process_moves for key in old_keys)
                 or len({key[-1][0] for key in (*old_keys, *new_keys)}) == 1):
             continue
-        old = [(key, row, site_anchor(row, before_anchors)) for key in old_keys for row in previous[key]]
-        new = [(key, row, site_anchor(row, head_anchors)) for key in new_keys for row in groups[key]]
-        if old[0][1]["kind"] != "row" or max(len(old), len(new)) == 1:
+        old = [(key, row, before_anchors.get(source_site(row))) for key in old_keys for row in previous[key]]
+        new = [(key, row, head_anchors.get(source_site(row))) for key in new_keys for row in groups[key]]
+        if max(len(old), len(new)) == 1:
             continue
         shared = ({anchor for _, _, anchor in old} & {anchor for _, _, anchor in new}) - {None}
         unresolved_old = [(key, row, anchor) for key, row, anchor in old if anchor not in shared]
         unresolved_new = [(key, row, anchor) for key, row, anchor in new if anchor not in shared]
-        if unresolved_old and unresolved_new and max(len(unresolved_old), len(unresolved_new)) > 1:
+        if unresolved_old and unresolved_new:
             unresolved = unresolved_old + unresolved_new
             phases = {key[-1][0] for key, _, _ in unresolved}
             anchors = {anchor for _, _, anchor in unresolved}
-            if len(phases) > 1 and (None in anchors or len(anchors) > 1):
+            distinct = len(anchors) > 1 and max(len(unresolved_old), len(unresolved_new)) > 1
+            if len(phases) > 1 and (None in anchors or distinct):
                 if max(ceiling(row) for _, row, _ in unresolved_new) > min(ceiling(row) for _, row, _ in unresolved_old):
                     row = unresolved_new[0][1]
-                    raise ValueError(f"UNKNOWN: head {target}: {row['entry']}: cannot align repeated Bun case "
+                    kind = "case" if row["kind"] == "row" else "hook"
+                    raise ValueError(f"UNKNOWN: head {target}: {row['entry']}: cannot align repeated Bun {kind} "
                                      f"{row['name']!r} across default setters")
         for rows, keys, registrations in ((old, old_keys, previous), (new, new_keys, groups)):
             for key in keys:
                 del registrations[key]
             for key, row, anchor in rows:
                 if anchor in shared:
-                    phase, declaration = key[-1]
-                    key = (*key[:-1], (phase, (declaration, anchor)))
+                    phase, _ = key[-1]
+                    key = (*key[:-1], (phase, ("callback", anchor)))
                 registrations[key].append(row)
 
 
@@ -575,7 +578,7 @@ def match_moved_registrations(previous, groups, fallback_limits, process_moves):
 
 def compare_target(prior, head, prior_default, head_default, before_anchors, head_anchors,
                    before_grants=None, head_grants=None, *, before_hooks=None, head_hooks=None,
-                   fallback_limits=None, before_evidence=None, head_evidence=None):
+                   fallback_limits=None, before_evidence=None, head_evidence=None, phase_anchors=None):
     """Compare one public Bazel action, applying each prior registration at most once."""
     before_grants, head_grants = before_grants or {}, head_grants or {}
     before_hooks, head_hooks = before_hooks or {}, head_hooks or {}
@@ -646,7 +649,7 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks, head_evidence)
         groups[key].append(row)
     if before_evidence or head_evidence:
-        separate_repeated_cases(previous, groups, before_anchors, head_anchors, process_moves, target)
+        separate_repeated_registrations(previous, groups, *(phase_anchors or ({}, {})), process_moves, target)
         fallback_limits = fallback_limits.copy()
         match_moved_registrations(previous, groups, fallback_limits, process_moves)
     consumed = set()

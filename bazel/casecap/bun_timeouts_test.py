@@ -1175,6 +1175,73 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(compare(imports + early + setter + late, imports + setter + late,
                                  prior, receipt(2, 0, [row(3, "retained", 30000)])), [])
 
+        callbacks = ('const short = () => { void "short"; };\n'
+                     'const long = () => { void "long"; };\n')
+        register = 'test("retained", selected);\n'
+        prior_source = imports + callbacks + 'let selected = short;\n' + register + setter + 'selected = long;\n' + register
+        prior_bound = receipt(6, 1, [row(5, "retained", 5000), row(8, "retained", 30000, occurrence=2)])
+        rebound = receipt(5, 0, [row(7, "retained", 30000)])
+        for survivor in ("short", "long"):
+            with self.subTest(surviving_callback=survivor):
+                after = imports + callbacks + 'let selected = short;\n' + setter + f"selected = {survivor};\n" + register
+                findings = compare(prior_source, after, prior_bound, rebound)
+                if survivor == "short":
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
+                else:
+                    self.assertEqual(findings, [])
+
+        with self.subTest(binding="conditional"):
+            uncertain = (imports + callbacks + 'let selected = short;\n' + setter +
+                         'if (Boolean(process.env.KEEP_LATE)) selected = long;\n' + register)
+            findings = compare(prior_source, uncertain, prior_bound, rebound)
+            self.assertEqual(len(findings), 1, findings)
+            self.assertTrue(findings[0].startswith("UNKNOWN:"), findings)
+
+        def scoped(marker, operand=None):
+            timeout = "" if operand is None else f", {operand}"
+            return (f'if (true) {{\nconst marker = "{marker}";\n'
+                    f'test("retained", () => {{ void marker; }}{timeout});\n}}\n')
+
+        early_scope, late_scope = scoped("short"), scoped("long")
+        with self.subTest(binding="distinct lexical scopes"):
+            observed = receipt(6, 1, [row(4, "retained", 5000), row(9, "retained", 30000, occurrence=2)])
+            findings = compare(imports + early_scope + setter + late_scope,
+                               imports + late_scope + setter + early_scope, observed, deepcopy(observed))
+            self.assertEqual(len(findings), 1, findings)
+            self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
+
+        with self.subTest(binding="unchanged explicit closure"):
+            explicit_scope = scoped("short", 40000)
+            before = receipt(10, 2, [row(4, "retained", 5000, 40000), row(8, "retained", 5000, occurrence=2),
+                                     row(11, "ordinary", 30000)])
+            after = receipt(6, 1, [row(4, "retained", 5000), row(9, "retained", 30000, 40000, occurrence=2),
+                                   row(11, "ordinary", 30000)])
+            self.assertEqual(compare(imports + explicit_scope + late_scope + setter + normal,
+                                     imports + late_scope + setter + explicit_scope + normal, before, after), [])
+
+        def as_hooks(source, recorded):
+            converted = deepcopy(recorded)
+            for item in converted["rows"]:
+                item.update(kind="hook", name="beforeAll")
+            converted["rows"].append(row(len(source.splitlines()) + 1, "ordinary", 30000))
+            return source.replace("{ setDefaultTimeout, test", "{ beforeAll, setDefaultTimeout, test").replace(
+                register, "beforeAll(selected);\n",
+            ) + normal, converted
+
+        hook_before, hook_base = as_hooks(prior_source, prior_bound)
+        for survivor in ("short", "long"):
+            with self.subTest(surviving_hook=survivor):
+                source = imports + callbacks + 'let selected = short;\n' + setter + f"selected = {survivor};\n" + register
+                hook_after, hook_head = as_hooks(source, rebound)
+                findings = compare(hook_before, hook_after, hook_base, hook_head)
+                if survivor == "short":
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertIn("Bun hook beforeAll", findings[0])
+                    self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
+                else:
+                    self.assertEqual(findings, [])
+
         renamed_early = declaration("retained", None, "unmatched early callback")
         renamed_late = declaration("retained", None, "unmatched late callback")
         findings = compare(imports + early + setter + late, imports + renamed_early + setter + renamed_late,
@@ -1340,8 +1407,8 @@ class BunTimeoutTest(TestCase):
         positions = source_positions({target: before}, {target: after})
         inputs, old_ids, new_ids = syntax_inputs({path}, {path: base}, {path: head}, positions=positions)
         scanned = self.parse(inputs)
-        prior_anchors, prior_grants, prior_hooks = source_evidence(old_ids, scanned)
-        head_anchors, head_grants, head_hooks = source_evidence(new_ids, scanned)
+        prior_anchors, prior_grants, prior_hooks, _ = source_evidence(old_ids, scanned)
+        head_anchors, head_grants, head_hooks, _ = source_evidence(new_ids, scanned)
         return compare_target(before, after, 5000, 5000, prior_anchors, head_anchors, prior_grants, head_grants,
                               before_hooks=prior_hooks, head_hooks=head_hooks)
 
