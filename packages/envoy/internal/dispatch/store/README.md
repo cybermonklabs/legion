@@ -155,7 +155,7 @@ With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each 
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
 
-The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
+The files the baseline names stay in the set, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 `baseline_prove_test` runs in the full suite.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
@@ -274,6 +274,11 @@ Under a cut the pool refuses each connection that it hands out and each copy, be
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
+
+**A migration that adds a table, a partition or a view states its class.**
+Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
+So the same pull request adds the table's line to `table_classes.txt`, whose head lists the classes, and a migration that drops a table takes its line out; `TestEveryTableStatesItsClass` compares the file with the schema.
+If you do not know the class, write `open`: the test passes, and a comment on #14294 tells those who decide it.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
