@@ -219,3 +219,5 @@ func (m *Membership) refusalMode() auth.EndMode {
 func (m *Membership) fresh(membership auth.PersonMembership) bool {
 	return membership.Confirmed && membership.ConfirmedAge < MembershipMaxAge
 }
+
+var _ = h7RedControlImporter
