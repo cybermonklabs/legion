@@ -131,6 +131,7 @@ export class ClaudeWork {
   readonly #notices = new Set<string>()
   readonly #launches = new Map<string, Omit<SubagentStart, "at">>()
   readonly #halted = new Set<string>()
+  #stoppedAt: number | undefined
   #tasks = new Map<string, Task>()
   #todos: readonly AgentStreamPlanEntry[] = []
   #family: "tasks" | "todos" = "tasks"
@@ -161,6 +162,7 @@ export class ClaudeWork {
           for (const { id, state } of this.#subagents.list()) {
             if (state === "running") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
           }
+          this.#stoppedAt = at
           this.#mark(this.#subagents.stop(at))
         }
         break
@@ -192,7 +194,13 @@ export class ClaudeWork {
     const id = this.#agents.get(agentId)
     if (row === undefined || id === undefined || this.#halted.has(id) || !childRuns(row)) return
     const at = timeOf(row["timestamp"])
-    if (this.#subagents.run(id, at, { at, own: true })) this.publish()
+    if (!this.#subagents.run(id, at, { at, own: true })) return
+    const stoppedAt = this.#stoppedAt
+    if (at !== undefined && stoppedAt !== undefined && at <= stoppedAt) {
+      rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+      this.#subagents.end(id, "incomplete", stoppedAt)
+    }
+    this.publish()
   }
 
   stop(at: number): void {
@@ -205,6 +213,7 @@ export class ClaudeWork {
     this.#agents.clear()
     this.#resumes.clear()
     this.#halted.clear()
+    this.#stoppedAt = undefined
     this.#launches.clear()
     this.#tasks = new Map()
     this.#todos = []

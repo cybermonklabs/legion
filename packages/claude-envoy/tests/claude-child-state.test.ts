@@ -245,6 +245,27 @@ describe("a Claude Code subagent's own transcript", () => {
       ],
       ["running", "completed", "incomplete"],
     ],
+    [
+      "an own row from before a stop of all agents, read after it, shows the stop and not a run",
+      [
+        ["main", launch(1)],
+        ["main", [notice(2.1, "completed", true)]],
+        ["main", [stopAll(6)]],
+        ["own", [says(5, "[SYSTEM NOTIFICATION - NOT USER INPUT] the command ended")]],
+        ["own", [answers(7, "tool_use")]],
+      ],
+      ["running", "completed", "completed", "incomplete", "incomplete"],
+    ],
+    [
+      "an own row after a stop of all agents that found the subagent ended runs it",
+      [
+        ["main", launch(1)],
+        ["main", [notice(2.1, "completed", true)]],
+        ["main", [stopAll(6)]],
+        ["own", [says(7, "please check once more")]],
+      ],
+      ["running", "completed", "completed", "running"],
+    ],
   ])("%s", (_case, steps, expected, startedAt = HOST_STARTED) => {
     expect(shownStates(steps, startedAt)).toEqual(expected)
   })
