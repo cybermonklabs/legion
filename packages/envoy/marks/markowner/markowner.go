@@ -62,9 +62,9 @@
 // read it. So the owner looks at both answers once the agent runs, and owes the end of an answered mark again as long as
 // an answer to it is left. The record says that one can be left (marks.Agent.MayHaveAnswers) from before the first write of
 // a mark until two looks have found none. An answer about an agent at rest, or about a session that the owner does not
-// know, leads to the same look. The reader brings such an answer once, so each pass looks again until a look has shown it. A
-// process that stops before that leaves it to the next suspend, which looks at both answers first. No end takes an answer
-// away that names no mark. Its service does that, and the record waits for it.
+// know, leads to the same look. The reader brings such an answer once. So the record says that one is left before anybody looks,
+// and each pass of each process goes on from that. A session without a row gets one for it (Records.Load). No end takes an
+// answer away that names no mark. Its service does that, and the record waits for it.
 //
 // The key holds one end. So the owner writes the end of a mark over that of another one only once two looks have shown that no
 // answer waits for that one. Where an answer does, the owner owes that end first.
@@ -206,6 +206,10 @@ type Records interface {
 	// then makes a row for an agent that its runtime lists, or answers with an error, and the mark stands. A record that could
 	// not be read is an error too. The row of an agent that the owner deletes stays, and is known, until it is at rest
 	// (marks.Agent.Delete), also where the runtime lists that agent no more: what the owner owes is in that row alone.
+	//
+	// row is one that Save makes where isKnown is false: its record is of an agent that the owner deletes, and it holds nothing
+	// but what is owed for that session. The loop asks for that where an answer for such a session is left, since nothing else
+	// would lead a later process to it. The program starts nothing for it, and removes it once it is at rest.
 	Load(ctx context.Context, session string) (row Row, isKnown bool, err error)
 }
 

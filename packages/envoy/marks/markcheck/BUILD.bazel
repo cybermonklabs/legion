@@ -187,6 +187,12 @@ _FAULTS = [
         "the agent has answered another question than this record's",
     ),
     (
+        "answer-is-looked-at-before-it-is-noted",
+        "//packages/envoy/marks/markowner",
+        "TestLoss20AnAnswerWithoutARowOutlivesItsProcess",
+        "the mark of that answer has ended",
+    ),
+    (
         "answer-without-its-revision",
         ":markcheck",
         "TestSuspend3AFormerOwnersAnswerIsRefusedAfterTheNewOwners",

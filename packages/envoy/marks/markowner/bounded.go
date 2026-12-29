@@ -40,10 +40,10 @@ func (b bounded) Load(ctx context.Context, session string) (row Row, isKnown boo
 		row, isKnown, err = b.records.Load(ctx, session)
 		return err
 	})
-	if err != nil || !isKnown {
+	if err != nil {
 		return nil, false, err
 	}
-	return boundedRow{row}, true, nil
+	return boundedRow{row}, isKnown, nil
 }
 
 func (r boundedRow) Save(ctx context.Context, agent marks.Agent, why string) error {

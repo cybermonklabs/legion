@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -350,7 +350,7 @@
+@@ -373,7 +373,7 @@
  func (r ownerRecords) Load(ctx context.Context, session string) (markowner.Row, bool, error) {
  	r.goesOn()
  	e := r.book.see(session)

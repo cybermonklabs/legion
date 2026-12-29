@@ -7,17 +7,16 @@
 +	brought map[string]bool
  	refused map[string]note
  	written map[string]write
- 	// sighted is the newest number that this process has seen of each answer in the last two passes, for as long as a first look
-@@ -291,7 +292,7 @@
- func (l *Loop) pass(ctx context.Context) error {
+ 	// sighted is the newest number that this process has seen of each mark and answer in the last two passes, for as long as a
+@@ -294,6 +295,7 @@
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
--	l.store = store
-+	l.store, l.brought = store, map[string]bool{}
+ 	l.isIn(store)
++	l.brought = map[string]bool{}
  	maps.DeleteFunc(l.first, func(_ native.MarkKeyName, first note) bool {
  		return first.left != nil && time.Since(first.at) >= 2*l.options.PassEvery
  	})
-@@ -381,8 +382,15 @@
+@@ -406,8 +408,15 @@
  }
  
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string, complete markstore.Look, isNamed bool) error {
@@ -33,7 +32,7 @@
  			return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  		})
  	}
-@@ -518,6 +526,11 @@
+@@ -554,6 +563,11 @@
  	err = l.follows(kind, still, brought, err)
  	newest := map[string]seen{}
  	for _, look := range brought.Looks {

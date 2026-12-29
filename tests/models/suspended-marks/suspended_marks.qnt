@@ -877,10 +877,13 @@ module suspended_marks {
   pure def loseQuietly(x: World, s: str): World = {
     val lost = x.marks.get(s)
     val before = markBefore(x.oldMarks.get(s), lost.rev)
+    val r = x.records.get(s)
+    val sleepsOn = lost.st == "ended" and before.st == "stands" and before.id == r.id and r.st == "suspended" and r.mail.stores == storesOf(x)
     if (lost.st == "missing" or lost.rev != x.seqs.get("marks")) x
     else since(x, { ...x, losses: x.losses + 1, marks: x.marks.set(s, before), oldMarks: x.oldMarks.setBy(s, old => old.exclude(Set(before)).union(Set(lost))),
       ended: x.ended.exclude(Set((x.ids.get("marks"), s, lost.id))), lostEnds: if (lost.st == "ended") x.lostEnds.union(Set(s)) else x.lostEnds,
       quiet: if (lost.st == "stands") x.quiet.union(Set(s)) else x.quiet, strays: if (lost.st == "ended" and before.st == "stands") x.strays.union(Set(s)) else x.strays.exclude(Set(s)),
+      owed: if (sleepsOn) x.owed.exclude(Set(s)) else x.owed,
       closed: x.closed.exclude(Set(s)), seqs: x.seqs.setBy("marks", n => n - 1) })
   }
   // The same loss of an answer, that a service has written or removed.

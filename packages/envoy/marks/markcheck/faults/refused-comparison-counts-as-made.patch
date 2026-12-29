@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -315,10 +315,12 @@
+@@ -338,10 +338,12 @@
  		if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
  			return read, nil
  		}

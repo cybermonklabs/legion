@@ -1,9 +1,9 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -130,7 +130,7 @@
- 	b.mu.Lock()
- 	defer b.mu.Unlock()
- 	now := b.of[session]
+@@ -149,7 +149,7 @@
+ 		now = &entry{agent: &agent{session: session}, isLeftover: true}
+ 		b.of[session] = now
+ 	}
 -	if now == nil || now.version != read.version {
 +	if now == nil {
  		return false

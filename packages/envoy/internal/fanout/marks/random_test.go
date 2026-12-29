@@ -513,13 +513,18 @@ func (t *turn) Stored(ctx context.Context, text string) (markstore.Value, error)
 }
 
 // replacesTooSoon reports whether a write that is sent now takes the answer to one mark away, for none or for one to another
-// mark, and the slice has read no end that allows it. The write can land later, when the slice has read something else.
+// mark, and the slice has read no end that allows it. The write can land later, when the slice has read something else. Where the
+// servers have brought back a value from before the one that the slice knows, it may put that one in place again, or remove it
+// once its mark has ended.
 func (t *turn) replacesTooSoon(at native.MarkKeyName, data []byte, revision uint64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	stored := t.bucket[at]
+	stored, known := t.bucket[at], t.sleepers[at.Session].known[t]
 	last, _ := native.DecodeAnswer(stored.Data)
 	next, _ := native.DecodeAnswer(data)
+	if stored.Revision < known.revision && (data != nil && next.ID == known.ID || data == nil && known.endedID != "") {
+		return false
+	}
 	return at.Kind == native.MarkKindMail && stored.Revision == revision && last.ID != "" && next.ID != last.ID &&
 		!t.ended[last.ID] && !t.left[last.ID] && !t.readings[at.Session].Ends(last.ID)
 }

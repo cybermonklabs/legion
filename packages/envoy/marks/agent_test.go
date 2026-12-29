@@ -452,7 +452,7 @@ func TestAnEndOfTheOwnersGoesOutOnlyWhereNoOtherOneIsNeeded(t *testing.T) {
 		"its own mark stands":                    {owes, markOf(t, native.MarkStateStands, own), nil, nil, goes},
 		"another one stands":                     {owes, stands, nil, nil, goes},
 		"nobody can decode it":                   {owes, later, nil, nil, goes},
-		"its end is there":                       {owes, markOf(t, native.MarkStateEnded, own), nil, nil, goes},
+		"somebody else's end is there":           {owes, markOf(t, native.MarkStateEnded, own), nil, nil, marks.Ending{Step: marks.EndGoes, ID: own, Reason: native.MarkEndSession}},
 		"another end is there":                   {owes, ends, nil, nil, marks.Ending{Step: marks.EndNeedsAnswers, ID: older}},
 		"an answer waits for that one":           {owes, ends, &marks.Left{Mail: mail, Roles: roles}, nil, marks.Ending{Step: marks.EndOwes, ID: older}},
 		"one look finds none that does":          {owes, ends, &marks.Left{Roles: roles}, nil, marks.Ending{Step: marks.EndLooksAgain, ID: older}},

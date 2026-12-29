@@ -25,6 +25,8 @@ type entry struct {
 	version int
 	since   time.Time
 	wants   bool
+	// isLeftover says that the row holds what is owed for a session that has no agent.
+	isLeftover bool
 	// isHeld says that the program has suspended the agent for maintenance.
 	isHeld     bool
 	resumes    bool
@@ -126,10 +128,27 @@ func (b *book) see(session string) entry {
 	return *b.of[session]
 }
 
+func (b *book) forgets(session string, read entry) {
+	b.holds(session, read, func() { delete(b.of, session) })
+}
+
+// holds calls do while the row is the one that was read, so no other process can change it in between.
+func (b *book) holds(session string, read entry, do func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if now := b.of[session]; now != nil && now.version == read.version {
+		do()
+	}
+}
+
 func (b *book) changes(session string, read entry, change func(*entry)) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.of[session]
+	if now == nil && read.agent == nil {
+		now = &entry{agent: &agent{session: session}, isLeftover: true}
+		b.of[session] = now
+	}
 	if now == nil || now.version != read.version {
 		return false
 	}
@@ -270,11 +289,15 @@ func (o *owner) step(ctx context.Context) error {
 // decides is what the program asks of its record, and whether the loop has a mark to look at for it at once.
 func (o *owner) decides(session string) bool {
 	e, isOff := o.book.see(session), o.isOff.Load()
+	if e.isLeftover && e.IsAtRest() {
+		o.book.forgets(session, e)
+		return false
+	}
 	change := func(next marks.Agent) bool {
 		return (next.State != e.State || next.ReportID != e.ReportID) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
 	}
-	if e.State == marks.AgentRunning && e.ReportID != "" {
-		e.agent.isAsked(e.ReportID)
+	if e.ReportID != "" && (e.State == marks.AgentRunning || e.State == marks.AgentStarting && e.hasStarted) {
+		o.book.holds(session, e, func() { e.agent.isAsked(e.ReportID) })
 	}
 	if change(e.ReportBack(e.agent.lastReport())) {
 		return true

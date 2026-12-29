@@ -20,6 +20,8 @@ body: |-
   `markstore.Owner.End` and `markowner.Keys.End` are gone.
   The record says in `marks.Agent.MayHaveAnswers` that an answer to one of its marks can be left. No start, deletion or
   later mark takes that away, nor the end that is owed.
+  For a session that has no agent, `markowner.Records.Load` gives a row that `Save` makes. The loop asks for one where an
+  answer for that session is left, so that another process goes on with it. The program removes it once it is at rest.
   An end by an operator or by fan-out (`markstore.Store.End`) no longer goes after 72 hours. It stays until the owner
   has written its own over it.
   `markowner.Options.Stalled` tells of a reader of the owner that stands still.

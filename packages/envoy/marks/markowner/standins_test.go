@@ -54,6 +54,8 @@ type hub struct {
 	slows     map[native.MarkKeyName]time.Duration
 	restarts  time.Duration
 	restarted int
+	// refuses is how many of the next calls to set the reader back fail.
+	refuses int
 	// behind is what each next wait for the marks that brings nothing says of their reader.
 	behind []*markstore.Behind
 	// late is how much longer than asked each wait takes.
@@ -180,7 +182,10 @@ func (h *hub) Restart(context.Context) error {
 	time.Sleep(restarts)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.restarted++
+	if h.restarted++; h.refuses > 0 {
+		h.refuses--
+		return errDown
+	}
 	for key, found := range h.values {
 		if key.Kind == native.MarkKindMark && !h.isDeaf {
 			h.news[key.Kind] <- markstore.Look{Key: key, Found: found}

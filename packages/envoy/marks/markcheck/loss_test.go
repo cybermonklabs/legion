@@ -851,6 +851,29 @@ func TestLoss19TheQuestionOfARestoredRecordIsAskedAgain(t *testing.T) {
 	}
 }
 
+// An answer is left for a session that has no agent and no row. The owner's reader brings it once, and that process stops right
+// before it ends the mark. The next process finds in the row what is owed, and the row goes once the answer has gone.
+func TestLoss20AnAnswerWithoutARowOutlivesItsProcess(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1")
+	reached, release := c.hold("owner-1 ends gone")
+	left := newID()
+	c.puts(mailKey(ownerA, "gone"), `{"id":"`+left+`","state":"waits","since":"2026-12-28T03:00:00Z"}`)
+	reached()
+	c.owner.ends()
+	release()
+	require.False(t, c.owner.book.see("gone").IsAtRest())
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	testwait.Eventually(t, "the mark of that answer has ended", func() bool {
+		standing, mark := c.standing(ownerA, "gone")
+		return standing == marks.Ended && mark.ID == left
+	})
+	testwait.Eventually(t, "fan-out has removed the answer", func() bool { return c.mail(ownerA, "gone") == nil })
+	testwait.Eventually(t, "the row is gone", func() bool { return c.owner.book.see("gone").agent == nil })
+	require.Zero(t, c.agents["a1"].begun())
+}
+
 // Each agent is suspended against its record: a1 by a call from before a restore, a2 for maintenance, and a3 while its
 // owner deletes it.
 func TestLoss19WhatExplainsASuspendedAgent(t *testing.T) {

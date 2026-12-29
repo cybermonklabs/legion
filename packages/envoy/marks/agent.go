@@ -338,8 +338,9 @@ type Ending struct {
 // of the record's own mark, whichever stands there. The end of another mark is replaced only once two looks have shown that
 // no answer waits for it. Where one does, the owner owes that end first.
 //
-// The end of a mark that somebody else has ended keeps that reason, but for an operator's: in the store that one always
-// means an end that no owner has answered. A suspend is given up where its agent has never been frozen.
+// The end of a mark that somebody else has ended keeps that reason, which the record has or the end that is there: the record
+// has it for its own marks alone. An operator's is none of those, since in the store it always means an end that no owner has
+// answered. A suspend is given up where its agent has never been frozen.
 func (a Agent) OwnEnd(found Found, left, before *Left) Ending {
 	if a.State != AgentRunning || a.ReportID != "" {
 		return Ending{Step: EndWaits}
@@ -351,6 +352,9 @@ func (a Agent) OwnEnd(found Found, left, before *Left) Ending {
 		id = mark.ID
 	}
 	goes := Ending{EndGoes, id, a.reasonOf(id)}
+	if isKnown && mark.State == native.MarkStateEnded && mark.ID == id && !isOwnReason(mark.Reason) && mark.Reason != native.MarkEndOperator {
+		goes.Reason = mark.Reason
+	}
 	if !isKnown || mark.State != native.MarkStateEnded || mark.ID == id || mark.ID == native.UndecodableMarkID {
 		return goes
 	}
