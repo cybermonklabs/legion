@@ -194,6 +194,26 @@ func TestMergeBotRecoveryTheThirdCancelNamesItsCause(t *testing.T) {
 	}
 }
 
+func TestMergeBotRecoveryAJobNamedLikeAFixedCauseKeepsItsNamesUnknown(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"start", "workflow"} {
+		t.Run(name, func(t *testing.T) {
+			r := newStagingRig(t)
+			s := cancelRecoveryThreeTimes(t, r, []mergebot.RunJob{{Name: name, Status: "completed", Conclusion: "cancelled"}})
+			left := recoveryLeft(t, r)
+			if s.Verdict != mergebot.StagingCancelledThrice || s.Cancels[name] != 3 || len(left) != 4 {
+				t.Fatalf("the third cancel of the job did not stop the staging: staging=%+v left=%+v", s, left)
+			}
+			for _, row := range left {
+				if row.Reason != mergebot.LeftCancelledThrice || row.Run != 300 || row.Test != name {
+					t.Fatalf("departure has the wrong cause: %+v", row)
+				}
+			}
+			requireDeparturesName(t, r, map[int][]int{1: nil, 2: nil, 3: nil, 4: nil})
+		})
+	}
+}
+
 func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, branch string }{
@@ -301,6 +321,7 @@ func TestMergeBotRecoveryNoRunWithinTheGraceIsAStartCancel(t *testing.T) {
 			t.Fatalf("missing run has no start cause: %+v", left)
 		}
 	}
+	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 }
 
 func TestMergeBotRecoveryAnExplainedFailureUsesTheCauseRules(t *testing.T) {
