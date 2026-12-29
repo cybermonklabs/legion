@@ -1049,9 +1049,15 @@ func TestTaskRenameKeepsTheOriginalGrantConfirmableByStableIdentity(t *testing.T
 
 func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
-	const repo = mergewindowtest.Repo
-	const pull = 70
-	rig.serveTaskPullIdentity(repo, pull)
+	const (
+		repo       = mergewindowtest.Repo
+		joinedPull = 70
+		aPull      = 71
+		bPull      = 72
+	)
+	for _, pull := range []int{joinedPull, aPull, bPull} {
+		rig.serveTaskPullIdentity(repo, pull)
+	}
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
 	h := mergewindowtest.NewHarness(t, rig.database)
 	work := h.Origin.Clone(t)
@@ -1061,9 +1067,25 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", a)
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "-m", "Join the two contributions", b)
 	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
-	h.Origin.Git(t, work, "push", "--quiet", "origin", head+":refs/heads/joined")
-	h.Open(pull, rig.issue.Key, head, "joined", "main")
-	verifyFixturePullRepository(t, rig.database, repo, pull)
+	for _, contribution := range []string{a, b} {
+		h.Origin.Git(t, work, "merge-base", "--is-ancestor", contribution, head)
+	}
+	openPull := func(number int, branch, commit string) {
+		t.Helper()
+		ref := "refs/heads/" + branch
+		h.Origin.Git(t, work, "push", "--quiet", "origin", commit+":"+ref)
+		if observed := h.Origin.Git(t, h.Origin.Repository(), "rev-parse", ref); observed != commit {
+			t.Fatalf("observed %s at %s, want %s", ref, observed, commit)
+		}
+		h.Open(number, rig.issue.Key, commit, branch, "main")
+		verifyFixturePullRepository(t, rig.database, repo, number)
+		h.Exec(`update pull_request_heads
+			set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+			where repo = $1 and number = $2`, repo, number, base)
+	}
+	openPull(aPull, "contribution-a", a)
+	openPull(bPull, "contribution-b", b)
+	openPull(joinedPull, "joined", head)
 	transport := &joinedContentGitTransport{dir: work, env: h.Origin.Environment(), compared: make(map[[2]string]int)}
 	deps := rig.served.deps
 	deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
@@ -1073,23 +1095,36 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 		t.Fatal(err)
 	}
 	transport.contentsToken = token
-	check := func(id string, targets ...string) map[string]any {
-		return map[string]any{"id": id, "role": "reviewer", "needs": []string{"joined"}, "attests": targets}
+	check := func(id, target string) map[string]any {
+		return map[string]any{"id": id, "role": "reviewer", "attests": []string{target}}
 	}
-	rig.setPlan(t, map[string]any{"id": "a", "role": "implementer"}, map[string]any{"id": "b", "role": "implementer"},
+	aAgain := check("a-again", "a")
+	aAgain["needs"] = []string{"joined"}
+	rig.setPlan(t, map[string]any{"id": "a", "role": "implementer", "merges": false},
+		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a", "b"}, "merges": true},
-		check("a-again", "a"), check("b-reviewed", "b", "joined"), check("a-aliased", "a"), check("a-reviewed", "a"))
+		aAgain, check("b-reviewed", "b"), check("joined-reviewed", "joined"), check("a-aliased", "a"), check("a-reviewed", "a"))
 	team := uuid.NewString()
 	run := func(task, agent, session, commit, verdict string, pullNumber int) {
 		t.Helper()
 		attempt := rig.take(t, task, team)
 		worker := rig.worker(t, session)
 		binding := uuid.NewString()
-		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
-			"team_run": team, "session": session, "agent_key": agent, "binding_id": binding,
-			"repository": repo, "revision": commit, "pull_request": pullNumber,
-			"readiness_revision": rig.launchRevision(t, attempt),
-		}), http.StatusOK)
+		launch := "/runs/" + attempt + "/launches/1" + durableReportBind
+		input := report.Binding{
+			TeamRun: team, Session: session, AgentKey: agent, BindingID: binding,
+			Repository: repo, Revision: commit, PullRequest: pullNumber, ReadinessRevision: rig.launchRevision(t, attempt),
+		}
+		if task == "a-again" {
+			misplaced := input
+			misplaced.Revision, misplaced.PullRequest = head, joinedPull
+			requireRefused(t, rig.call(t, http.MethodPut, launch, rig.daemon, misplaced), http.StatusConflict, "RUN_REPORT_CONFLICT")
+		}
+		confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, launch, rig.daemon, input), http.StatusOK))
+		if place := confirmed.Placement; place == nil || place.Repository != repo || place.Revision != commit || place.PullRequest != pullNumber ||
+			confirmed.ReportWriteRoute != report.DurableWriteRoute || confirmed.ReviewBase != base {
+			t.Fatalf("confirm %s at %s#%d head %s base %s: %+v, placement=%+v", task, repo, pullNumber, commit, base, confirmed, place)
+		}
 		body := "{}"
 		if task == "joined" {
 			body = ""
@@ -1097,25 +1132,25 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 		wantStatus(t, "report "+task, rig.submit(t, attempt, binding, worker,
 			report.Facts{Summary: "Finished " + task, Commit: commit, Verdict: verdict, Body: body}), http.StatusOK)
 	}
-	run("a", "owner", "session-a", a, "", 0)
-	run("b", "author-b", "session-b", b, "", 0)
-	run("joined", "author-j", "session-j", head, "pass", pull)
-	run("a-again", "owner", "session-a-reconnected", head, "pass", pull)
-	run("b-reviewed", "reviewer-b", "session-review-b", head, "pass", pull)
+	run("a", "owner", "session-a", a, "", aPull)
+	run("b", "author-b", "session-b", b, "", bPull)
+	run("joined", "author-j", "session-j", head, "pass", joinedPull)
+	run("a-again", "owner", "session-a-reconnected", a, "pass", aPull)
+	run("b-reviewed", "reviewer-b", "session-review-b", b, "pass", bPull)
+	run("joined-reviewed", "reviewer-j", "session-review-j", head, "pass", joinedPull)
 	gate := NewGateReader(deps, h.Evaluator.Worker)
-	failing, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
-	if err != nil || !slices.Contains(failing.Failing, "independent_pass:a") ||
-		slices.Contains(failing.Failing, "independent_pass:b") || slices.Contains(failing.Failing, "independent_pass:joined") {
+	failing, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, joinedPull)
+	if err != nil || !failing.Read || !slices.Equal(failing.Failing, []string{"task_check:a-aliased", "task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("merge before an independent pass of A: %+v, err=%v", failing, err)
 	}
-	run("a-aliased", "architect", "session-a-new-runtime", head, "pass", pull)
-	aliased, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
-	if err != nil || !slices.Contains(aliased.Failing, "independent_pass:a") {
+	run("a-aliased", "architect", "session-a-new-runtime", a, "pass", aPull)
+	aliased, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, joinedPull)
+	if err != nil || !aliased.Read || !slices.Equal(aliased.Failing, []string{"task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("the same architect under both historical keys made its own contribution independent: %+v, err=%v", aliased, err)
 	}
-	run("a-reviewed", "reviewer-a", "session-review-a", head, "pass", pull)
-	passing, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
-	if err != nil || !passing.Read || len(passing.Failing) != 0 {
+	run("a-reviewed", "reviewer-a", "session-review-a", a, "pass", aPull)
+	passing, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, joinedPull)
+	if err != nil || !passing.Read || passing.EvidenceHead != head || len(passing.Failing) != 0 {
 		t.Fatalf("merge with an independent pass for each contribution: %+v, err=%v", passing, err)
 	}
 }
