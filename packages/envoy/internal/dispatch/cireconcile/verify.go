@@ -1213,7 +1213,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	var decided bool
 	fail := func(what string, err error, unread bool) {
 		decided = true
-		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, permanentVerifyFailure(err) && !unread, r.VerifyEvery)
+		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, permanentVerifyFailure(err) && !unread || unread && failed.failures >= 3, r.VerifyEvery)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up a read request: no later read of the head mends its failure",
 				append(fields, "reason", what, "failures", failed.failures, "error", err)...)
