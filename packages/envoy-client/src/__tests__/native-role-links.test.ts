@@ -11,7 +11,7 @@ import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { openRoleMail, RoleLinks, type SignedIn } from "../native/role-links";
 
-for (const failure of ["refused", "hanging", "dropped"] as const) {
+for (const failure of ["refused", "hanging", "dropped", "ended"] as const) {
   test(`P14: ${failure} dials are bounded and jitter their pauses for ten minutes`, async () => {
     const bench = new Bench();
     const attempts: number[] = [];
@@ -21,10 +21,12 @@ for (const failure of ["refused", "hanging", "dropped"] as const) {
       random: () => (random = (random + 0.37) % 1),
       signIn: async () => {
         attempts.push(bench.clock.now());
-        if (!works && failure === "refused") throw new Error("refused");
+        const isTooOften = attempts.length > 100;
+        if (!works && (failure === "refused" || isTooOften)) throw new Error("refused");
         if (!works && failure === "hanging") return Promise.withResolvers<SignedIn>().promise;
         const connection = bench.hub.connect();
-        if (!works) await connection.close();
+        if (!works && failure === "dropped") await connection.close();
+        if (!works && failure === "ended") bench.clock.setTimer(5, () => void connection.close());
         return {
           connection,
           rights: rightsTo("ACME"),

@@ -21,6 +21,7 @@ export const PRESENCE: EnvoyPresence = {
 };
 
 for (const [field, text, wanted] of [
+  ["dir", "/secret\n\u001b[31m\ud800", "/secret  [31m�"],
   ["title", "secret\n\u001b[31m\ud800", "secret  [31m�"],
   ["title", "😀".repeat(257), "😀".repeat(256)],
   ["dir", `/${"é".repeat(2048)}`, `/${"é".repeat(2047)}`],
