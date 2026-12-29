@@ -36,6 +36,12 @@ pub trait Plugin {
     fn reads_from(&self) -> Option<(Instant, SystemTime)> {
         None
     }
+    /// What it read of the project before the engine asked it anything, and answers from, such as a file that the load read
+    /// beside its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a
+    /// unit of the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]).
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        None
+    }
     /// How many units it said to have ended so far, whether [`Plugin::event`] gave them already or not.
     fn ended(&self) -> u64;
     /// Comes before each question, with the number of the looks of the engine that its answer goes with
@@ -120,6 +126,7 @@ impl Names {
                 Asked::Fact(place) => Asked::Fact(place),
                 Asked::Got(question, answer) => Asked::Got(self.question(question)?, answer),
                 Asked::Said(question, answer, text) => Asked::Said(self.question(question)?, answer, text),
+                Asked::AsOf { question, as_of, wrote_there } => Asked::AsOf { question, as_of, wrote_there },
                 Asked::Alone(question) => Asked::Alone(question),
             })
         };
@@ -136,6 +143,7 @@ impl Names {
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
             used: ran.used,
+            sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,
             observed_by: ran.observed_by,
@@ -563,7 +571,7 @@ pub fn watched(
 ) -> Event {
     // A unit for which no process did anything, such as one that only says which units there are. Its record says that
     // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
-    if ran.observed_by == Some(Observer::PlugIn) && !process.is_marked(&ran.unit) {
+    if matches!(ran.observed_by, Some(Observer::PlugIn | Observer::User)) && !process.is_marked(&ran.unit) {
         return Event::Ran(ran);
     }
     let made = |output: &Output| match output {
@@ -633,7 +641,12 @@ pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
             if let Ok(Some(ran)) = one.as_mut().map(ran)
                 && let Some(clock) = clock.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             {
-                ran.said_at = Some(clock.take(ran.outputs.values()));
+                // A number is known to who takes the line. Most files lie where the root is.
+                let file = |named: &Named| match named {
+                    Named::Full(question) => question.file(),
+                    Named::Number(_) => Some(String::new()),
+                };
+                ran.said_at = Some(clock.take(&ran.wrote_where(file)));
             }
             if say.send(one).is_err() {
                 return;

@@ -1,0 +1,81 @@
+"""Hears what a stage uses and did not declare: files, directories, variables and programs.
+
+A host is a program that runs the stages of a project in Python. It starts the process in which
+stages run with the variables of `environment`, calls `install` and `before_stages` there, and for
+each stage `begin`, `pause` when the stage's own code is over, and `finish_stage`, which gives what
+the stage used as a `Record`. `explain` puts one in words. In the process that loads the project it
+calls `load_begins` and `load_is_over`, and asks `questions`.
+
+This package decides nothing and keeps nothing: what a record means for the next run is up to the
+engine. It knows nothing of the host.
+
+Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
+the stage is kept. `missed` in its record, or `explain`, names each of the first kind:
+
+- a variable that a started program takes and that neither its command nor its script names:
+  `python -m tool`, where `tool.py` has `os.environ["LEVEL"]`;
+- what an earlier stage of the same process read and left in C code, or in a library that got it
+  after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
+- the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it;
+- all variables at once: `dict(os.environ)`;
+- a variable that is another one in each session: `os.environ["PWD"]`;
+- what came over the network, and what a container read: `docker run image`;
+- what a program read that cannot have the library, such as one of Go, one that was linked without
+  the C library, or one that calls the kernel by itself; and each program and all C code where the
+  process has no library at all;
+- what a library in the process reads by calls of the kernel that it makes by itself.
+
+Nothing names these:
+
+- a file of the system or of what is installed: `open("/etc/hosts")`;
+- what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
+- the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
+- a look past `os`: `posix.stat("maybe.txt")`;
+- a variable that C code takes without the C library's `getenv`: `environ[0]`;
+- a call of the kernel whose number C code computes, or that is another one than `openat`:
+  `syscall(SYS_openat2, ...)`;
+- the line of a class: `Table.__firstlineno__`;
+- what a thread or a forked process does when its stage is over.
+"""
+
+from __future__ import annotations
+
+from incremental_watch._explain import explain
+from incremental_watch._library import environment
+from incremental_watch._library import write as write_library
+from incremental_watch._load import (
+    kept_by_a_library,
+    load_begins,
+    load_goes_on,
+    load_is_over,
+    load_missed,
+    questions,
+)
+from incremental_watch._stage import (
+    Record,
+    before_stages,
+    begin,
+    finish_stage,
+    install,
+    missed_in,
+    pause,
+)
+
+__all__ = [
+    "Record",
+    "before_stages",
+    "begin",
+    "environment",
+    "explain",
+    "finish_stage",
+    "install",
+    "kept_by_a_library",
+    "load_begins",
+    "load_goes_on",
+    "load_is_over",
+    "load_missed",
+    "missed_in",
+    "pause",
+    "questions",
+    "write_library",
+]

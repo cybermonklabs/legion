@@ -4,7 +4,7 @@
 //! [`recorder`] starts it under the general recorder, which says for each unit what its processes used.
 
 use crate::message::{Answer, Observer, Question};
-use crate::world::Stamps;
+use crate::world::{Stamps, digest};
 use crate::{Error, On, Result};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -69,9 +69,10 @@ pub fn variables(environment: &[(OsString, OsString)]) -> Answer {
     Answer::Found(format!("{names:?}"))
 }
 
-/// The answer to [`Question::Arguments`] for what stands behind the program in its command.
+/// The answer to [`Question::Arguments`] for what stands behind the program in its command: a digest, since one can be a
+/// password.
 pub fn arguments(command: &[OsString]) -> Answer {
-    Answer::Found(format!("{:?}", command.get(1..).unwrap_or_default()))
+    Answer::Found(digest(format!("{:?}", command.get(1..).unwrap_or_default()).as_bytes()))
 }
 
 /// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text
@@ -131,6 +132,11 @@ pub trait Started {
     fn kill(&mut self);
     /// Waits until it ends. Gives how it failed, or `None` where it did not.
     fn wait(&mut self) -> Result<Option<String>>;
+}
+
+/// Whether somebody has this file open for writing, or mapped so. Fails where nobody can tell.
+pub fn is_open_for_writing(file: &std::fs::File) -> std::result::Result<bool, i32> {
+    watched::is_open_for_writing(file)
 }
 
 /// Starts a program and does not watch it.
@@ -246,6 +252,10 @@ mod watched {
         Answer::Unknown
     }
 
+    pub fn is_open_for_writing(_: &std::fs::File) -> std::result::Result<bool, i32> {
+        Err(libc::ENOSYS)
+    }
+
     pub const NEVER_SEEN: &[&str] = &[];
 }
 
@@ -257,6 +267,7 @@ mod watched {
     use std::sync::Arc;
 
     pub use observer::NEVER_SEEN;
+    pub use observer::answer::is_open_for_writing;
 
     pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
         Ok(Box::new(Recorder(watch)))
@@ -427,6 +438,7 @@ pub fn host(name: &str) -> Answer {
 pub fn never_compared(observed_by: Option<Observer>) -> Vec<&'static str> {
     let seen: &[&str] = match observed_by {
         Some(Observer::Engine) => watched::NEVER_SEEN,
+        Some(Observer::User) => &["what a run would use beside what the unit names, since nobody ran it"],
         _ => &[
             "permission bits other than execute, and the owner, of a path",
             "the time of a file whose content is the same, and the time of a directory",

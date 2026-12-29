@@ -39,10 +39,46 @@ impl Compared {
     }
 }
 
+/// The path that a question asks about, where it does, and whether it asks about what is below that too.
+fn asks_at(question: &Question) -> Option<(&str, bool)> {
+    match question {
+        Question::File(path) | Question::Link(path) => Some((path, false)),
+        Question::Dir(path) | Question::DirWithout(path, _) | Question::OthersIn(path, _) | Question::Tree(path) => {
+            Some((path, true))
+        }
+        _ => None,
+    }
+}
+
 /// Whether the one path is the other or below it. Both are as [`Path::components`] gives them, so their bytes say it.
 fn is_in(one: &Path, other: &Path) -> bool {
     let (one, other) = (one.as_os_str().as_bytes(), other.as_os_str().as_bytes());
     one.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest[0] == b'/' || other.ends_with(b"/"))
+}
+
+/// The paths that some questions ask about, each with the places of its questions in their list.
+#[derive(Default)]
+pub struct Places(BTreeMap<PathBuf, Vec<usize>>);
+
+impl Places {
+    /// Those of these questions.
+    pub fn of<'q>(world: &World, questions: impl Iterator<Item = &'q Question>) -> Self {
+        let mut places: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+        for (place, question) in questions.enumerate() {
+            if let Some((path, _)) = asks_at(question) {
+                places.entry(world.place(path).components().collect()).or_default().push(place);
+            }
+        }
+        Self(places)
+    }
+
+    /// The questions about what is at this path, above it or below it: whatever writes there can change their answers.
+    pub fn at(&self, path: &Path) -> impl Iterator<Item = usize> {
+        let path: PathBuf = path.components().collect();
+        let above: Vec<&Vec<usize>> = path.ancestors().skip(1).filter_map(|above| self.0.get(above)).collect();
+        let below = self.0.range(path.clone()..).take_while(move |(one, _)| one.starts_with(&path));
+        above.into_iter().chain(below.map(|(_, places)| places)).flatten().copied()
+    }
 }
 
 /// What the results of the store say of which path each unit makes, and what is worked out from that.
@@ -105,6 +141,20 @@ impl Reads {
         reads
     }
 
+    /// Which of these makers make what this question asks about, something above it, or something in it: a directory is there
+    /// once something is in it.
+    pub fn makers_of<'u>(
+        &mut self,
+        store: &Store,
+        world: &World,
+        question: &Question,
+        makers: impl Iterator<Item = &'u str>,
+    ) -> Vec<String> {
+        makers.for_each(|maker| self.take(store, world, maker));
+        let Some((path, _)) = asks_at(question) else { return Vec::new() };
+        self.falls(world, path, true).1.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
+    }
+
     /// How many questions were compared with the outputs of the project, each time that it was done.
     pub fn compared(&self) -> usize {
         self.compared
@@ -133,15 +183,14 @@ impl Reads {
 
     /// On whose outputs this question falls: what is at its path is one, is in one, or has one in it.
     fn compare(&mut self, world: &World, question: &Question) -> Compared {
-        let (path, has_below) = match question {
-            Question::File(path) | Question::Link(path) => (path, false),
-            Question::Dir(path)
-            | Question::DirWithout(path, _)
-            | Question::OthersIn(path, _)
-            | Question::Tree(path) => (path, true),
-            _ => return Compared::default(),
-        };
+        let Some((path, has_below)) = asks_at(question) else { return Compared::default() };
         self.compared += 1;
+        let (path, falls) = self.falls(world, path, has_below);
+        Compared { at: Some((path, has_below)), falls: falls.into_iter().collect() }
+    }
+
+    /// Who makes what is at this path or above it, or, where `has_below` says so, below it; with the path from the root.
+    fn falls(&mut self, world: &World, path: &str, has_below: bool) -> (PathBuf, BTreeSet<MakerNo>) {
         let path: PathBuf = world.place(path).components().collect();
         let mut falls: BTreeSet<MakerNo> = self.made.get(&path).into_iter().flatten().copied().collect();
         falls.extend(path.parent().and_then(|parent| self.above(parent)).iter().flat_map(|above| above.iter()));
@@ -149,7 +198,7 @@ impl Reads {
             let below = self.made.range(path.clone()..).take_while(|(one, _)| one.starts_with(&path));
             falls.extend(below.flat_map(|(_, makers)| makers));
         }
-        Compared { at: Some((path, has_below)), falls: falls.into_iter().collect() }
+        (path, falls)
     }
 
     /// Who makes this directory or one above it.

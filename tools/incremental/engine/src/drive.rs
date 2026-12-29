@@ -4,7 +4,7 @@ use crate::engine::{Engine, Heard};
 use crate::message::{Ended, Kept, Observer, Question, Unit, Verdict, Why};
 use crate::plan::Plan;
 use crate::store::Record;
-use crate::{Error, Result};
+use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -39,6 +39,7 @@ impl End {
 pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     // This starts every unit itself, so the engine knows when one may write.
     engine.share_looks();
+    engine.note_loaded()?;
     let ends = settle(engine, wanted, jobs)?;
     match wanted.iter().find(|unit| !ends.contains_key(*unit)) {
         None => Ok(ends),
@@ -49,8 +50,10 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// The same, for as many of the wanted units as there are. One that another unit makes can be gone after that ran.
 ///
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
-/// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. A unit
-/// that ran in an earlier pass and is kept in a later one, on the record of that run, ran.
+/// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
+/// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
+/// ends with an error ([`Engine::made_anew`]). A unit that ran or was restored in an earlier pass and is kept in a later one
+/// is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let mut before = BTreeMap::new();
     let ends = loop {
@@ -60,16 +63,26 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
             let _ = engine.rescue();
         })?;
         for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
-            if let Some(ran) = before.remove(unit) {
-                *end = ran;
+            if let Some(did) = before.remove(unit) {
+                *end = did;
             }
         }
         // What the pass did is written before the load is confirmed, which can take long.
         engine.close()?;
         if engine.confirm_load()? && engine.store().withdrawn()?.number == number {
-            break ends;
+            match engine.made_anew() {
+                None => break ends,
+                Some(why) if !engine.loads_again(&why.to_string())? => {
+                    let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
+                    return Err(Error::read_too_early(Early {
+                        restored: restored.map(|(unit, _)| unit).collect(),
+                        ..why
+                    }));
+                }
+                Some(_) => {}
+            }
         }
-        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..))).collect();
+        before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))).collect();
     };
     Ok(ends)
 }
@@ -232,6 +245,9 @@ struct Drive<'a, 'b> {
     /// The units that made their outputs a second time.
     twice: BTreeSet<String>,
     open: HashMap<u64, Open>,
+    /// Whether a unit made something anew that the load of the project had read. What this pass decides after that can
+    /// rest on the old one, so it starts nothing more.
+    is_late: bool,
 }
 
 impl<'a, 'b> Drive<'a, 'b> {
@@ -249,17 +265,23 @@ impl<'a, 'b> Drive<'a, 'b> {
             alone: BTreeSet::new(),
             twice: BTreeSet::new(),
             open: HashMap::new(),
+            is_late: false,
         }
     }
 
     fn settle(mut self) -> Result<BTreeMap<String, End>> {
         self.list(None)?;
         loop {
-            while self.engine.can_ask() && self.decide()? {}
-            self.start()?;
+            while !self.is_late && self.engine.can_ask() && self.decide()? {}
+            if !self.is_late {
+                self.start()?;
+            }
             if !self.open.is_empty() {
                 self.wait()?;
                 continue;
+            }
+            if self.is_late {
+                return Ok(self.settled.into_iter().map(|(unit, one)| (unit, one.end)).collect());
             }
             if let Some((unit, need)) = self.plan.waiting().next() {
                 return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
@@ -371,6 +393,7 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
+        self.is_late |= matches!(end, End::Ran(..) | End::Restored(_)) && self.engine.changes_the_load(&unit.unit);
         let decided = self.decided.remove(&unit.unit).unwrap_or_default();
         if end.is_good() && unit.makes {
             self.makers.push(unit.unit.clone());

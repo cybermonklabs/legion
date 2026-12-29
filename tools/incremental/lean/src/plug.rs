@@ -665,6 +665,7 @@ fn not_done(unit: &str) -> Ran {
         asked: Vec::new(),
         parts: Vec::new(),
         used: None,
+        sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Unsaid,
         observed_by: None,

@@ -1,6 +1,7 @@
 //! `leanplug`: builds the modules of a Lake project as `lake build` does, and compiles again only those that used something
 //! that changed.
 
+use incremental::apart::{self, Opens};
 use incremental::drive::{End, drive};
 use incremental::engine::{Engine, Ready};
 use incremental::message::{Question, Why};
@@ -183,6 +184,8 @@ fn run(options: Options) -> Result<u8> {
 
 fn main() -> ExitCode {
     let began = Instant::now();
+    // Nobody else has a file open in this process.
+    apart::set(Opens::Here);
     let done = options(std::env::args().skip(1)).and_then(run);
     if profile::is_on() {
         profile::write(began);

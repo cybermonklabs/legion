@@ -3,14 +3,17 @@
 //! The content of a file is the digest of its bytes, and `… x` where it may be executed. The content of a directory is
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
+use crate::apart::apart;
 use crate::facts::{Map, Mix, Set};
+use crate::hidden::{Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, accepts, arguments, environment, host, variables};
+use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_writing, variables};
+use crate::stays::Stays;
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -20,6 +23,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -59,6 +63,14 @@ pub struct World {
     learned: Cell<bool>,
     /// The answer to each [`Question::Load`], as the engine found it.
     loads: RefCell<BTreeMap<String, Answer>>,
+    /// The questions about files that were there and not read when they were looked at, each with why ([`World::why_not_read`]).
+    not_read: RefCell<HashMap<Question, String>>,
+    /// The directories of which it is known whether they left their place ([`World::watch_way`]).
+    stays: RefCell<Stays>,
+    /// How the values of variables are hidden, once that is known.
+    hidden: OnceCell<Hidden>,
+    /// The variables that hold no secret, as the host says.
+    plain: Vec<String>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -99,7 +111,7 @@ pub struct Stamp {
 pub type Stamps = Map<PathBuf, (Stamp, String)>;
 
 impl Stamp {
-    fn of(there: &Metadata) -> Self {
+    pub(crate) fn of(there: &Metadata) -> Self {
         Self {
             file: (there.dev(), there.ino()),
             size: there.size(),
@@ -152,6 +164,31 @@ impl Moment {
         }
     }
 
+    /// The moment that the system clock gives as this many nanoseconds, where that is past, before or after this one. A
+    /// file whose last change was at least [`crate::clock::TICK`] before it has not changed since.
+    pub fn as_of(self, nanos: u64) -> Option<Self> {
+        let system = SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos);
+        let tick = crate::clock::TICK;
+        // The clock of the files can be behind.
+        let behind = self.system.duration_since(self.time).ok().filter(|behind| *behind > tick);
+        (system <= SystemTime::now()).then(|| Self { time: system - tick - behind.unwrap_or_default(), ..self })
+    }
+
+    /// Whether this one is earlier for the files.
+    pub fn is_before(&self, other: &Self) -> bool {
+        self.time < other.time
+    }
+
+    /// Whether it is later than this time, for the files.
+    pub(crate) fn is_after(&self, time: SystemTime) -> bool {
+        self.time > time
+    }
+
+    /// Whether what had these times changed at it or later.
+    pub(crate) fn is_changed(&self, stamp: &Stamp) -> bool {
+        stamp.since(self.time)
+    }
+
     /// Whether the clock of the file times was put back since then, so that a later change can have an earlier time.
     fn is_lost(&self) -> bool {
         // In this order a pause between the two looks like no clock that was put back.
@@ -183,6 +220,8 @@ struct Walk<'a> {
     is_known: bool,
     links: u32,
     is: Since,
+    /// Whether the directories on the way are only given to [`Stays::put`].
+    puts: bool,
 }
 
 impl Walk<'_> {
@@ -238,7 +277,15 @@ impl Walk<'_> {
                 self.links -= 1;
                 at.pop();
                 at = self.follow(at, &to, true)?;
-            } else if there.is_dir() && !is_made_up && self.changed(&there) {
+            } else if self.puts {
+                if there.is_dir() && !is_made_up {
+                    self.world.stays.borrow_mut().put(&at);
+                }
+            } else if there.is_dir()
+                && !is_made_up
+                && self.changed(&there)
+                && !self.world.stays.borrow_mut().stayed(&at, &there, &self.moment)
+            {
                 // A new entry gives a directory two equal times. A new name for the directory gives it only one, until an
                 // entry after it gives it two equal ones again. So where its parent changed too, it may have been another
                 // directory for a while, whatever the answer is now.
@@ -286,6 +333,10 @@ impl World {
             fresh: Cell::new(None),
             learned: Cell::new(false),
             loads: RefCell::default(),
+            not_read: RefCell::default(),
+            stays: RefCell::default(),
+            hidden: OnceCell::new(),
+            plain: Vec::new(),
         }
     }
 
@@ -445,6 +496,31 @@ impl World {
         self
     }
 
+    /// Says with which key the values of variables are hidden, where the host has one, and which of its own hold no secret.
+    /// An engine takes the key of its store where the host has none.
+    pub fn hiding(mut self, key: Option<Key>, plain: Vec<String>) -> Self {
+        self.hidden = key.map_or_else(OnceCell::new, |key| Hidden::new(key, plain.clone()).into());
+        self.plain = plain;
+        self
+    }
+
+    /// Takes this key where the host named none.
+    pub(crate) fn hide_with(&self, key: impl FnOnce() -> Result<Key>) -> Result<()> {
+        if self.hidden.get().is_none() {
+            let _ = self.hidden.set(Hidden::new(key()?, self.plain.clone()));
+        }
+        Ok(())
+    }
+
+    /// This answer as it may go into a store: without the value where the question is about a variable.
+    pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
+        let (Question::Variable(name), Answer::Found(value)) = (question, &answer) else { return Ok(answer) };
+        // Without an engine there is no store to have a key of, and nothing that it could be the same as.
+        self.hide_with(Key::random)?;
+        let hidden = self.hidden.get().map(|hidden| hidden.value(name, value));
+        Ok(hidden.map_or(Answer::Unknown, Answer::Found))
+    }
+
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     pub fn given(&self) -> Option<&[String]> {
         self.given.as_deref()
@@ -530,7 +606,9 @@ impl World {
                 found => found,
             },
             Question::Tree(path) => content(&self.place(path), &mut |object| object.digest()),
-            Question::Variable(name) => return Some(self.variable(name)),
+            Question::Variable(name) => {
+                return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
+            }
             Question::Variables(()) => return Some(variables(&environment(self.given.as_deref(), self.root()))),
             Question::Arguments(()) => return Some(arguments(&self.command)),
             Question::Host(name) => {
@@ -542,7 +620,12 @@ impl World {
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
-            Question::Program(name) => self.program(name),
+            Question::Program(name) => {
+                self.on_path(name).and_then(|at| Ok(format!("{} {}", at.display(), self.file(&at)?)))
+            }
+            Question::OnPath(name) => {
+                self.on_path(name).map(|at| at.strip_prefix(self.root()).unwrap_or(&at).display().to_string())
+            }
             Question::Output(..)
             | Question::Made(())
             | Question::Units(_)
@@ -562,8 +645,42 @@ impl World {
             {
                 Answer::Found(REFUSED.to_owned())
             }
-            Err(_) => Answer::Unknown,
+            Err(error) => {
+                if error.kind() == ErrorKind::ResourceBusy {
+                    self.not_read.borrow_mut().insert(question.clone(), error.to_string());
+                }
+                Answer::Unknown
+            }
         })
+    }
+
+    /// Why what this question asks about was there and not read when it was looked at, so that it has no answer.
+    pub fn why_not_read(&self, question: &Question) -> Option<String> {
+        self.not_read.borrow().get(question).cloned()
+    }
+
+    /// Looks from now on after each directory on the way to what this question asks about, so that [`World::since`] can tell
+    /// one that only got an entry from one that was away for a while.
+    pub fn watch_way(&self, question: &Question, at: Moment) {
+        let (Question::Link(path)
+        | Question::File(path)
+        | Question::Dir(path)
+        | Question::DirWithout(path, _)
+        | Question::OthersIn(path, _)
+        | Question::Tree(path)) = question
+        else {
+            return;
+        };
+        let place = self.place(path);
+        let is_in_a_dir = matches!(question, Question::Link(_) | Question::File(_));
+        let way = if is_in_a_dir { place.parent().unwrap_or(&place) } else { &place };
+        if self.stays.borrow().has_way(way) {
+            return;
+        }
+        let mut walk = Walk { world: self, moment: at, is_known: false, links: LINKS, is: Since::Same, puts: true };
+        if walk.follow(self.root().to_owned(), Path::new(path), true).is_some() {
+            self.stays.borrow_mut().put_way(way);
+        }
     }
 
     /// How what the question asks is since a moment. `is_known` says that its answer was looked up at that moment and is the
@@ -584,7 +701,7 @@ impl World {
         if moment.is_lost() {
             return Since::CannotTell;
         }
-        let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same };
+        let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same, puts: false };
         match question {
             // An interface or a limit can change, and no time shows it.
             Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
@@ -605,7 +722,7 @@ impl World {
                     self.look(question, &at, &mut walk);
                 }
             }
-            Question::Program(name) => {
+            Question::Program(name) | Question::OnPath(name) => {
                 let path = std::env::var_os("PATH").unwrap_or_default();
                 for dir in std::env::split_paths(&path) {
                     walk.links = LINKS;
@@ -621,6 +738,17 @@ impl World {
         walk.is
     }
 
+    /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
+    /// put into a directory, or taken out, changes no answer that only says that the directory is there.
+    pub fn came_since(&self, question: &Question, moment: Moment) -> bool {
+        let is_older = |path: &String| {
+            let there = fs::metadata(self.place(path)).ok().filter(Metadata::is_dir);
+            there.is_some_and(|there| there.created().is_ok_and(|created| created < moment.time))
+        };
+        self.since(question, moment, false) != Since::Same
+            && !matches!(question, Question::File(path) | Question::Link(path) if is_older(path))
+    }
+
     fn look(&self, question: &Question, at: &Path, walk: &mut Walk) {
         let Ok(there) = self.there(at, false) else { return walk.see(Since::CannotTell) };
         if is_made_up(at) {
@@ -632,7 +760,7 @@ impl World {
         } else if walk.changed(&there) {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
-                Question::File(_) | Question::Program(_) if there.is_dir() => {}
+                Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
                 _ => walk.see(Since::Changed),
             }
         }
@@ -697,14 +825,12 @@ impl World {
         }
     }
 
-    fn program(&self, name: &str) -> io::Result<String> {
+    fn on_path(&self, name: &str) -> io::Result<PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        for place in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
-            if self.there(&place, true).is_ok_and(|there| there.is_file() && runs(&there)) {
-                return Ok(format!("{} {}", place.display(), self.file(&place)?));
-            }
-        }
-        Err(ErrorKind::NotFound.into())
+        std::env::split_paths(&path)
+            .map(|dir| self.root().join(dir).join(name))
+            .find(|at| self.there(at, true).is_ok_and(|there| there.is_file() && runs(&there)))
+            .ok_or_else(|| ErrorKind::NotFound.into())
     }
 }
 
@@ -723,17 +849,86 @@ pub fn digest(bytes: &[u8]) -> String {
     hex(Sha256::new_with_prefix(bytes))
 }
 
-fn hex(hash: Sha256) -> String {
+pub(crate) fn hex(hash: Sha256) -> String {
     hash.finalize().iter().fold(String::with_capacity(64), |mut text, byte| {
         let _ = write!(text, "{byte:02x}");
         text
     })
 }
 
-/// The digest of a file, which is also copied to `to`. `see` sees each part of its bytes.
-pub fn copy(from: &Path, to: Option<&Path>, see: &mut dyn FnMut(&[u8])) -> io::Result<String> {
+/// The files that this process never opens, in all its threads.
+static NEVER_OPENED: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+
+/// Names a file that this process must not open from now on, so that a question about it has no answer. A host keeps a
+/// database open in the same process, and marks that by a lock of `fcntl(2)`. The process loses it as soon as it closes any
+/// handle of that file, also one that was opened only to read. The next process that opens the database then takes itself for
+/// the only one, and damages it.
+pub fn never_open(path: PathBuf) {
+    let mut held = NEVER_OPENED.write().unwrap_or_else(PoisonError::into_inner);
+    if !held.contains(&path) {
+        held.push(path);
+    }
+}
+
+/// By what the file is and not by its name, since a link can lead there.
+fn is_never_opened(path: &Path) -> bool {
+    let held = NEVER_OPENED.read().unwrap_or_else(PoisonError::into_inner);
+    let file = |path: &Path| fs::metadata(path).ok().map(|there| (there.dev(), there.ino()));
+    !held.is_empty() && file(path).is_some_and(|this| held.iter().any(|one| file(one) == Some(this)))
+}
+
+/// What is said of a file that somebody had open for writing.
+pub const WRITTEN_TO: &str = "was open for writing when it was read, so what it holds later can be another thing";
+
+/// Why nobody can tell whether a file is written to, where that was found first.
+static CANNOT_TELL: OnceLock<String> = OnceLock::new();
+
+/// Opens a file to read it, and says whether somebody has it open for writing: what is read of it can be another thing than
+/// what it holds later, and its time does not show that. A read of a file of somebody else, about which the kernel answers
+/// nobody else, is as one of a file that nobody writes to. So is one on a file system that can't tell, which is said once.
+fn open(path: &Path) -> io::Result<(File, bool)> {
+    let file = File::open(path)?;
+    let is_written_to = is_open_for_writing(&file).unwrap_or_else(|error| {
+        if error != libc::EACCES {
+            let error = io::Error::from_raw_os_error(error);
+            CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
+        }
+        false
+    });
+    Ok((file, is_written_to))
+}
+
+/// Runs `read`, which opens the file and closes it again, as [`apart`] does. Fails for a file that this process may not open
+/// ([`never_open`]).
+fn reading<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    static SAID: Once = Once::new();
     let _span = Span::new(Class::Hash);
-    let mut from = File::open(from)?;
+    if is_never_opened(path) {
+        return Err(io::Error::new(ErrorKind::ResourceBusy, "is a file that the host has open and that is never read"));
+    }
+    let found = apart(path, read);
+    // The thread that reads has no error output.
+    if let Some(what) = CANNOT_TELL.get() {
+        SAID.call_once(|| eprintln!("nobody can tell whether a file is written to while it is read: {what}"));
+    }
+    found
+}
+
+/// The digest of a file of the store, which is also copied to `to`. The store can share the file with the project.
+pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
+    reading(from, || copy_from(File::open(from)?, to, &mut |_| {}))
+}
+
+/// The digest of a file, which is also copied to `to`, and whether somebody has it open for writing. `see` sees each part of
+/// its bytes.
+pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
+    reading(path, || {
+        let (file, is_written_to) = open(path)?;
+        Ok((copy_from(file, Some(to), see)?, is_written_to))
+    })
+}
+
+fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
     let mut to = to.map(File::create).transpose()?;
     let mut hash = Sha256::new();
     let mut part = vec![0; 1 << 17];
@@ -788,10 +983,14 @@ pub enum Object<'a> {
 }
 
 impl Object<'_> {
-    /// Its digest.
+    /// Its digest. Fails with [`ErrorKind::ResourceBusy`] where somebody writes to the file, or can, and where this process has
+    /// it open and can't read it without a loss. The error says which.
     pub fn digest(&self) -> io::Result<String> {
         match self {
-            Self::File(path) => copy(path, None, &mut |_| {}),
+            Self::File(path) => reading(path, || match open(path)? {
+                (_, true) => Err(io::Error::new(ErrorKind::ResourceBusy, WRITTEN_TO)),
+                (file, false) => copy_from(file, None, &mut |_| {}),
+            }),
             Self::List(bytes) => Ok(digest(bytes)),
         }
     }

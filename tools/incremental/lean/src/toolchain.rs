@@ -143,7 +143,7 @@ fn compare(root: &Path, cache: &Path) -> Result<(Vec<(PathBuf, Stamp)>, Vec<(Str
         let Some(stamp) = stamp_of(&file) else { return Ok((GONE, None, false)) };
         match known.get(&(path, stamp)) {
             Some(digest) => Ok((stamp, Some((*digest).to_owned()), false)),
-            None => Ok((stamp, Some(copy(&file, None, &mut |_| {}).on(file.display())?), true)),
+            None => Ok((stamp, Some(copy(&file, None).on(file.display())?), true)),
         }
     });
     let found = found.into_iter().collect::<Result<Vec<_>>>()?;

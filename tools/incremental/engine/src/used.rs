@@ -149,7 +149,7 @@ impl Engine<'_> {
         for unit in units {
             match &unit.sees {
                 Some(sees) => {
-                    let entries = self.entries(sees);
+                    let entries = self.entries(sees)?;
                     if self.lists.of_unit.get(&unit.unit) != Some(&entries) {
                         self.lists.of_unit.insert(unit.unit.clone(), entries);
                     }
@@ -158,7 +158,7 @@ impl Engine<'_> {
             }
             for (name, list) in &unit.views {
                 let question = self.number(Question::View(name.clone()));
-                let entries = self.entries(list);
+                let entries = self.entries(list)?;
                 let before = self.lists.named.insert(question, entries.clone());
                 let is_other = before.is_some_and(|before| before != entries);
                 if let Some(other) = said.insert(question, &unit.unit).filter(|_| is_other) {
@@ -170,19 +170,22 @@ impl Engine<'_> {
         Ok(())
     }
 
-    fn entries(&mut self, list: &[Seen]) -> Rc<[Entry]> {
+    fn entries(&mut self, list: &[Seen]) -> Result<Rc<[Entry]>> {
         let entry = |seen: &Seen| match seen {
-            Seen::Got(question, answer) => Entry::Note(self.store.facts.note(question.clone(), answer.clone())),
+            Seen::Got(question, answer) => {
+                let answer = self.world.hide(question, answer.clone())?;
+                Ok(Entry::Note(self.store.facts.note(question.clone(), answer)))
+            }
             Seen::Asked(question) => {
                 let number = self.store.facts.questions.number(question.clone());
-                match question {
+                Ok(match question {
                     Question::View(_) => Entry::List(number),
                     Question::Output(..) => Entry::Output(number),
                     _ => {
                         self.lists.has_loose = true;
                         Entry::Loose(number)
                     }
-                }
+                })
             }
         };
         list.iter().map(entry).collect()
@@ -553,6 +556,9 @@ impl Engine<'_> {
             && self.store.file(content).is_none()
         {
             self.store.put(&self.world.place(path), &mut crate::place::Search::nothing())?;
+            // The store has this copy by what is in it. Whether somebody had the file open for writing says nothing of the
+            // next output that is kept, which is who would ask.
+            self.store.written_to();
         }
         Ok(())
     }
@@ -677,7 +683,7 @@ impl Engine<'_> {
         held.sight.loose.iter().find_map(|note| {
             let question = self.store.facts.notes.get(*note).question;
             let is_steady = if World::answers(self.store.facts.questions.get(question)) {
-                self.doubt(held, *note, true).is_none()
+                self.doubt(held, *note, true, None).is_none()
             } else {
                 changed.is_some_and(|changed| !changed.contains_key(&(None, question)))
             };

@@ -1,7 +1,9 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
+use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
+use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::Load;
 use incremental::plugin::{Plugin, Program};
@@ -47,10 +49,13 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
-<watch> is [--watch] [--give <variable>]... [--accept <what>]...
+<watch> is [--watch] [--give <variable>]... [--key <file>] [--plain <variable>]... [--accept <what>]...
 --watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
 --give    a variable that the plug-in gets, beside PATH. It then gets no other. A watched plug-in never gets one that is not
           named so. Each counts for each unit of a watched run
+--key     a file of 32 random bytes. No record has the value of a variable, but a digest made with these. Machines that share
+          a store share the key too, or a unit that used a variable runs again on each. Without it the store has its own
+--plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
 --accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
@@ -74,6 +79,8 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
+    key: Option<PathBuf>,
+    plain: Vec<String>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
@@ -102,6 +109,8 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
             }
             Some("--elsewhere") => options.elsewhere = Some(value()?.into()),
+            Some("--key") => options.key = Some(value()?.into()),
+            Some("--plain") => options.plain.push(text(value()?)?),
             Some("--give") => options.watch.given.push(text(value()?)?),
             Some("--accept") => options.watch.accepted.push(text(value()?)?),
             Some("--rerun") => {
@@ -129,6 +138,11 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
     Ok(options)
 }
 
+fn key_of(path: &Path) -> Result<Key> {
+    let bytes = std::fs::read(path).map_err(|error| Error::new(format!("{}: {error}", path.display())))?;
+    Key::new(&bytes).ok_or_else(|| Error::new(format!("{} has not the 32 bytes of a key", path.display())))
+}
+
 fn open(options: &Options) -> Result<(World, Store)> {
     let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
     let store = Store::open(dir)?;
@@ -137,7 +151,8 @@ fn open(options: &Options) -> Result<(World, Store)> {
     }
     let root =
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-    let world = World::new(root).accepting(options.watch.accepted.clone());
+    let key = options.key.as_deref().map(key_of).transpose()?;
+    let world = World::new(root).accepting(options.watch.accepted.clone()).hiding(key, options.plain.clone());
     Ok((world.starting(options.given(), options.plugin.clone()), store))
 }
 
@@ -194,11 +209,16 @@ fn load_watch(options: &Options) -> Watch {
 
 /// Starts the load program that the plug-in names ([`load_watch`]), beside the plug-in, in each run, and gives it to the
 /// engine, which confirms the load once the units ended ([`incremental::load`]).
-fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) {
+fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Result<()> {
     let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-    let watch = Watch { stamps: engine.stamps(), ..load_watch(options) };
-    let program = recorder(watch).and_then(|starter| Program::launch(starter, command, root));
-    engine.begin_load(load, program.map_err(|error| error.to_string()));
+    let Watch { given, accepted, .. } = load_watch(options);
+    let starts = move |stamps| {
+        let (given, accepted) = (given.clone(), accepted.clone());
+        let watch = Watch { given, accepted, stamps, unmarked: true };
+        let program = recorder(watch).and_then(|starter| Program::launch(starter, command.clone(), root.clone()));
+        program.map_err(|error| error.to_string())
+    };
+    engine.begin_load(load, Box::new(starts))
 }
 
 fn run(options: &Options) -> Result<bool> {
@@ -216,7 +236,7 @@ fn run(options: &Options) -> Result<bool> {
         engine.force_all();
     }
     if let Some(load) = &load {
-        start_load(options, &mut engine, load, root);
+        start_load(options, &mut engine, load, root)?;
     }
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     tell_clocks(&engine);
@@ -401,7 +421,7 @@ fn show(options: &Options) -> Result<()> {
         let record = json!({
             "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
             "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
-            "word": record.word, "complete": record.complete, "observed_by": record.observed_by,
+            "complete": record.complete, "observed_by": record.observed_by,
             "never_compared": never_compared(record.observed_by),
             "outputs": record.outputs,
             "asked": notes.collect::<Vec<_>>(),
@@ -485,6 +505,8 @@ fn collect(options: &Options) -> Result<()> {
 fn main() -> ExitCode {
     let began = Instant::now();
     profile::begin();
+    // Nobody else has a file open in this process.
+    apart::set(Opens::Here);
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {

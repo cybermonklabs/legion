@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub struct Scratch(PathBuf);
 
@@ -109,6 +109,8 @@ pub struct Closures<'a> {
     pub begin: Option<Box<dyn FnMut() + 'a>>,
     /// Why no later run may use what ended, if there is a reason ([`Plugin::vouch`]).
     pub refuses: Option<&'static str>,
+    /// What it read before the engine asked anything, and since when.
+    pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     events: VecDeque<Event>,
@@ -137,6 +139,7 @@ impl<'a> Closures<'a> {
             places: BTreeMap::new(),
             begin: None,
             refuses: None,
+            loaded: None,
             clock: None,
             events: VecDeque::new(),
         }
@@ -182,6 +185,10 @@ impl Plugin for Closures<'_> {
         self.places.clone()
     }
 
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        self.loaded.clone()
+    }
+
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
         if let Some(begin) = &mut self.begin {
             begin();
@@ -222,8 +229,8 @@ impl Plugin for Closures<'_> {
             let mut ran = (self.run)(&unit.unit);
             // As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
             if let Some(clock) = &self.clock {
-                settle(&clock.paths(ran.outputs.values()));
-                ran.said_at = Some(clock.take(ran.outputs.values()));
+                settle(&clock.paths(&ran.wrote()));
+                ran.said_at = Some(clock.take(&ran.wrote()));
             }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
@@ -325,6 +332,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         asked,
         parts: Vec::new(),
         used: None,
+        sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),

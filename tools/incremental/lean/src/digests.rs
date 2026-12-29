@@ -42,7 +42,7 @@ impl Digests {
         *one = None;
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let digest = copy(path, None, &mut |_| {})?;
+        let digest = copy(path, None)?;
         // As in `World::file`: a file that changed within a tick of the look can change again and keep its stamp.
         if let Some(stamp) = stamp.filter(|stamp| stamp_of(path) == Some(*stamp) && !is_since(stamp, looked - TICK)) {
             *one = Some((stamp, digest.clone()));
