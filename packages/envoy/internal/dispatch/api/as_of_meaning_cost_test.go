@@ -741,9 +741,13 @@ func (c *asOfSyntheticCorpus) copyEvents(t *testing.T, database *store.Store) {
 		next++
 		return stream.row(int64(next), c.events[next-1])
 	})
-	copied, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"corpus", "events"},
-		[]string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "payload", "created_at"}, rows)
-	if err != nil {
+	var copied int64
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		copied, err = tx.CopyFrom(ctx, pgx.Identifier{"corpus", "events"},
+			[]string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "payload", "created_at"}, rows)
+		return err
+	}); err != nil {
 		t.Fatalf("write corpus.events: %v", err)
 	}
 	if copied != int64(len(c.events)) {
