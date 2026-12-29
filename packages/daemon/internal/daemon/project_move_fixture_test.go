@@ -161,11 +161,18 @@ func (m *projectMove) retryInFlight(t *testing.T, issue idleRigIssue) {
 	if err != nil {
 		t.Fatalf("read the outbox's start rows after the retry of %s: %v", token, err)
 	}
-	written := seen[idleRigKey(issue.key, string(issue.role))]
-	if len(written) != 1 {
-		t.Fatalf("the retry of %s wrote the start rows %+v, want the one start of its phase", token, written)
+	launched, err := starts.launched()
+	if err != nil {
+		t.Fatalf("read the task launches after the retry of %s: %v", token, err)
 	}
-	m.retryStarts[token] = written[0]
+	key := idleRigKey(issue.key, string(issue.role))
+	written, launches := seen[key], launched[key]
+	one := append(append([]idleRigStart{}, written...), launches...)
+	if len(one) != 1 {
+		t.Fatalf("the retry of %s wrote the start rows %+v and the task launches %+v, want the one start of its phase",
+			token, written, launches)
+	}
+	m.retryStarts[token] = one[0]
 }
 
 func (m *projectMove) awaitLaunchInFlight(t *testing.T, issue idleRigIssue) {

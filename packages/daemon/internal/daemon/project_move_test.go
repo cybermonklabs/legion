@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/http"
@@ -407,6 +408,10 @@ func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 			wrong = append(wrong, fmt.Sprintf("%s was given the task launches %+v from the %s release to the boot's, want the one the boot made",
 				s.key, s.launches, release))
 		}
+		if s.held != nil || s.waited != nil {
+			wrong = append(wrong, fmt.Sprintf("%s, which the boot launched again by task, also had the start %+v a retry held or the stop left waiting, want the one start",
+				s.key, cmp.Or(s.held, s.waited)))
+		}
 		if len(s.after) != 0 && !entry {
 			wrong = append(wrong, fmt.Sprintf("%s, which the boot launched again by task, was also given the starts %+v from the %s release to the boot's, want none but the work its raised entry left waiting",
 				s.key, s.after, release))
@@ -480,10 +485,15 @@ func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 	entered := func(id int64) idleRigStart {
 		return idleRigStart{id: id, issue: "T-8", request: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: entry}}
 	}
+	heldEntry := func(id int64) *idleRigStart {
+		start := entered(id)
+		return &start
+	}
 	for _, tc := range []struct {
 		name       string
 		starting   bool
 		behind     bool
+		held       *idleRigStart
 		after      []idleRigStart
 		launches   []idleRigStart
 		wrong      int
@@ -493,6 +503,8 @@ func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 		{name: "two task launches are two starts", launches: []idleRigStart{launch(9, 2), launch(11, 3)}, wrong: 1, relaunched: true},
 		{name: "a task launch beside an outbox start of other work is two starts",
 			launches: []idleRigStart{launch(9, 2)}, after: []idleRigStart{entered(4)}, wrong: 1, relaunched: true},
+		{name: "a task launch beside the start a retry held is two starts",
+			held: heldEntry(2), launches: []idleRigStart{launch(9, 2)}, wrong: 1, relaunched: true},
 		{name: "the claim behind its entry has its launch and the work its entry left waiting",
 			behind: true, launches: []idleRigStart{launch(9, 2)}, after: []idleRigStart{entered(4)}, relaunched: true},
 		{name: "the claim behind its entry whose launch carries no entry work is refused",
@@ -505,7 +517,8 @@ func TestATaskLaunchIsTheMovedClaimsOneStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			given := moveStarts{key: "T-8/implementer", resume: "Resume your implementing phase.", role: claim.RoleImplementer,
-				starting: tc.starting, behind: tc.behind, entryTask: entry, after: tc.after, launches: tc.launches, heldThrough: 5}
+				starting: tc.starting, behind: tc.behind, entryTask: entry, held: tc.held, after: tc.after,
+				launches: tc.launches, heldThrough: 5}
 			wrong, relaunched := given.judge("first")
 			if len(wrong) != tc.wrong || relaunched != tc.relaunched {
 				t.Errorf("the starts were judged wrong for %q and relaunched %v, want %d faults and relaunched %v", wrong, relaunched, tc.wrong, tc.relaunched)
