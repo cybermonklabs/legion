@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"testing"
 	"time"
 
@@ -260,7 +259,7 @@ func TestGitHubRoleRecoversDuringTheDeliveryThatStartedDuringAnEnrollmentOutage(
 	h := newHarness(t)
 	broker := &roleSessionTestBroker{fakeEnroller: &fakeEnroller{
 		now:       h.clock.Now,
-		enrollErr: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
+		enrollErr: fmt.Errorf("%w: the broker dial was refused", runtime.ErrGitHubCipherUnreachable),
 	}}
 	peer := &roleSessionTestPeer{Conn: h.conn}
 	h.deps.Secrets = broker
@@ -307,12 +306,101 @@ func TestGitHubRoleRecoversDuringTheDeliveryThatStartedDuringAnEnrollmentOutage(
 	}
 }
 
+func TestAnInitialGitHubRoleRefusalRetriesOnlyWhenTransient(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		controller bool
+		refusal    error
+		retries    bool
+	}{
+		{"delivery after a temporary broker failure", false, transientRoleError{}, true},
+		{"controller after a temporary broker failure", true, transientRoleError{}, true},
+		{"delivery denied by policy", false, permanentErr{msg: "the role is not allowed"}, false},
+		{"controller denied by policy", true, permanentErr{msg: "the role is not allowed"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			c := queuedClaim()
+			role, step := "implementer", "implement-widget"
+			if tc.controller {
+				c = controllerClaim()
+				role, step = "controller", "controller"
+			}
+			h.token = c.Token
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			broker := &roleSessionTestBroker{fakeEnroller: &fakeEnroller{now: h.clock.Now}, roleErr: tc.refusal}
+			peer := &roleSessionTestPeer{Conn: h.conn}
+			h.deps.Secrets = broker
+			h.deps.Conns = roleSessionTestConns{Conns: h.conns, peer: peer}
+			h.deps.GitHubLeaseRole = func(context.Context, string, claim.Role) (string, error) { return role, nil }
+			h.start(c)
+			h.launch()
+			h.helloWithIdentity()
+			h.register()
+
+			var event Event = RequestReady{Claim: h.token, Generation: h.generation(), Session: session}
+			waiting := StateRegistered
+			if !tc.controller {
+				h.ready()
+				event = RequestDeliver{Claim: h.token, ID: step, Task: "implement the widget"}
+				waiting = StateReady
+			}
+			if err := h.handle(event); !errors.Is(err, tc.refusal) {
+				t.Fatalf("the first decision returned %v, want the broker refusal %v", err, tc.refusal)
+			}
+			h.wantState(waiting)
+			h.wantPrompts(0)
+			if len(peer.steps) != 0 {
+				t.Fatal("the refusal activated a GitHub session or a direct fallback")
+			}
+
+			broker.roleErr = nil
+			h.advance(5 * time.Second)
+			if !tc.retries {
+				h.wantState(waiting)
+				h.wantPrompts(0)
+				if len(peer.steps) != 0 {
+					t.Fatal("a policy denial was retried without a new request")
+				}
+				return
+			}
+			want := roleSessionTestStep{enrollment: "enr-1", step: step, session: session, active: true}
+			if len(peer.steps) != 1 || peer.steps[0] != want {
+				t.Fatalf("activated GitHub steps = %+v, want one signed session for %+v", peer.steps, want)
+			}
+			if tc.controller {
+				if got := h.store.load(h.token).State; got != StateReady {
+					t.Fatalf("the controller is durably %s, want ready after the retry", got)
+				}
+				h.wantPrompts(0)
+			} else {
+				h.wantPrompts(1)
+				if p := h.store.load(h.token).Pending; p == nil || p.ID != step {
+					t.Fatalf("the claim's pending delivery is %+v, want %q", p, step)
+				}
+			}
+		})
+	}
+}
+
+type transientRoleError struct{}
+
+func (transientRoleError) Error() string   { return "the broker's role route is temporarily unavailable" }
+func (transientRoleError) Permanent() bool { return false }
+
 type roleSessionTestBroker struct {
 	*fakeEnroller
 	enrollment, step, role string
+	roleErr                error
 }
 
 func (b *roleSessionTestBroker) GitHubRoleStep(context.Context, string) (string, bool, error) {
+	if b.roleErr != nil {
+		return "", false, b.roleErr
+	}
 	return b.step, b.step != "", nil
 }
 

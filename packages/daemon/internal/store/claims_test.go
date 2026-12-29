@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -1493,6 +1494,93 @@ func TestADeliveryIsPutConfirmedAndRetired(t *testing.T) {
 		t.Fatalf("retire delivery: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), c)
+}
+
+func TestGitHubRoleRetirementUsesTheProjectGateAndClearsOnlyTheExactEnd(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	base := migratedStore(t)
+	open := func(project string) *Store {
+		t.Helper()
+		st, err := OpenGated(ctx, base.Pool().Config().ConnString(), pg.Gate{Project: project}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(st.Close)
+		if _, err := st.PG().TakeEpoch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	first := open("Fixture/Test")
+	foreign := open("Foreign")
+	if _, err := base.Pool().Exec(ctx, `insert into github_role_ends (project, enrollment, step) values
+		('fixturetest', '11111111-1111-4111-8111-111111111111', 'other-step'),
+		('fixturetest', '22222222-2222-4222-8222-222222222222', 'retired-step'),
+		('foreign', '11111111-1111-4111-8111-111111111111', 'retired-step')`); err != nil {
+		t.Fatal(err)
+	}
+	c := tmuxClaim("legion-fixturetest-legion-209-implementer")
+	c.Project = "fixturetest"
+	if _, err := first.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "retired-step", Task: "old task", QueuedAt: at(3)}); err != nil {
+		t.Fatal(err)
+	}
+	c.GitHubRoleEnd = supervise.GitHubRoleEnd{Enrollment: "11111111-1111-4111-8111-111111111111", Step: "retired-step"}
+	if _, err := first.RetireDelivery(ctx, c, "retired-step"); err != nil {
+		t.Fatalf("retire the old delivery: %v", err)
+	}
+	old := supervise.GitHubRoleEnd{Enrollment: "11111111-1111-4111-8111-111111111111", Step: "retired-step"}
+	otherStep := supervise.GitHubRoleEnd{Enrollment: "11111111-1111-4111-8111-111111111111", Step: "other-step"}
+	otherEnrollment := supervise.GitHubRoleEnd{Enrollment: "22222222-2222-4222-8222-222222222222", Step: "retired-step"}
+	wantEnds := func(st *Store, project string, want ...supervise.GitHubRoleEnd) {
+		t.Helper()
+		got, err := st.GitHubRoleEnds(ctx, project)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("pending role ends for %s = %v, %v; want %v", project, got, err, want)
+		}
+		for _, end := range want {
+			if !slices.Contains(got, end) {
+				t.Fatalf("pending role ends for %s = %v; missing %v", project, got, end)
+			}
+		}
+	}
+	wantEnds(first, "fixturetest", old, otherStep, otherEnrollment)
+	if err := first.PutDelivery(ctx, c.Token, supervise.Delivery{ID: "current-step", Task: "new task", QueuedAt: at(4)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.RetireDelivery(ctx, c, "retired-step"); !errors.Is(err, supervise.ErrOtherDelivery) {
+		t.Fatalf("repeat retirement while the claim holds a new delivery: %v", err)
+	}
+	c.GitHubRoleEnd.Step = "current-step"
+	if _, err := foreign.RetireDelivery(ctx, c, "current-step"); err == nil {
+		t.Fatal("retired the current delivery through another project's gate")
+	}
+	relabeled := c
+	relabeled.Project = "foreign"
+	if _, err := foreign.RetireDelivery(ctx, relabeled, "current-step"); err == nil {
+		t.Fatal("retired the current delivery after relabeling the claim's project")
+	}
+	next := open("Fixture/Test")
+	if err := first.ClearGitHubRoleEnd(ctx, "fixturetest", old); !errors.Is(err, pg.ErrDeposed) {
+		t.Fatalf("clear from the old leader = %v, want %v", err, pg.ErrDeposed)
+	}
+	if ends, err := next.GitHubRoleEnds(ctx, "foreign"); err == nil || len(ends) != 0 {
+		t.Fatalf("read a foreign project through the local gate = %v, %v", ends, err)
+	}
+	if err := next.ClearGitHubRoleEnd(ctx, "foreign", old); err == nil {
+		t.Fatal("cleared a foreign project through the local gate")
+	}
+	wantEnds(next, "fixturetest", old, otherStep, otherEnrollment)
+	for range 2 {
+		if err := next.ClearGitHubRoleEnd(ctx, "fixturetest", old); err != nil {
+			t.Fatalf("acknowledge the old step: %v", err)
+		}
+	}
+	wantEnds(next, "fixturetest", otherStep, otherEnrollment)
+	wantEnds(foreign, "foreign", old)
+	if got, found, err := next.ReadClaim(ctx, c.Token); err != nil || !found || got.Pending == nil || got.Pending.ID != "current-step" {
+		t.Fatalf("the claim's current delivery = %v, found %t, error %v", got.Pending, found, err)
+	}
 }
 
 func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
