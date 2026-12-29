@@ -159,9 +159,11 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 ```
 
 `all` seeds the copy, runs the selected series, soak and replay, collects results and tears down.
-A runner pod drives load; separate pods run Postgres, listener and the three-node NATS hub.
+A runner pod drives load; separate pods run Postgres, two listeners and the three-node NATS hub.
+As in production, Dispatch calls `dispatch-listener`, which runs Dispatch's own image; sessions, webhooks and the generator use `listener`, which runs `--listener-image`.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), Dispatch to production's CPU and `--dispatch-memory`, the runner to `--runner-cpu` (8) and `--runner-memory` (16Gi).
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
+`--nats-image` sets the hub's NATS image, and `--nats-volume` each hub claim; a persistent disk's speed grows with its size (`cluster.sh -h`, "The hub's data volumes").
 With `up --database cloudsql` (`--db-*` flags), the run's database is outside the pod; the target guard refuses production's address and instances outside `--instance-prefix`.
 The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).
 
@@ -248,7 +250,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
    `-schedule-hours 22` (UTC hours, or `all`) also counts every request line of each hour named and writes `schedule-<day>T<HH>.json`, its per-minute counts and factors (`mix-fetch -h`).
 
-2. Set `mix_file` to the mix JSON, export `LEGION_ISSUE` for the lock and pin Job, Dispatch and listener images by digest. `run-job` prints `tenfold`'s manifest, whose ConfigMap holds local inputs and the sample fields `loadgen sample-filter` keeps for the stand-in.
+2. Set `mix_file` to the mix JSON, export `LEGION_ISSUE` for the lock and pin the Job, Dispatch, listener and any `--nats-image` image by digest. `run-job` prints `tenfold`'s manifest, whose ConfigMap holds local inputs and the sample fields `loadgen sample-filter` keeps for the stand-in.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`; `--seed` replaces the restore with synthetic data.
    On a dump, a step that fails after the load keeps the copy and prints a line that starts `HOLD:`; `cluster.sh next` repeats that step, goes on or ends the run, and `--take-over` gives the held copy to a new Job.
@@ -472,7 +474,7 @@ The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus` pr
 
 - The default cluster Postgres pod lacks Cloud SQL's storage and agents; reports name the pod.
 
-- Each hub pod's claim holds one run's writes, not production's retention, and a store watch stops the run at 80% of a claim (`cluster.sh -h`, "The hub's data volumes").
+- Each hub pod's claim holds one run's writes, not production's retention, unless `--nats-volume` asks for more, and a store watch stops the run at 80% of a claim (`cluster.sh -h`, "The hub's data volumes").
 
 - `--github-fake` answers decoded shapes, not GitHub facts; without it, no App or seeded heads exist. `--merges-per-day` supplies missing copy delivery settings from agent-infra.
 

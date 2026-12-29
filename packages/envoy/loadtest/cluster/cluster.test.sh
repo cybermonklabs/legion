@@ -566,8 +566,8 @@ case $verb in
         jq -cn --arg v "$(cat "$FAKE_DIR/listener-verify" 2>/dev/null || echo on)" --argjson c "$([ -f "$FAKE_DIR/listener-copies" ] && echo true || echo false)" \
           '[{name: "ENVOY_CI_VERIFY", value: $v}] + (if $c then [{name: "ENVOY_GITHUB_CI_COPIES", value: "on"}] else [] end)'
         ;;
-      *"get deployment listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
-        # The listener principal up applied in manifests/listener.yaml.
+      *"get deployment dispatch-listener -o jsonpath="*ENVOY_DISPATCH_PRINCIPAL*)
+        # The principal up applied in manifests/dispatch-listener.yaml.
         awk '$1 == "-" && $2 == "name:" && $3 == "ENVOY_DISPATCH_PRINCIPAL" { getline; print $2; exit }' "$FAKE_DIR/applied.yaml"
         ;;
       *"configmap dispatch-loadtest-lock"*)
@@ -2586,6 +2586,7 @@ write_pods() {
       pod("nats-2"; "nats"; [c("nats"), c("reloader")]),
       pod("nats-box-7f6d"; "nats-box"; [c("nats-box")]),
       pod("listener-6b8f"; "listener"; [c("envoy-listener")]),
+      pod("dispatch-listener-7d4c"; "dispatch-listener"; [c("envoy-listener")]),
       pod($rp; "runner"; [c("runner")])]}' >"$fake/pods.json"
   roles=$(jq -r '[.items[].metadata.labels["dispatch-loadtest/role"]] | unique[]' "$fake/pods.json")
   while IFS= read -r role; do
@@ -2752,7 +2753,7 @@ pod_sessions() {
 
 pods_with() {
   local pod
-  for pod in Deployment/dispatch Deployment/listener Deployment/nats-box Deployment/oidc-issuer Job/runner StatefulSet/nats StatefulSet/postgres; do
+  for pod in Deployment/dispatch Deployment/dispatch-listener Deployment/listener Deployment/nats-box Deployment/oidc-issuer Job/runner StatefulSet/nats StatefulSet/postgres; do
     printf '%s %s\n' "$pod" "$1"
   done
 }
@@ -2926,6 +2927,19 @@ no_create || fail "up created something before refusing a browsertype that signs
 [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a browsertype that signs no person in"
 pass "up refuses a browsertype that signs no person in before the lock, naming the environment it reads"
 
+local bad
+for bad in "--nats-image registry.example.com/hub/nats:2.15.4|up: --nats-image 'registry.example.com/hub/nats:2.15.4' is not registry/repository@sha256:<digest>" \
+  "--nats-volume 64G|up: --nats-volume '64G' is not a whole number of Gi" \
+  "--nats-volume 19Gi|up: --nats-volume 19Gi is below 20Gi: "; do
+  reset_fake
+  # shellcheck disable=SC2086 # a flag and its value
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" ${bad%%|*}
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "up took ${bad%%|*}, or its refusal does not say '${bad#*|}' (exit $RC): $(tail -n 3 "$tmp/out")"
+  no_create || fail "up created something before refusing ${bad%%|*}"
+  [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing ${bad%%|*}"
+done
+pass "up refuses, before the lock, a --nats-image with no digest, and a --nats-volume that is no whole number of Gi or is below the hub's floor, naming each"
+
 reset_fake
 write_lock "$other_run" "$(date -u -d "@$((clock_start - 120))" +%Y-%m-%dT%H:%M:%SZ)"
 run_cluster_fake_clock up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -2955,6 +2969,9 @@ grep -qF -- "ghcr.io/cybermonklabs/legion/envoy@sha256:$candidate_digest" "$fake
   fail "up did not use the branch candidate's digest when the production tag was absent"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
+pinned=$(sed -n 's/^        image: \(.*\/library\/nats@sha256:[0-9a-f]*\)$/\1/p' "$here/manifests/nats.yaml")
+{ [ -n "$pinned" ] && [ "$(jq -r .images.nats "$run_dir/state.json")" = "$pinned" ] && [ "$(grep -cxF "        image: $pinned" "$fake/applied.yaml")" = 1 ]; } ||
+  fail "up with no --nats-image does not run and record manifests/nats.yaml's own hub image '$pinned': $(jq -r .images.nats "$run_dir/state.json")"
 [ "$(jq -r '.data."holder-pod"' "$fake/lock.json")" = test-worker-0 ] || fail "the lock does not name this pod"
 for key in holder-pod holder-uid issue run started heartbeat; do
   [ -n "$(jq -r --arg k "$key" '.data[$k] // empty' "$fake/lock.json")" ] || fail "the lock has no $key"
@@ -3006,8 +3023,16 @@ mint_line=$(grep '^oidc-mint ' "$fake/loadgen.log")
 [[ $(jq -r .secrets.service_token "$run_dir/state.json") == *.*.* ]] || fail "up kept no replay service token"
 [ "$(applied_env DISPATCH_OIDC_ISSUER)" = "$issuer" ] && [ "$(applied_env DISPATCH_OIDC_AUDIENCE)" = envoy-listener-loadtest ] ||
   fail "Dispatch does not verify the copy's service issuer and audience"
-[ "$(applied_env ENVOY_OIDC_ISSUER)" = "$issuer" ] && [ "$(applied_env ENVOY_DISPATCH_PRINCIPAL)" = "system:serviceaccount:$ns:default" ] ||
-  fail "the listener does not verify against the copy's own issuer $issuer for system:serviceaccount:$ns:default"
+dl=$(doc_of Deployment dispatch-listener)
+[ "$(applied_env ENVOY_OIDC_ISSUER)" = "$issuer" ] && grep -A1 -- '- name: ENVOY_OIDC_ISSUER$' <<<"$dl" | grep -qxF "              value: $issuer" &&
+  grep -A1 -- '- name: ENVOY_DISPATCH_PRINCIPAL$' <<<"$dl" | grep -qxF "              value: system:serviceaccount:$ns:default" ||
+  fail "dispatch-listener does not verify against the copy's own issuer $issuer for system:serviceaccount:$ns:default: $dl"
+[ "$(applied_env ENVOY_URL)" = "http://dispatch-listener.$ns.svc:9020" ] || fail "the copy's Dispatch does not call dispatch-listener: $(applied_env ENVOY_URL)"
+grep -qxF "          image: $(jq -r .images.dispatch "$run_dir/state.json")" <<<"$dl" ||
+  fail "dispatch-listener does not run Dispatch's image: $(grep 'image:' <<<"$dl")"
+grep -qxF "          image: $(jq -r .images.listener "$run_dir/state.json")" <<<"$(doc_of Deployment listener)" ||
+  fail "listener does not run the listener's image: $(doc_of Deployment listener | grep 'image:')"
+[ "$(jq -r .images.dispatch "$run_dir/state.json")" != "$(jq -r .images.listener "$run_dir/state.json")" ] || fail "the fake gives the two listeners one image, so the reads above tell them apart by nothing"
 jq -e --arg i "$issuer" '.oidc_issuer == $i and .oidc_key == {kid: ("K" * 43), x: ("X" * 43), y: ("Y" * 43)}' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not record the copy's issuer and the minted key: $(jq -c '{oidc_issuer, oidc_key}' "$run_dir/state.json")"
 [ "$(jq -r .secrets.account_token "$run_dir/state.json")" = fake-jose-header.fake-mint-claims.fake-mint-signature ] ||
@@ -3032,11 +3057,15 @@ scale_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubect
 probe_at=$(grep -n -m1 -- 'printf "Authorization: Bearer' "$fake/kubectl.log" | cut -d: -f1)
 dispatch_at=$(grep -n -m1 -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
 [ -n "$rollout_at" ] && [ -n "$scale_at" ] && ((rollout_at < scale_at)) || fail "up did not wait for the issuer's rollout before it scaled the listener"
+dl_scale_at=$(grep -n -m1 -- 'scale deployment dispatch-listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
+dl_ready_at=$(grep -n -m1 -- 'rollout status deployment/dispatch-listener ' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$dl_scale_at" ] && [ -n "$dl_ready_at" ] && ((scale_at < dl_scale_at && dl_scale_at < dl_ready_at && dl_ready_at < dispatch_at)); } ||
+  fail "up did not start dispatch-listener after the listener and wait for it before Dispatch started (listener ${scale_at:-none}, dispatch-listener ${dl_scale_at:-none}, its rollout ${dl_ready_at:-none}, Dispatch ${dispatch_at:-none})"
 [ -n "$probe_at" ] && [ -n "$dispatch_at" ] && ((dispatch_at < probe_at)) || fail "up did not check Dispatch's identity once Dispatch was up"
 [ "$(cat "$fake/identity-probes")" = envoy-dispatch ] || fail "up did not check Dispatch's identity once, from Dispatch's container: $(cat "$fake/identity-probes" 2>/dev/null)"
-grep -qF "the listener takes a send's role mark from Dispatch's token: system:serviceaccount:$ns:default, issued by $issuer" "$tmp/out" ||
-  fail "up did not say the listener takes the role mark from Dispatch's token"
-pass "up mints the copy's own token issuer, serves its key inside the namespace before the listener starts, gives Dispatch the minted token for the listener's issuer, principal and audience, and checks the listener takes the role mark from it"
+grep -qF "dispatch-listener takes a send's role mark from Dispatch's token: system:serviceaccount:$ns:default, issued by $issuer" "$tmp/out" ||
+  fail "up did not say dispatch-listener takes the role mark from Dispatch's token"
+pass "up mints the copy's own token issuer, serves its key inside the namespace before the listener starts, points Dispatch at dispatch-listener, which runs Dispatch's image and starts after the listener and before Dispatch, gives Dispatch the minted token for dispatch-listener's issuer, principal and audience, and checks dispatch-listener takes the role mark from it"
 
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
@@ -3068,6 +3097,14 @@ for f in reset.json copy-meta.json meta.json summary.json postgres-settings.txt 
   [ -f "$run_dir/steps/smoke/$f" ] || fail "the step directory has no $f"
 done
 [ ! -f "$run_dir/steps/smoke/step-failed.json" ] || fail "a step with no restart was marked failed"
+for want in "listener	listener-6b8f	envoy-listener" "dispatch-listener	dispatch-listener-7d4c	envoy-listener"; do
+  grep -qF -- "$want	" "$run_dir/steps/smoke/containers-after.tsv" || fail "containers-after.tsv holds no restarts of ${want%%	*}: $(cat "$run_dir/steps/smoke/containers-after.tsv")"
+done
+grep -q -- 'logs dispatch-listener-7d4c -c envoy-listener --since-time=' "$fake/kubectl.log" && [ -f "$run_dir/steps/smoke/dispatch-listener.log" ] ||
+  fail "the step kept no log of dispatch-listener: $(ls "$run_dir/steps/smoke")"
+reset_at=$(grep -n -m1 -- 'scale deployment dispatch-listener --replicas 0' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$reset_at" ] && awk -v r="$reset_at" 'NR > r && /scale deployment dispatch-listener --replicas 1/ { f = 1 } END { exit !f }' "$fake/kubectl.log"; } ||
+  fail "the step's reset did not stop and start dispatch-listener: $(grep 'scale deployment' "$fake/kubectl.log")"
 cmp -s "$fake/stepdir/heap.txt" "$run_dir/steps/smoke/heap.txt" || fail "heap.txt did not come back from the runner"
 grep -q -- 'gzip -1 -c /work/steps/smoke/heap.txt' "$fake/kubectl.log" || fail "heap.txt did not come back by its own stream"
 start=$(grep '^step-smoke ' "$fake/runner-starts") || fail "the step started no loadgen run in the runner"
@@ -3083,7 +3120,7 @@ for want in "-listener-token-file ${BASH_REMATCH[1]}/listener-token " "-pg-file 
 done
 job_credentials step-smoke
 no_credential_in_args
-jq -e '.namespace == "'"$ns"'" and .postgres.version != "" and .postgres.settings_sha256 != "" and .node_cpu_model.dispatch == "Fake CPU @ 2.00GHz" and (.pods | length) == 8' \
+jq -e '.namespace == "'"$ns"'" and .postgres.version != "" and .postgres.settings_sha256 != "" and .node_cpu_model.dispatch == "Fake CPU @ 2.00GHz" and (.pods | length) == 9' \
   "$run_dir/steps/smoke/copy-meta.json" >/dev/null || fail "copy-meta.json lacks a field: $(cat "$run_dir/steps/smoke/copy-meta.json")"
 jq -e '.phase == "steps" and .reads_only == false' "$run_dir/steps/smoke/copy-meta.json" >/dev/null ||
   fail "copy-meta.json does not record the step's phase and reads_only: $(cat "$run_dir/steps/smoke/copy-meta.json")"
@@ -3490,7 +3527,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "OIDC_ISSUER=http://oidc-issuer.$ns.svc:8080"
     "ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest" "LISTENER_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest"
     "PG_IMAGE=mirror.gcr.io/library/postgres@$digest" "PG_EXTENSIONS_IMAGE=ghcr.io/cybermonklabs/legion/ci@$digest" "SOCAT_IMAGE=mirror.gcr.io/alpine/socat@$digest"
-    "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
+    "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest" "NATS_IMAGE=registry.example.com/hub/nats@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | del(.max_wal_size) | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
   values+=(PG_VOLUME=100Gi PG_DATA_SNAPSHOT= NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_CPU=8 RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
@@ -3501,7 +3538,8 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW=
-    READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
+    DISPATCH_LISTENER_REPLICAS=0 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
+  mapfile -t -O "${#values[@]}" values < <(probe_values /healthz)
   local deadlines=() dcmd
   for dcmd in prepare derive shape tenfold all up replay-mix restore; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
   deadlines+=("$(CMD=tenfold JOB_DEADLINE_SECONDS="" job_pod_deadline "$RUNNER_DEADLINE_SECONDS")")
@@ -3515,7 +3553,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
   out=$(render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" OMP_SESSION=)
   [ "$(grep -cx '              ephemeral-storage: 10Gi' <<<"$out")" = 2 ] && grep -qx '            sizeLimit: 8Gi' <<<"$out" ||
     fail "runner.yaml does not size /work at 8Gi within 10Gi of ephemeral storage: $(grep -n 'sizeLimit\|ephemeral-storage' <<<"$out")"
-  manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml stub-identity.yaml)
+  manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch-listener.yaml dispatch.yaml runner.yaml stub-identity.yaml)
   values+=("OMP_SESSION=$session_id")
   for m in "${manifests[@]}"; do
     out=$(render_manifest "$MANIFESTS/$m" "${values[@]}") || fail "$m did not render"
@@ -3524,6 +3562,38 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
       fail "$m names an image not by digest"
     fi
   done
+  probe_of() {
+    awk -v p="          $1:" '$0 == p { f = 1; next } f && !/^            / { exit } f { sub(/^ +/, ""); printf "%s%s", sep, $0; sep = "; " }'
+  }
+  probes_are() {
+    local what=$1 text=$2 probe want
+    shift 2
+    while (($# > 0)); do
+      probe=$1 want=$2
+      shift 2
+      [ "$(probe_of "$probe" <<<"$text")" = "$want" ] || fail "$what's $probe is not production's '$want': $(probe_of "$probe" <<<"$text")"
+    done
+  }
+  probes_are listener "$(render_manifest "$MANIFESTS/listener.yaml" "${values[@]}")" \
+    livenessProbe 'exec:; command: [curl, -sS, --max-time, "8", -o, /dev/null, http://127.0.0.1:9020/healthz]; periodSeconds: 10; timeoutSeconds: 10; failureThreshold: 6' \
+    readinessProbe 'exec:; command: [curl, -sS, --fail, --max-time, "6", -o, /dev/null, http://127.0.0.1:9020/readyz]; periodSeconds: 10; timeoutSeconds: 8; failureThreshold: 3' \
+    startupProbe 'exec:; command: [curl, --disable, -sS, --fail, --max-time, "5", -o, /dev/null, http://127.0.0.1:9020/readyz]; periodSeconds: 10; timeoutSeconds: 6; failureThreshold: 60'
+  probes_are dispatch-listener "$(render_manifest "$MANIFESTS/dispatch-listener.yaml" "${values[@]}")" \
+    livenessProbe 'exec:; command: [curl, -sS, -o, /dev/null, --max-time, "8", http://127.0.0.1:9020/livez]; periodSeconds: 10; timeoutSeconds: 9; failureThreshold: 3' \
+    readinessProbe 'exec:; command: [curl, -fsS, http://127.0.0.1:9020/healthz]; periodSeconds: 5; timeoutSeconds: 6; failureThreshold: 2' \
+    startupProbe 'exec:; command: [curl, -sS, -o, /dev/null, --max-time, "8", http://127.0.0.1:9020/livez]; periodSeconds: 5; timeoutSeconds: 9; failureThreshold: 60'
+  local live='exec:; command: [curl, -sS, -o, /dev/null, --max-time, "8", http://127.0.0.1:8766/livez]; periodSeconds: 10; timeoutSeconds: 9; failureThreshold: 3' probe
+  mapfile -t probe < <(probe_values /readyz)
+  probes_are "a Dispatch that carries the migrate step" "$(render_manifest "$MANIFESTS/dispatch.yaml" "${probe[@]}" "${values[@]}")" livenessProbe "$live" \
+    readinessProbe 'exec:; command: [curl, -fsS, http://127.0.0.1:8766/readyz]; initialDelaySeconds: 2; periodSeconds: 5; timeoutSeconds: 2; failureThreshold: 3' \
+    startupProbe 'exec:; command: [curl, -fsS, http://127.0.0.1:8766/livez]; periodSeconds: 2; timeoutSeconds: 2; failureThreshold: 30'
+  probes_are "an older Dispatch, which migrates at boot," "$(render_manifest "$MANIFESTS/dispatch.yaml" "${values[@]}")" livenessProbe "$live" \
+    readinessProbe 'exec:; command: [curl, -fsS, http://127.0.0.1:8766/healthz]; initialDelaySeconds: 5; periodSeconds: 10; timeoutSeconds: 3; failureThreshold: 3' \
+    startupProbe 'exec:; command: [curl, -sS, -o, /dev/null, --max-time, "8", http://127.0.0.1:8766/livez]; periodSeconds: 10; timeoutSeconds: 9; failureThreshold: 180'
+  out=$(render_manifest "$MANIFESTS/nats.yaml" "${values[@]}") || fail "nats.yaml did not render"
+  { [ "$(grep -cxF "        image: registry.example.com/hub/nats@$digest" <<<"$out")" = 1 ] && [ "$(grep -c '^        image: .*/library/nats@' <<<"$out")" = 0 ] &&
+    [ "$(grep -cE '^        image: .*/(nats-server-config-reloader|nats-box)@' <<<"$out")" = 2 ]; } ||
+    fail "nats.yaml does not run NATS_IMAGE in its nats container alone: $(grep 'image:' <<<"$out")"
   local value
   for setting in "${POOL_SETTINGS[@]}" DISPATCH_ROLES; do
     value=7
@@ -3614,7 +3684,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
   rendered=$(render_all "${attributed[@]}") || fail "the manifests did not render with a billing key and session"
   [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$(pods_with "\"$session_id\"")" ] ||
     fail "the pod templates do not all carry the billing label: $(pod_sessions <<<"$rendered")"
-  [ "$(grep -cF -- ": \"$session_id\"" <<<"$rendered")" = 7 ] ||
+  [ "$(grep -cF -- ": \"$session_id\"" <<<"$rendered")" = 8 ] ||
     fail "the billing label is on an object that is no pod: $(grep -nF -- ": \"$session_id\"" <<<"$rendered")"
   for billing in omitted empty; do
     input=("${values[@]}")
@@ -3640,11 +3710,11 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
   if (render_manifest "$MANIFESTS/runner.yaml" NAMESPACE=loadtest) 2>/dev/null; then
     fail "render accepted a manifest with placeholders left"
   fi
-  if (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" \
+  if (render_manifest "$MANIFESTS/dispatch-listener.yaml" "${attributed[@]}" \
     OIDC_ISSUER=https://container.googleapis.com/v1/projects/example-project/locations/us-west1/clusters/example) 2>/dev/null; then
     fail "render accepted a listener issuer outside the namespace"
   fi
-  refusal=$( (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" OIDC_ISSUER=http://oidc-issuer.kube-system.svc:8080) 2>&1) &&
+  refusal=$( (render_manifest "$MANIFESTS/dispatch-listener.yaml" "${attributed[@]}" OIDC_ISSUER=http://oidc-issuer.kube-system.svc:8080) 2>&1) &&
     fail "render accepted another namespace's issuer, http://oidc-issuer.kube-system.svc:8080"
   [[ $refusal == *"OIDC_ISSUER value 'http://oidc-issuer.kube-system.svc:8080' is not a valid issuer"* ]] ||
     fail "render's refusal of another namespace's issuer does not name it: $refusal"
@@ -3664,7 +3734,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
   [[ $refusal == *"PUSH_VAPID_KEY value '<redacted>' is not a valid vapid_key"* && $refusal != *'c2lnbmluZ2tleQ'* ]] ||
     fail "render's refusal of a Web Push key does not name it redacted: $refusal"
 )
-pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token and the keys redacted; the seven pods carry the configured billing label in double quotes and no other object does, and omitting or emptying the key leaves no billing label"
+pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token and the keys redacted; the eight pods carry the configured billing label in double quotes and no other object does, and omitting or emptying the key leaves no billing label"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-badsession
@@ -4377,11 +4447,19 @@ dep=$(doc_of Deployment dispatch)
 { grep -qxF "          image: $new_image" <<<"$dep" && grep -qx '  replicas: 1' <<<"$dep"; } ||
   fail "rollout did not apply dispatch at its one replica with the image $new_image: $dep"
 set_at=$(awk -v b="$base" 'NR > b && / apply --server-side / { n = NR } END { print n }' "$fake/kubectl.log")
-status_at=$(awk -v s="${set_at:-0}" 'NR > s && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
+status_at=$(awk -v s="${set_at:-0}" 'NR > s && /rollout status deployment\/dispatch / { print NR; exit }' "$fake/kubectl.log")
 [ -n "$set_at" ] && [ -n "$status_at" ] ||
   fail "rollout did not wait for the Deployment to finish rolling after it applied the image"
 ! grep -q -- 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" ||
   fail "rollout scaled Dispatch to 0, which drops its replica and the clone's connections"
+dep=$(doc_of Deployment dispatch-listener)
+{ grep -qxF "          image: $new_image" <<<"$dep" && grep -qx '  replicas: 1' <<<"$dep"; } ||
+  fail "rollout did not apply dispatch-listener at its one replica with Dispatch's new image $new_image: $dep"
+dl_status_at=$(awk -v b="$base" 'NR > b && /rollout status deployment\/dispatch-listener / { print NR; exit }' "$fake/kubectl.log")
+{ [ -n "$dl_status_at" ] && ((dl_status_at < set_at)); } ||
+  fail "rollout did not wait for dispatch-listener before it rolled Dispatch (dispatch-listener's rollout ${dl_status_at:-none}, Dispatch's apply $set_at)"
+grep -qxF "          image: $(jq -r .images.listener "$run_dir/state.json")" <<<"$(doc_of Deployment listener)" ||
+  fail "rollout changed the listener's image: $(doc_of Deployment listener | grep 'image:')"
 [ -z "$(find "$run_dir/logs" -name 'rollout-*' 2>/dev/null)" ] || fail "rollout wrote a reset log"
 ! grep -qiE 'create database|drop database' "$fake/kubectl.log" || fail "rollout reset the copy's database"
 grep -qF "Dispatch rolled to $new_image (commit $commit_roll)" "$tmp/out" ||
@@ -4983,13 +5061,15 @@ pass "restore stops Dispatch, empties database dispatch, runs loadgen restore in
 listener_up_before_dispatch() {
   awk -v from="$1" 'NR <= from { next }
     index($0, "scale deployment listener --replicas 0") { up = 0; stream = 0 }
+    index($0, "scale deployment dispatch-listener --replicas 0") { own = 0 }
     index($0, "scale deployment listener --replicas 1") { up = NR; stream = 0 }
+    index($0, "scale deployment dispatch-listener --replicas 1") { own = up }
     up && index($0, "stream info ENVOY_NOTIFICATIONS --json") { stream = NR }
-    /scale deployment dispatch(-rank)? --replicas [1-9]/ { ok = up && stream; exit }
+    /scale deployment dispatch(-rank)? --replicas [1-9]/ { ok = up && own && stream; exit }
     END { exit !ok }' "$fake/kubectl.log"
 }
 listener_lines() {
-  grep -nE 'scale deployment (listener|dispatch(-rank)?) --replicas|stream info ENVOY_NOTIFICATIONS' "$fake/kubectl.log" |
+  grep -nE 'scale deployment ((dispatch-)?listener|dispatch(-rank)?) --replicas|stream info ENVOY_NOTIFICATIONS' "$fake/kubectl.log" |
     awk -F: -v from="$1" '$1 > from' | tr '\n' ' '
 }
 
@@ -5301,8 +5381,9 @@ grep '^stub-broker ' "$fake/runner-starts" | grep -q -- '-introspections /work/s
 { [ ! -e "$fake/delivery-settings-runs" ] && [[ $start != *-merge-settings* ]]; } ||
   fail "replay-mix with no --merges-per-day ran loadgen delivery-settings, or its run reads a record of it: $(cat "$fake/delivery-settings-runs" 2>/dev/null)"
 grep -q 'loadtest-file' "$tmp/out" || fail "replay-mix did not write framed step files to the Job's log (loadtest-file lines)"
-jq -e --arg c "$commit_ok" 'has($c)' "$run_dir/steps/smoke/images.json" >/dev/null ||
-  fail "replay-mix did not write images.json mapping the build commit to its image: $(cat "$run_dir/steps/smoke/images.json" 2>/dev/null)"
+jq -e --arg c "$commit_ok" --slurpfile s "$run_dir/state.json" '$s[0].images as $i | $i.dispatch != $i.listener
+    and . == {($c): $i.dispatch, listener: $i.listener, "dispatch-listener": $i.dispatch, nats: $i.nats}' "$run_dir/steps/smoke/images.json" >/dev/null ||
+  fail "replay-mix did not write images.json mapping the build commit, the two listeners and the hub to their images: $(cat "$run_dir/steps/smoke/images.json" 2>/dev/null)"
 grep -q '/work/loadgen fleet-peers' "$fake/kubectl.log" || fail "replay-mix did not run loadgen fleet-peers"
 grep -q -- '-out /work/steps/smoke/fleet.json' "$fake/kubectl.log" || fail "fleet-peers did not write fleet.json"
 grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not ship fleet.json"
@@ -5846,6 +5927,8 @@ dep=$(doc_of Deployment dispatch)
 { grep -qxF "          image: $image" <<<"$dep" && ! grep -q 'DISPATCH_MIGRATE_STEP' <<<"$dep" &&
   grep -qF 'command: [curl, -fsS, http://127.0.0.1:8766/healthz]' <<<"$dep"; } ||
   fail "--rollback-after-ddl did not render Dispatch with the older build's image, without DISPATCH_MIGRATE_STEP and ready on /healthz: $dep"
+{ grep -qxF "          image: $image" <<<"$(doc_of Deployment dispatch-listener)" && grep -qx '  replicas: 1' <<<"$(doc_of Deployment dispatch-listener)"; } ||
+  fail "--rollback-after-ddl did not roll dispatch-listener to the older build's image: $(doc_of Deployment dispatch-listener)"
 [ "$(final_metrics_of "$dep")" = 1 ] || fail "--rollback-after-ddl did not render DISPATCH_FINAL_METRICS_LOG for $image, whose settings list it: $(grep -F DISPATCH_FINAL_METRICS_LOG <<<"$dep")"
 jq -e --arg c "$commit_roll" --arg i "$image" '.dispatch_commit == $c and .images.dispatch == $i and .migrate_step == false' "$run_dir/state.json" >/dev/null ||
   fail "--rollback-after-ddl did not record the older build and its probe's answer: $(jq -c '{dispatch_commit, images: .images.dispatch, migrate_step}' "$run_dir/state.json")"
@@ -6087,12 +6170,13 @@ go build -o "$incluster_fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 reset_fake
 local envimg; envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
 local listenerimg; listenerimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'c%.0s' {1..64})
+local natsimg; natsimg=registry.example.com/hub/nats@sha256:$(printf 'e%.0s' {1..64})
 rm -f "$fake/gh.log"
 : >"$fake/go.log"
 : >"$fake/curl.log"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
   run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" \
-  --dispatch-image "$envimg" --listener-image "$listenerimg" "${cloudsql_args[@]}"
+  --dispatch-image "$envimg" --listener-image "$listenerimg" --nats-image "$natsimg" "${cloudsql_args[@]}"
 ((RC == 0)) || fail "up in in-cluster mode exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
@@ -6103,6 +6187,8 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [ "$(jq -r .images.listener "$run_dir/state.json")" = "$listenerimg" ] || fail "state.json does not record the --listener-image by its digest: $(jq -r .images.listener "$run_dir/state.json")"
 ! grep -qE -- '--kubeconfig|--context' "$fake/kubectl.log" || fail "up in in-cluster mode passed a kubeconfig or --context: $(grep -nE -- '--kubeconfig|--context' "$fake/kubectl.log" | head -n1)"
 jq -e '.in_cluster == true' "$run_dir/state.json" >/dev/null || fail "state.json does not record in_cluster true: $(jq -c '{in_cluster, production_repo}' "$run_dir/state.json")"
+[ "$(jq -r .images.nats "$run_dir/state.json")" = "$natsimg" ] && grep -qxF "        image: $natsimg" "$fake/applied.yaml" ||
+  fail "in-cluster up does not run and record the --nats-image: $(jq -r .images.nats "$run_dir/state.json"), $(grep 'image: .*/nats@' "$fake/applied.yaml")"
 [ "$(jq -r .images.dispatch "$run_dir/state.json")" = "$envimg" ] || fail "state.json does not record the --dispatch-image by digest: $(jq -r .images.dispatch "$run_dir/state.json")"
 jq -e '.stored_order == null' "$run_dir/state.json" >/dev/null || fail "in-cluster up recorded a stored_order checker: $(jq -c .stored_order "$run_dir/state.json")"
 [ ! -e "$run_dir/envoy-dispatch" ] || fail "in-cluster up staged a stored-order checker binary"
@@ -6141,7 +6227,7 @@ grep -qF "image 'ghcr.io/cybermonklabs/legion/envoy:listener' names no digest" "
 ! grep -q '/manifests/' "$fake/curl.log" || fail "in-cluster up read a registry for a listener image with no digest: $(grep -m1 '/manifests/' "$fake/curl.log")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the in-cluster run exited $RC: $(cat "$tmp/out")"
-pass "up in in-cluster mode runs on the pod's ServiceAccount token (no kubeconfig, no --context), reads no gh, reads no registry (every image by its own digest, the --listener-image's recorded as given), builds no checker and runs no git, takes the head's image by digest as --dispatch-image and requires --listener-image, uses the baked loadgen and fixturebuckets, records in_cluster true, stages no stored-order checker, still runs the target guard before any scale, prints the last lines of each log of the run a stop names, which outside the mode it names alone, and refuses --dispatch-image outside the mode, --stored-order-source inside it, and inside it an image with no digest, by name and with no registry read"
+pass "up in in-cluster mode runs on the pod's ServiceAccount token (no kubeconfig, no --context), reads no gh, reads no registry (every image by its own digest, the --listener-image's recorded as given), builds no checker and runs no git, takes the head's image by digest as --dispatch-image and the hub's as --nats-image and requires --listener-image, uses the baked loadgen and fixturebuckets, records in_cluster true, stages no stored-order checker, still runs the target guard before any scale, prints the last lines of each log of the run a stop names, which outside the mode it names alone, and refuses --dispatch-image outside the mode, --stored-order-source inside it, and inside it an image with no digest, by name and with no registry read"
 }
 
 reuse_up() {
@@ -6243,6 +6329,7 @@ for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
   "${cloudsql_args[*]} --github-fake sample --github-fake-image $fimg --private-projects ACME,BETA --recovery-point $copy_recovery|--build-start <RFC3339 UTC> is required" \
   "${dump_args[*]} --github-fake sample --github-fake-image $fimg --multiple 5 --background-multiple 10 --phase-duration 5m --embed-pending 1500|tenfold: --background-multiple 10 is above the copy's multiple 5 (--multiple)" \
   "${dump_args[*]} --github-fake sample --github-fake-image $fimg|needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY" \
+  "${dump_args[*]} ${fake_args[*]:0:4} --webhook-no-record none --merge-window-no-record none --background-multiple 10 --phase-duration 3h --embed-pending 1500 --nats-volume 40Gi|tenfold: --nats-volume 40Gi is below 47Gi: its window of" \
   "${dump_args[*]} --webhook-no-record none|tenfold: production's data needs --github-fake"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}" "${mix_args[@]}"
@@ -6981,7 +7068,7 @@ start_sites_problems() {
       else for (i = 1; i <= n; i++) if (text ~ ("(^|[^A-Za-z0-9_$/.-])" h[i] "([ \t;)]|$)")) { what = h[i]; break }
       if (what == "") next
       if (text ~ /(scale_to|dispatch_scale_ready) +("[^"]*"|[^ ]+) +0([ ;)]|$)/ || text ~ /--replicas +0([ ;)]|$)/) next
-      if (text ~ /scale_to +listener([ ;)]|$)/) next
+      if (text ~ /scale_to +(dispatch-)?listener([ ;)]|$)/) next
       print $1 "\t" $2 "\t" what "\t" $4 "\t" text
     }' "$lines" >"$sites"
   grep -qP '\tkubectl\t' "$sites" && grep -qP '\tdispatch\.yaml\t' "$sites" ||
@@ -7057,7 +7144,7 @@ done < <(sed -n 's|^source "\$here/\([^"]*\)"$|\1|p' "$cluster")
 problems=$(start_sites_problems "$cluster" "${sourced[@]}" 3>"$tmp/start-sites-count")
 [ -z "$problems" ] || fail "$(printf '%s\n' "R18's start sites of $cluster and the files it sources:" "$problems")"
 count=$(awk '{ print $2 }' "$tmp/start-sites-count")
-pass "each of the $count start sites of cluster.sh and the files it sources (${sourced[*]##*/}) (a scale above 0 of a Deployment other than the listener, a set image, or a render of dispatch.yaml, each a helper's or the call of one) is a helper's, guarded by the probe of its build's image and then, on every path a build that carries migrate takes, its migrate step, or exempt with its reason"
+pass "each of the $count start sites of cluster.sh and the files it sources (${sourced[*]##*/}) (a scale above 0 of a Deployment other than the two listeners, a set image, or a render of dispatch.yaml, each a helper's or the call of one) is a helper's, guarded by the probe of its build's image and then, on every path a build that carries migrate takes, its migrate step, or exempt with its reason"
 
 awk '/^replay_fleet_build_up\(\) \{/ { f = 1 } f && /migrate_job != false/ { sub(/; then$/, " \\&\\& [ -z \"${FAST:-}\" ]; then") } /^}$/ { f = 0 } 1' "$cluster" >"$mutated"
 # shellcheck disable=SC2016 # cluster.sh's own text, matched as written
@@ -7159,7 +7246,7 @@ image=$(jq -r .images.dispatch "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/
   fail "up --layout split created a Dispatch Deployment or migrate Job on an image that reads no role settings"
 { ((RC != 0)) &&
   grep -qF "up: --layout split sets DISPATCH_ROLES DISPATCH_POOL_SIZE_OUTBOX DISPATCH_POOL_SIZE_SHARED, and the image $image lists no DISPATCH_ROLES DISPATCH_POOL_SIZE_OUTBOX in its settings table" "$tmp/out" &&
-  grep -qF 'The run has made the lock dispatch-loadtest-lock, the run'"'"'s Secrets, the Postgres StatefulSet, the NATS hub, the token issuer and the listener: cluster.sh down' "$tmp/out"; } ||
+  grep -qF 'The run has made the lock dispatch-loadtest-lock, the run'"'"'s Secrets, the Postgres StatefulSet, the NATS hub, the token issuer and the two listeners: cluster.sh down' "$tmp/out"; } ||
   fail "up --layout split on an image whose settings table lacks DISPATCH_ROLES and DISPATCH_POOL_SIZE_OUTBOX did not stop naming the image, each name and what the run made: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused up exited $RC: $(cat "$tmp/out")"
@@ -7562,6 +7649,8 @@ jq -e --arg o "$oldimg" '.build_commit == null and .build_image == $o' "$run_dir
 jq -e --arg o "$oldimg" --arg h "$envimg" '.seed_image == $o and .images.dispatch == $h and .migrate_step == true' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not keep the seed image and run the head's: $(jq -c '{seed_image, images: .images.dispatch, migrate_step}' "$run_dir/state.json")"
 grep -qxF "          image: $envimg" <<<"$(doc_of Deployment dispatch)" || fail "the head's build $envimg was not applied after the seed"
+{ [ -n "$(doc_of Deployment dispatch-listener "" "$oldimg")" ] && grep -qxF "          image: $envimg" <<<"$(doc_of Deployment dispatch-listener)"; } ||
+  fail "dispatch-listener did not run the seed's older build and then the head's: $(grep 'image:' <<<"$(doc_of Deployment dispatch-listener)")"
 seed_create=$(grep -n -m1 ' sh seed ' "$fake/kubectl.log" | cut -d: -f1)
 seedfin_at=$(grep -n -m1 ' sh seed-finish ' "$fake/kubectl.log" | cut -d: -f1)
 head_create=$(job_event create migrate-dispatch)
@@ -8466,13 +8555,16 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused up exited $RC: $(cat "$tmp/out")"
 reset_fake
 unset FAKE_HUB_PVCS
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --nats-volume 1467Gi
 ((RC == 0)) || fail "up with every hub claim there exited $RC: $(cat "$tmp/out")"
+{ [ "$(jq -r .hub_claim_gi "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json")" = 1467 ] && [ "$(grep -c '^ *storage: 1467Gi$' "$fake/applied.yaml")" = 1 ] &&
+  grep -qF 'nats-js-nats-0 1467Gi, nats-js-nats-1 1467Gi, nats-js-nats-2 1467Gi: 4501Gi' "$tmp/out"; } ||
+  fail "up --nats-volume 1467Gi did not size the hub's three claims, hold them to the quota and record the size: $(grep -n 'storage:' "$fake/applied.yaml"), $(grep -F "the run's claims" "$tmp/out")"
 { [ "$(grep -c ' get pvc -l ' "$fake/kubectl.log")" = 1 ] && ! grep -qx 10 "$fake/sleep.log" 2>/dev/null; } ||
   fail "up with every hub claim there did not read them once and go on: $(grep -c ' get pvc -l ' "$fake/kubectl.log") reads, sleeps $(tr '\n' ' ' <"$fake/sleep.log" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
-pass "up reads the run's hub claims after its applies and, with any missing after 120 s, dies naming them, their size and the run's sum of claims before any rollout wait; with every claim there it reads them once and goes on"
+pass "up reads the run's hub claims after its applies and, with any missing after 120 s, dies naming them, their size and the run's sum of claims before any rollout wait; with every claim there it reads them once and goes on, and --nats-volume sizes each of the three"
 }
 
 part_claims_quota() {
