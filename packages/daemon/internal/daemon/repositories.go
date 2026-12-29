@@ -1478,11 +1478,7 @@ func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key st
 }
 
 func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
-	if kept, held := w.keptRepository(key); held {
-		w.workLaunched(ctx, kept.Name)
-		return kept.Name, kept.DefaultBranch, nil
-	}
-	issue, err := w.dispatch.IssueRow(ctx, key)
+		issue, err := w.dispatch.IssueRow(ctx, key)
 	if err != nil {
 		return ghrepo.Repository{}, "", fmt.Errorf("read the repository of %s from Dispatch: %w", key, err)
 	}
