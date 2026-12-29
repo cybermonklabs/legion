@@ -299,6 +299,7 @@ test("Dismiss keeps the focus while the dismissal runs", async () => {
     const button = screen.getByRole("button", { name });
     await pressHeld(user, button, { name, sent: () => dismiss.mock.calls.length });
     expect(button).toHaveTextContent("Dismissing…");
+    expect(button).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => answer.resolve());
     cleanup();
@@ -375,6 +376,7 @@ test("Dismiss stays held and keeps the focus after its dismissal lands, until th
 
     await act(async () => reread.resolve());
     await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    expect(button).not.toHaveAttribute("aria-busy");
     expect(button).toHaveFocus();
   } finally {
     dismiss.mockRestore();
