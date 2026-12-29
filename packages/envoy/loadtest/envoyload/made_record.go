@@ -207,7 +207,7 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 	for n := range madeMessages {
 		session, stored := n%madeSessions, rampEnd.Add(time.Duration(n+1)*time.Second)
 		p.Frames = append(p.Frames, FrameTranscript{SessionID: madeSession(session), ListenerInstance: listeners[session%len(listeners)], ReplyInbox: "_INBOX.made." + madeSession(session), ReplySubject: "_INBOX.made." + madeSession(session) + ".1",
-			Subject: "notifications.team." + madeSession(session), StreamSeq: uint64(1000*index + n + 1), StreamID: madeStreamID, Delivered: 1,
+			Subject: "notifications.team." + madeSession(session), StreamSeq: uint64(1000*index + n + 1), EventID: madeEventID(uint64(1000*index + n + 1)), StreamID: madeStreamID, Delivered: 1,
 			StoredAt: stored, ReceivedAt: stored.Add(time.Millisecond), ReceiptAt: new(stored.Add(time.Millisecond)), AnswerWord: bus.RelayReplyDone, AnsweredAt: stored.Add(time.Millisecond)})
 	}
 	p.count(madeMessages)
@@ -309,6 +309,8 @@ func (m *madeRecord) changes() RecipientChanges {
 	return changes
 }
 
+func madeEventID(seq uint64) string { return fmt.Sprintf("made-%d", seq) }
+
 func madeSession(n int) string { return fmt.Sprintf("load-session-%08d", n) }
 
 func madeChanges() RecipientChanges {
@@ -336,7 +338,7 @@ func (p *PhaseRecord) count(deliveries int) {
 		add(frame.StreamSeq, frame.Subject, frame.EventID, frame.StoredAt)
 	}
 	for _, missed := range slices.Concat(p.LostDeliveries, p.UndecidedDeliveries) {
-		add(missed.StreamSeq, missed.Subject, "", missed.StoredAt)
+		add(missed.StreamSeq, missed.Subject, madeEventID(missed.StreamSeq), missed.StoredAt)
 	}
 	last, at := uint64(0), p.RampEndAt
 	for seq, message := range messages {
@@ -347,7 +349,7 @@ func (p *PhaseRecord) count(deliveries int) {
 	}
 	for len(messages) < deliveries {
 		last++
-		add(last, "notifications.team."+madeAbsent, "", at)
+		add(last, "notifications.team."+madeAbsent, madeEventID(last), at)
 	}
 	families := slices.Sorted(maps.Keys(p.Load.StoredByFamily))
 	p.StoredMessages = slices.SortedFunc(maps.Values(messages), func(a, b StoredMessage) int { return cmp.Compare(a.StreamSeq, b.StreamSeq) })

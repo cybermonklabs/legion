@@ -137,7 +137,7 @@ func (c *madeCase) receive(p *PhaseRecord, session int, listener, subject string
 func (c *madeCase) deliver(p *PhaseRecord, session int, listener, subject string, stored, received time.Time, control bool) FrameTranscript {
 	frame := p.Frames[len(p.Frames)-1]
 	c.lastSeq = max(c.lastSeq, frame.StreamSeq) + 1
-	frame.SessionID, frame.ListenerInstance, frame.Subject, frame.StreamSeq = madeSession(session), listener, subject, c.lastSeq
+	frame.SessionID, frame.ListenerInstance, frame.Subject, frame.StreamSeq, frame.EventID = madeSession(session), listener, subject, c.lastSeq, madeEventID(c.lastSeq)
 	frame.StoredAt, frame.ReceivedAt, frame.AnsweredAt = stored, received, received
 	frame.ReceiptAt = &frame.AnsweredAt
 	frame.ReplyInbox = "_INBOX.made." + frame.SessionID
@@ -442,7 +442,7 @@ func madeDropBeside(deliveries, dropped, beside int) *madeCase {
 		frame := template
 		session := i % 2
 		frame.SessionID, frame.ListenerInstance, frame.Subject = madeSession(session), fmt.Sprintf("machine-%d-a", session), "notifications.team."+madeSession(session)
-		frame.StreamSeq, frame.StoredAt = uint64(i+1), p.RampEndAt.Add(time.Duration(i)*time.Millisecond)
+		frame.StreamSeq, frame.EventID, frame.StoredAt = uint64(i+1), madeEventID(uint64(i+1)), p.RampEndAt.Add(time.Duration(i)*time.Millisecond)
 		frame.ReceivedAt, frame.AnsweredAt = frame.StoredAt.Add(time.Millisecond), frame.StoredAt.Add(time.Millisecond)
 		frame.ReceiptAt = &frame.AnsweredAt
 		frame.ReplyInbox = "_INBOX.made." + frame.SessionID
@@ -1831,12 +1831,27 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 			{"more unread messages than the stream stored", "events.drive-faults", "of " + madeSession(2) + " held 9 messages above", func(m jobj) {
 				editEvidence(first(m["faults"].(jobj)["role_transfer_unread_mail"]), "fault_act", func(act *StoreFaultAct) { act.Unread.NumPending = 8 })
 			}},
-			{"a copy of a message that the stream never stored", "whole", "a copy of message 1, which is no earlier message of its role and id", func(m jobj) {
+			{"a copy of a message that the stream never stored", "whole", "a copy of message 1, which is no earlier message of its role, id and sender", func(m jobj) {
 				for _, message := range phaseOf(m, 1)["stored_messages"].([]any) {
 					if message := message.(jobj); message["CopyOf"] != nil {
 						message["CopyOf"] = 1
 					}
 				}
+			}},
+			{"a kept copy from another sender than its original", "whole", "which is no earlier message of its role, id and sender", func(m jobj) {
+				for _, message := range phaseOf(m, 1)["stored_messages"].([]any) {
+					if message := message.(jobj); message["CopyOf"] != nil {
+						message["SenderSession"] = madeSession(1)
+					}
+				}
+			}},
+			{"a kept copy that names no original", "whole", ", which does not say that it is a copy of message", func(m jobj) {
+				for _, message := range phaseOf(m, 1)["stored_messages"].([]any) {
+					delete(message.(jobj), "CopyOf")
+				}
+			}},
+			{"a message of the load with no event id", "whole", "on notifications.team." + madeSession(0) + " with no event id", func(m jobj) {
+				first(phaseOf(m, 1)["stored_messages"])["EventID"], first(phaseOf(m, 1)["recipient_transcripts"])["EventID"] = "", ""
 			}},
 			{"a takeover record with an event id", "whole", "and such a record has none", func(m jobj) {
 				record := first(phaseOf(m, 1)["stored_messages"])

@@ -750,16 +750,17 @@ func TestOnlyADriveStoresARolesMessageForASessionWithoutIt(t *testing.T) {
 
 func TestAWakeIsOnTheLaneOfWakes(t *testing.T) {
 	t.Parallel()
-	const wrong = "1 wakes of the harness's own messages on another subject, or from a session"
-	for _, row := range []struct{ subject, sender, says string }{
-		{bus.LegionWakeTopic, "", ""},
-		{bus.LegionWakeTopic + "-changed", "", wrong},
-		{bus.LegionWakeTopic, "load-session-a", wrong},
+	const wrong = "1 wakes of the harness's own messages on another subject, from a session or with no event id"
+	for _, row := range []struct{ subject, sender, event, says string }{
+		{bus.LegionWakeTopic, "", "made", ""},
+		{bus.LegionWakeTopic + "-changed", "", "made", wrong},
+		{bus.LegionWakeTopic, "load-session-a", "made", wrong},
+		{bus.LegionWakeTopic, "", "", wrong},
 	} {
 		p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "made", Events: []string{"absent_recipients"}},
-			StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, SenderSession: row.sender, Family: wakeFamily, StoredAt: madeAt(time.Minute), Control: true}}}
+			StoredMessages: []StoredMessage{{StreamSeq: 7, Subject: row.subject, SenderSession: row.sender, EventID: row.event, Family: wakeFamily, StoredAt: madeAt(time.Minute), Control: true}}}
 		if said := strings.Join(p.addressedIssues(nil, nil, RecipientChanges{}.ledger()), "; "); row.says == "" && said != "" || !strings.Contains(said, row.says) {
-			t.Errorf("a wake on %s from %q reads %q, want %q", row.subject, row.sender, said, row.says)
+			t.Errorf("a wake on %s from %q with the id %q reads %q, want %q", row.subject, row.sender, row.event, said, row.says)
 		}
 	}
 }

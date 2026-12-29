@@ -1148,10 +1148,11 @@ func (in *JudgeInput) transcriptIssues(ctx context.Context, v *judgeView) []stri
 	return append(issues, v.copyOfIssues()...)
 }
 
-// copyOfIssues holds each message on a kept lane to the one that it is a copy of.
+// copyOfIssues holds each message on a kept lane to the one that it is a copy of, by the role, the
+// id and the sender that both have.
 func (v *judgeView) copyOfIssues() []string {
 	var issues issueList
-	originals := map[uint64]StoredMessage{}
+	originals, first := map[uint64]StoredMessage{}, map[roleMessage]uint64{}
 	for _, p := range v.phases {
 		for _, m := range p.StoredMessages {
 			if m.CopyOf != 0 {
@@ -1164,11 +1165,24 @@ func (v *judgeView) copyOfIssues() []string {
 			if _, copied := originals[m.StreamSeq]; copied {
 				originals[m.StreamSeq] = m
 			}
-			if original := originals[m.CopyOf]; m.CopyOf != 0 && (original.StreamSeq == 0 || original.EventID != m.EventID || original.Role != m.Role) {
-				issues.addf("phase %s calls message %d on %s a copy of message %d, which is no earlier message of its role and id", p.Name, m.StreamSeq, m.Subject, m.CopyOf)
+			if original := originals[m.CopyOf]; m.CopyOf != 0 && (original.StreamSeq == 0 || original.EventID != m.EventID || original.Role != m.Role || original.SenderSession != m.SenderSession) {
+				issues.addf("phase %s calls message %d on %s a copy of message %d, which is no earlier message of its role, id and sender", p.Name, m.StreamSeq, m.Subject, m.CopyOf)
 			}
-			if m.EventID != "" && strings.HasPrefix(m.Subject, bus.TakeoverSubjectPrefix) {
+			if takeover := strings.HasPrefix(m.Subject, bus.TakeoverSubjectPrefix); m.EventID != "" && takeover {
 				issues.addf("phase %s gives the takeover record %d the event id %s, and such a record has none", p.Name, m.StreamSeq, m.EventID)
+			} else if m.EventID == "" && !takeover && !m.Control {
+				issues.addf("phase %s holds the message %d of its load on %s with no event id", p.Name, m.StreamSeq, m.Subject)
+			}
+			if m.Role == "" || m.EventID == "" {
+				continue
+			}
+			key := roleMessage{m.Role, m.EventID}
+			earlier, again := first[key]
+			if _, _, kept := bus.ParseKeptRoleSubject(m.Subject); kept && again && m.CopyOf == 0 {
+				issues.addf("phase %s holds message %d on %s, which does not say that it is a copy of message %d", p.Name, m.StreamSeq, m.Subject, earlier)
+			}
+			if !again {
+				first[key] = m.StreamSeq
 			}
 		}
 	}
