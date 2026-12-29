@@ -20,6 +20,7 @@ import {
 } from "./lib/host-records-runtime";
 import { Scenarios } from "./lib/host-records-scenarios";
 
+/** The lines of the product that the checkout changes on top of its commit, as `file:first-last`. */
 async function changedLines(root: string): Promise<string[]> {
   const diff = await command(["git", "-C", root, "diff", "HEAD", "--unified=0", "--", "packages"]);
   let file = "";

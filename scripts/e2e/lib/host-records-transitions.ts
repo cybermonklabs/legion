@@ -53,6 +53,7 @@ function modelRead(scenarios: Scenarios, words: string): boolean {
   return scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(words));
 }
 
+/** Sends the session a message of another session and a person's comment that mentions it, and returns their words. */
 async function sendOthers(
   { relay }: Scenarios,
   host: Host,

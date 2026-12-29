@@ -92,6 +92,7 @@ export async function handed(
   );
 }
 
+/** Kills the host, runs `between`, and resumes the session without a hold. */
 export async function restart(
   host: Host,
   between: () => Promise<void> = async () => {}

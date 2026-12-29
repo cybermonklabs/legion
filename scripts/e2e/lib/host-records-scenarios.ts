@@ -49,8 +49,21 @@ import {
   type ReceiptWorkload,
   readReceiptWorkload,
 } from "./host-records-receipt-workload";
+import { newWorkspace } from "./host-records-new-workspace";
+import { claudeEarlyReturn, claudeEarlyReturnResumeOnly, claudeEarlyReturnMissingRecords } from "./host-records-early-return";
 import type { Relay } from "./host-records-relay-wire";
 import { releasedPluginStop } from "./host-records-released-plugin-stop";
+import {
+  claudeCorrectedWords,
+  claudeKilledAfterTheNote,
+  claudeKilledAtTheTake,
+  claudeLateWhileDispatchIsAway,
+  claudeOtherModeAfterTheUpgrade,
+  claudeRetryWithItsOwnKey,
+} from "./host-records-claude-later-copies";
+import { claudeDelayedCommand } from "./host-records-command-delay-claude";
+import type { CommandDelay } from "./host-records-command-delay";
+import { claudeEnvoyOnlyStop } from "./host-records-envoy-only-stop";
 import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
 import { type ReturnAndBackOptions, returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
@@ -695,6 +708,7 @@ export class Scenarios {
       mayShow: host.placement === "pod",
     });
   }
+  /** The return of a session whose launcher keeps it in the session database, each time on an empty disk. */
   private async returnedOnTheDatabase(dir: string): Promise<void> {
     const host = this.host(dir, false);
     const legion = await baseLegion(this.rig);
@@ -798,6 +812,7 @@ export class Scenarios {
       capture: (label) => host.capture(label),
     };
   }
+  /** The held turn follows a topic that the session follows already, since a new follow would wait for the records. */
   private async lineOf(host: Host, isTerminal: boolean): Promise<LineSession> {
     const topic = `notifications.team.host-records-line-${randomUUID()}`;
     await follow(this, host, topic);
@@ -837,6 +852,7 @@ export class Scenarios {
       ...(isTerminal ? {} : { isCard: true }),
     };
   }
+  /** How a session behind the bridge is stopped at a row: its plugin is a process of its own, and stops before a busy Claude Code writes the row. */
   private cutSession(host: Host): CutSession {
     return {
       relay: this.relay,
@@ -895,6 +911,7 @@ export class Scenarios {
       `A launcher that saves only every two seconds met the ${RECEIPT_LIMIT_MS}ms bound (${p99}ms)`
     );
   }
+  /** How this host's sessions are opened for the answers that Dispatch does not take. */
   answering(isByBridge = false): OpenSession {
     return claudeSessions(this, isByBridge);
   }
@@ -921,6 +938,46 @@ export class Scenarios {
           this.selection.placement === "pod" ? PODS_AT_ONCE : undefined
         )
       );
+      return;
+    }
+    const delayed = /^command-delay-(restart|store|turn)$/.exec(schedule.name.replace(BY_BRIDGE, ""));
+    if (delayed !== null) {
+      await this.inOwnSessions(() => claudeDelayedCommand(this, dir, !schedule.name.endsWith(BY_BRIDGE), delayed[1] as CommandDelay));
+      return;
+    }
+    if (schedule.case === "stop" &&
+        ["still-in-envoy", "still-in-envoy-by-bridge"].includes(schedule.name)) {
+      await this.inOwnSessions(() =>
+        claudeEnvoyOnlyStop(this, dir, !schedule.name.endsWith(BY_BRIDGE))
+      );
+      return;
+    }
+    if (schedule.name === "early-return") {
+      await this.inOwnSessions(() => claudeEarlyReturn(this, dir));
+      return;
+    }
+    if (schedule.name === "early-return-synthetic-resume-only") {
+      await this.inOwnSessions(() => claudeEarlyReturnResumeOnly(this, dir));
+      return;
+    }
+    if (schedule.name === "early-return-missing-records") {
+      await this.inOwnSessions(() => claudeEarlyReturnMissingRecords(this, dir));
+      return;
+    }
+    const later = {
+      "corrected-words": claudeCorrectedWords,
+      "killed-after-the-note": claudeKilledAfterTheNote,
+      "killed-at-the-take": claudeKilledAtTheTake,
+      "retry-with-its-own-key": claudeRetryWithItsOwnKey,
+      "late-while-dispatch-is-away": claudeLateWhileDispatchIsAway,
+      "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,
+    }[schedule.name.replace(BY_BRIDGE, "")];
+    if (later !== undefined) {
+      await this.inOwnSessions(() => later(this, dir, !schedule.name.endsWith(BY_BRIDGE)));
+      return;
+    }
+    if (schedule.name === "new-workspace") {
+      await this.inOwnSessions(() => newWorkspace(this, dir));
       return;
     }
     if (schedule.name === "cut-off-turn") {

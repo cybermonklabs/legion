@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { appendStopped, truncateStopped } from "./host-records-pi-stopped-journal";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { cutCommand } from "./host-records-cut-command";
@@ -59,6 +60,7 @@ export async function legacyTakeover(scenarios: PiScenarios, dir: string): Promi
   await forgedBefore(scenarios, join(dir, "forged-before"));
 }
 
+/** A session of the base release goes to the head, back to the base release and forward again, and changes its follows on the way. */
 export async function returned(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   if (!scenarios.rig.basePlugin)
@@ -246,7 +248,7 @@ async function queuedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   const { id } = await startedByEarlierBuild(scenarios, host, mark);
   await scenarios.restart(host, async () => {
     model.release(mark);
-    host.truncateStopped(
+    await truncateStopped(host,
       (entry) =>
         entry.type === "custom" &&
         entry.customType === receiptEntry &&
@@ -282,7 +284,7 @@ async function cardAlone(scenarios: PiScenarios, dir: string): Promise<void> {
         ? { ...entry, customType: "host-records-removed" }
         : entry
     );
-    host.appendStopped([
+    await appendStopped(host, [
       {
         customType: deliveredEntry,
         data: { event_id: id, dedupe_key: key, at: Date.now() },
