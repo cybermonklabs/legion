@@ -1,0 +1,3 @@
+kind: Changed
+body: Each batch of Dispatch's search items worker takes the search items lock once instead of twice, which saves the database a round trip for each batch.
+time: 2026-12-29T11:50:00.000000Z
