@@ -499,6 +499,13 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			"which no page brought in the present hold, connection and rights", true,
 		},
 		{
+			"the rights change three times in one moment, and a page of the first change reaches the place of a gap",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain"]}, {"at": 3, "do": "gap", "role": "b"}, {"at": 8, "do": "rights", "rights": "other"}, {"at": 8, "do": "rights", "rights": "narrow"}, {"at": 8, "do": "rights", "rights": "other"}]}`, nil,
+			[]act{soft, {time.Second, saysHeld}, {2200 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {9 * time.Second, tellsTheGap}},
+			[]string{"host answers gap b", "rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "host gets a gap of b"},
+			"the read has not come as far as its place", true,
+		},
+		{
 			"the rights change three times in one moment, and a page of the first change names a gap that a newer one replaces",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "gap", "role": "b"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.25, "do": "rights", "rights": "narrow"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.4, "do": "gap", "role": "b"}]}`, nil,
 			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}},
