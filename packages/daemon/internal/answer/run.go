@@ -243,6 +243,7 @@ func (r *run) awaitReady(ctx, parent context.Context) ending {
 					return
 				case <-tick.C:
 					if r.client.SessionWaiting() {
+						r.e.sawLeaseWait()
 						cancel(errLeaseWaited)
 						return
 					}
