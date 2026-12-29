@@ -64,16 +64,21 @@ notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<eve
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
+notifications.github.<owner>.<repo>.readiness                an event that can change whether a pull request is ready
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
-An agent session receives `ci`, `stream` and `body` topics only when its subscription names that
-kind. For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those
-kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>` or `….body`. A
-wildcard in the owner or repository position does not replace the kind name. The Legion daemon names
-`stream.>` for each repository it reads; Dispatch's intake excludes those kinds. While its NATS grant
-refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`; it then
-receives the `body` copies too and acknowledges each without reading it.
+An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
+names that kind in the kind position, the token after the repository. For example,
+`notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository
+events other than those kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`,
+`….stream.>`, `….readiness` or `….body`. The owner and repository may be wildcards
+(`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind
+name. The Legion daemon names `stream.>` for each repository it reads. Dispatch's intake leaves out
+`ci`, `stream` and `body` and names two of those subjects itself: `….stream.*.merge_conflict` and
+`….readiness`. While its NATS grant refuses those filters, Dispatch's intake uses the one filter
+`notifications.github.>`; it then receives the `body` copies too and acknowledges each without
+decoding it, so a copy changes no merge window.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
@@ -1187,7 +1192,7 @@ operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one
 (null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
 daemon at its start.
 
-For those consumers, the NATS user the daemon connects as needs these permissions:
+For those consumers, the NATS user the daemon connects as needs the permissions of the table below.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
 `daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table, and the hub
@@ -1317,7 +1322,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_NOTIFICATIONS_RETENTION` | `limits` (default) leaves deployed retention unchanged. `interest` switches only after the session listener's retention durable (`keep-to-max-age-g<stream generation>`) covers every notification subject, so notifications survive without an active consumer. Any other value refuses startup. Enable `interest` only after every consumer runs a build that supports it. Set it on the session listener; the listener beside Dispatch makes no retention change. Enable it in production only after the pinned NATS build passes the production-shaped load test with consumer deletes, restart, leader change and the switch itself. On nats-server 2.15.4, a consumer delete held every publish for up to 16 seconds, a restart or leader change was still unhealthy after about 30 minutes, and the switch checked the stream against every consumer. For rollback, remove `interest` from all listeners, change the stream to limits retention, then roll back the binary; keep the durable. See [Keeping the stream](#keeping-the-stream). |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
 | `ENVOY_SENDER_MESSAGE_BURST` | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no rate, or with a rate of `0`, it refuses startup, and so does any other value. |
-| `ENVOY_CONSUMER_NAMES` | How the listener names its session consumers and its own durable: `fixed`, the default and the value when unset, keeps `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call until that bucket, its sentinel and the cutover's marker exist. `/healthz` reports it as `consumer_names`. Any other value refuses startup. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): run `fresh` before that and its start's durable check is refused and it exits; and run the session consumers' convert before that, and its refused read of the marker counts as no marker, so it creates its converted `listener-<machine id>` again. |
+| `ENVOY_CONSUMER_NAMES` | How the listener names its session consumers and its own durable: `fixed`, the default and the value when unset, keeps `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call until that bucket, its sentinel and the cutover's marker exist. `/healthz` reports it as `consumer_names`. Any other value refuses startup. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): before that, `fresh` stops its start, while the settings load where `ENVOY_NO_SESSION_CONSUMER_GRANT` is `true` and at the check of its durable where it is not; and after a session consumers' convert made before that, it creates its converted `listener-<machine id>` again, because it reads no marker with that setting, and takes a refused read as no marker without it. |
 | `ENVOY_LISTENER_ROLE` | `host` for a host's listener, which connects as the NATS user that host's sessions share; unset otherwise. Such a listener runs fixed names for good and reads no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. That user may not create or change a stream, so such a listener reads `ENVOY_NOTIFICATIONS` at its start and ends naming it when the server holds none; a listener of a user of its own makes it. It also refuses `ENVOY_SESSION_MAX_AGE` and adopts the age the session bucket carries. Any other value refuses startup. |
 | `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
 | `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe and a registration by a session whose token may not hold the role can release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: with a horizon only the listener carries, Dispatch can keep an event for the role's next holder while the listener still calls the holder `unresponsive` and leaves it the role ([Live, unresponsive, gone](#live-unresponsive-gone)). |
@@ -1553,7 +1558,9 @@ sends the same notice again, at most 3 times. The request's log line has the out
 `sender_rate_limited` and the field `sender`, which names the session the limit counted. The line
 of each message that cost its sender one has that field too, and no other line has it.
 
-The sender is the session that a secrets-broker token proves, else the request's `source_session`.
+The sender is the session that a secrets-broker token proves, else the request's `source_session`,
+or for a task subagent's address its parent session. The listener does not count a message on a
+Legion daemon's own broker token.
 The listener counts only a message whose `source` is `agent` or absent and that has a sender. It
 does not count a message with another source, such as Dispatch's (`dispatch`) or Envoy's own
 (`envoy`). It does not count a message with no sender either, which is how the Legion daemon sends
@@ -1589,7 +1596,10 @@ from the stored copy if the first send landed, with `duplicate: true`, and costs
 for a role send that the listener forwards to a live holder again. If another live session holds the role by then, the retry stores a copy for that session too, without `duplicate`, and costs one. If the first send stored nothing, the retry stores the first copy and costs one. A message the listener
 refuses before any store or wake report
 costs nothing, such as a `400`, a `403`, a `413` or a `503` before the listener sent anything,
-one while it waits for NATS to reconnect among them. A repeat that the listener recognises costs
+one while it waits for NATS to reconnect among them. A send to a session that no listener knows costs
+one and gets a `404`. A send to a session that the sender's token may not see costs the same and gets
+the same answer, though it reports no wake. Both cost nothing on an edge listener, and where the
+address is a task subagent's. A repeat that the listener recognises costs
 nothing too: a send or a topic publish that the stream answers as a `duplicate`, a repeat of a role message kept for the
 role's next holder, and a repeat of a role forward the route made in the last 10 minutes. So does
 an echo, a role message from the session that holds the role. So does a role message whose keep

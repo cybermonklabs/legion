@@ -653,7 +653,8 @@ const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 // ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
 // services alone read. A list is no message, so no session may register a topic under it, its own list
 // included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
-// (StreamSubjects).
+// (StreamSubjects). A session consumer can still hold a list that an older filter took in, so each
+// session relay refuses every list by its subject.
 const ListTopicPrefix = NotificationTopicPrefix + "envoy.list."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
