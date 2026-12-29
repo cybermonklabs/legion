@@ -779,6 +779,55 @@ case_seed_record() (
   done
 )
 
+case_corpus_options() (
+  rig corpus-options
+  cp -- "$fixtures/build-record-migrate-step.json" "$BIN/envoy-dispatch.json"
+  identify_record
+  running() { [ "$1" = postgres ]; }
+  stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
+  loadgen() { :; }
+  dispatch_seed_tree() { printf '%s\n' "$ROOT/corpus-tree"; }
+  sql() {
+    case "$2" in
+      'select count(*) from pg_database'*) echo 0 ;;
+      'drop database '* | 'create database '*) printf '%s\n' "$2" >>"$trace" ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  local mode complaint
+  for mode in wrong-corpus both boot-zero boot-large; do
+    unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS
+    local -a args=()
+    case $mode in
+      wrong-corpus)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/corpus-dump
+        complaint='seed --corpus dispatch-seed'
+        ;;
+      both)
+        export LOADTEST_CORPUS_DUMP_IN=$ROOT/old-corpus LOADTEST_CORPUS_DUMP_OUT=$ROOT/new-corpus
+        args=(--corpus dispatch-seed)
+        complaint='set one'
+        ;;
+      boot-zero)
+        export LOADTEST_CORPUS_BOOT_SECONDS=0
+        args=(--corpus dispatch-seed)
+        complaint=LOADTEST_CORPUS_BOOT_SECONDS
+        ;;
+      boot-large)
+        export LOADTEST_CORPUS_BOOT_SECONDS=86401
+        args=(--corpus dispatch-seed)
+        complaint=LOADTEST_CORPUS_BOOT_SECONDS
+        ;;
+    esac
+    : >"$trace"
+    if (cmd_seed "${args[@]}") 2>"$ROOT/notes"; then
+      fail "seed accepted $mode corpus options"
+    fi
+    grep -qF "$complaint" "$ROOT/notes" || fail "seed refused $mode for another reason: $(<"$ROOT/notes")"
+    expect_trace ''
+  done
+)
+
 case_replay_manifest_reuse() (
   rig replay-manifest-reuse
   cp -- "$fixtures/build-record-migrate-step.json" "$BIN/envoy-dispatch.json"
@@ -823,10 +872,10 @@ for name in pg-statements step-name; do
   [[ ${1:-all} == all ]] || exit "$failed"
 done
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse | nats-module) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse nats-module; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
