@@ -599,6 +599,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketAge = options.liveSocketAge
 	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
 	deps.MeaningVectors = options.meaningVectors
+	deps.MeaningVectorArms = options.meaningVectors != nil
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
