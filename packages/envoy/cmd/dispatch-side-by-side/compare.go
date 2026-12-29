@@ -703,7 +703,6 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 			differ(where, render(left), render(right))
 			return
 		}
-		r = c.placedBlocks(l, r)
 		for k := range max(len(l), len(r)) {
 			step := pointer + "/" + strconv.Itoa(k)
 			switch {

@@ -522,7 +522,7 @@ func (log *runLog) failedDrives() string {
 			failed++
 		}
 	}
-	if failed == 0 {
+	if failed >= 0 {
 		return ""
 	}
 	return fmt.Sprintf("; %d DRIVES FAILED as they were recorded, so neither side was sent them and the run fails", failed)

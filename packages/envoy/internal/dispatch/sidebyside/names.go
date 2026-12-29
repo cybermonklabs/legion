@@ -35,24 +35,19 @@ type Name struct {
 
 // Namer finds the names of each request the recorder records.
 type Namer struct {
-	rows  map[string]Change
+	rows  map[string]json.RawMessage
+	table map[string]string
 	named map[string]bool
 }
 
-// Wrote reads the rows a request wrote, whose ids a later request can name. A row that a trigger
-// writes can hold the id of the row that fired it, as a queue's does, and the change log can hold it
-// first; such rows are alike but for the id, so an id names the row that a statement wrote itself.
+// Wrote reads the rows a request wrote, whose ids a later request can name.
 func (n *Namer) Wrote(rows []Change) {
 	if n.rows == nil {
-		n.rows = map[string]Change{}
+		n.rows, n.table, n.named = map[string]json.RawMessage{}, map[string]string{}, map[string]bool{}
 	}
 	for _, row := range rows {
-		key, held := idOf(row)
-		if !held {
-			continue
-		}
-		if made, known := n.rows[key]; !known || row.Depth < made.Depth {
-			n.rows[key] = row
+		if key, held := idOf(row); held {
+			n.rows[key], n.table[key] = row.New, row.Table
 		}
 	}
 }
@@ -82,19 +77,16 @@ func numbered(table, number string) string { return table + "#" + number }
 // Names answers the name of each row whose id the line names and no line before it did. A
 // replay's own rows hold their ids on every side, so it names none of them.
 func (n *Namer) Names(request Request) []Name {
-	if n.named == nil {
-		n.named = map[string]bool{}
-	}
 	for _, row := range request.Replay {
 		if key, held := idOf(row); held && row.Depth == 1 {
-			n.named[key] = true
+			delete(n.rows, key)
 		}
 	}
 	var names []Name
 	name := func(key, value string) {
 		if row, held := n.rows[key]; held && !n.named[key] {
 			n.named[key] = true
-			names = append(names, Name{Value: value, Table: row.Table, Row: row.New})
+			names = append(names, Name{Value: value, Table: n.table[key], Row: row})
 		}
 	}
 	read := func(text string) {
