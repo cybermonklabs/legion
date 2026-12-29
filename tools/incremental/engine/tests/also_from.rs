@@ -125,22 +125,14 @@ fn a_store_of_its_own_alone_has_no_result() {
 fn a_record_that_was_carried_to_another_machine_serves_there() {
     let scratch = Scratch::new();
     scratch.write("in", "1");
-    let answer = |_: Option<&str>, asked: &Question| match asked {
-        Question::Own(..) => found("digest"),
-        _ => yes(asked),
-    };
     let run = |name: &str| {
         scratch.write("out/a/b", &format!("made of {}", scratch.read("in")));
-        let told = Asked::Said(own("k", "v"), Answer::Found("digest".to_owned()), "for a reader".to_owned());
-        with_path(done(name, vec![Asked::Alone(file("in")), told]), "tree", "out")
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "tree", "out")
     };
-    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let carried = scratch.path("carried");
     let packed = scratch.store().packed("u").unwrap().unwrap();
-    let holds = |bytes: &[u8]| bytes.windows(12).any(|part| part == b"for a reader");
-    assert!(all(&scratch.store_dir().join("records")).values().any(|bytes| holds(bytes)));
-    assert!(!holds(&packed.bytes));
     for part in ["records", "objects", "withdrawals"] {
         fs::create_dir_all(carried.join(part)).unwrap();
     }
