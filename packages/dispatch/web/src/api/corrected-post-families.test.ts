@@ -1010,21 +1010,27 @@ test("an issue's references read whose refetch fails after a linking comment's d
 
 for (const kind of ["comment", "message"] as const) {
   test(`a reply that quotes a post keeps none of the quoted words, and says that they are withheld, when the read after the post's ${kind}.deleted fails`, async () => {
+    const nodes = [`comment/${POST}#b1`, `message/${POST}#b1`];
     const read = await readAroundAFailedRefetch(
       ["comments", "CORE-1"],
-      [movedMessage(quotingReply("message"), wordyMessage())],
+      nodes.map((node) => {
+        const reply = quotingReply("comment");
+        return { ...reply, reply_block: { ...reply.reply_block, node } } as CommentWithTrees;
+      }),
       correction(kind, POST, false),
-      (cached) => cached?.[0]?.reply_block
+      (cached) => cached?.map((reply) => reply.reply_block)
     );
-    expect(read.before).toMatchObject({ occurrence: 1, quote: OLD_WORDS });
-    expect(read.after).toEqual({
-      block_id: "b1",
-      ...DELETION,
-      node: `message/${POST}#b1`,
-      quote_withheld: true,
-      removed: true,
-      text: "",
-    });
+    expect(read.before?.map((block) => block?.quote)).toEqual([OLD_WORDS, OLD_WORDS]);
+    expect(read.after).toEqual(
+      nodes.map((node) => ({
+        block_id: "b1",
+        ...DELETION,
+        node,
+        quote_withheld: true,
+        removed: true,
+        text: "",
+      }))
+    );
     expect(read.kept).not.toContain(OLD_WORDS);
   });
 

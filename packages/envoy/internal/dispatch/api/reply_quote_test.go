@@ -713,7 +713,7 @@ func deleteAsAnOlderBuild(t *testing.T, database *store.Store, id string) {
 // values. The events written before the delete keep them, as they keep the block's text; an edit
 // of a reply written after the delete writes an event with neither; and the delete event of a
 // reply to a post that stands carries neither either, as it carries no text. No event carries
-// quote_withheld, which the plugins' strict reading of an event's reply_block refuses.
+// quote_withheld, which contracts' strict WrittenReplyBlockSchema does not hold.
 func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	t.Parallel()
 	f := newQuotedPosts(t)

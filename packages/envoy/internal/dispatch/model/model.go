@@ -1658,9 +1658,9 @@ type Comment struct {
 // (comments.replies_to_quote and replies_to_occurrence, and the same two of messages): both or
 // neither, absent on a reply that quotes nothing, as the marks are absent where the post holds
 // none. A read leaves both out once the quoted post is deleted (refs.ReplyBlocks), as they are
-// words of that post, and QuoteWithheld then says that the reply stored a quote. It is no part of
-// this shape's document, because the plugins refuse an event whose reply_block holds a field they
-// do not know: the reads give it (api's replyBlockRead).
+// words of that post, and QuoteWithheld then says that the reply stored a quote. Only the reads
+// give it (api's replyBlockRead): an event's reply_block keeps to the fields of contracts' strict
+// WrittenReplyBlockSchema.
 type ReplyBlock struct {
 	Node       string     `json:"node"`
 	Ref        string     `json:"ref,omitempty"`
