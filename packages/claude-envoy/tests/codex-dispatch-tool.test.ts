@@ -390,6 +390,9 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     )
     expect(dispatchToolRefusal(["login", "--device"])).toContain('"login"')
     expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain('"resend"')
+    expect(dispatchToolRefusal(["agent"])).toContain('"agent"')
+    expect(dispatchToolRefusal(["start-task"])).toContain('"start-task"')
+    expect(dispatchToolRefusal(["declare-wait", "my-key"])).toContain('"declare-wait"')
     expect(dispatchToolRefusal(["logout"])).toContain('"logout"')
     expect(dispatchToolRefusal(["exec", "sh"])).toContain('"exec"')
     expect(dispatchToolRefusal(["constructor"])).toContain('"constructor"')
@@ -877,6 +880,18 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(await readChildRuns(runsFile)).toEqual([])
     expect(result.isError).toBe(true)
     expect(result.text).toContain('"resend"')
+  })
+
+  test("refuses launcher-socket commands (agent, start-task, declare-wait) and runs no child", async () => {
+    const results = []
+    for (const subcommand of ["agent", "start-task", "declare-wait"]) {
+      results.push({ result: await dispatchAnswer(server?.client, [subcommand]), subcommand })
+    }
+    expect(await readChildRuns(runsFile)).toEqual([])
+    for (const { result, subcommand } of results) {
+      expect(result.isError).toBe(true)
+      expect(result.text).toContain(JSON.stringify(subcommand))
+    }
   })
 
   test("refuses unknown subcommands by default and runs no child", async () => {
