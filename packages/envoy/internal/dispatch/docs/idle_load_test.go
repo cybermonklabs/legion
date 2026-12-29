@@ -361,6 +361,32 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 }
 
 //nolint:paralleltest // it writes the package variable coldReadTimeout.
+type statementEnd struct {
+	*storetest.StatementGate
+	mu        sync.Mutex
+	statement context.Context
+	at        func(ctx context.Context, data pgx.TraceQueryEndData)
+}
+
+func (e *statementEnd) hold(statement context.Context, at func(ctx context.Context, data pgx.TraceQueryEndData)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.statement, e.at = statement, at
+}
+
+func (e *statementEnd) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	e.mu.Lock()
+	var at func(ctx context.Context, data pgx.TraceQueryEndData)
+	if e.at != nil && ctx == e.statement {
+		at, e.at = e.at, nil
+	}
+	e.mu.Unlock()
+	if at != nil {
+		at(ctx, data)
+	}
+	e.StatementGate.TraceQueryEnd(ctx, conn, data)
+}
+
 func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -368,7 +394,7 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 	service, _ := newTestServiceInstance(t, database)
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 	waitForLandedAppends(t, service, artifactID)
-	gate := storetest.NewStatementGate()
+	gate := &statementEnd{StatementGate: storetest.NewStatementGate()}
 	versioned := NewPgVersioned(storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate }))
 	logs, logger := testLogger(slog.LevelWarn)
 	versioned.logger = logger
@@ -396,6 +422,15 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
 				t.Fatalf("hold up the read: %v", err)
 			}
+		}},
+		{"after its last row", "select version, update from doc_updates", func(ctx context.Context, _ pgx.Tx) {
+			gate.hold(ctx, func(ctx context.Context, data pgx.TraceQueryEndData) {
+				if data.Err != nil || data.CommandTag.RowsAffected() == 0 || ctx.Err() != nil {
+					t.Fatalf("the read of the stored updates ended with %d rows, error %v and its limit %v, want every row in time",
+						data.CommandTag.RowsAffected(), data.Err, ctx.Err())
+				}
+				testwait.Receive(t, "the read's own limit to end", ctx.Done())
+			})
 		}},
 	} {
 		holder, err := database.Pool.Begin(ctx)
@@ -432,8 +467,8 @@ func TestAnAppendWhoseReadOfTheStoredDocumentPassesItsLimitStoresNothing(t *test
 			t.Fatalf("the same append once its read ends in time left the head at %d, want %d", storedHead(t, database, artifactID), head)
 		}
 	}
-	if reported := linesHolding(logs.String(), "reached its own limit"); strings.Count(reported, "an append's read of the stored document") != 2 {
-		t.Errorf("the two reads that passed their limit logged %q, want a line for each", reported)
+	if reported := linesHolding(logs.String(), "reached its own limit"); strings.Count(reported, "an append's read of the stored document") != 3 {
+		t.Errorf("the three reads that passed their limit logged %q, want a line for each", reported)
 	}
 }
 
