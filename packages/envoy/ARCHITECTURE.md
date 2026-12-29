@@ -137,6 +137,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
+- The stored settings for new issues can name a session of a private project.
+  While any project is private, their read withholds the session from a caller who may not see it, and a save with no session by such a caller keeps the stored one and does not say so.
+
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   `internal/dispatch/app` composes the API from its module list.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
