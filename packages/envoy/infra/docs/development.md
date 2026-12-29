@@ -34,7 +34,7 @@ The [host provider tests](../host/BUILD.bazel) check the resources the host list
 The [planning workflow](../../../../.github/workflows/release-plan-reserve.yaml) freezes the plugin's release inputs before tag reservation.
 They include packages reached by `go list -deps ./cmd/...`, including packages in Envoy's parent module.
 The infrastructure [README](../README.md) and topic pages do not trigger a plugin release.
-Builds run outside `release-production`; publication reacquires that lock and revalidates the exact source tag and public-release coverage before writing.
+Builds run outside `release-production`; publication holds the `release-publish-infra` queue and revalidates the exact source tag and public-release coverage before writing.
 Bare reservations, drafts and prereleases do not advance the previous-release boundary.
 
 The separate `aws-provider.yaml` workflow reserves the fixed `pins.json` version before preparing or building it.

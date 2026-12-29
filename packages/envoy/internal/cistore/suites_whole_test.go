@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -108,7 +109,7 @@ func TestADroppedRunCountsInItsAttempt(t *testing.T) {
 		rerunOf(r, h, "54001", true)
 		r.record(actionsRun(h, "a", 200, "54001", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
 		r.job(h, 200, 2)
-		if err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 202, "54001", "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")); err != nil {
+		if _, err := r.store.NoteDroppedRun(t.Context(), actionsRun(h, "tester", 202, "54001", "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")); err != nil {
 			t.Fatalf("note the dropped run: %v", err)
 		}
 		if placed {
@@ -220,5 +221,65 @@ func TestAnUnplacedRunCountsForNoLaterAttempt(t *testing.T) {
 	st.JobAttempts[201] = 2
 	if gaps := suiteGaps(st, ""); len(gaps) != 0 {
 		t.Fatalf("with both runs placed in attempt 2 the suite gave gaps %+v, want none", gaps)
+	}
+}
+
+func TestOnlyAShortRerunIsAskedForAtOnce(t *testing.T) {
+	t.Parallel()
+	const app = "4242"
+	suite := func(id string, attempt, runs, counted int) func(*State) {
+		return func(st *State) {
+			facts := SuiteFacts{RunID: "9" + id}
+			for n := 1; n <= attempt; n++ {
+				facts.Attempts = append(facts.Attempts, Attempt{Number: n})
+			}
+			st.SuiteFacts[id] = facts
+			st.Suites[id] = Suite{ID: id, AppID: contracts.GithubActionsAppID, Status: "completed", LatestRuns: counted, CompletedAttempt: attempt}
+			for n := range runs {
+				run := checkRunID(100*len(st.Runs) + n + 1)
+				name := id + string(rune('a'+n))
+				check := Check{Name: name, CheckRunID: run, SuiteID: id, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", RunAttempt: attempt}
+				st.Checks[name], st.Runs[name] = check, []Check{check}
+			}
+		}
+	}
+	missing := func(st *State) {
+		check := Check{Name: "lone", CheckRunID: 900, SuiteID: "77", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success"}
+		st.Checks["lone"], st.Runs["lone"] = check, []Check{check}
+	}
+	running := func(st *State) {
+		st.Checks["slow"] = Check{Name: "slow", CheckRunID: 901, SuiteID: "1", AppID: contracts.GithubActionsAppID, Status: "in_progress"}
+	}
+	for _, row := range []struct {
+		name       string
+		webhook    bool
+		with       []func(*State)
+		verdictApp string
+		rerun      bool
+		short      map[string]string
+	}{
+		{"a whole re-run", true, []func(*State){suite("1", 2, 2, 2)}, app, false, nil},
+		{"a short re-run", true, []func(*State){suite("1", 2, 1, 2)}, app, true, map[string]string{"1": "91"}},
+		{"two short re-runs", true, []func(*State){suite("1", 2, 1, 2), suite("2", 3, 1, 3)}, app, true, map[string]string{"1": "91", "2": "92"}},
+		{"a short first attempt", true, []func(*State){suite("1", 1, 1, 2)}, app, false, map[string]string{}},
+		{"a short re-run beside a short first attempt", true, []func(*State){suite("1", 2, 1, 2), suite("2", 1, 1, 2)}, app, true, map[string]string{"1": "91"}},
+		{"a short re-run beside a run whose suite is missing", true, []func(*State){suite("1", 2, 1, 2), missing}, app, false, map[string]string{}},
+		{"a short re-run with a run that has not ended", true, []func(*State){suite("1", 2, 1, 2), running}, app, false, nil},
+		{"a short re-run no webhook marked", false, []func(*State){suite("1", 2, 1, 2)}, app, false, map[string]string{"1": "91"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st := State{Owner: "o", Repo: "r", Number: "1", SHA: "s", Webhook: row.webhook, RunsWhole: true, Generation: 1,
+				Checks: map[string]Check{}, Suites: map[string]Suite{}, Runs: map[string][]Check{}, SuiteFacts: map[string]SuiteFacts{}}
+			for _, with := range row.with {
+				with(&st)
+			}
+			if got := cachedOf(st, 1, row.verdictApp).rerun; got != row.rerun {
+				t.Errorf("rerun %t, want %t", got, row.rerun)
+			}
+			if got := (HeadRecord{state: st}).ShortReruns(row.verdictApp); !maps.Equal(got, row.short) {
+				t.Errorf("short re-runs %v, want %v", got, row.short)
+			}
+		})
 	}
 }

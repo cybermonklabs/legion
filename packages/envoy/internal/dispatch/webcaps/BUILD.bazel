@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "webcaps",
-    srcs = ["webcaps.go"],
+    srcs = [
+        "generated.go",
+        "webcaps.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/webcaps",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
@@ -14,4 +17,11 @@ go_test(
     srcs = ["webcaps_test.go"],
     embed = [":webcaps"],
     deps = ["//packages/envoy/internal/contracts"],
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )
