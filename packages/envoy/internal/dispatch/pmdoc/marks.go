@@ -619,10 +619,10 @@ func openMark(mark Mark) string {
 	}
 }
 
-func closeMark(mark Mark, escapePipes, rawTitles bool) string {
+func closeMark(mark Mark, escapePipes bool) string {
 	if mark.Type == "link" {
 		link := attrsOf[LinkAttrs](mark.Attrs.Core)
-		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes, rawTitles) + ")"
+		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
 	}
 	return openMark(mark)
 }

@@ -35,7 +35,6 @@ type renderer struct {
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
 	spanBudget                         int
-	rawTitles                          bool
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
@@ -51,6 +50,14 @@ type BlockOffset struct {
 
 func Render(doc *Node) (string, error) {
 	r, err := render(doc, maxSpanCells)
+	if err != nil {
+		return "", err
+	}
+	return r.b.String(), nil
+}
+
+func renderSpanless(doc *Node) (string, error) {
+	r, err := render(doc, 0)
 	if err != nil {
 		return "", err
 	}
@@ -92,28 +99,7 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
-// renderDocument writes each line feed of a title as a reference, or as it is where the references take the
-// document past MaxDocumentBytes, so that no write is refused for their bytes.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
-	r, err := renderTitles(doc, spanCells, validate, recordLayout, false)
-	if err != nil || r.b.Len() <= MaxDocumentBytes {
-		return r, err
-	}
-	if held, _ := titlesOverLines(doc); !held {
-		return r, nil
-	}
-	return renderTitles(doc, spanCells, false, recordLayout, true)
-}
-
-// renderBeside renders doc with its titles as raw says, to judge it beside a rendering that wrote them so.
-func renderBeside(doc *Node, spanCells int, raw bool) (*renderer, error) {
-	if !raw {
-		return render(doc, spanCells)
-	}
-	return renderTitles(doc, spanCells, true, false, true)
-}
-
-func renderTitles(doc *Node, spanCells int, validate, recordLayout, rawTitles bool) (r *renderer, err error) {
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -137,10 +123,10 @@ func renderTitles(doc *Node, spanCells int, validate, recordLayout, rawTitles bo
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, rawTitles)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, rawTitles)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -151,11 +137,10 @@ func renderTitles(doc *Node, spanCells int, validate, recordLayout, rawTitles bo
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout, rawTitles bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, rawTitles: rawTitles}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
-		r.layout.incremental = !rawTitles
 	}
 	r.blocks(doc.Children, "")
 	if r.err != nil {
@@ -757,7 +742,7 @@ func asciiControl(char rune) bool {
 	return char < ' ' || char == 0x7f
 }
 
-func titleSuffix(title string, escapePipes, raw bool) string {
+func titleSuffix(title string, escapePipes bool) string {
 	if title == "" {
 		return ""
 	}
@@ -776,8 +761,8 @@ func titleSuffix(title string, escapePipes, raw bool) string {
 		case char == '\r':
 			written.WriteString("&#13;")
 			continue
-		case char == '\n' && !raw:
-			written.WriteString(titleLineFeed)
+		case char == '\n':
+			written.WriteString("&#10;")
 			continue
 		}
 		written.WriteByte(char)

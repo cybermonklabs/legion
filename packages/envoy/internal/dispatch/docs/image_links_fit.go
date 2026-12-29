@@ -31,7 +31,7 @@ func fitWithoutImageLinks(refused error, before, after renderedTree) (previous, 
 			return before, after, err
 		}
 	}
-	return previous, fitted, weighWrite(previous.markdown, fitted.markdown, previous.tree, fitted.tree)
+	return previous, fitted, weighRendering(previous.markdown, fitted.markdown)
 }
 
 func (op *liveOperation) dropImageLinks(refused error, before, after renderedTree, answered *renderedTree) (previous, fitted renderedTree, err error) {
