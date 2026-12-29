@@ -68,6 +68,13 @@ function placeOf(element: HTMLElement | null): number | undefined {
   return element === null ? undefined : element.getBoundingClientRect().top;
 }
 
+function scrollerOf(element: HTMLElement): HTMLElement | null {
+  const box = whatScrolls(element);
+  if (box !== null) return box;
+  const page = document.scrollingElement;
+  return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
+}
+
 export default function ConversationTreeTab({
   issueKey,
   isClosed,
@@ -223,28 +230,85 @@ export default function ConversationTreeTab({
   }, [answering, tree.rows]);
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
-  if (list !== null) {
-    const id =
-      selected !== null && itemOf.has(selected)
-        ? selected
-        : [...list.children]
-            .find((child) => child.getBoundingClientRect().bottom > 0)
-            ?.getAttribute(ROW_ATTRIBUTE);
-    const top = id == null ? undefined : placeOf(document.getElementById(rowDomId(id)));
-    anchor.current = id == null || top === undefined ? undefined : { id, top };
-  }
+  const room = useRef<HTMLDivElement>(null);
+  const anchorState = useRef({ itemOf, list, selected, visible });
+  anchorState.current = { itemOf, list, selected, visible };
+  const keeper = useRef({
+    hold: () => {
+      const before = anchor.current;
+      const { list: drawn, visible: shownNow } = anchorState.current;
+      if (before === undefined || drawn === null || !shownNow) return;
+      const element = document.getElementById(rowDomId(before.id));
+      const top = placeOf(element);
+      if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
+      const moved = top - before.top;
+      if (Math.abs(moved) < 1) return;
+      const grow = (by: number) => {
+        if (room.current !== null) {
+          room.current.style.height = `${room.current.offsetHeight + Math.ceil(by)}px`;
+        }
+      };
+      let box = scrollerOf(element);
+      if (box === null && moved > 0) {
+        grow(moved + window.innerHeight);
+        box = scrollerOf(element);
+      }
+      if (box === null) return;
+      const short = box.scrollTop + moved - (box.scrollHeight - box.clientHeight);
+      if (moved > 0 && short > 0) grow(short);
+      box.scrollTop += moved;
+    },
+    record: () => {
+      const {
+        itemOf: items,
+        list: drawn,
+        selected: chosen,
+        visible: shownNow,
+      } = anchorState.current;
+      if (drawn === null || !shownNow || drawn.getClientRects().length === 0) {
+        anchor.current = undefined;
+        return;
+      }
+      const inView = (id: string | null | undefined): id is string => {
+        if (id == null || !items.has(id)) return false;
+        const box = document.getElementById(rowDomId(id))?.getBoundingClientRect();
+        return box !== undefined && box.bottom > 0 && box.top < window.innerHeight;
+      };
+      const focus = document.activeElement;
+      const focusedRow =
+        focus !== null && drawn.contains(focus)
+          ? focus.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE)
+          : undefined;
+      const id = inView(focusedRow)
+        ? focusedRow
+        : inView(chosen)
+          ? chosen
+          : [...drawn.children]
+              .find((child) => child.getBoundingClientRect().bottom > 0)
+              ?.getAttribute(ROW_ATTRIBUTE);
+      const top = id == null ? undefined : placeOf(document.getElementById(rowDomId(id)));
+      anchor.current = id == null || top === undefined ? undefined : { id, top };
+    },
+  });
+  if (list !== null) keeper.current.record();
   useLayoutEffect(() => {
-    const before = anchor.current;
-    if (before === undefined || list === null) return;
-    const element = document.getElementById(rowDomId(before.id));
-    const top = placeOf(element);
-    if (element === null || top === undefined) return;
-    const moved = top - before.top;
-    if (Math.abs(moved) < 1) return;
-    const scroller = whatScrolls(element);
-    if (scroller === null) window.scrollBy(0, moved);
-    else scroller.scrollTop += moved;
+    keeper.current.hold();
+    keeper.current.record();
   }, [list, shown]);
+  useEffect(() => {
+    if (list === null) return;
+    const { hold, record } = keeper.current;
+    const watch = new ResizeObserver(() => {
+      hold();
+      record();
+    });
+    watch.observe(list);
+    window.addEventListener("scroll", record, { capture: true, passive: true });
+    return () => {
+      watch.disconnect();
+      window.removeEventListener("scroll", record, { capture: true });
+    };
+  }, [list]);
 
   const save = useCallback(
     (row: string, draft: string) => {
@@ -613,19 +677,14 @@ export default function ConversationTreeTab({
     <NoTooltips>
       <div className="@container/tab" data-testid="tree-tab">
         <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
-          {entries.length === 0 ? null : (
-            <aside className="hidden w-[220px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[280px]">
-              <div
-                className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3"
-                data-tree-map-pane=""
-              >
-                <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
-                  {TREE_WORDS.contents}
-                </h2>
-                {map}
-              </div>
-            </aside>
-          )}
+          <aside className="hidden w-[220px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[280px]">
+            <div className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3" data-tree-map-pane="">
+              <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
+                {TREE_WORDS.contents}
+              </h2>
+              {map}
+            </div>
+          </aside>
           <div className="@container/tree min-w-0 flex-1">
             <div className="mx-auto max-w-[880px] py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
               {entries.length === 0 ? null : (
@@ -639,6 +698,7 @@ export default function ConversationTreeTab({
                 onClick={onClick}
                 onFocus={onFocus}
                 onPointerDown={onPointerDown}
+                className="[overflow-anchor:none]"
                 ref={setList}
                 role="tree"
               >
@@ -694,6 +754,7 @@ export default function ConversationTreeTab({
                   );
                 })}
               </div>
+              <div aria-hidden data-tree-room="" ref={room} />
             </div>
           </div>
         </div>
