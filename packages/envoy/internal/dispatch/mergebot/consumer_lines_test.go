@@ -27,7 +27,7 @@ import (
 func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	r := newRunnerConsumerRig(t)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
@@ -47,7 +47,6 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	if err := c.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.Close() })
 	read := func() error {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
