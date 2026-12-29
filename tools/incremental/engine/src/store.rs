@@ -2,7 +2,7 @@
 //! and checked when it is read.
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
-use crate::file;
+use crate::file::{self, Unread};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
@@ -199,12 +199,32 @@ impl Withdrawn {
     }
 }
 
+/// Whose records a store takes in. Those of another version serve no run, and to take them in costs as much as its own.
+enum Takes {
+    /// Those of each version.
+    All,
+    /// None before the engine is made, which says of which version it is ([`Store::serve`]).
+    None,
+    /// Those of this plug-in and version. The others wait ([`Store::waiting`]).
+    Of(Maker),
+}
+
+/// A file of records that waits, from this store or from one whose results serve here too.
+struct Waiting {
+    file: Unread,
+    dir: PathBuf,
+    /// What was withdrawn in that other store.
+    withdrawn: Option<Rc<Withdrawn>>,
+}
+
 /// A store in a directory.
 pub struct Store {
     dir: PathBuf,
     /// The stores whose results serve here too ([`Store::also_from`]).
     others: Vec<PathBuf>,
     records: HashMap<String, Vec<Rc<Record>>>,
+    takes: Takes,
+    waiting: Vec<Waiting>,
     newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
@@ -241,6 +261,16 @@ pub struct Packed {
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, Takes::All)
+    }
+
+    /// Opens it for an engine that is made next. That one takes in the records of its own version alone, and what it needs of
+    /// the others ([`Store::meet`]).
+    pub fn open_to_run(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, Takes::None)
+    }
+
+    fn open_with(dir: &Path, takes: Takes) -> Result<Self> {
         for part in ["records", "objects", "views", "withdrawals", "scratch", "halves", "originals"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
@@ -254,6 +284,8 @@ impl Store {
             dir,
             others: Vec::new(),
             records: HashMap::new(),
+            takes,
+            waiting: Vec::new(),
             newest: 0,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
@@ -265,11 +297,61 @@ impl Store {
             refused: Vec::new(),
             damaged: None,
         };
-        for (name, records) in store.read_all(&store.dir.clone())? {
-            store.files.insert(name);
-            records.into_iter().for_each(|record| store.add(record));
-        }
+        store.read_all(&store.dir.clone(), None)?;
         Ok(store)
+    }
+
+    /// Takes in the records of this version, where the store was opened for an engine that is made next.
+    pub fn serve(&mut self, maker: &Maker) {
+        if !matches!(self.takes, Takes::All) {
+            self.takes = Takes::Of(maker.clone());
+            self.take_waiting(false);
+        }
+    }
+
+    /// Takes in the records of the other versions too, where one of these units has a record only there: that says why it runs,
+    /// and what it read then says after which others.
+    pub fn meet<'u>(&mut self, units: impl IntoIterator<Item = &'u str>) {
+        let is_there = |unit: &str| self.waiting.iter().any(|one| one.file.has(unit));
+        if !self.waiting.is_empty() && units.into_iter().any(|unit| !self.records.contains_key(unit) && is_there(unit))
+        {
+            self.take_waiting(true);
+        }
+    }
+
+    /// Whether there are records of another version that were not taken in.
+    pub fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Takes in the files that wait: all of them, or those that this store serves.
+    fn take_waiting(&mut self, all: bool) {
+        let _span = Span::new(Class::Records);
+        for one in std::mem::take(&mut self.waiting) {
+            if all || self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
+        }
+    }
+
+    fn serves(&self, by: &Maker) -> bool {
+        match &self.takes {
+            Takes::All => true,
+            Takes::None => false,
+            Takes::Of(maker) => (&maker.plugin, &maker.version) == (&by.plugin, &by.version),
+        }
+    }
+
+    fn take(&mut self, Waiting { file, dir, withdrawn }: Waiting) {
+        match file.records(&mut self.facts).on(dir.join("records").join(&file.name).display()) {
+            Ok(records) => {
+                let serves =
+                    |record: &Record| withdrawn.as_ref().is_none_or(|all| all.forbids(record.first()).is_none());
+                records.into_iter().filter(serves).for_each(|record| self.add(record));
+            }
+            Err(error) => {
+                self.files.remove(&file.name);
+                self.refused.push(error);
+            }
+        }
     }
 
     /// Opens the store to read it alone, where there is one: none is made.
@@ -282,10 +364,10 @@ impl Store {
     /// store: a look writes no store where no run ever made one. Nothing is kept from it, and none of its records can serve.
     pub fn open_for_look(dir: &Path) -> Result<(Self, Option<Apart>)> {
         if Self::is_whole(dir)? {
-            return Ok((Self::open(dir)?, None));
+            return Ok((Self::open_to_run(dir)?, None));
         }
         let apart = Apart::new()?;
-        Ok((Self::open(&apart.0)?, Some(apart)))
+        Ok((Self::open_to_run(&apart.0)?, Some(apart)))
     }
 
     /// The newest record of a good run of this unit, to be carried to another machine. A directory that has this file below
@@ -324,10 +406,7 @@ impl Store {
         }
         let mut withdrawn = Rc::default();
         Withdrawn::read(&mut withdrawn, dir)?;
-        for (_, records) in self.read_all(dir)? {
-            let records = records.into_iter().filter(|record| withdrawn.forbids(record.first()).is_none());
-            records.for_each(|record| self.add(record));
-        }
+        self.read_all(dir, Some(withdrawn))?;
         self.others.push(dir.to_owned());
         Ok(())
     }
@@ -335,10 +414,7 @@ impl Store {
     /// Takes the records that other engines wrote since this store was opened or looked at last.
     pub fn refresh(&mut self) -> Result<()> {
         let refused = self.refused.len();
-        for (name, records) in self.read_all(&self.dir.clone())? {
-            self.files.insert(name);
-            records.into_iter().for_each(|record| self.add(record));
-        }
+        self.read_all(&self.dir.clone(), None)?;
         // Those that were refused before were told then.
         let told: BTreeSet<String> = self.refused[..refused].iter().map(ToString::to_string).collect();
         let new = self.refused.split_off(refused).into_iter().filter(|error| !told.contains(&error.to_string()));
@@ -346,10 +422,10 @@ impl Store {
         Ok(())
     }
 
-    /// The records in each file of a store that this one does not have yet. One that is refused is noted.
-    fn read_all(&mut self, dir: &Path) -> Result<Vec<(String, Vec<Record>)>> {
+    /// Reads each file of records of a store that this one does not have yet, and takes in those that it serves. `withdrawn` is
+    /// what was withdrawn there, where it is another store. One that is refused is noted.
+    fn read_all(&mut self, dir: &Path, withdrawn: Option<Rc<Withdrawn>>) -> Result<()> {
         let _span = Span::new(Class::Records);
-        let mut all = Vec::new();
         for entry in fs::read_dir(dir.join("records")).on(dir.display())? {
             let path = entry.on(dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -358,33 +434,36 @@ impl Store {
                 continue;
             }
             // Another engine can collect at this moment.
-            let bytes = match fs::read(&path) {
+            let file = match fs::read(&path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                bytes => bytes.on(path.display()),
-            };
-            if let Ok(bytes) = &bytes {
-                profile::bytes(Class::Records, bytes.len());
-            }
-            let mut is_damaged = bytes.is_err();
-            let records = bytes.and_then(|bytes| {
-                let records = file::read_records(&mut self.facts, &name, &bytes).on(path.display());
-                if file::is_of_before(&bytes) {
-                    self.of_before.insert(name.clone());
+                Err(why) => Err(file::Refused { why: Error::new(why.to_string()), is_damaged: true }),
+                Ok(bytes) => {
+                    profile::bytes(Class::Records, bytes.len());
+                    Unread::new(name.clone(), bytes)
                 }
-                is_damaged = records.is_err() && !file::is_whole(&name, &bytes);
-                records
-            });
-            if is_damaged {
-                let at = fs::metadata(&path).and_then(|there| there.modified()).unwrap_or_else(|_| SystemTime::now());
-                let of = Some((millis(at), path.display().to_string()));
-                self.damaged = self.damaged.take().max(of);
-            }
-            match records {
-                Ok(records) => all.push((name, records)),
-                Err(error) => self.refused.push(error),
+            };
+            match file {
+                Ok(file) => {
+                    if file.is_of_before() {
+                        self.of_before.insert(name.clone());
+                    }
+                    if withdrawn.is_none() {
+                        self.files.insert(name);
+                    }
+                    let one = Waiting { file, dir: dir.to_owned(), withdrawn: withdrawn.clone() };
+                    if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
+                }
+                Err(refused) => {
+                    if refused.is_damaged {
+                        let at = fs::metadata(&path).and_then(|there| there.modified());
+                        let of = (millis(at.unwrap_or_else(|_| SystemTime::now())), path.display().to_string());
+                        self.damaged = self.damaged.take().max(Some(of));
+                    }
+                    self.refused.push(Error::new(format!("{}: {}", path.display(), refused.why)));
+                }
             }
         }
-        Ok(all)
+        Ok(())
     }
 
     /// Notes that the result of the record with this name was used.
@@ -411,9 +490,14 @@ impl Store {
         &all[..all.len().min(LOOKED_AT)]
     }
 
-    /// The units of which there are records.
+    /// The units of which there are records, of whichever version. One can come more than once.
     pub fn units(&self) -> impl Iterator<Item = &String> {
-        self.records.keys()
+        self.records.keys().chain(self.waiting.iter().flat_map(|one| one.file.units()))
+    }
+
+    /// The outputs of this unit in the records of other versions that were not taken in.
+    pub fn waiting(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
+        self.waiting.iter().flat_map(|one| one.file.outputs(unit)).collect()
     }
 
     /// The questions that the run of the one record asked itself and the other record does not have.
@@ -699,6 +783,9 @@ impl Store {
     pub fn outputs_named(&self, name: &str) -> Result<BTreeSet<(String, PathBuf)>> {
         if let Some(refused) = self.refused.first() {
             return Err(Error::new(format!("a file cannot be read and may name what is in use: {refused}")));
+        }
+        if !self.waiting.is_empty() {
+            return Err(Error::new("the store was opened for a run, and records of another version were not taken in"));
         }
         let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
         let of = |record: &Rc<Record>| match record.outputs.get(name)? {
@@ -1136,6 +1223,7 @@ impl Store {
     ///
     /// So `collect(Duration::ZERO, _)` still empties the store, and a unit that lives keeps the results the caller promised.
     pub fn collect(&mut self, age: Duration, newest: usize) -> Result<Collected> {
+        self.take_waiting(true);
         if let Some(refused) = self.refused.first() {
             let what = "nothing is removed, because a file cannot be read and may name what is in use";
             return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));

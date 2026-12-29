@@ -9,8 +9,8 @@ mod common;
 
 use common::*;
 use incremental::engine::Engine;
-use incremental::message::{Question, Verdict};
-use incremental::store::Maker;
+use incremental::message::{Question, Verdict, Why};
+use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -244,6 +244,41 @@ fn a_record_of_the_version_before_in_another_store_serves_and_is_not_written_her
     engine.finish_all().unwrap();
     engine.close().unwrap();
     assert!(records(&scratch).is_empty());
+}
+
+/// Both at once: the version before wrote it, and for another version of the plug-in. What it made is known, nothing else of it
+/// is taken in, and it says why a unit runs.
+#[test]
+fn a_record_of_the_version_before_for_another_version_of_the_plug_in() {
+    let scratch = left_by_7();
+    let maker =
+        |version: &str| Maker { plugin: "older-host".to_owned(), version: version.to_owned(), ..Maker::default() };
+    let open = |version: &str| {
+        let mut store = Store::open_to_run(&scratch.store_dir()).unwrap();
+        store.serve(&maker(version));
+        store
+    };
+    let (all, own, other) = (scratch.store(), open("1"), open("2"));
+    assert!(other.facts.notes.is_empty());
+    for unit in UNITS {
+        let outputs: Vec<_> = all.records(unit).iter().map(|record| record.outputs.clone()).collect();
+        assert!(!outputs.is_empty() && other.records(unit).is_empty(), "{unit}");
+        let waiting = other.waiting(unit);
+        assert!(
+            waiting.len() == outputs.len() && outputs.iter().all(|one| waiting.contains(one)),
+            "{unit}: {waiting:?}"
+        );
+        assert_eq!((own.records(unit), own.waiting(unit).len()), (all.records(unit), 0), "{unit}");
+    }
+    let mut engine = Engine::new(World::new(scratch.path("")), other, None, maker("2")).unwrap();
+    let known = [
+        (Question::MayKeep("content".to_owned()), found("yes")),
+        (Question::Asks("content".to_owned()), value(json!({}))),
+    ];
+    engine.found(None, known.into());
+    let told = engine.hold(&[unit("content")]).unwrap();
+    let why = "older-host 1 made it, and this is older-host 2";
+    assert!(matches!(&told[..], [Verdict::Run(Why::Excluded(said))] if said == why), "{told:?}");
 }
 
 /// What an engine that saw the run itself wrote. It names files of the machine, so here the unit may run, and not for want of

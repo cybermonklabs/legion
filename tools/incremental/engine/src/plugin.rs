@@ -124,6 +124,12 @@ pub trait Plugin {
     fn vouch(&mut self, _ended: &[&str]) -> Option<String> {
         None
     }
+    /// Comes where the outputs of a unit are about to be put back in their places, once for the unit, and only where one
+    /// of them is not there. What the plug-in writes beside an output, and that no store holds, belongs here: a run that
+    /// is killed after this leaves no outputs in their places without it.
+    fn outputs_come_back(&mut self, _unit: &str) -> Result<()> {
+        Ok(())
+    }
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}
@@ -200,6 +206,7 @@ impl Names {
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
             used: ran.used,
+            touched: ran.touched,
             sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,

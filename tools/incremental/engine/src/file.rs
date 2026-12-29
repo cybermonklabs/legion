@@ -12,6 +12,7 @@ use crate::today::{Back, Found, Key, Layer};
 use crate::views::{Digest, Item, Pair, ViewNo, Views, Written, WrittenItem};
 use crate::world::{Known, Stamp, Stamps, digest};
 use crate::{Error, On, Result};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -56,7 +57,7 @@ enum Form {
 }
 
 /// Whether the version before wrote this file of records.
-pub fn is_of_before(bytes: &[u8]) -> bool {
+fn is_of_before(bytes: &[u8]) -> bool {
     bytes.strip_prefix(BEFORE.as_bytes()).is_some_and(|rest| rest.starts_with(b" "))
 }
 
@@ -317,6 +318,36 @@ impl<'a> Reader<'a> {
         whole.then_some(list)
     }
 
+    /// Goes past as many as a number says.
+    fn pass<T>(&mut self, mut read: impl FnMut(&mut Self) -> Option<T>) -> Option<()> {
+        for _ in 0..self.count()? {
+            read(self)?;
+        }
+        Some(())
+    }
+
+    fn pass_question(&mut self) -> Option<()> {
+        let kind = self.byte()?;
+        self.bytes()?;
+        if matches!(kind, 12 | 16) { self.pass(Self::bytes) } else { self.bytes().map(|_| ()) }
+    }
+
+    fn pass_answer(&mut self) -> Option<()> {
+        match self.byte()? {
+            0 | 1 => Some(()),
+            2 => self.bytes().map(|_| ()),
+            _ => None,
+        }
+    }
+
+    fn outputs(&mut self) -> Option<BTreeMap<String, Kept>> {
+        let outputs = self.all(|from| {
+            let (name, path, content) = (from.string()?, from.maybe(Reader::string)?, from.string()?);
+            Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(read(&path), content))))
+        })?;
+        Some(outputs.into_iter().collect())
+    }
+
     fn one_of<T: Clone>(&mut self, all: &[T]) -> Option<T> {
         all.get(usize::try_from(self.number()?).ok()?).cloned()
     }
@@ -538,14 +569,131 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     to.finish(RECORDS)
 }
 
+/// A file of records that is what was written under its name. Its questions and notes are only bytes until
+/// [`Unread::records`] takes them in, which is most of the work of reading it.
+pub struct Unread {
+    /// Its name.
+    pub name: String,
+    /// Who made its records.
+    pub maker: Maker,
+    form: Form,
+    bytes: Vec<u8>,
+    /// Where in the bytes it says who made it.
+    at: usize,
+    /// Where the outputs of each record begin in the bytes, by unit.
+    made: OnceCell<HashMap<String, Vec<usize>>>,
+}
+
+/// Why a file of records is not used.
+pub struct Refused {
+    /// The reason.
+    pub why: Error,
+    /// Whether it is another thing than what was written under its name, by whichever version.
+    pub is_damaged: bool,
+}
+
+impl Unread {
+    /// Checks a file of records with this name.
+    pub fn new(name: String, bytes: Vec<u8>) -> std::result::Result<Self, Refused> {
+        match made_by(&name, &bytes) {
+            Ok((maker, form, at)) => Ok(Self { name, maker, form, bytes, at, made: OnceCell::new() }),
+            Err(why) => Err(Refused { why, is_damaged: !is_whole(&name, &bytes) }),
+        }
+    }
+
+    /// Its records.
+    pub fn records(&self, facts: &mut Facts) -> Result<Vec<Record>> {
+        let mut from = Reader(&self.bytes[self.at..]);
+        let records = records(&mut from, facts, &self.name, self.form).filter(|_| from.0.is_empty());
+        let records = records.ok_or_else(|| Error::new("it is not written as this version says"))?;
+        debug_assert!(self.says_the_same(&records), "{} has other outputs than it says at a glance", self.name);
+        Ok(records)
+    }
+
+    /// Whether [`Unread::find_made`] found the units and the outputs of these records, which are all that it has.
+    fn says_the_same(&self, records: &[Record]) -> bool {
+        let count: usize = self.made().values().map(Vec::len).sum();
+        count == records.len() && records.iter().all(|record| self.outputs(&record.unit).contains(&record.outputs))
+    }
+
+    /// Whether the version before wrote it.
+    pub fn is_of_before(&self) -> bool {
+        self.form == Form::Before
+    }
+
+    /// The units of its records.
+    pub fn units(&self) -> impl Iterator<Item = &String> {
+        self.made().keys()
+    }
+
+    /// Whether it has a record of this unit.
+    pub fn has(&self, unit: &str) -> bool {
+        self.made().contains_key(unit)
+    }
+
+    /// The outputs of its records of this unit.
+    pub fn outputs(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
+        let places = self.made().get(unit).into_iter().flatten();
+        places.filter_map(|at| Reader(self.bytes.get(*at..)?).outputs()).collect()
+    }
+
+    /// One that is not written as this version says has none here, and is refused where its records are taken in.
+    fn made(&self) -> &HashMap<String, Vec<usize>> {
+        self.made.get_or_init(|| self.find_made().unwrap_or_default())
+    }
+
+    /// Goes past all that [`records`] reads, and stops only at the unit and the outputs of each.
+    fn find_made(&self) -> Option<HashMap<String, Vec<usize>>> {
+        let mut from = Reader(&self.bytes[self.at..]);
+        from.maker()?;
+        from.number()?;
+        from.pass(Reader::pass_question)?;
+        from.pass(|from| {
+            from.number()?;
+            from.pass_answer()?;
+            from.maybe(Reader::pass_answer)
+        })?;
+        from.pass(|from| from.pass(Reader::number))?;
+        let mut made: HashMap<String, Vec<usize>> = HashMap::new();
+        from.pass(|from| {
+            let unit = from.string()?;
+            from.maybe(Reader::bytes)?;
+            from.maybe(Reader::number)?;
+            from.number()?;
+            from.number()?;
+            if from.byte()? >= 2 {
+                from.pass(Reader::number)?;
+            }
+            from.maybe(Reader::bytes)?;
+            from.byte()?;
+            made.entry(unit).or_default().push(self.bytes.len() - from.0.len());
+            from.pass(|from| {
+                from.bytes()?;
+                from.maybe(Reader::bytes)?;
+                from.bytes()
+            })?;
+            if self.form == Form::This {
+                from.maybe(|from| {
+                    from.digest()?;
+                    from.maybe(Reader::bytes)?;
+                    from.byte()
+                })?;
+            }
+            from.pass(Reader::number)
+        })?;
+        from.0.is_empty().then_some(made)
+    }
+}
+
 /// Whether a file has what was written under this name, by whichever version.
-pub fn is_whole(name: &str, bytes: &[u8]) -> bool {
+fn is_whole(name: &str, bytes: &[u8]) -> bool {
     let end = bytes.iter().position(|byte| *byte == b'\n');
     end.is_some_and(|end| digest(&bytes[end + 1..]) == name)
 }
 
-/// Reads a file of records with this name.
-pub fn read_records(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<Record>> {
+/// Who made the records of a file with this name, once the file was found to be whole and of a version that this one reads. Also
+/// which of these it is, and where in the bytes it says who.
+fn made_by(name: &str, bytes: &[u8]) -> Result<(Maker, Form, usize)> {
     let form = if is_of_before(bytes) { Form::Before } else { Form::This };
     let mut from = Reader::open(if form == Form::Before { BEFORE } else { RECORDS }, Some(name), bytes)?;
     // The version before says nothing of the rules. They were the same: `SHARED` did not go up since.
@@ -554,8 +702,9 @@ pub fn read_records(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<R
     if let Some(shared) = shared {
         return Err(Error::new(format!("version {shared} of the engine's rules made it, and this is {SHARED}")));
     }
-    let records = records(&mut from, facts, name, form).filter(|_| from.0.is_empty());
-    records.ok_or_else(|| Error::new("it is not written as this version says"))
+    let at = bytes.len() - from.0.len();
+    let maker = from.maker().ok_or_else(|| Error::new("it is not written as this version says"))?;
+    Ok((maker, form, at))
 }
 
 fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Option<Vec<Record>> {
@@ -585,11 +734,7 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
             3 => Some(Observer::User),
             _ => return None,
         };
-        let outputs = from.all(|from| {
-            let (name, path, content) = (from.string()?, from.maybe(Reader::string)?, from.string()?);
-            Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(read(&path), content))))
-        })?;
-        let outputs = outputs.into_iter().collect();
+        let outputs = from.outputs()?;
         let sees = |from: &mut Reader| {
             let (view, keys) = (from.digest()?, from.maybe(Reader::string)?);
             let list = match from.byte()? {
@@ -897,11 +1042,10 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
 /// These stamps as a file.
 pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     let mut to = Writer::default();
-    let mut order: Vec<_> = stamps.files.iter().collect();
-    order.sort_by_key(|(path, _)| *path);
     to.text(&stamps.whose);
-    to.count(order.len());
-    for (path, Known { stamp, content, may }) in order {
+    to.count(stamps.files.len());
+    // They come in no order: a reader puts them into a map again, and to sort many paths takes longer than all the rest.
+    for (path, Known { stamp, content, may }) in &stamps.files {
         to.bytes(path.as_os_str().as_bytes());
         for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
             to.number(number);

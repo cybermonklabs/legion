@@ -494,7 +494,9 @@ fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["c"], &file("in")));
-    assert_eq!(ends["d"], KEPT, "d does not need c, so it is decided before c runs");
+    // `d` needs `c` for nothing, so it is decided before `c` runs and kept on the answer that it had. The run decides it
+    // again at `c`'s end, because its own answer rests on what `c` makes (`Reads::of`), and so it runs in this run.
+    assert!(ran_for(&ends["d"], &question), "{ends:?}");
     assert!(ran_for(&ends["b"], &question), "{ends:?}");
 }
 
