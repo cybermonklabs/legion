@@ -152,7 +152,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
-		messageInput.sendRequestKey = &claim.key
+		messageInput.sendRequestKey = &claim.logical
 	}
 	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
 	if err != nil {
@@ -313,6 +313,16 @@ func planMessageNode(
 	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, project, parties, author, at))}, nil), nil
 }
 
+type storedMessagePlan struct {
+	message  model.Message
+	advice   *writeAdvice
+	delivery string
+	queue    writequeue.Step
+	event    model.Event
+	attempt  model.MessageDelivery
+	intents  []string
+}
+
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -333,18 +343,70 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
+	plan, err := s.prepareStoredMessage(ctx, tx, status, chosenID, issueKey, input, delivery, connectedOnly, actor)
 	if err != nil {
 		return model.Message{}, nil, err
 	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if err := plan.queue(b); err != nil {
+			return err
+		}
+		return queueRequestKeyRecovery(ctx, b, messageRecovery{
+			MessageID: plan.message.ID, Delivery: plan.delivery, LiveView: input.liveView,
+		})
+	}); err != nil {
+		return model.Message{}, nil, err
+	}
+	message := plan.message
+	if message.Target != nil && s.beforeDeliveryCommit != nil {
+		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
+			PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents,
+		}); err != nil {
+			return model.Message{}, nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.Message{}, nil, err
+	}
+	s.publish(ctx, plan.event)
+	if plan.event.Payload.(model.MessageEventPayload).BodyTruncated {
+		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
+	}
+	if message.Target != nil {
+		message.Deliveries = []model.MessageDelivery{plan.attempt}
+		write := deliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents}
+		if input.returnPending {
+			s.runAfterDeliveryCommit(ctx, write)
+			return message, plan.advice, nil
+		}
+		s.awaitRelayOutcome(ctx, write, plan.intents, func(ctx context.Context) (bool, error) {
+			settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, message.ID, plan.attempt.Attempt)
+			if err != nil {
+				return false, err
+			}
+			message.Deliveries = []model.MessageDelivery{settled}
+			return settled.State != model.DeliveryStatePending, nil
+		})
+	}
+	return message, plan.advice, nil
+}
+
+func (s *server) prepareStoredMessage(
+	ctx context.Context, tx pgx.Tx, status, chosenID string, issueKey *string, input createMessageInput,
+	delivery string, connectedOnly bool, actor model.Actor,
+) (*storedMessagePlan, error) {
+	parent, err := loadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
+	if err != nil {
+		return nil, err
+	}
 	if parent.Deleted {
-		return model.Message{}, nil, deletedPostError(refs.ItemMessage)
+		return nil, deletedPostError(refs.ItemMessage)
 	}
 	var block *namedBlock
 	var parentRepair refs.ItemRepair
 	if input.InReplyToBlock != nil {
 		if parentRepair, block, err = s.planReplyBlock(ctx, tx, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
-			return model.Message{}, nil, err
+			return nil, err
 		}
 		parent.ReplyBody = messageReplyPreview(block.excerpt)
 	}
@@ -354,28 +416,25 @@ func (s *server) createStoredMessage(
 			var rootTarget *string
 			rootTarget, delivery, err = threadRootDelivery(ctx, tx, *input.InReplyTo)
 			if err != nil {
-				return model.Message{}, nil, err
+				return nil, err
 			}
 			input.Target = rootTarget
-			thread = messageReplyThread{
-				ReplyBody:    parent.ReplyBody,
-				ThreadTarget: messageTarget(rootTarget),
-			}
+			thread = messageReplyThread{ReplyBody: parent.ReplyBody, ThreadTarget: messageTarget(rootTarget)}
 		} else {
 			thread, err = parent.thread(ctx, tx)
 			if err != nil {
-				return model.Message{}, nil, err
+				return nil, err
 			}
 		}
 	}
 	author, err := json.Marshal(actor)
 	if err != nil {
-		return model.Message{}, nil, err
+		return nil, err
 	}
 	var messageID string
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
-		return model.Message{}, nil, err
+		return nil, err
 	}
 	eventType := "message.created"
 	if input.InReplyTo != nil {
@@ -387,23 +446,21 @@ func (s *server) createStoredMessage(
 	if issueKey != nil {
 		root, err = messageThreadRoot(ctx, tx, messageID, input.InReplyTo)
 		if err != nil {
-			return model.Message{}, nil, err
+			return nil, err
 		}
 		logins = events.ThreadLoginsOf(root)
-		advice = s.writeAdvice(
-			ctx, tx, routeName(ctx), *issueKey, actor, adviceAsks{}, status, eventType, false,
-		)
+		advice = s.writeAdvice(ctx, tx, routeName(ctx), *issueKey, actor, adviceAsks{}, status, eventType, false)
 	}
 	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
 	if err != nil {
-		return model.Message{}, nil, err
+		return nil, err
 	}
 	message.RepliesToBlock = block.nodeID()
 	message.ReplyBlock = block.replyBlock(issueKey, "", "")
 	var directLogins []string
 	if issueKey == nil {
 		if directLogins, err = directThreadLogins(ctx, tx, message); err != nil {
-			return model.Message{}, nil, err
+			return nil, err
 		}
 	}
 	cites := issueKey != nil
@@ -412,23 +469,22 @@ func (s *server) createStoredMessage(
 	if !cites && input.InReplyTo == nil && chosenID == "" {
 		plan, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil)
 		if err != nil {
-			return model.Message{}, nil, err
+			return nil, err
 		}
 		indexWrite = func(b *store.WriteBatch) error {
 			plan.For(messageID, createdAt).Queue(b)
 			return nil
 		}
 	} else {
-		referenceChanges, indexWrite, err = s.planPendingItem(
-			ctx, tx, actor, refs.ItemMessage, messageID, input.Body, refs.PendingSource{IssueKey: issueKey}, createdAt, cites, nil,
-		)
+		referenceChanges, indexWrite, err = s.planPendingItem(ctx, tx, actor, refs.ItemMessage, messageID,
+			input.Body, refs.PendingSource{IssueKey: issueKey}, createdAt, cites, nil)
 		if err != nil {
-			return model.Message{}, nil, err
+			return nil, err
 		}
 	}
 	messageNode, err := planMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
 	if err != nil {
-		return model.Message{}, nil, err
+		return nil, err
 	}
 	var marksAgentRead bool
 	var login string
@@ -437,23 +493,21 @@ func (s *server) createStoredMessage(
 		marksAgentRead = login != "" && slices.Contains(directLogins, login)
 		if marksAgentRead {
 			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
-				return model.Message{}, nil, err
+				return nil, err
 			}
 		}
 	}
 	quote, occurrence := replyQuote(message.ReplyBlock)
-	var event model.Event
 	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.mentionPeople != nil {
 		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
 		if err != nil {
-			return model.Message{}, nil, err
+			return nil, err
 		}
 	}
-	var attempt model.MessageDelivery
-	var intentIDs []string
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	plan := &storedMessagePlan{message: message, advice: advice, delivery: delivery}
+	plan.queue = func(b *store.WriteBatch) error {
 		if block != nil && (!marksAgentRead || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
 		}
@@ -472,14 +526,8 @@ func (s *server) createStoredMessage(
 			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
 		if input.sendRequestKey != nil {
-			b.Queue("", `
-				insert into message_send_request_keys (message_id, send_request_key) values ($1, $2)
-			`, messageID, *input.sendRequestKey)
-		}
-		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{
-			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
-		}); err != nil {
-			return err
+			b.Queue("", `insert into message_send_request_keys (message_id, send_request_key) values ($1, $2)`,
+				messageID, *input.sendRequestKey)
 		}
 		if marksAgentRead {
 			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
@@ -494,7 +542,7 @@ func (s *server) createStoredMessage(
 			stamped = "message"
 		}
 		if err := s.queueLoggedEventOn(b, messageEvent(message, eventType, actor, payload), logins, stamped, message.ID, func(appended model.Event) {
-			event = appended
+			plan.event = appended
 		}); err != nil {
 			return err
 		}
@@ -508,63 +556,22 @@ func (s *server) createStoredMessage(
 				messageID, delivery, author, input.Urgency, model.ConnectedOnlyColumn(connectedOnly),
 			).QueryRow(func(row pgx.Row) error {
 				var err error
-				attempt, err = scanMessageDelivery(row)
+				plan.attempt, err = scanMessageDelivery(row)
 				return err
 			})
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
-				postKind:      model.IntentPostMessage,
-				postID:        messageID,
-				target:        *message.Target,
-				attempt:       1,
-				eventOwner:    messageEventOwnerKey(message, *message.Target),
-				addressee:     intentAddressee(*message.Target),
-				reason:        model.IntentReasonDirect,
-				delivery:      delivery,
-				connectedOnly: connectedOnly,
-				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
-			}, &intentIDs)
+				postKind: model.IntentPostMessage, postID: messageID, target: *message.Target, attempt: 1,
+				eventOwner: messageEventOwnerKey(message, *message.Target), addressee: intentAddressee(*message.Target),
+				reason: model.IntentReasonDirect, delivery: delivery, connectedOnly: connectedOnly,
+				dedupeID: model.MessageIdempotencyKey(messageID, delivery),
+			}, &plan.intents)
 		}
 		if input.recordWith != nil {
 			input.recordWith(b, messageID)
 		}
 		return nil
-	}); err != nil {
-		return model.Message{}, nil, err
 	}
-	if message.Target != nil && s.beforeDeliveryCommit != nil {
-		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
-			PostKind:  model.IntentPostMessage,
-			PostID:    messageID,
-			IntentIDs: intentIDs,
-		}); err != nil {
-			return model.Message{}, nil, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.Message{}, nil, err
-	}
-	s.publish(ctx, event)
-	if event.Payload.(model.MessageEventPayload).BodyTruncated {
-		s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
-	}
-	if message.Target != nil {
-		message.Deliveries = []model.MessageDelivery{attempt}
-		write := deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs}
-		if input.returnPending {
-			s.runAfterDeliveryCommit(ctx, write)
-			return message, advice, nil
-		}
-		s.awaitRelayOutcome(ctx, write, intentIDs,
-			func(ctx context.Context) (bool, error) {
-				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
-				if err != nil {
-					return false, err
-				}
-				message.Deliveries = []model.MessageDelivery{settled}
-				return settled.State != model.DeliveryStatePending, nil
-			})
-	}
-	return message, advice, nil
+	return plan, nil
 }
 
 func messageEvent(message model.Message, eventType string, actor model.Actor, payload any) model.Event {

@@ -9,12 +9,122 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
+	t.Parallel()
+	var document map[string]any
+	if err := json.Unmarshal(renderOpenAPI(t, apiV1), &document); err != nil {
+		t.Fatal(err)
+	}
+	if declaration, present := document["x-dispatch-invocations"]; present {
+		t.Errorf("v1 document declares x-dispatch-invocations = %v, want no member", declaration)
+	}
+}
+
+func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
+	t.Parallel()
+	static := map[apiVersion][]byte{
+		apiV1: renderOpenAPI(t, apiV1),
+		apiV2: renderOpenAPI(t, apiV2),
+	}
+	encodings := []string{"", "gzip"}
+	var answers [2][2]*httptest.ResponseRecorder
+	var documents [2]map[string]any
+	for index, declared := range []bool{false, true} {
+		mux := http.NewServeMux()
+		Register(mux, t.Context(), Deps{TestHooksEnabled: true, InvocationsDeclared: declared})
+		for coding, encoding := range encodings {
+			response := readServedOpenAPI(t, mux, "", encoding)
+			answers[index][coding] = response
+			requireServedOpenAPIHeaders(t, response, encoding)
+			body := response.Body.Bytes()
+			if encoding == "gzip" {
+				reader, err := gzip.NewReader(bytes.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err = io.ReadAll(reader)
+				if closeErr := reader.Close(); closeErr != nil {
+					t.Fatal(closeErr)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(body, answers[index][0].Body.Bytes()) {
+					t.Errorf("declaration %t: gzip does not decode to the plain document", declared)
+				}
+			}
+			var document map[string]any
+			if err := json.Unmarshal(body, &document); err != nil {
+				t.Fatal(err)
+			}
+			if value, ok := document["x-dispatch-invocations"].(bool); !ok || value != declared {
+				t.Errorf("declaration %t, Accept-Encoding %q: x-dispatch-invocations = %v", declared, encoding, document["x-dispatch-invocations"])
+			}
+			if coding == 0 {
+				documents[index] = document
+			}
+		}
+		for coding, encoding := range encodings {
+			response := answers[index][coding]
+			for _, row := range []struct {
+				name   string
+				tag    string
+				status int
+			}{
+				{"current", response.Header().Get("ETag"), http.StatusNotModified},
+				{"weak-current", "W/" + response.Header().Get("ETag"), http.StatusNotModified},
+				{"other-coding", answers[index][1-coding].Header().Get("ETag"), http.StatusOK},
+			} {
+				conditional := requestServedOpenAPI(t, mux, "", encoding, []string{row.tag})
+				want := response.Body.Bytes()
+				if row.status == http.StatusNotModified {
+					want = nil
+					if conditional.Header().Get("Content-Type") != "" || conditional.Header().Get("Content-Encoding") != "" {
+						t.Errorf("declaration %t, Accept-Encoding %q, %s: 304 carries a media type or coding", declared, encoding, row.name)
+					}
+				}
+				if conditional.Code != row.status || !bytes.Equal(conditional.Body.Bytes(), want) || conditional.Header().Get("ETag") != response.Header().Get("ETag") {
+					t.Errorf("declaration %t, Accept-Encoding %q, %s: got %d and %d bytes, want %d and %d matching bytes", declared, encoding, row.name, conditional.Code, conditional.Body.Len(), row.status, len(want))
+				}
+			}
+			if index == 0 {
+				continue
+			}
+			for _, previous := range answers[0] {
+				stale := requestServedOpenAPI(t, mux, "", encoding, []string{previous.Header().Get("ETag")})
+				if stale.Code != http.StatusOK || !bytes.Equal(stale.Body.Bytes(), response.Body.Bytes()) || stale.Header().Get("ETag") != response.Header().Get("ETag") {
+					t.Errorf("declaration true, Accept-Encoding %q: false declaration's validator returned %d and %d bytes, want 200 and the true document", encoding, stale.Code, stale.Body.Len())
+				}
+			}
+		}
+	}
+	if !bytes.Equal(answers[0][0].Body.Bytes(), static[apiV2]) {
+		t.Error("declaration false changed the static document's bytes")
+	}
+	for _, document := range documents {
+		delete(document, "x-dispatch-invocations")
+	}
+	if !reflect.DeepEqual(documents[0], documents[1]) {
+		t.Error("the declaration changed a document member other than x-dispatch-invocations")
+	}
+	files, err := RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if !bytes.Equal(file.Bytes, static[apiVersion(file.Version)]) {
+			t.Errorf("serving a declaration changed the static v%d document", file.Version)
+		}
+	}
+}
 
 func TestServedOpenAPIDocument(t *testing.T) {
 	t.Parallel()
@@ -54,7 +164,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		for _, mounted := range mounts {
 			t.Run(mounted.name, func(t *testing.T) {
 				response := readServedOpenAPI(t, mounted.mux, "", "")
-				want, err := renderV2OpenAPIDocument(mounted.rows)
+				want, err := renderV2OpenAPIDocument(mounted.rows, false)
 				if err != nil {
 					t.Fatal(err)
 				}

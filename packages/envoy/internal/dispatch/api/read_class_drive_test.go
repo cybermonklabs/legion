@@ -102,6 +102,8 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: "it answers this process's count of a body its keyed layer reads now", status: http.StatusNotFound},
 	"GET /api/v2/request-keys/{key}/received": {target: "/api/v2/request-keys/drive-upload/received",
 		fromMemory: "it answers this process's count of a body its keyed layer reads now", status: http.StatusNotFound},
+	"GET /api/v2/me/invocations/{id}": {target: "/api/v2/me/invocations/drive-invocation",
+		statement: statementOf(`\bfrom\s+request_invocations\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {

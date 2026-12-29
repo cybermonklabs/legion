@@ -63,6 +63,7 @@ func readCopiedAskSources(
 	}
 	defer found.Close()
 	candidates := map[string][]copiedSource{}
+	seen := map[string]struct{}{}
 	for found.Next() {
 		var issueKey *string
 		var project, slug, kind string
@@ -81,9 +82,63 @@ func readCopiedAskSources(
 		}
 		document := refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
 		candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: document})
+		seen[ask.ID] = struct{}{}
 	}
 	if err := found.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
+	}
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		for document, pending := range ledger.Asks.NewBlocks() {
+			if document == artifactID {
+				continue
+			}
+			var eligible []model.Ask
+			for _, ask := range pending {
+				if _, stored := seen[ask.ID]; stored || ask.BlockID == nil ||
+					!slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
+					continue
+				}
+				eligible = append(eligible, ask)
+			}
+			if len(eligible) == 0 {
+				continue
+			}
+			source, registered := ledger.registeredOwner(document)
+			if held, locked := ledger.heldOwner(document); locked {
+				source, registered = held.owner, true
+			}
+			var session *string
+			kind := "doc"
+			if !registered || source.Slug == "" {
+				if err := tx.QueryRow(ctx, `
+					select issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
+					from artifacts where id = $1
+				`, document).Scan(&source.IssueKey, &source.Project, &session, &source.Slug, &kind, &source.Primary); err != nil {
+					return nil, fmt.Errorf("read a queued copied ask's document: %w", err)
+				}
+			}
+			sameOwner := source.IssueKey != nil && owner.IssueKey != nil && *source.IssueKey == *owner.IssueKey
+			if owner.IssueKey == nil {
+				sameOwner = source.IssueKey == nil && session == nil && source.Project == owner.Project
+			}
+			if !sameOwner {
+				continue
+			}
+			ref := refs.ArtifactRef(source.IssueKey, source.Project, session, source.Slug, kind, source.Primary)
+			for _, ask := range eligible {
+				candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: ref})
+				seen[ask.ID] = struct{}{}
+			}
+		}
+	}
+	for block, matches := range candidates {
+		slices.SortFunc(matches, func(a, b copiedSource) int {
+			if order := a.ask.CreatedAt.Compare(b.ask.CreatedAt); order != 0 {
+				return order
+			}
+			return strings.Compare(a.ask.ID, b.ask.ID)
+		})
+		candidates[block] = matches
 	}
 	if len(candidates) == 0 {
 		return nil, nil
@@ -263,6 +318,28 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 	}
 	if err := markSettlementPending(ctx, tx, copies, nil, false, true, nil, false); err != nil {
 		return nil, err
+	}
+	return copies, nil
+}
+
+func oweIssueCopies(ctx context.Context, tx pgx.Tx, _ *blockWriteReads, documents ...documentAsks) ([]string, error) {
+	var copies []string
+	for _, document := range documents {
+		if document.owner.IssueKey == nil {
+			return nil, fmt.Errorf("read issue copies of %s: the document has no issue owner", document.artifactID)
+		}
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
+			return nil, err
+		}
+		copies = append(copies, found...)
+	}
+	slices.Sort(copies)
+	copies = slices.Compact(copies)
+	if len(copies) > 0 {
+		if err := markSettlementPending(ctx, tx, copies, nil, false, true, nil, false); err != nil {
+			return nil, err
+		}
 	}
 	return copies, nil
 }

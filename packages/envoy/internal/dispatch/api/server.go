@@ -157,6 +157,8 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// InvocationsDeclared controls the whole-document OpenAPI declaration, never invocation handling.
+	InvocationsDeclared bool
 	// SafeDeleteHooks are the test switches shared with the document service.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
@@ -471,6 +473,8 @@ type DepsInput struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// InvocationsDeclared is DISPATCH_INVOCATIONS. See Deps.InvocationsDeclared.
+	InvocationsDeclared bool
 	// SafeDeleteHooks are the safe delete's test switches; see Deps.SafeDeleteHooks.
 	SafeDeleteHooks *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
@@ -626,6 +630,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Files:                    input.Files,
 		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		InvocationsDeclared:      input.InvocationsDeclared,
 		SafeDeleteHooks:          input.SafeDeleteHooks,
 		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
 		Notices:                  input.Notices,
@@ -1184,6 +1189,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, composed))
 	s.openAPI.routes = v2Routes
+	s.openAPI.invocationsDeclared = s.deps.InvocationsDeclared
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
@@ -1226,6 +1232,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
+	handler = s.addInvocationStepsToRefusals(route, handler)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
@@ -2449,15 +2456,17 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	judge, publisherReads := route.Judge, route.PublisherReads
+	// A client may percent-encode a value that a pattern's wildcard takes, so only a pattern with none holds a path to its literal form.
+	literalPath := !strings.Contains(route.Pattern, "{")
 	delegationAdmitted := admitsDelegation(route.policy(), route.Method)
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
-		if !deploysScope && deploysOnlyRequest(r) {
+		if !deploysScope && !introspection && deploysOnlyRequest(r) {
 			return apicode.DeploysOnlyToken, s.deploysRefusal, true
 		}
 		if isDispatchJudge(r) && !judgeAdmits(judge, r) {
 			return apicode.Unauthorized, "invalid bearer token", true
 		}
-		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil || r.Method != http.MethodGet || !publisherReads || r.URL.RawPath != "") {
+		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil || r.Method != http.MethodGet || !publisherReads || literalPath && r.URL.RawPath != "") {
 			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
 		}
 		if introspection {
@@ -2496,6 +2505,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		code, message, refused := limitedTokenRefusal(r)
 		timed.stop()
 		if refused {
+			noteLimitedCaller(r)
 			writeError(w, r, code, message)
 			return
 		}
@@ -2548,7 +2558,7 @@ func deploysOnlyRefusal(routes []apiRoute) string {
 		}
 	}
 	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
-		strings.Join(listed, ", ") + ")"
+		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
@@ -2568,10 +2578,6 @@ func resultsOnlyRefusal(routes []apiRoute) string {
 		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-// callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
-// caller-introspection routes the server mounts, which a results-only and an approve-only token
-// may also call. The same message names both sets of routes on every refusal, /api/v1 and
-// GET /ws/live included.
 func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 	var names []string
 	for _, route := range routes {

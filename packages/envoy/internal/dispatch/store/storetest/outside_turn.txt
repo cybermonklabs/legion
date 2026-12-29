@@ -8,6 +8,7 @@ internal/dispatch/api.(*GateReader).returnTaskHead
 internal/dispatch/api.(*GateReader).settleMergedJoinedInputs
 internal/dispatch/api.(*MergeBotTeller).Tell
 internal/dispatch/api.(*checkStatesSettler).publish
+internal/dispatch/api.(*issueStateRun).attempt
 internal/dispatch/api.(*server).addLensFinding
 internal/dispatch/api.(*server).appendTestEvent
 internal/dispatch/api.(*server).applyEdits

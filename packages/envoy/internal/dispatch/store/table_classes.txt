@@ -346,6 +346,8 @@ release_pass_receipts none repositories
 repo_projects project repositories
 repository_default_branch_read_retries open repositories
 repository_default_branches open repositories
+request_invocation_steps server content
+request_invocations server content
 request_key_steps server content
 request_keys server content
 route_roster owned content

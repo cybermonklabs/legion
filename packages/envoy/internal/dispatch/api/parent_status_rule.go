@@ -188,11 +188,13 @@ type issueWriteRow struct {
 	parent                      *string
 	lastSeq                     int
 	private, provenSessions     bool
+	closed                      bool
 }
 
 func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[string]issueWriteRow, error) {
 	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions
+		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions,
+		       i.closed_at is not null
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -202,7 +204,7 @@ func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[stri
 	}
 	collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueWriteRow, error) {
 		var read issueWriteRow
-		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private, &read.provenSessions)
+		err := row.Scan(&read.key, &read.title, &read.status, &read.project, &read.parent, &read.lastSeq, &read.private, &read.provenSessions, &read.closed)
 		return read, err
 	})
 	if err != nil {
@@ -522,6 +524,7 @@ type reopenMove struct {
 	private  bool
 	restore  restoration
 	restored []*model.Event
+	comment  *preparedIssueComment
 }
 
 type reopenedIssue struct {
@@ -600,6 +603,24 @@ func (s *server) planReopenAbove(
 	return above, nil
 }
 
+func reopenAboveComment(before model.Issue, cause string) string {
+	return fmt.Sprintf(
+		"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
+		before.Status, issueBelowForComment(before.Project, cause), statusChangeRuleSentence)
+}
+
+func (s *server) prepareReopenAboveComments(ctx context.Context, tx pgx.Tx, above *reopenAbove) error {
+	for index := range above.moves {
+		move := &above.moves[index]
+		comment, err := s.prepareIssueComment(ctx, tx, issueOwner(move.before.Key), parentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		if err != nil {
+			return err
+		}
+		move.comment = comment
+	}
+	return nil
+}
+
 func (above reopenAbove) keys() []string {
 	keys := make([]string, 0, len(above.moves))
 	for _, move := range above.moves {
@@ -625,7 +646,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 }
 
 func (s *server) queueReopenAboveEvents(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, joined *issueWriteTransaction,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
 	moved := make(reopenedIssues, 0, len(above.moves))
@@ -640,6 +661,7 @@ func (s *server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		joined.explain(&payload)
 		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", parentStatusRuleActor, payload, events.IssueLoginsOf(key))
 		if err != nil {
 			return nil, nil, nil, err
@@ -652,9 +674,13 @@ func (s *server) queueReopenAboveEvents(
 			}
 			appended = append(appended, child)
 		}
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(key), parentStatusRuleActor, fmt.Sprintf(
-			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
-			move.before.Status, issueBelowForComment(move.before.Project, above.cause), statusChangeRuleSentence))
+		var commented *model.Event
+		var stored string
+		if move.comment != nil {
+			commented, stored, err = s.queuePreparedIssueComment(ctx, tx, ledger, move.comment)
+		} else {
+			commented, stored, err = s.queueIssueComment(ctx, tx, ledger, issueOwner(key), parentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		}
 		if err != nil {
 			return nil, nil, nil, err
 		}

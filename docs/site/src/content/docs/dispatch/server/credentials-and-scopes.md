@@ -77,12 +77,14 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
+A caller-introspection route admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service only where its declaration also states `Judge` or `PublisherReads`, because each of these two services may otherwise call only the few reads that name it.
+
 ## Deploy tokens
 
 For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder, not a direct job in the caller workflow.
 The [broker configuration reference](/legion/broker/reference/config/) gives the entry's required identity fields.
 Give the recorder a fixed session with no `=`, since no row can name one that holds it, and grant its verified caller service and that session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
-For the permitted routes, read the `DeploysScope` declarations under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
+For the permitted routes, read the `DeploysScope` declarations under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api) and the caller-introspection routes, which declare `CallerIntrospection` there; the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
 
 ## Approve-only tokens
 
