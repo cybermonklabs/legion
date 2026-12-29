@@ -921,6 +921,9 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 			err = errors.Join(err, keyErr)
 		}
 	}()
+	if _, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, pgx.QueryExecModeExec, MaintenanceIndexBuildApplication); err != nil {
+		return false, fmt.Errorf("name the session of a migration outside a transaction: %w", err)
+	}
 	if err := locking.PinSession(ctx, conn); err != nil {
 		return false, fmt.Errorf("pin the runner's settings: %w", err)
 	}

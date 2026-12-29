@@ -159,7 +159,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
-	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`, MaintenanceIndexBuildApplication); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
 	return pooled, nil
