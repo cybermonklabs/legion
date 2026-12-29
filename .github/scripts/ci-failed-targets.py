@@ -709,6 +709,9 @@ def main():
         'exit_code': args.exit_code,
         'event_file': evidence.state,
         'events_read': evidence.read,
+        # The length the stream had when the workflow took its snapshot, before its cleanup, and the
+        # bound this record counts to. A reader of the uploaded stream needs it to read the same events.
+        'stopped_at': args.stopped_at,
         'tests_judged': tests,
         'test_summaries': [dict(label=label, configuration=config or None, status=status)
                            for (label, config), status in sorted(evidence.tests.items())],
