@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
@@ -75,10 +75,11 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 				})
 			}()
 			f.persistence.waitHeld(t)
-			f.docs.arm()
 			writes := make(chan *httptest.ResponseRecorder, 1)
 			go func() { writes <- test.write(f, ctx, token) }()
-			f.waitForWriteToEngage(t)
+			if response, early := storetest.AwaitWriterInMemory(t, f.database, test.name+" behind the upload", writes); early {
+				t.Fatalf("%s answered while the upload was held: status=%d body=%s", test.name, response.Code, response.Body.String())
+			}
 			f.persistence.release()
 
 			upload := awaitWithin(t, uploads, cancel, "project document upload")
@@ -96,9 +97,7 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 type uploadRaceFixture struct {
 	handler     http.Handler
 	database    *store.Store
-	docs        *engagingDocs
 	persistence *heldAppendStore
-	probe       *pgx.Conn
 	document    model.Artifact
 }
 
@@ -107,8 +106,6 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 	f := &uploadRaceFixture{}
 	f.handler, f.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 		f.persistence = &heldAppendStore{PgVersioned: docs.NewPgVersioned(database)}
-		// The service's timers run on a fake clock nothing moves, so no settlement runs by itself
-		// and takes the document's owner row behind the race.
 		service := docs.New(docs.Deps{
 			Store:       database,
 			Persistence: f.persistence,
@@ -117,8 +114,7 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 		})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 		testcleanup.Add(t, f.persistence.release)
-		f.docs = &engagingDocs{API: service, engaged: make(chan struct{})}
-		return f.docs
+		return service
 	})
 	if response := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test",
@@ -126,12 +122,6 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	f.document = createProjectDocument(t, f.handler, "TEST", "notes", "before")
-	probe, err := pgx.ConnectConfig(context.Background(), f.database.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatalf("connect database probe: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = probe.Close(context.Background()) })
-	f.probe = probe
 	return f
 }
 
@@ -146,25 +136,6 @@ func (f *uploadRaceFixture) request(ctx context.Context, method, target string, 
 	response := httptest.NewRecorder()
 	f.handler.ServeHTTP(response, request)
 	return response
-}
-
-func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T) {
-	t.Helper()
-	testwait.Until(t, "the second write to enter its document operation or wait on a database lock (the backends waiting on a lock)", func() (int, bool) {
-		select {
-		case <-f.docs.engaged:
-			return 0, true
-		default:
-		}
-		var waiting int
-		if err := f.probe.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
-		}
-		return waiting, waiting > 0
-	})
 }
 
 func awaitWithin(t *testing.T, responses <-chan *httptest.ResponseRecorder, cancel context.CancelFunc, name string) *httptest.ResponseRecorder {
@@ -216,37 +187,4 @@ func (s *heldAppendStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room st
 		<-releaser
 	}
 	return s.PgVersioned.AppendUpdateTx(ctx, tx, room, update, contentChanged)
-}
-
-type engagingDocs struct {
-	docs.API
-	arming  bool
-	mu      sync.Mutex
-	engaged chan struct{}
-	once    sync.Once
-}
-
-func (d *engagingDocs) arm() {
-	d.mu.Lock()
-	d.arming = true
-	d.mu.Unlock()
-}
-
-func (d *engagingDocs) engage() {
-	d.mu.Lock()
-	armed := d.arming
-	d.mu.Unlock()
-	if armed {
-		d.once.Do(func() { close(d.engaged) })
-	}
-}
-
-func (d *engagingDocs) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (docs.EditOutcome, error) {
-	d.engage()
-	return d.API.ApplyOps(ctx, artifactID, ops, actor, precondition)
-}
-
-func (d *engagingDocs) MarkQuote(ctx context.Context, artifactID string, mark docs.MarkSpec, quote string, occurrence *int) (docs.Anchored, error) {
-	d.engage()
-	return d.API.MarkQuote(ctx, artifactID, mark, quote, occurrence)
 }
