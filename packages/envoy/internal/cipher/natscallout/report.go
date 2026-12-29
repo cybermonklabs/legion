@@ -136,6 +136,10 @@ func (s *Service) report(final bool) {
 	if counts, first, ok := s.answer.failures.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: answers that could not be sent", countFields(counts, first)...)
 	}
+	if long, ok := s.answer.authTimeout.take(); ok {
+		s.answer.logAt(slog.LevelError, "natscallout: the hub's auth_timeout is too long for the cut: a sign-in can take twice that long, and a cut counts as done from "+signInWait.String()+" after its find on",
+			"server", long.server, "auth_timeout", long.timeout.String())
+	}
 }
 
 func countFields(counts map[string]int64, first map[string]string) []any {

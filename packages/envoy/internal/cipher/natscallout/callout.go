@@ -203,7 +203,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		conn:  conn,
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
-			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
+			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(), authTimeout: newAuthTimeout(settings.Services),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
@@ -342,6 +342,7 @@ type answerer struct {
 	dropped, refusals, failures *tally
 	sessions                    *refusedSessions
 	hub                         *hubClock
+	authTimeout                 *authTimeout
 }
 
 type settle func(req Request) (Decision, *Refusal)
@@ -373,6 +374,7 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 	case claims.IssuedAt <= 0:
 		return a.deps.now().After(time.Unix(claims.Expires, 0).Add(issuelessAllowance))
 	default:
+		a.authTimeout.read(claims.Server.Name, claims.IssuedAt, claims.Expires)
 		return a.hub.gaveUp(claims.Server.ID, claims.IssuedAt, claims.Expires, received, a.clock.Now())
 	}
 }

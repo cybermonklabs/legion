@@ -1,0 +1,14 @@
+# nats-auth-timeout-taken-once: the hub's auth_timeout counts once against the wait of the cut, though a sign-in can take twice as long, so three seconds pass without a word.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAnAuthTimeoutTooLongForTheCutIsLoggedOnce/three-seconds
+--- a/packages/envoy/internal/cipher/natscallout/auth_timeout.go
++++ b/packages/envoy/internal/cipher/natscallout/auth_timeout.go
+@@ -35,7 +35,7 @@
+ 
+ func (a *authTimeout) read(server string, issued, expires int64) {
+ 	timeout := time.Duration(expires-issued) * time.Second
+-	if a == nil || 2*timeout < signInWait || a.long.Load() != nil {
++	if a == nil || timeout < signInWait || a.long.Load() != nil {
+ 		return
+ 	}
+ 	a.long.CompareAndSwap(nil, &longAuthTimeout{server: server, timeout: timeout})
