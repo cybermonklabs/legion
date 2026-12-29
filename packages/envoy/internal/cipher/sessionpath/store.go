@@ -21,7 +21,10 @@ type Store struct {
 // ErrUnknownPath is a stored word that this release does not know for a path.
 var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
 
-const counts = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
+const (
+	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
+	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '31 days')`
+)
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
 	used_at = excluded.used_at, holder = excluded.holder, programs = excluded.programs, actor = excluded.actor where not ` + counts
@@ -105,7 +108,7 @@ type rowAndNewestChange struct {
 	row      storedPath
 	found    bool
 	newest   *RecordedChange
-	replaced Path
+	replaced *Path
 }
 
 func (n rowAndNewestChange) path() (Path, error) {
@@ -123,15 +126,17 @@ func (n rowAndNewestChange) place() *int64 {
 	return &n.newest.Place
 }
 
+// now() stands before the statement's snapshot. clock_timestamp() goes on after it, so a row could lapse
+// for a statement that does not see the change made since.
 func (s Store) selectRowAndNewestChange() string {
 	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
 			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
-			coalesce(case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
-				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + counts + `
-				order by replaced.place limit 1) end, '')
+			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
+				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
+				order by replaced.place limit 1) end
 		from (select $1::text as session) asked
-		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + counts + `
+		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
 		left join lateral (select n.place, n.link, n.to_path from ` + s.table("session_path_changes") + ` n
 			where n.session = asked.session order by n.place desc limit 1) c on true`
 }
@@ -142,7 +147,7 @@ func (s Store) rowAndNewestChange(ctx context.Context, session, holder string, r
 	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
 		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
 			&newest.Place, &newest.Link, &newest.To, &now.replaced); err != nil {
-		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path and the newest change: %w", err)
+		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path, the newest change and the path of a replaced session: %w", err)
 	}
 	if now.found && !now.row.path.Known() {
 		return rowAndNewestChange{}, ErrUnknownPath
@@ -278,13 +283,13 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 	return tag.RowsAffected() == 1, nil
 }
 
-func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced Path) (Path, error) {
+func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
 	switch {
 	case !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
-	case replaced != "" && !replaced.Known():
+	case replaced != nil && !replaced.Known():
 		return "", ErrUnknownPath
-	case replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native):
+	case replaced != nil && *replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native):
 		return Native, nil
 	}
 	return Legacy, nil

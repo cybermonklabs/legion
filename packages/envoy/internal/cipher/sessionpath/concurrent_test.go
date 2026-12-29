@@ -249,6 +249,50 @@ func TestThePathAndItsPlaceAreOfOneMoment(t *testing.T) {
 	}
 }
 
+func TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt(t *testing.T) {
+	const session, older = "example-session", "example-older"
+	for name, ask := range map[string]func(Store) (string, *int64, error){
+		"a-token-request": func(s Store) (string, *int64, error) {
+			told, err := s.Tell(t.Context(), offered, TokenRequest{Session: session, Holder: owner, Programs: both, Replaces: []string{older}})
+			return string(told.Path), told.Place, err
+		},
+		"an-introspection": func(s Store) (string, *int64, error) {
+			stands, err := s.Stored(t.Context(), offered, Login{Session: session})
+			return stands.Path, stands.Place, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			connect(t, s, older, Native)
+			connect(t, s, session, Legacy)
+			config := s.Pool.Config()
+			config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+				if _, err := conn.Exec(ctx, `begin`); err != nil {
+					return false, err
+				}
+				var ends time.Time
+				if err := conn.QueryRow(ctx, `select now() + interval '1 millisecond'`).Scan(&ends); err != nil {
+					return false, err
+				}
+				if _, err := s.Pool.Exec(ctx, `update session_paths set used_at = $1::timestamptz - interval '31 days' where session = $2`, ends, session); err != nil {
+					return false, err
+				}
+				_, err := conn.Exec(ctx, `select pg_sleep(0.002)`)
+				return true, err
+			}
+			pool, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(pool.Close)
+			path, place, err := ask(Store{Pool: pool, Schema: s.Schema})
+			if err != nil || path != string(Legacy) || place == nil || *place != 0 {
+				t.Errorf("a path that lapses after the read began is told as %q with the place %s, %v; want legacy and 0", path, shownPlace(place), err)
+			}
+		})
+	}
+}
+
 func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
 	for _, row := range []struct {
 		name     string

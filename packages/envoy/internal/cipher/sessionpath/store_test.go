@@ -819,8 +819,11 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 		t.Fatalf("Tell = %+v, want the answer for an unknown name, legacy", told)
 	}
 	request.Holder = owner
-	if told, err := s.Tell(t.Context(), offered, request); err == nil {
-		t.Fatalf("for its own person Tell = %+v, want an error", told)
+	for _, word := range []string{"", "example-later"} {
+		exec(t, s, `update session_paths set path = $1`, word)
+		if told, err := s.Tell(t.Context(), offered, request); err == nil {
+			t.Fatalf("for its own person and the stored word %q Tell = %+v, want an error", word, told)
+		}
 	}
 	alone := request
 	alone.Programs = []Path{Legacy}
