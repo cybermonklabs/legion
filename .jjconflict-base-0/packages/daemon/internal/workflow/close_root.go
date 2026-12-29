@@ -1,0 +1,173 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (intake.Result, error) {
+	root, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || root == nil {
+		return intake.Result{}, err
+	}
+	if refusal, err := e.closeRootRefusal(ctx, tx, *root, fact.Held); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal}, err
+	}
+	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.enqueue(ctx, tx, root.Key, record.CloseStatusWrite("done", root.Status, fact.Message(), root.Generation)); err != nil {
+		return intake.Result{}, err
+	}
+	root.Status = "done"
+	return intake.Result{}, e.leave(ctx, tx, *root, "done", "its root architect (close_root)")
+}
+
+func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error) {
+	root, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || root == nil {
+		return nil, err
+	}
+	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
+		return refusal, err
+	}
+	return e.closeRootRefusal(ctx, tx, *root, fact.Held)
+}
+
+func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, branches *intake.HeldRead) (*intake.Refusal, error) {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.EndChildRule).Refusal, nil
+	}
+	merged, err := e.mergedThisGeneration(ctx, tx, root)
+	if err != nil {
+		return nil, err
+	}
+	if merged {
+		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("Pull request #%d of %s merged, so %s closes by the checks of its goal. "+
+			"Withdraw each defect you judge moot with its reason, then ask a person, whose done closes it. "+
+			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
+			root.Merge.Number, root.Key, root.Key)).Refusal, nil
+	}
+	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
+	var unread *intake.Refusal
+	if root.Phase == phase.Held && !leaving {
+		refusal, err := e.heldCloseRefusal(ctx, tx, root, branches)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != nil && refusal.Code != intake.CloseBranchesUnread {
+			return refusal, nil
+		}
+		unread = refusal
+	} else if !closableAtPhase(root.Phase) || leaving {
+		return refused("CLOSE_AFTER_PHASE_STARTED", fmt.Sprintf("%s is in phase %s with status %s; close_root ends a tree only while its root has started no phase — at admitted, whether or not it holds its slot, or waiting on a person — or is held with none of its work run, and a tree past that, or one already leaving, ends through its workflow or a human", root.Key, root.Phase, root.Status)).Refusal, nil
+	}
+	members, err := e.treeMembers(ctx, tx, root)
+	if err != nil {
+		return nil, err
+	}
+	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
+		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
+		refusal, _ := hold.refusal(root.Key)
+		return refusal.Refusal, nil
+	}
+	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
+	if err != nil {
+		return nil, err
+	}
+	if refusal, refuses := held.refusal(root.Key); refuses {
+		return refusal.Refusal, nil
+	}
+	return unread, nil
+}
+
+func closeRootWriteAhead(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	return fact.DaemonActor && fact.Status == record.DoneStatus && recorded != nil && record.InWorkflow(*recorded)
+}
+
+func closableAtPhase(p phase.Phase) bool {
+	return p == phase.Admitted || p == phase.AwaitingPerson
+}
+
+func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, held *intake.HeldRead) (*intake.Refusal, error) {
+	from := "no phase"
+	if root.Hold != nil && root.Hold.From != "" {
+		from = string(root.Hold.From)
+	}
+	ran := func(what string) *intake.Refusal {
+		return refused("CLOSE_AFTER_PHASE_STARTED", fmt.Sprintf("%s is held from %s, and %s; close_root ends a held tree only where no worker of its root ever began a turn, "+
+			"no branch of its plan holds a commit %s lacks and no pull request of it is open, and a tree past that ends through its workflow or a human",
+			root.Key, from, what, root.DefaultBranch)).Refusal
+	}
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, root.Key)
+	if err != nil {
+		return nil, err
+	}
+	var turned []string
+	for _, c := range claims {
+		if c.Turned && c.Role != claim.RoleArchitect {
+			turned = append(turned, string(c.Token))
+		}
+	}
+	if len(turned) > 0 {
+		return ran("its worker " + strings.Join(turned, ", ") + " began a turn"), nil
+	}
+	sets, err := e.store.PullRequestSetsOf(ctx, tx, []string{root.Key})
+	if err != nil {
+		return nil, err
+	}
+	var open []string
+	for _, pr := range sets[root.Key] {
+		if pr.State == record.PullRequestOpen {
+			open = append(open, fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
+		}
+	}
+	if len(open) > 0 {
+		return ran("pull request " + strings.Join(open, ", ") + " is open"), nil
+	}
+	plan, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
+	if err != nil {
+		return nil, err
+	}
+	branches := record.IssueBranches(root.Key, plan)
+	read := map[string]intake.BranchRead{}
+	if held != nil {
+		for _, branch := range held.Branches {
+			read[branch.Branch] = branch
+		}
+	}
+	for _, branch := range branches {
+		shown, ok := read[branch]
+		if !ok {
+			return refused(intake.CloseBranchesUnread, fmt.Sprintf("the close of %s read nothing of its branch %s on GitHub, which its plan names now (its branches: %s): "+
+				"it came to be held, or its plan gained the branch, after the read. Nothing changed; close again", root.Key, branch, strings.Join(branches, ", "))).Refusal, nil
+		}
+		if shown.Ahead > 0 {
+			commits := "commits"
+			if shown.Ahead == 1 {
+				commits = "commit"
+			}
+			return ran(fmt.Sprintf("its branch %s holds %d %s %s lacks", branch, shown.Ahead, commits, root.DefaultBranch)), nil
+		}
+		if len(shown.OpenPullRequests) > 0 {
+			numbers := make([]string, len(shown.OpenPullRequests))
+			for i, number := range shown.OpenPullRequests {
+				numbers[i] = fmt.Sprintf("#%d", number)
+			}
+			return ran(fmt.Sprintf("pull request %s is open on %s", strings.Join(numbers, ", "), branch)), nil
+		}
+	}
+	return nil, nil
+}

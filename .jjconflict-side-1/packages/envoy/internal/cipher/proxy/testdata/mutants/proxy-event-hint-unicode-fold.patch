@@ -1,0 +1,9 @@
+# Let Unicode-equivalent repository hints match an ASCII repository.
+# must fail: TestRecordedSubscriptionHintComparisonUsesOnlyASCIIWithoutAllocations
+--- a/packages/envoy/internal/cipher/proxy/github_events.go
++++ b/packages/envoy/internal/cipher/proxy/github_events.go
+@@ -174,3 +174,3 @@
+ 	for _, hint := range r.Header[githubRepositoryHeader] {
+-		if !fold.EqualASCII(strings.TrimSpace(hint), record.Repository) {
++		if !strings.EqualFold(strings.TrimSpace(hint), record.Repository) {
+ 			return githubAccount{}, &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed,

@@ -1,0 +1,21 @@
+package xdgstate
+
+import "testing"
+
+func TestStateHomeIsTheXDGRule(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, state, home, want string
+	}{
+		{"an absolute XDG_STATE_HOME", "/var/lib/state", "/home/legion", "/var/lib/state"},
+		{"no XDG_STATE_HOME", "", "/home/legion", "/home/legion/.local/state"},
+		{"a relative XDG_STATE_HOME", "relative/state", "/home/legion", "/home/legion/.local/state"},
+		{"a relative XDG_STATE_HOME and no HOME", "relative/state", "", ""},
+		{"neither", "", "", ""},
+	} {
+		env := map[string]string{"XDG_STATE_HOME": tc.state, "HOME": tc.home}
+		if got := StateHome(func(name string) string { return env[name] }); got != tc.want {
+			t.Errorf("%s: StateHome = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
