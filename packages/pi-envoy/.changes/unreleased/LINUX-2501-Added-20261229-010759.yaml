@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  An Oh My Pi session lists each picture in a message, a tool result or a typed `/skill:` command on the
+  live view's frame, with its type and size, and sends its bytes in pieces when the live view asks for them.
+  This also holds for a tool result whose call id is long, as Gemini's are. A picture it holds but does not
+  list, such as one past 16 in a message, is counted on the frame. Rows that Oh My Pi records as events,
+  such as an Envoy card, a collaborator's prompt, an `@file` mention or `!command` output, list no picture
+  yet and keep their `[image]` text.
+time: 2026-12-29T01:07:59Z
+custom:
+  Issue: LINUX-2501
