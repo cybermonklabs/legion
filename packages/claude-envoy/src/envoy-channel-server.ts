@@ -2891,7 +2891,10 @@ function installRelay(
     if (githubWithheldNoticed) return
     githubWithheldNoticed = true
     const episode = githubWithheldEpisode
-    const text = inboundUnavailableNoticeText(outage as Parameters<typeof inboundUnavailableNoticeText>[0], retrying)
+    const text = inboundUnavailableNoticeText(
+      outage as Parameters<typeof inboundUnavailableNoticeText>[0],
+      retrying,
+    )
     showStatus(text).catch((noticeError: unknown) => {
       if (githubWithheldEpisode === episode) {
         githubWithheldNoticed = false

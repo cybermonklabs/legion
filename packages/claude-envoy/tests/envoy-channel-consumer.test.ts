@@ -47,8 +47,8 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
@@ -65,8 +65,6 @@ const DIRECT = legacyAgentSubject(SESSION)
 const STREAM = "stream-1"
 
 const CONSUMER = consumerDelivery(SESSION, { streamID: STREAM })
-
-const RECEIVED_NOTHING = /receive[sd]? nothing/
 
 function peerMessage(
   label: string,
@@ -1100,7 +1098,9 @@ test("three outage and recovery cycles across an hour advance each log the real 
     const pairs = run.written.filter((l) => l.startsWith(OUTAGE) || l.startsWith(RESTORE))
     expect(pairs).toHaveLength(6)
     for (let i = 0; i < pairs.length; i++) {
-      expect(pairs[i]).toMatch(i % 2 === 0 ? new RegExp(`^${OUTAGE.replace(/[()]/g, "\\$&")}`) : new RegExp(`^${RESTORE}`))
+      expect(pairs[i]).toMatch(
+        i % 2 === 0 ? new RegExp(`^${OUTAGE.replace(/[()]/g, "\\$&")}`) : new RegExp(`^${RESTORE}`),
+      )
     }
 
     expect(run.written.some((l) => /times since/.test(l))).toBe(false)
@@ -1435,9 +1435,7 @@ test("a first relay open that fails at the start is logged to stderr past the bo
     reopened.resolve()
     await waitFor(
       async () =>
-        written.some((line) =>
-          line.startsWith("envoy-channel: this session receives again"),
-        ),
+        written.some((line) => line.startsWith("envoy-channel: this session receives again")),
       "the restore on stderr",
     )
     expect(written).toContain(
