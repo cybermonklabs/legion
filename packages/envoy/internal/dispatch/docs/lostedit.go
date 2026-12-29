@@ -174,13 +174,9 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 	if c == nil || fragment == nil {
 		return nil, nil
 	}
-	written := make(map[string]struct{}, len(c.inserted))
-	for block := range c.inserted {
-		written[block] = struct{}{}
-	}
-	held, err := pmdoc.AuthoredTextRuns(fragment, c.client, c.since, written)
+	held, err := c.held(fragment)
 	if err != nil {
-		return nil, documentSchemaError(err)
+		return nil, err
 	}
 	missing := c.inserted.Missing(held)
 	if len(missing) == 0 {
