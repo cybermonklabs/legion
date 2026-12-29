@@ -2602,15 +2602,17 @@ func searchWithoutUnkeptWindows(keep []string) string {
 		strings.Join(owners, ", ") + "]::text[])"
 }
 
-func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) statementAnswer {
-	t.Helper()
+func searchKeywordCandidates(ctx context.Context, database *store.Store, parameters searchParameters) (statementAnswer, error) {
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
-	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
+	answer, err := readStatementAnswerOf(ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
 		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
-	if int64(len(answer.items)) != answer.reachable {
-		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
+	if err != nil {
+		return answer, err
 	}
-	return answer
+	if int64(len(answer.items)) != answer.reachable {
+		return answer, fmt.Errorf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
+	}
+	return answer, nil
 }
 
 func searchKeptByKeywords(candidates statementAnswer) []string {
@@ -2635,44 +2637,142 @@ type searchReferenceRead struct {
 	settings  []string
 }
 
-func readMeaningReferences(t *testing.T, ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead) []statementAnswer {
-	t.Helper()
+// readStatementAnswerOf is readStatementAnswer, answering its error rather than failing a test: the
+// statement runs in a transaction of its own, after the settings, as runSearchStatement runs it.
+func readStatementAnswerOf(ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) (statementAnswer, error) {
+	answer := statementAnswer{rows: []string{}}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the references' transaction: %v", err)
+		return answer, fmt.Errorf("begin the statement's transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	err = readStatementIn(ctx, tx, statement, arguments, settings, &answer)
+	return answer, err
+}
+
+// readStatementIn is runSearchStatementIn, reading each row into answer and answering its error.
+func readStatementIn(ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, answer *statementAnswer) error {
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return fmt.Errorf("%s: %w", setting, err)
+		}
+	}
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		return fmt.Errorf("run the statement: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := answer.read(rows); err != nil {
+			return fmt.Errorf("read a row: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the statement's rows: %w", err)
+	}
+	return nil
+}
+
+func readMeaningReferences(ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead) ([]statementAnswer, error) {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin the references' transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{"set local statement_timeout = 0", searchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
+			return nil, fmt.Errorf("%s: %w", statement, err)
 		}
 	}
 	answers := make([]statementAnswer, len(reads))
 	for index, read := range reads {
 		if _, err := tx.Exec(ctx, "savepoint reference"); err != nil {
-			t.Fatalf("open the savepoint of reference %d: %v", index, err)
+			return nil, fmt.Errorf("open the savepoint of reference %d: %w", index, err)
 		}
-		answer := statementAnswer{rows: []string{}}
-		runSearchStatementIn(t, ctx, tx, read.statement, read.arguments, read.settings, answer.read)
+		answers[index] = statementAnswer{rows: []string{}}
+		if err := readStatementIn(ctx, tx, read.statement, read.arguments, read.settings, &answers[index]); err != nil {
+			return nil, fmt.Errorf("reference %d: %w", index, err)
+		}
 		for _, statement := range []string{"rollback to savepoint reference", "release savepoint reference"} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
-				t.Fatalf("%s %d: %v", statement, index, err)
+				return nil, fmt.Errorf("%s %d: %w", statement, index, err)
 			}
 		}
-		answers[index] = answer
 	}
-	return answers
+	return answers, nil
 }
 
-// If this test fails because it is brittle, delete it.
-func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
+// searchReadEach calls read(i) once for each i below n, on up to searchAtACutReaders goroutines, each
+// taking the next i not yet taken.
+func searchReadEach(n int, read func(int)) {
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	for range min(searchAtACutReaders, n) {
+		readers.Go(func() {
+			for at := int(next.Add(1)) - 1; at < n; at = int(next.Add(1)) - 1 {
+				read(at)
+			}
+		})
+	}
+	readers.Wait()
+}
+
+// searchAnswersMainsCase is the name the case had when it held every kind. Each kind is now a part,
+// a case of its own named searchAnswersMainsCase and the kind's word: the five kinds' reads held
+// the one case's time, each on a corpus of its own (INFRA-9347). The parts are in
+// zz_search_answers_mains_parts_test.go.
+const searchAnswersMainsCase = "TestSearchAnswersMainsRowsOrderTotalAndReachable"
+
+// searchAnswersMainsPartCases are the parts' cases, in searchResultsKinds' order.
+var searchAnswersMainsPartCases = []func(*testing.T){
+	TestSearchAnswersMainsRowsOrderTotalAndReachableWombat,
+	TestSearchAnswersMainsRowsOrderTotalAndReachableIbex,
+	TestSearchAnswersMainsRowsOrderTotalAndReachableOkapi,
+	TestSearchAnswersMainsRowsOrderTotalAndReachableQuokka,
+	TestSearchAnswersMainsRowsOrderTotalAndReachableTapir,
+}
+
+// searchAnswersMainsPart is the name of the case of kind index of searchResultsKinds.
+func searchAnswersMainsPart(index int) string {
+	word := searchResultsKinds[index].word
+	return searchAnswersMainsCase + strings.ToUpper(word[:1]) + word[1:]
+}
+
+// TestSearchAnswersMainsRowsOrderTotalAndReachableHasACaseForEachKind holds the old case's place in
+// the test binary's list, and the parts come last (zz_search_answers_mains_parts_test.go), so no
+// other case moves to another api_test shard.
+func TestSearchAnswersMainsRowsOrderTotalAndReachableHasACaseForEachKind(t *testing.T) {
 	t.Parallel()
+	if len(searchAnswersMainsPartCases) != len(searchResultsKinds) {
+		t.Fatalf("%d part cases for %d kinds, so a kind has no case or a case no kind", len(searchAnswersMainsPartCases), len(searchResultsKinds))
+	}
+	for at, run := range searchAnswersMainsPartCases {
+		name := runtime.FuncForPC(reflect.ValueOf(run).Pointer()).Name()
+		if got, want := name[strings.LastIndex(name, ".")+1:], searchAnswersMainsPart(at); got != want {
+			t.Errorf("kind %s's case is %s, want %s", searchResultsKinds[at].kind, got, want)
+		}
+	}
+}
+
+// searchAnswersMains is the case of the kind its case's name ends with: on the search-results corpus,
+// for each statement, project scope, filter and page, this build's answer against main's.
+func searchAnswersMains(t *testing.T) {
+	index := -1
+	for at := range searchResultsKinds {
+		if searchAnswersMainsPart(at) == t.Name() {
+			index = at
+		}
+	}
+	if index < 0 {
+		t.Fatalf("%s is no part of %s", t.Name(), searchAnswersMainsCase)
+	}
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
 			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
 		}
 	}
+	kind := searchResultsKinds[index]
 	every, one := "", searchResultsProjects[0]
 	statements := []struct {
 		name       string
@@ -2690,175 +2790,282 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		{"meaningJoined", true, []string{every, one}, true,
 			func(s *searchStatements) string { return s.meaningJoined }},
 	}
-	for index, kind := range searchResultsKinds {
-		t.Run(kind.word, func(t *testing.T) {
-			t.Parallel()
-			fixture := newSearchResultsFixture(t)
-			drainSearchItems(t, ctx, fixture.database)
-			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
-			if err != nil {
-				t.Fatalf("embed %q: %v", kind.word, err)
+	fixture := newSearchResultsFixture(t)
+	drainSearchItems(t, ctx, fixture.database)
+	// Main's statements, the oracle, read a second clone of the same corpus. A read of main's meaning
+	// statements drops the approximate indexes and deletes windows in its transaction, which locks
+	// the windows' table until it rolls back; on its own clone it holds no read of this build's.
+	oracle := newSearchResultsFixture(t).database
+	drainSearchItems(t, ctx, oracle)
+	vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
+	if err != nil {
+		t.Fatalf("embed %q: %v", kind.word, err)
+	}
+	oldest := kind.kind + "/" + fixture.oldest[kind.kind]
+	filters := append([]searchFilter{
+		{"no filter", nil, true, totalEvery},
+		{"status todo", func(p *searchParameters) { p.status = "todo" }, true, totalOpen},
+		{"author alice", func(p *searchParameters) { p.author = "alice" }, true, totalOpen},
+		{"updated since", func(p *searchParameters) { p.since = &fixture.since }, false, totalOpen},
+	}, searchKindFilters(index)...)
+	parametersOf := func(project string, filter int) searchParameters {
+		parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+		if narrow := filters[filter].narrow; narrow != nil {
+			narrow(&parameters)
+		}
+		return parameters
+	}
+	offsetsOf := func(filter searchFilter) []int {
+		if filter.total == totalNone {
+			return []int{0}
+		}
+		return []int{0, 50}
+	}
+	settingsOf := func(statement int, project string) []string {
+		settings := searchScanSettings(searchKeywordScan, searchStatementBound)
+		if statements[statement].meaning {
+			settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+		}
+		if statements[statement].generic && project != every {
+			settings = append(settings, searchGenericPlanSetting)
+		}
+		return settings
+	}
+	bindOf := func(statement int) func(searchParameters) []any {
+		return func(parameters searchParameters) []any {
+			if statements[statement].meaning {
+				return searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
 			}
-			oldest := kind.kind + "/" + fixture.oldest[kind.kind]
-			filters := append([]searchFilter{
-				{"no filter", nil, true, totalEvery},
-				{"status todo", func(p *searchParameters) { p.status = "todo" }, true, totalOpen},
-				{"author alice", func(p *searchParameters) { p.author = "alice" }, true, totalOpen},
-				{"updated since", func(p *searchParameters) { p.since = &fixture.since }, false, totalOpen},
-			}, searchKindFilters(index)...)
-			parametersOf := func(project string, filter int) searchParameters {
-				parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
-				if narrow := filters[filter].narrow; narrow != nil {
-					narrow(&parameters)
-				}
-				return parameters
-			}
-			offsetsOf := func(filter searchFilter) []int {
-				if filter.total == totalNone {
-					return []int{0}
-				}
-				return []int{0, 50}
-			}
-			settingsOf := func(statement int, project string) []string {
-				settings := searchScanSettings(searchKeywordScan, searchStatementBound)
-				if statements[statement].meaning {
-					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-				}
-				if statements[statement].generic && project != every {
-					settings = append(settings, searchGenericPlanSetting)
-				}
-				return settings
-			}
-			bindOf := func(statement int) func(searchParameters) []any {
-				return func(parameters searchParameters) []any {
-					if statements[statement].meaning {
-						return searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
-					}
-					return searchQueryArguments(ctx, parameters)
-				}
-			}
-			type form struct {
-				project string
-				filter  int
-			}
-			type referenceKey struct {
-				statement int
-				form
-			}
-			candidates := map[form]statementAnswer{}
-			candidatesOf := func(t *testing.T, at form) statementAnswer {
-				t.Helper()
-				answer, read := candidates[at]
-				if !read {
-					answer = searchKeywordCandidates(t, ctx, fixture.database, parametersOf(at.project, at.filter))
-					candidates[at] = answer
-				}
-				return answer
-			}
-			keptOf := func(t *testing.T, at form) []string {
-				t.Helper()
-				return slices.Sorted(slices.Values(searchKeptByKeywords(candidatesOf(t, at))))
-			}
-			var cases []referenceKey
-			for at, statement := range statements {
-				for _, project := range statement.projects {
-					for filter := range filters {
-						cases = append(cases, referenceKey{at, form{project, filter}})
-					}
+			return searchQueryArguments(ctx, parameters)
+		}
+	}
+	type form struct {
+		project string
+		filter  int
+	}
+	type referenceKey struct {
+		statement int
+		form
+	}
+	var cases []referenceKey
+	var forms []form
+	for at, statement := range statements {
+		for _, project := range statement.projects {
+			for filter := range filters {
+				cases = append(cases, referenceKey{at, form{project, filter}})
+				if !slices.Contains(forms, form{project, filter}) {
+					forms = append(forms, form{project, filter})
 				}
 			}
-			meaning := map[referenceKey]statementAnswer{}
-			reference := func(t *testing.T, key referenceKey) statementAnswer {
-				t.Helper()
-				if !statements[key.statement].meaning {
-					return candidatesOf(t, key.form)
-				}
-				if answer, read := meaning[key]; read {
-					return answer
-				}
-				kept := keptOf(t, key.form)
-				var group []referenceKey
-				var reads []searchReferenceRead
-				for _, other := range cases {
-					statement := statements[other.statement]
-					if !statement.meaning {
-						continue
-					}
-					if _, read := meaning[other]; read || !slices.Equal(keptOf(t, other.form), kept) {
-						continue
-					}
-					through := parametersOf(other.project, other.filter)
-					through.limit = 1 << 20
-					group = append(group, other)
-					reads = append(reads, searchReferenceRead{
-						statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
-						arguments: mainAt4975Arguments(bindOf(other.statement)(through), true),
-						settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
-					})
-				}
-				for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
-					meaning[group[at]] = answer
-				}
-				answer, read := meaning[key]
-				if !read {
-					t.Fatalf("no read of main's meaning statements answered %+v, so its subtests have no reference", key)
-				}
-				return answer
+		}
+	}
+
+	// Each read is made before the checks, as one reader made them in the subtests one after another:
+	// no read writes the corpus, so its answer is the one that reader got. Up to searchAtACutReaders
+	// readers make each phase's reads, on each clone at once. This build's reads are sent as the
+	// subtests sent them, each in a transaction of its own under its settings. The bm25 read of a
+	// page is a function of its parameters alone; the statements that share a page's parameters (a
+	// project and a filter) take their arguments from one read of them.
+	type pageAt struct {
+		form
+		offset int // -1 is the whole answer: no offset and every row
+	}
+	parametersAt := func(at pageAt) searchParameters {
+		parameters := parametersOf(at.project, at.filter)
+		if at.offset < 0 {
+			parameters.limit = 1 << 20
+		} else {
+			parameters.offset = at.offset
+		}
+		return parameters
+	}
+	type liveRead struct {
+		key  referenceKey
+		page pageAt
+	}
+	var lives []liveRead
+	var pages []pageAt
+	for _, key := range cases {
+		for _, offset := range append([]int{-1}, offsetsOf(filters[key.filter])...) {
+			at := pageAt{key.form, offset}
+			lives = append(lives, liveRead{key, at})
+			if !slices.Contains(pages, at) {
+				pages = append(pages, at)
 			}
-			for _, key := range cases {
-				statement := statements[key.statement]
-				scope := "every project"
-				if key.project != every {
-					scope = key.project
-				}
-				settings := settingsOf(key.statement, key.project)
-				bind := bindOf(key.statement)
-				filter := filters[key.filter]
-				parameters := parametersOf(key.project, key.filter)
-				live := statement.selectText(parameters.kinds.statements())
-				var added []string
-				var addedRead bool
-				for _, offset := range offsetsOf(filter) {
-					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-						page := parameters
-						page.offset = offset
-						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
-						original := reference(t, key)
-						if !addedRead {
-							whole := parameters
-							whole.limit = 1 << 20
-							reachable := readStatementAnswer(t, ctx, fixture.database, live,
-								bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
-							requireWholeAnswer(t, reachable)
-							added = re9AddedIssues(t, ctx, fixture.database, reachable.items, original.items, parameters.text)
-							addedRead = true
-						}
-						want := original.page(offset, page.limit)
-						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-						requirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
-						switch filter.total {
-						case totalEvery:
-							matches := int64(searchResultsItems)
-							if key.project != every {
-								matches /= 2
-							}
-							if counted := min(matches, searchTotalCap); got.total != counted {
-								t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
-									got.total, counted, matches, kind.word, searchTotalCap)
-							}
-						case totalNone:
-							if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
-								t.Fatalf("a search naming no kind that holds %q answered total %d, reachable %d and items %v, want none:\n%s",
-									kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
-							}
-						}
-						if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
-							t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
-						}
-					})
-				}
-			}
+		}
+	}
+	type liveAnswer struct {
+		statementAnswer
+		bm25, err error
+	}
+	bm25Reads := make([]searchBM25Read, len(pages))
+	bm25Errs := make([]error, len(pages))
+	answers := make([]liveAnswer, len(lives))
+	candidates := make([]statementAnswer, len(forms))
+	candidateErrs := make([]error, len(forms))
+	meaning := map[referenceKey]statementAnswer{}
+	meaningErrs := map[referenceKey]error{}
+	var phases sync.WaitGroup
+	phases.Go(func() {
+		searchReadEach(len(pages), func(at int) {
+			bm25Reads[at], bm25Errs[at] = readBM25Answered(ctx, fixture.database, parametersAt(pages[at]))
 		})
+		searchReadEach(len(lives), func(at int) {
+			live, answer := lives[at], &answers[at]
+			read := slices.Index(pages, live.page)
+			if answer.bm25 = bm25Errs[read]; answer.bm25 != nil {
+				return
+			}
+			parameters := parametersAt(live.page)
+			answer.statementAnswer, answer.err = readStatementAnswerOf(ctx, fixture.database,
+				statements[live.key.statement].selectText(parameters.kinds.statements()),
+				searchBM25StatementArguments(bindOf(live.key.statement)(parameters), bm25Reads[read], true),
+				settingsOf(live.key.statement, live.key.project))
+		})
+	})
+	phases.Go(func() {
+		searchReadEach(len(forms), func(at int) {
+			candidates[at], candidateErrs[at] = searchKeywordCandidates(ctx, oracle, parametersOf(forms[at].project, forms[at].filter))
+		})
+		keptOf := func(at form) ([]string, error) {
+			read := slices.Index(forms, at)
+			if candidateErrs[read] != nil {
+				return nil, candidateErrs[read]
+			}
+			return slices.Sorted(slices.Values(searchKeptByKeywords(candidates[read]))), nil
+		}
+		// Main's meaning statements answer as main would only through the windows main kept, so the
+		// statements whose keyword candidates keep the same windows are read in one transaction that
+		// deletes the others; the groups are those the subtests made, in their order.
+		for _, key := range cases {
+			_, read := meaning[key]
+			_, failed := meaningErrs[key]
+			if !statements[key.statement].meaning || read || failed {
+				continue
+			}
+			kept, err := keptOf(key.form)
+			if err != nil {
+				meaningErrs[key] = err
+				continue
+			}
+			var group []referenceKey
+			var reads []searchReferenceRead
+			for _, other := range cases {
+				statement := statements[other.statement]
+				if !statement.meaning {
+					continue
+				}
+				_, read := meaning[other]
+				_, failed := meaningErrs[other]
+				if otherKept, err := keptOf(other.form); read || failed || err != nil || !slices.Equal(otherKept, kept) {
+					continue
+				}
+				through := parametersOf(other.project, other.filter)
+				through.limit = 1 << 20
+				group = append(group, other)
+				reads = append(reads, searchReferenceRead{
+					statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
+					arguments: mainAt4975Arguments(bindOf(other.statement)(through), true),
+					settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
+				})
+			}
+			answered, err := readMeaningReferences(ctx, oracle, kept, reads)
+			for at, other := range group {
+				if err != nil {
+					meaningErrs[other] = err
+					continue
+				}
+				meaning[other] = answered[at]
+			}
+		}
+	})
+	phases.Wait()
+
+	reference := func(t *testing.T, key referenceKey) statementAnswer {
+		t.Helper()
+		if !statements[key.statement].meaning {
+			read := slices.Index(forms, key.form)
+			if candidateErrs[read] != nil {
+				t.Fatalf("read main's keyword candidates: %v", candidateErrs[read])
+			}
+			return candidates[read]
+		}
+		if err, failed := meaningErrs[key]; failed {
+			t.Fatalf("read main's meaning statements: %v", err)
+		}
+		answer, read := meaning[key]
+		if !read {
+			t.Fatalf("no read of main's meaning statements answered %+v, so its subtests have no reference", key)
+		}
+		return answer
+	}
+	answerOf := func(t *testing.T, at int) statementAnswer {
+		t.Helper()
+		answer := answers[at]
+		if answer.bm25 != nil {
+			t.Fatalf("read the bm25 arguments: %v", answer.bm25)
+		}
+		if answer.err != nil {
+			t.Fatalf("run this build's statement: %v", answer.err)
+		}
+		return answer.statementAnswer
+	}
+	next := 0
+	for _, key := range cases {
+		statement := statements[key.statement]
+		scope := "every project"
+		if key.project != every {
+			scope = key.project
+		}
+		filter := filters[key.filter]
+		parameters := parametersOf(key.project, key.filter)
+		whole := next
+		next++
+		var added []string
+		var addedRead bool
+		for _, offset := range offsetsOf(filter) {
+			at := next
+			next++
+			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+				page := parameters
+				page.offset = offset
+				if answers[at].bm25 != nil {
+					t.Fatalf("read the bm25 arguments: %v", answers[at].bm25)
+				}
+				original := reference(t, key)
+				if !addedRead {
+					reachable := answerOf(t, whole)
+					requireWholeAnswer(t, reachable)
+					added = re9AddedIssues(t, ctx, fixture.database, reachable.items, original.items, parameters.text)
+					addedRead = true
+				}
+				want := original.page(offset, page.limit)
+				got := answerOf(t, at)
+				requirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
+				switch filter.total {
+				case totalEvery:
+					matches := int64(searchResultsItems)
+					if key.project != every {
+						matches /= 2
+					}
+					if counted := min(matches, searchTotalCap); got.total != counted {
+						t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
+							got.total, counted, matches, kind.word, searchTotalCap)
+					}
+				case totalNone:
+					if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
+						t.Fatalf("a search naming no kind that holds %q answered total %d, reachable %d and items %v, want none:\n%s",
+							kind.word, got.total, got.reachable, got.items, strings.Join(got.rows, "\n"))
+					}
+				}
+				if offset == 0 && filter.keepsOldest && !slices.Contains(got.items, oldest) {
+					t.Fatalf("the first page holds no %s, the oldest item and the best match:\n%s", oldest, strings.Join(got.rows, "\n"))
+				}
+			})
+		}
+	}
+	if next != len(lives) {
+		t.Fatalf("the subtests checked %d of the %d reads of this build's statements", next, len(lives))
 	}
 }
 

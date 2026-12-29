@@ -613,24 +613,34 @@ func presentSearchArguments(t testing.TB, ctx context.Context, database *store.S
 
 func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
+	read, err := readBM25Answered(ctx, database, parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return searchBM25StatementArguments(arguments, read, true)
+}
+
+// readBM25Answered is the bm25 read and the capped count of a present search for parameters, in a
+// transaction of its own, under the way the database ranks.
+func readBM25Answered(ctx context.Context, database *store.Store, parameters searchParameters) (searchBM25Read, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the bm25 read's transaction: %v", err)
+		return searchBM25Read{}, fmt.Errorf("begin the bm25 read's transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	how, err := database.SearchRead(ctx, tx)
 	if err != nil {
-		t.Fatalf("read how the database ranks: %v", err)
+		return searchBM25Read{}, fmt.Errorf("read how the database ranks: %w", err)
 	}
 	parameters.builtin = how.Builtin
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+		return searchBM25Read{}, fmt.Errorf("run the bm25 read for %q: %w", parameters.text, err)
 	}
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
+		return searchBM25Read{}, fmt.Errorf("run the capped count for %q: %w", parameters.text, err)
 	}
-	return searchBM25StatementArguments(arguments, read, true)
+	return read, nil
 }
 
 func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {

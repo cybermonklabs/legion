@@ -3571,7 +3571,6 @@
 ["TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed"]	300
 ["TestSearchAnswersKeywordOnlyWhenTheEmbedderFails"]	300
 ["TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured"]	300
-["TestSearchAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing"]	300
 ["TestSearchAskBlockOptionDescription"]	300
 ["TestSearchAskHitsCarryTheirAnswerState"]	300
