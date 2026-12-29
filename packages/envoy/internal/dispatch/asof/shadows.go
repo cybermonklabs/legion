@@ -429,7 +429,7 @@ var CutReadTables = map[string]string{
 		"and the blocks of a comment deleted at any time, whose blocks read removed with no text as the comment reads deleted at the cut: " +
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
 	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
-		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
+		"where added_at is null (written with the comment) or at or before the cut (added at or before it, by an edit or by a Retry of an agent's answer).",
 	"comment_send_request_keys": "Only the key of a comment that the comments shadow gives at the cut, joined to it by the comment's id: " +
 		"the transaction that stores a direct post writes its key, and no write changes or deletes it after it.",
 	"delivery_intents": "Only the first try and the end of an attempt that the comment_deliveries shadow gives failed at the cut, " +

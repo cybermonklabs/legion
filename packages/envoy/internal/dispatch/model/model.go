@@ -1365,9 +1365,10 @@ type Mention struct {
 	Target    string  `json:"target"`
 	Delivery  string  `json:"delivery"`
 	SessionID *string `json:"session_id"`
-	// AddedAt is the time of the edit that added the mention, nil on one the comment was written
-	// with. A comment's read gives it; an event and a frame do not, since a listener withholds a
-	// direct post's frame that holds a member it does not know.
+	// AddedAt is the time of the edit that added the mention, or on an agent's answer of the Retry
+	// that did, nil on one the comment was written with. A comment's read gives it; an event and a
+	// frame do not, since a listener withholds a direct post's frame that holds a member it does not
+	// know.
 	AddedAt *time.Time `json:"-"`
 }
 

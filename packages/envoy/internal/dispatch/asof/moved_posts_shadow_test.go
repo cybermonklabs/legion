@@ -44,7 +44,21 @@ func TestTheShadowsReadAMovedPostAtACut(t *testing.T) {
 	w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, id, edited.Body, *edited.EditedAt)
 	w.event(issueOwned(key), "message.edited", alice, messagePayload(edited), at("10:00"))
 
-	read := func(cut time.Time) [][]string {
+	// The session's answer, written to nobody, which a person sent again at 09:30: its mention has that
+	// time, and its receipt names no target either.
+	const answer = "9d4a5f6e-7b8c-4d9e-8f10-2b3c4d5e6f70"
+	replied := model.Message{ID: answer, IssueKey: &key, Author: model.Actor{Kind: "session", ID: "s1"}, Body: "The answer.",
+		Target: &target, InReplyTo: new(id), CreatedAt: at("09:20"), Deliveries: []model.MessageDelivery{}}
+	w.exec(`insert into messages (id, issue_key, author, body, target, in_reply_to, created_at) values ($1, $2, $3, $4, $5, $6, $7)`,
+		answer, key, w.encode(replied.Author), replied.Body, target, id, replied.CreatedAt)
+	w.event(issueOwned(key), "message.answered", replied.Author, messagePayload(replied), replied.CreatedAt)
+	w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		values ($1, 1, 'aside', 's1', 'sent', $2)`, answer, at("09:30"))
+	w.event(issueOwned(key), "message.delivery", alice, model.MessageDeliveryEventPayload{
+		MessageID: answer, Attempt: 1, Delivery: "aside", SessionID: "s1", State: "sent",
+	}, at("09:40"))
+
+	read := func(id string, cut time.Time) [][]string {
 		t.Helper()
 		rows, err := w.database.Pool.Query(asof.WithCut(context.Background(), asof.CutAt(cut)), `
 			select c.body, coalesce(to_char(c.edited_at at time zone 'UTC', 'HH24:MI'), '-') as edited,
@@ -59,16 +73,18 @@ func TestTheShadowsReadAMovedPostAtACut(t *testing.T) {
 		return got
 	}
 	for _, cut := range []struct {
-		name string
-		at   time.Time
-		want [][]string
+		name, id string
+		at       time.Time
+		want     [][]string
 	}{
-		{"before the message", at("08:30"), nil},
-		{"before the receipt", at("09:05"), [][]string{{"The first words.", "-", "", "-", ""}}},
-		{"after the receipt", at("09:30"), [][]string{{"The first words.", "-", "sent", "s1", "btw"}}},
-		{"after the edit", at("10:30"), [][]string{{"The second words.", "10:00", "sent", "s1", "btw"}}},
+		{"before the message", id, at("08:30"), nil},
+		{"before the receipt", id, at("09:05"), [][]string{{"The first words.", "-", "", "-", ""}}},
+		{"after the receipt", id, at("09:30"), [][]string{{"The first words.", "-", "sent", "s1", "btw"}}},
+		{"after the edit", id, at("10:30"), [][]string{{"The second words.", "10:00", "sent", "s1", "btw"}}},
+		{"that is an answer, before its Retry", answer, at("09:25"), [][]string{{"The answer.", "-", "-", "-", "-"}}},
+		{"that is an answer, after its Retry's receipt", answer, at("09:50"), [][]string{{"The answer.", "-", "sent", "s1", "aside"}}},
 	} {
-		if got := read(cut.at); !slices.EqualFunc(got, cut.want, slices.Equal[[]string]) {
+		if got := read(cut.id, cut.at); !slices.EqualFunc(got, cut.want, slices.Equal[[]string]) {
 			t.Errorf("the moved post %s reads %q, want %q", cut.name, got, cut.want)
 		}
 	}

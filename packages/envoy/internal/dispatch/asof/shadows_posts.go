@@ -70,7 +70,8 @@ func commentReceipts(post string) string {
 		from (` + ownEvents("comment_id", post+".id", commentReceiptList, false) + `) sent
 		union all
 		select sent.id, sent.created_at, sent.payload, coalesce(nullif(sent.payload->>'target', ''), (
-			select min(own.target) from public.comment_mentions own where own.comment_id = ` + post + `.id and own.added_at is null))
+			select min(own.target) from public.comment_mentions own where own.comment_id = ` + post + `.id and own.added_at is null),
+			` + post + `.answer_target)
 		from (
 			select e.id, e.type, e.created_at, e.payload from public.events e
 			where coalesce(e.payload->>'message_id', e.payload->>'id') = ` + post + `.id::text and e.type like 'message.%'

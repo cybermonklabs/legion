@@ -317,8 +317,9 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	return read
 }
 
-// mentionRead is a mention in a comment's read: AddedAt is there only on one an edit added, so a
-// page tells the party a post was written to from one it was given later.
+// mentionRead is a mention in a comment's read: AddedAt is there only on one that an edit, or a Retry
+// of an agent's answer, added, so a page tells the party a post was written to from one it was given
+// later.
 type mentionRead struct {
 	model.Mention
 	AddedAt *time.Time `json:"added_at,omitempty"`

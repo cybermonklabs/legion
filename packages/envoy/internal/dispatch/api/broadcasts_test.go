@@ -278,11 +278,20 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 		t.Fatalf("recipient reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
+	again := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+decodeBody[model.Message](t, reply).ID+"/deliveries",
+		map[string]any{"delivery": "aside"}, "alice")
+	if again.Code != http.StatusCreated {
+		t.Fatalf("send the planner's answer again: status=%d body=%s", again.Code, again.Body.String())
+	}
+
 	stored := decodeBody[broadcastResponse](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/"+created.ID, nil, "alice"))
 	answers := map[string]string{}
 	for _, recipient := range stored.Recipients {
 		for _, answer := range recipient.Replies {
 			answers[recipient.SessionID] = answer.Body
+			if len(answer.Deliveries) != 1 || answer.Deliveries[0].Delivery != "aside" {
+				t.Errorf("the answer sent again has the deliveries %+v, want its one Aside", answer.Deliveries)
+			}
 		}
 	}
 	if answers["planner"] != "Green." {

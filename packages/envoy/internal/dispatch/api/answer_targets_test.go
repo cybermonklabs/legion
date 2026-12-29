@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -191,67 +193,79 @@ func requireRetriedAnswerTakesAnAnswer(t *testing.T, handler http.Handler, datab
 }
 
 // TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention: the mention that a Retry gives an agent's
-// answer has the time of that Retry, also where the build before release 1 made the Retry and where
-// the answer had no comment yet. A post written with its target keeps a mention with no time.
+// answer has the time of that Retry where the build before release 1 made the Retry, beside release 1
+// and before the copy carried the answer. A post written with its target keeps a mention with no time.
 //
 // Production change that fails it: the bridge dating no mention, or that of each first attempt.
 func TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	execAll(t, database, "write the build before's issue", []any{`insert into projects (key, name, default_assignee) values ('DATED', 'Dated mentions', 'alice')`},
-		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
-		values ('DATED-1', 'DATED', 1, 'Dated mentions', '{"kind":"user","id":"alice"}', 'U0001')`})
-	for _, row := range []struct {
-		name            string
-		answers, copied bool
-		attempted       string
-		dated           bool
+	rows := []struct {
+		name      string
+		answers   bool
+		attempted string
+		dated     bool
 	}{
-		{"an answer sent again", true, true, "now() + interval '1 minute'", true},
-		{"an answer without a comment, sent again", true, false, "now() + interval '1 minute'", true},
-		{"a session's reply written with its target", true, true, "now()", false},
-		{"a person's message", false, true, "now() + interval '1 minute'", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+		{"an answer sent again", true, "now() + interval '1 minute'", true},
+		{"a session's reply written with its target", true, "now()", false},
+		{"a person's message", false, "now() + interval '1 minute'", false},
+	}
+	for _, copied := range []bool{false, true} {
+		name := "beside release 1"
+		if copied {
+			name = "before the copy"
+		}
+		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
+			var database *store.Store
+			if copied {
+				database = openMovedPostsBase(t)
+			} else {
+				database = storetest.Open(t)
 			}
-			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			var post string
-			if err := tx.QueryRow(ctx, `
-				with bridged as (select set_config('dispatch.mirroring', case when $1 then '' else 'on' end, true)),
-				question as (
-					insert into messages (issue_key, author, body, target)
-					select 'DATED-1', '{"kind":"user","id":"alice"}', 'A question.', 'role:dated' from bridged returning id)
-				select id::text from question`, row.copied).Scan(&post); err != nil {
-				t.Fatalf("write the question: %v", err)
-			}
-			if row.answers {
-				if err := tx.QueryRow(ctx, `
-					insert into messages (issue_key, author, body, target, in_reply_to)
-					values ('DATED-1', '{"kind":"session","id":"ses_dated"}', 'An answer.', 'role:dated', $1) returning id::text`, post).Scan(&post); err != nil {
-					t.Fatalf("write the answer: %v", err)
+			execAll(t, database, "write the build before's issue", []any{`insert into projects (key, name, default_assignee) values ('DATED', 'Dated mentions', 'alice')`},
+				[]any{`insert into issues (key, project_key, number, title, created_by, rank)
+				values ('DATED-1', 'DATED', 1, 'Dated mentions', '{"kind":"user","id":"alice"}', 'U0001')`})
+			posts := make([]string, len(rows))
+			for index, row := range rows {
+				if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+					if err := tx.QueryRow(ctx, `
+						insert into messages (issue_key, author, body, target)
+						values ('DATED-1', '{"kind":"user","id":"alice"}', 'A question.', 'role:dated') returning id::text`).Scan(&posts[index]); err != nil {
+						return err
+					}
+					if row.answers {
+						if err := tx.QueryRow(ctx, `
+							insert into messages (issue_key, author, body, target, in_reply_to)
+							values ('DATED-1', '{"kind":"session","id":"ses_dated"}', 'An answer.', 'role:dated', $1) returning id::text`,
+							posts[index]).Scan(&posts[index]); err != nil {
+							return err
+						}
+					}
+					_, err := tx.Exec(ctx, `
+						insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
+						values ($1, 1, 'aside', 'ses_dated', 'sent', '{"kind":"user","id":"alice"}', `+row.attempted+`)`, posts[index])
+					return err
+				}); err != nil {
+					t.Fatalf("write %s: %v", row.name, err)
 				}
 			}
-			if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', '', true)`); err != nil {
-				t.Fatal(err)
+			if copied {
+				if err := database.Migrate(ctx); err != nil {
+					t.Fatalf("migrate the build before's posts: %v", err)
+				}
+				storetest.CopyMovedPosts(t, database)
 			}
-			if _, err := tx.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
-				values ($1, 1, 'aside', '', 'pending', '{"kind":"user","id":"alice"}', `+row.attempted+`)`, post); err != nil {
-				t.Fatalf("open the attempt: %v", err)
-			}
-			var dated bool
-			if err := tx.QueryRow(ctx, `
-				select m.added_at is not null and m.added_at = d.created_at
-				from comment_mentions m join comment_deliveries d using (comment_id, target)
-				where m.comment_id = $1 and (m.added_at is null or m.added_at = d.created_at)`, post).Scan(&dated); err != nil {
-				t.Fatalf("read the mention's time, null or the attempt's: %v", err)
-			}
-			if dated != row.dated {
-				t.Errorf("the mention is dated %t, want %t", dated, row.dated)
+			for index, row := range rows {
+				var dated bool
+				if err := database.Pool.QueryRow(ctx, `
+					select m.added_at is not null
+					from comment_mentions m join comment_deliveries d using (comment_id, target)
+					where m.comment_id = $1 and (m.added_at is null or m.added_at = d.created_at)`, posts[index]).Scan(&dated); err != nil {
+					t.Fatalf("read the time of the mention of %s, none or its attempt's: %v", row.name, err)
+				}
+				if dated != row.dated {
+					t.Errorf("the mention of %s is dated %t, want %t", row.name, dated, row.dated)
+				}
 			}
 		})
 	}
@@ -302,6 +316,10 @@ func TestAnAnswerTargetAloneAddsNoRecipientsOrDelivery(t *testing.T) {
 		retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+id+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
 		if retried.Code != http.StatusNotFound {
 			t.Errorf("comment Retry: status=%d body=%s, want 404", retried.Code, retried.Body.String())
+		}
+		for _, callback := range []string{"/api/v1/messages/" + id + "/reply", "/api/v2/messages/" + id + "/replies"} {
+			requireDirectRefusal(t, "an answer to the attempt that the answer does not have, at "+callback,
+				bearerRequest(t, rig.handler, http.MethodPost, callback, sessionAnswerOf(holder, "Again.")), http.StatusNotFound, "MESSAGE_NOT_FOUND", "")
 		}
 	}
 }

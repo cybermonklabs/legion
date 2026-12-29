@@ -485,6 +485,9 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 		return nil, err
 	}
 	copies, replies = posts[:len(copies)], posts[len(copies):]
+	if err := loadAnswerTargets(ctx, s.deps.Store.Pool, replies); err != nil {
+		return nil, err
+	}
 	recipients := make([]broadcastRecipient, len(copies))
 	at := make(map[string]int, len(copies))
 	for index, copied := range copies {

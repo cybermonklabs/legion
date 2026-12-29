@@ -985,11 +985,14 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 }
 
 // answeredTargetOf is the mention, of a comment's mentions, whose attempt a reply naming target
-// answers. A message route has named messageMentionOf, so a post with none has no attempt there.
+// answers. A message route has named the post's messageMention: a post with none has no attempt
+// there, and neither has an agent's answer that nobody sent again, whose target is no mention yet.
 func answeredTargetOf(r *http.Request, mentions []model.Mention, target *string) (string, error) {
 	switch {
 	case target == nil && onMessageRoute(r.Context()):
 		return "", errorf(apicode.CommentNotFound, "comment delivery not found")
+	case onMessageRoute(r.Context()):
+		return *target, nil
 	case target == nil && len(mentions) == 1:
 		return mentions[0].Target, nil
 	case target == nil:
