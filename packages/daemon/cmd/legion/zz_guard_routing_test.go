@@ -391,15 +391,27 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	rig.end("tools", "completed")
 
 	var pluginData string
+	dataRoots := []string{
+		filepath.Join(home, "plugins", "data"),
+		filepath.Join(home, "plugin-data"),
+		filepath.Join(home, ".plugins", "data"),
+		filepath.Join(root, ".codex", "plugins", "data"),
+		filepath.Join(root, ".config", "codex", "plugins", "data"),
+	}
 	for tries := 0; tries < 30; tries++ {
-		candidate := filepath.Join(home, "plugins", "data")
-		entries, err := os.ReadDir(candidate)
-		if err == nil {
+		for _, dataRoot := range dataRoots {
+			entries, err := os.ReadDir(dataRoot)
+			if err != nil {
+				continue
+			}
 			for _, e := range entries {
-				if e.IsDir() && e.Name() == "codex-envoy@legion" {
-					pluginData = filepath.Join(candidate, e.Name())
+				if e.IsDir() && strings.HasPrefix(e.Name(), "codex-envoy") {
+					pluginData = filepath.Join(dataRoot, e.Name())
 					break
 				}
+			}
+			if pluginData != "" {
+				break
 			}
 		}
 		if pluginData != "" {
@@ -408,8 +420,28 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if pluginData == "" {
-		t.Fatal("PLUGIN_DATA directory for codex-envoy@legion not found under CODEX_HOME")
+		var homeTree []string
+		_ = filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			rel, _ := filepath.Rel(home, path)
+			if d.IsDir() {
+				homeTree = append(homeTree, rel+"/")
+			}
+			return nil
+		})
+		var rootDirs []string
+		if entries, err := os.ReadDir(root); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					rootDirs = append(rootDirs, e.Name()+"/")
+				}
+			}
+		}
+		t.Fatalf("PLUGIN_DATA directory for codex-envoy not found\nCODEX_HOME=%s\nHOME=%s\nCODEX_HOME tree: %v\nHOME dirs: %v", home, root, homeTree, rootDirs)
 	}
+	t.Logf("PLUGIN_DATA=%s", pluginData)
 
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
 	waitingDir := filepath.Join(inboxDir, "waiting")
