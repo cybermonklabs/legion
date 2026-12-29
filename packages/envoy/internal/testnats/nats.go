@@ -678,7 +678,8 @@ func (s *Server) LameDuck() error {
 }
 
 // Start runs the server again on its store and configuration, at the same URL. It fails t if the
-// previous instance's shutdown is unfinished.
+// previous instance's shutdown is unfinished. A start that gives up is shut down only once nats-server's
+// Start has returned, because one that still runs goes on past a Shutdown and makes the store again.
 func (s *Server) Start(t testing.TB) {
 	t.Helper()
 	s.mu.Lock()
@@ -1181,7 +1182,10 @@ func (s *Server) launch(t testing.TB) startTimes {
 		}
 		s.mu.Lock()
 		s.stopping = stop
-		stop.begin(shutdownServer.Shutdown)
+		stop.begin(func(srv shutdownServer) {
+			<-returned
+			srv.Shutdown()
+		})
 		s.mu.Unlock()
 		if end, description, bounded := testwait.BeforeDeadline(t); !stop.endedBy(end, bounded) {
 			t.Errorf("%s, at %s", stop.late(), description)
