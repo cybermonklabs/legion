@@ -1,0 +1,71 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestGhWaitCIReturnsOnlyMatchingSettlements(t *testing.T) {
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const stopped = `{"kind":"checks","repo":"example/repo","number":"42","sha":"1234567890abcdef1234567890abcdef12345678","check_runs":[{"name":"test","id":12,"conclusion":"cancelled"}],"cancelled":{"count":1}}`
+	const settled = `{"kind":"checks","repo":"example/repo","number":"42","sha":"1234567890abcdef1234567890abcdef12345678","check_runs":[{"name":"test","id":12,"conclusion":"failure"}],"failed":{"count":1}}`
+	for _, test := range []struct {
+		name        string
+		status      int
+		body        string
+		wantCode    int
+		wantStdout  string
+		wantMessage string
+	}{
+		{"settled", http.StatusOK, settled, 0, settled, ""},
+		{"cancelled", http.StatusOK, stopped, 3, stopped, "cancelled"},
+		{"wrong head", http.StatusOK, strings.Replace(settled, head, strings.Repeat("a", 40), 1), 1, "", "matching settlement"},
+		{"empty response", http.StatusOK, "", 1, "", "matching settlement"},
+		{"timeout", http.StatusRequestTimeout, "", 4, "", "timed out"},
+		{"lost subscription", http.StatusServiceUnavailable, "", 1, "", "unavailable"},
+		{"credential expired", http.StatusUnauthorized, `{"code":"credential_expired","error":"Envoy credentials expired while waiting"}`, 1, "", "Envoy credentials expired"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				query := r.URL.Query()
+				if r.Method != "GET" || r.URL.Path != "/v1/github/checks/wait" || query.Get("repo") != "example/repo" || query.Get("pr") != "42" || query.Get("sha") != head || r.Header.Get("Authorization") != "Bearer fixture" {
+					t.Errorf("unexpected listener request %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(test.status)
+				fmt.Fprint(w, test.body)
+			}))
+			defer listener.Close()
+
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			gh := filepath.Join(dir, "gh")
+			called := filepath.Join(dir, "gh-called")
+			if err := os.WriteFile(gh, []byte("#!/bin/sh\ntouch -- \"$WAIT_CI_GH_CALLED\"\nexit 99\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("ENVOY_URL", listener.URL)
+			t.Setenv("LEGION_GH_PATH", gh)
+			t.Setenv("WAIT_CI_GH_CALLED", called)
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			var stdout, stderr bytes.Buffer
+			code := runGh(t.Context(), []string{"wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", head, "--timeout", "3s"}, &stdout, &stderr)
+			if code != test.wantCode || strings.TrimSpace(stdout.String()) != test.wantStdout || !strings.Contains(stderr.String(), test.wantMessage) || requests.Load() != 1 {
+				t.Errorf("exit %d stdout %q stderr %q, %d listener requests; want exit %d stdout %q stderr containing %q and one listener request", code, stdout.String(), stderr.String(), requests.Load(), test.wantCode, test.wantStdout, test.wantMessage)
+			}
+			if _, err := os.Stat(called); !os.IsNotExist(err) {
+				t.Errorf("wait invoked GitHub CLI or its marker could not be checked: %v", err)
+			}
+		})
+	}
+}

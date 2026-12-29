@@ -76,6 +76,17 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 
 ## Wait for CI or a merge
 
+For a shell script waiting on a pull request head, run `legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha FULL_SHA --timeout DURATION`.
+Use the repository spelling from GitHub.
+The command can return a retained settlement or wait for a new one for that SHA.
+The timeout defaults to 10 minutes and accepts up to 24 hours.
+The wait can end sooner when the Envoy credential expires.
+Exit 0 means the checks settled, including failures.
+Exit 3 reports cancelled checks with their settlement.
+Exit 4 means the wait reached its deadline.
+A deadline, an expired credential or a delivery error leaves the result unknown.
+To wait for a particular retry, match its `run_id` and `run_attempt` on the workflow completion event.
+
 1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
    If you need to learn which checks are required, read GitHub once.
 2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
