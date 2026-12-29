@@ -151,6 +151,8 @@ class _Load:
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
+    def has_made(self, path: str) -> bool:
+        return False
 
     def remove(self, path: str) -> None:
         at = there(path, follow=False)

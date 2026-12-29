@@ -108,6 +108,11 @@ class Listener(Protocol):
         hears all."""
 
     def make(self, path: str) -> None: ...
+    def has_made(self, path: str) -> bool:
+        """Whether this is a directory that the stage made, and did not remove. What it asks of one
+        need not be told."""
+        ...
+
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def set_variable(self, name: str) -> None: ...
@@ -403,6 +408,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                     told.look_for(path, PACKAGES)
         elif event == "os.mkdir":
             path = _whole_from(given[2], given[0])
+            if told.has_made(path):
+                return
             if there(path, follow=False) is None:
                 told.make(path)
             else:
@@ -624,7 +631,9 @@ def _put_before(name: str) -> None:
         try:
             if told.hears_all or not _asker().startswith(own):
                 place = _whole_from(named.get("dir_fd"), path)
-                if _is_for_packages():
+                if told.has_made(place):
+                    place = None
+                elif _is_for_packages():
                     told.look_for(place, PACKAGES)
                     place = None
                 elif told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):

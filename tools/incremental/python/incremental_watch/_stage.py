@@ -262,6 +262,9 @@ class Seen:
             self.before.discard(path)
         self.folders.add(path)
 
+    def has_made(self, path: str) -> bool:
+        return path in self.folders and path not in self.removed
+
     def remove(self, path: str) -> None:
         self._changes(path)
         self.removed.add(path)
@@ -394,6 +397,9 @@ class _Forked:
 
     def make(self, path: str) -> None:
         self._tell(b"m", path)
+
+    def has_made(self, path: str) -> bool:
+        return False
 
     def remove(self, path: str) -> None:
         self._tell(b"g", path)

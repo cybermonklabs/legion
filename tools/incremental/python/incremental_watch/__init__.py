@@ -17,7 +17,8 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
 - what an earlier stage of the same process read and left in C code, or in a library that got it
   after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
 - where the end of a file was at which it only writes: `open("log.txt", "a").tell()`;
-- the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it;
+- the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it.
+  Only `missed_in` says so, for a host that has the code of the stage in a pickle;
 - all variables at once: `dict(os.environ)`;
 - the names in a directory above the project, where a program lists them, but for the four that bun
   looks for there: `subprocess.run(["ls", ".."])`;
