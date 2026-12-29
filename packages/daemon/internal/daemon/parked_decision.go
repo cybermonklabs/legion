@@ -279,11 +279,7 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 		if err := r.records.ReleaseNoticeClaims(ctx, tx, reported.issue, source, *reported.notice.CatchUp.Kept); err != nil {
 			return err
 		}
-		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-		if err != nil {
-			return err
-		}
-		return r.returnUnread(ctx, tx, reported.issue, key, reported.notice, first && told, reason != listenerwire.ReasonRecipientRefused)
+		return r.returnUnread(ctx, tx, reported.issue, key, reported.notice, first, reason != listenerwire.ReasonRecipientRefused)
 	})
 }
 
