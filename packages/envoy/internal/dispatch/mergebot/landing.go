@@ -408,9 +408,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	// Before its first merge the landing reads every member it has left; before each later merge it
-	// reads that unit's members again ("Readiness facts" and R16: readiness is read again just before
-	// each merge), so a fact that stopped passing after an earlier merge stops this one.
 	membersToCheck := unit
 	if !l.restReady {
 		membersToCheck = rest
