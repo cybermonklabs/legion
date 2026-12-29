@@ -141,7 +141,7 @@ export class UnwrittenFrames {
     return unwrittenCardKeys(ledgerIdentity(identity)).some((key) => this.#cards.has(key));
   }
 
-  sendNotice(content: string): void {
+  sendNotice(content: string): "stored" | undefined {
     const notice: HeldNotice = {
       id: crypto.randomUUID(),
       sessionID: this.#host.sessionID(),
@@ -155,6 +155,7 @@ export class UnwrittenFrames {
     try {
       this.#host.recordNotice(notice.id, content);
       notice.recorded = true;
+      return "stored";
     } catch (error) {
       this.#host.recordNoticeFailed(error);
     }

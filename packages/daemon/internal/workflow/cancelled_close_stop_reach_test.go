@@ -178,7 +178,6 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 		}
 		apply("stop-"+recipient, fact)
 		if recipient == ccOpen {
-			// Read before ccUnderOpen's own notice applies, so only ccOpen's walk can have stopped it.
 			underOpenAfterItsParent = issueRecord(t, pool, ccUnderOpen)
 		}
 	}
@@ -192,7 +191,7 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 	}
 	// Every open descendant of its project stops, the one beneath the closed child included, and
 	// each, with the issue beneath a notified one, has a request that ends its sessions.
-	for _, key := range []string{ccMember, ccOpen, ccUnderClosed} {
+	for _, key := range []string{ccMember, ccOpen, ccUnderOpen, ccUnderClosed} {
 		if got := issueRecord(t, pool, key); got.StoppedBy != cwChild || record.InWorkflow(*got) {
 			t.Errorf("%s beneath the cancelled %s stands %s/%s stopped by %q, want it out of the workflow, stopped by %s",
 				key, cwChild, got.Phase, got.Status, got.StoppedBy, cwChild)
@@ -210,12 +209,11 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 			t.Errorf("%s beneath the cancelled %s has no request that ends its sessions", key, cwChild)
 		}
 	}
-	if got := underOpenAfterItsParent; got == nil || got.StoppedBy == "" || record.InWorkflow(*got) {
-		t.Errorf("%s beneath %s, read after %s's notice and before its own, stands %+v, want it reached by %s's walk and stopped",
-			ccUnderOpen, ccOpen, ccOpen, got, ccOpen)
+	if got := underOpenAfterItsParent; got == nil || got.StoppedBy != "" || !record.InWorkflow(*got) {
+		t.Errorf("%s beneath %s stands %+v, want its work untouched until its own notice", ccUnderOpen, ccOpen, got)
 	}
-	if got := issueRecord(t, pool, ccUnderOpen); got.StoppedBy == "" || record.InWorkflow(*got) {
-		t.Errorf("%s stands %s/%s stopped by %q after every notification, want it stopped", ccUnderOpen, got.Phase, got.Status, got.StoppedBy)
+	if got := issueRecord(t, pool, ccUnderOpen); got.StopSeq != 2 {
+		t.Errorf("%s records stop sequence %d, want its own notice at 2", ccUnderOpen, got.StopSeq)
 	}
 	// No stop for the closed intermediate, the parent, another tree or a descendant a person holds.
 	if got := issueRecord(t, pool, ccClosed); got.StoppedBy != "" || got.Phase != phase.Done || got.Status != record.DoneStatus {
@@ -239,13 +237,12 @@ func TestACancelledCloseStopsTheChildsWorkAndEveryOpenDescendantOfItsProject(t *
 
 	// The stops the daemon applied, by source and sequence. Each notified issue still in the workflow
 	// applies the one stop its notification carried, from the cancelled child at its close's
-	// sequence. The parent and another tree apply none. The rest are logged: ccUnderOpen was out of
-	// the workflow when its own notice came, and the held and closed issues are out of it already.
+	// sequence. The parent and another tree apply none.
 	want := cwChild + "@2"
 	for _, key := range all {
 		t.Logf("MEASURED: %s has stops seen %v", key, ccStopsSeen(t, pool, key))
 	}
-	for _, key := range []string{ccMember, ccOpen, ccUnderClosed} {
+	for _, key := range []string{ccMember, ccOpen, ccUnderOpen, ccUnderClosed} {
 		if seen := ccStopsSeen(t, pool, key); len(seen) != 1 || seen[0] != want {
 			t.Errorf("%s has stops seen %v, want exactly [%s], the one its notification carried", key, seen, want)
 		}
