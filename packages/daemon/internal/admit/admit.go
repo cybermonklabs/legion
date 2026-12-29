@@ -1808,7 +1808,6 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 		if err != nil {
 			return fmt.Errorf("read the gate of re-admitted %s: %w", root.Key, err)
 		}
-		decided = nil
 		for _, step := range record.TreeSteps(steps, gates) {
 			gate, ok := gates[step]
 			if !ok {
