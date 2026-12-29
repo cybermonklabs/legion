@@ -8,7 +8,13 @@ import {
   type SurfaceStepContext,
   surfaceStepBudgetMs,
 } from "../../model";
-import { prepareSurfaces, surfacePreparation, writeSurfaces } from "../../model/surface-steps";
+import {
+  prepareSurfaces,
+  surfaceGenerationRead,
+  surfacePreparation,
+  writeSurfaces,
+} from "../../model/surface-steps";
+import { cutHostsSql } from "../../sources/cut-guard";
 import {
   createReader,
   type Params,
@@ -209,7 +215,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
   });
 
-  const project = "FIREFLY";
+  const project = "FIXTURE";
   const launch = "linux-exp-one";
   const repo = "different-owner/different-repository";
   const week = 168 * hour;
@@ -311,6 +317,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
     const prepared = await prepareSurfaces(
       db,
+      surfaceGenerationRead(db, "experiment_memberships"),
       steps,
       { ...requested, observedAt },
       new AbortController().signal,
@@ -1689,9 +1696,22 @@ describe("a read model that applied an earlier experiment.004", () => {
 test("Experiment refresh uses only scoped objects for grade and merge facts", async () => {
   const reads: { surface: string; sql: string; params: Params }[] = [];
   let surface = "";
-  const store: StoreReader = async function* (sql: string, params: Params) {
+  const store: StoreReader = async function* <T>(
+    sql: string,
+    params: Params,
+    decode: (row: unknown) => T
+  ) {
     reads.push({ surface, sql, params });
-    yield* [];
+    if (sql === cutHostsSql)
+      yield decode({
+        host: "box-1",
+        state: "committed",
+        loads: 1,
+        batch: 1,
+        at: 1,
+        block: 1,
+        hash: "1",
+      });
   };
   const { db } = openModel(":memory:", migrations);
   db.run(
@@ -1699,11 +1719,12 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
     [from]
   );
   db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
-  const steps = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "FIREFLY" }, () => refresh(store));
+  const steps = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "FIXTURE" }, () => refresh(store));
   const cut = { from, to, observedAt: to, previous: null };
   const signal = new AbortController().signal;
   const context: SurfaceStepContext = {
     db,
+    generation: surfaceGenerationRead(db, "experiment_memberships"),
     last: {
       generation: "g1",
       observedAt: to,
@@ -1718,7 +1739,7 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
     await step.prepare(cut, signal, context);
     await step.prepareHistory?.(cut, signal, context);
   }
-  expect(steps.map((step) => step.surface)).toContain(gradesSurfaceOf("FIREFLY"));
+  expect(steps.map((step) => step.surface)).toContain("experiment-grade-reads:FIXTURE");
   expect(reads.length).toBeGreaterThan(0);
   expect(
     reads.filter(({ sql, params }) =>
@@ -1727,7 +1748,7 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
       )
     )
   ).toEqual([]);
-  const merges = reads.filter((read) => read.surface === "experiment-merges:FIREFLY");
+  const merges = reads.filter((read) => read.surface === "experiment-merges:FIXTURE");
   expect(
     merges.map(({ sql, params }) => ({
       objects: [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))],
@@ -1738,12 +1759,12 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
   ).toEqual([
     {
       objects: ["events.experiment_merge_facts_scoped"],
-      project: "FIREFLY",
+      project: "FIXTURE",
       experimentId: "linux-exp-one",
       names: ["experiment_id", "project", "since", "until"],
     },
   ]);
-  const grades = reads.filter((read) => read.surface === gradesSurfaceOf("FIREFLY"));
+  const grades = reads.filter((read) => read.surface === "experiment-grade-reads:FIXTURE");
   expect(
     grades.map(({ sql, params }) => ({
       objects: [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))],
@@ -1754,7 +1775,7 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
   ).toEqual(
     Array.from({ length: 2 }, () => ({
       objects: ["events.experiment_grade_facts_scoped"],
-      project: "FIREFLY",
+      project: "FIXTURE",
       experimentId: "linux-exp-one",
       names: ["experiment_id", "project", "since", "until"],
     }))

@@ -17,11 +17,10 @@ export type ExperimentRead = SelectionRead & {
 export function withExperimentSelection<T>(
   model: ReadModel,
   selection: Selection,
-  read: (window: ExperimentRead) => T,
-  generation?: string
+  read: (window: ExperimentRead) => T
 ): T {
   const { window } = selection;
-  if ("hours" in window) return withSelection(model, selection, read, generation);
+  if ("hours" in window) return withSelection(model, selection, read);
   const bounds = experimentBounds(window);
   if (bounds === null)
     throw new SelectionError("Use a start time before the end time. Set both times in UTC.");
@@ -32,31 +31,26 @@ export function withExperimentSelection<T>(
       `The Experiment routes read at most 168 hours, and ${window.from} to ${window.to} is longer.`
     );
   if (bounds.from % nanosPerMs === 0n && bounds.to % nanosPerMs === 0n)
-    return withSelection(model, selection, read, generation);
+    return withSelection(model, selection, read);
 
   const envelope = {
     from: iso(Number(floorMillis(bounds.from))),
     to: iso(Number(-floorMillis(-bounds.to))),
   };
-  return withSelection(
-    model,
-    { ...selection, window: envelope },
-    (selected) => {
-      const first = BigInt(selected.from) * nanosPerMs;
-      const last = BigInt(selected.to) * nanosPerMs;
-      const from = bounds.from < first ? first : bounds.from;
-      const to = bounds.to > last ? last : bounds.to;
-      const available = { from: formatExperimentTime(from), to: formatExperimentTime(to) };
-      const { receipt } = selected;
-      receipt.window = available;
-      for (const source of receipt.coverage)
-        if (source.source === "read model" && source.state === "partial")
-          source.detail = `The available window is ${available.from} to ${available.to}.`;
-      return read({
-        ...selected,
-        trims: { fromTrimNs: Number(from - first), toTrimNs: Number(last - to) },
-      });
-    },
-    generation
-  );
+  return withSelection(model, { ...selection, window: envelope }, (selected) => {
+    const first = BigInt(selected.from) * nanosPerMs;
+    const last = BigInt(selected.to) * nanosPerMs;
+    const from = bounds.from < first ? first : bounds.from;
+    const to = bounds.to > last ? last : bounds.to;
+    const available = { from: formatExperimentTime(from), to: formatExperimentTime(to) };
+    const { receipt } = selected;
+    receipt.window = available;
+    for (const source of receipt.coverage)
+      if (source.source === "read model" && source.state === "partial")
+        source.detail = `The available window is ${available.from} to ${available.to}.`;
+    return read({
+      ...selected,
+      trims: { fromTrimNs: Number(from - first), toTrimNs: Number(last - to) },
+    });
+  });
 }

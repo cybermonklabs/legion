@@ -29,6 +29,12 @@ const tablesAtCore001 = {
   coverage: `source TEXT NOT NULL, host TEXT, through INTEGER, state TEXT NOT NULL, detail TEXT, complete_through INTEGER`,
 } as const;
 
+const rejectedLinkColumns = `issue_key TEXT NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
+  started_at INTEGER, ended_at INTEGER, invalid_key INTEGER NOT NULL, no_host INTEGER NOT NULL,
+  unreadable INTEGER NOT NULL`;
+const transcriptEndColumns = `host TEXT NOT NULL, session_id TEXT NOT NULL, transcript_to INTEGER,
+  PRIMARY KEY (host, session_id)`;
+
 export const tables = {
   issues: tablesAtCore001.issues,
   issue_ancestors: tablesAtCore001.issue_ancestors,
@@ -38,9 +44,40 @@ export const tables = {
   markers: tablesAtCore001.markers,
   coverage: tablesAtCore001.coverage,
   experiment_memberships: experimentMembershipColumns,
+  experiment_cut_notes: `host TEXT NOT NULL, session_id TEXT NOT NULL, reason TEXT NOT NULL,
+    PRIMARY KEY (host, session_id)`,
   session_work_coverage: `host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
     PRIMARY KEY (host, session_id)`,
   membership_claims: membershipClaimColumns,
+  /**
+   * Each issue with public events: where its newest event and its newest snapshot stand in the
+   * order of its events (`IssueRecord.order`). `snapshot_event` null: no snapshot.
+   */
+  issue_events: `issue_key TEXT PRIMARY KEY, newest_event TEXT NOT NULL, snapshot_event TEXT`,
+  /**
+   * The classifier revision read's answer for each member session (`IntervalRevision`), as the
+   * store gave it: `interval_revisions` holds the revision the writer counts, which can be older.
+   */
+  revision_answers: `host TEXT NOT NULL, session_id TEXT NOT NULL, revision TEXT NOT NULL,
+    certified INTEGER NOT NULL, refused INTEGER NOT NULL, PRIMARY KEY (host, session_id)`,
+  /** Every claim of an issue by a session that the claims read gave (`ClaimRecord`). */
+  issue_claims: `issue_key TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (issue_key, session_id, at)`,
+  /**
+   * Each link in the window that the membership read refused (`RejectedLink`), with its stored span
+   * (null when the row was unreadable), so a refresh that keeps the window's links keeps these too.
+   */
+  rejected_links: rejectedLinkColumns,
+  /**
+   * Each session of a link that a read of named sessions gave, with its transcript end at that
+   * read's cut (`MembershipRecord.transcriptTo`; null: none).
+   */
+  transcript_ends: transcriptEndColumns,
+  /**
+   * The projects whose Dispatch rows the store showed at the generation's reads (`VisibleProject`).
+   * A writer from before this table leaves it empty, so the next refresh reads them all again.
+   */
+  visible_projects: `project TEXT PRIMARY KEY, issue_key TEXT NOT NULL`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -49,12 +86,20 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   memberships: "issue_key, host, session_id, title, role, started_at, ended_at, evidence",
   experiment_memberships:
     "experiment_id, host, session_id, title, role, started_at, ended_at, evidence",
+  experiment_cut_notes: "host, session_id, reason",
   activity: "host, session_id, at, count",
   interval_revisions: "host, session_id, revision",
   markers: "issue_key, id, at, kind, label, href, host, session_id",
   coverage: "source, host, through, state, detail, complete_through",
   session_work_coverage: "host, session_id, complete_through",
   membership_claims: "issue_key, host, session_id, from_at, to_at",
+  issue_events: "issue_key, newest_event, snapshot_event",
+  revision_answers: "host, session_id, revision, certified, refused",
+  issue_claims: "issue_key, session_id, at",
+  rejected_links:
+    "issue_key, host, session_id, started_at, ended_at, invalid_key, no_host, unreadable",
+  transcript_ends: "host, session_id, transcript_to",
+  visible_projects: "project, issue_key",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -244,8 +289,9 @@ const workHistory: Migration = {
   sql: workHistoryMigrationSql + workComparisonMigrationSql,
 };
 
-// Sessions a refresh kept with their last data because the store showed no row for them at the
-// cut (their newest batch was loading). A session leaves after three refreshes or an hour.
+// Sessions a refresh kept with their last data because the store showed no row of a committed batch
+// for them at the cut (their newest batch was loading, or a later batch replaced their committed
+// rows). A session leaves after three refreshes or an hour.
 const heldSessions: Migration = {
   id: "core.020",
   sql: `CREATE TABLE held_sessions (
@@ -264,6 +310,182 @@ const surfaceHistoryStatus: Migration = {
     last_failed_at INTEGER,
     reason TEXT
   ) WITHOUT ROWID, STRICT;`,
+};
+
+const issueEvents: Migration = {
+  id: "core.022",
+  sql: `CREATE TABLE issue_events (
+    issue_key TEXT PRIMARY KEY, newest_event TEXT NOT NULL, snapshot_event TEXT
+  ) STRICT;
+  ALTER TABLE generation ADD COLUMN issue_events_generation_id TEXT;`,
+};
+
+const revisionAnswers: Migration = {
+  id: "core.023",
+  sql: `CREATE TABLE revision_answers (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, revision TEXT NOT NULL,
+    certified INTEGER NOT NULL, refused INTEGER NOT NULL, PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN revision_answers_generation_id TEXT;`,
+};
+
+const issueClaims: Migration = {
+  id: "core.024",
+  sql: `CREATE TABLE issue_claims (
+    issue_key TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL,
+    PRIMARY KEY (issue_key, session_id, at)
+  ) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN issue_claims_generation_id TEXT;`,
+};
+
+const waitingMembers: Migration = {
+  id: "core.025",
+  sql: `CREATE TABLE waiting_members (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN experiment_keys_generation_id TEXT;`,
+};
+
+const waitingRows: Migration = {
+  id: "core.026",
+  sql: `CREATE TABLE waiting_memberships (${tablesAtCore001.memberships}) STRICT;
+  CREATE TABLE waiting_membership_claims (${membershipClaimColumns}) STRICT;
+  CREATE TABLE waiting_experiment_memberships (${experimentMembershipColumns}) STRICT;
+  ALTER TABLE generation ADD COLUMN waiting_rows_generation_id TEXT;
+  ALTER TABLE generation ADD COLUMN experiment_definition TEXT;`,
+};
+
+const linkRows: Migration = {
+  id: "core.027",
+  sql: `CREATE TABLE rejected_links (${rejectedLinkColumns}) STRICT;
+  CREATE TABLE transcript_ends (${transcriptEndColumns}) WITHOUT ROWID, STRICT;
+  ALTER TABLE generation ADD COLUMN link_rows_generation_id TEXT;`,
+};
+
+const visibleProjects: Migration = {
+  id: "core.028",
+  sql: `CREATE TABLE visible_projects (project TEXT PRIMARY KEY, issue_key TEXT NOT NULL) WITHOUT ROWID, STRICT;`,
+};
+
+const cutHeldSessions: Migration = {
+  id: "core.029",
+  sql: `CREATE TABLE cut_held_sessions (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, data_at INTEGER,
+    PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;`,
+};
+
+const sessionCutNotes: Migration = {
+  id: "core.030",
+  sql: `CREATE TABLE session_cut_notes (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, generation_id TEXT NOT NULL,
+    state TEXT NOT NULL, reason TEXT NOT NULL, data_at INTEGER,
+    PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;`,
+};
+
+const replicaProof: Migration = {
+  id: "core.031",
+  sql: "ALTER TABLE generation ADD COLUMN replica_proof_generation_id TEXT",
+};
+
+const replicaReadCheckpoint: Migration = {
+  id: "core.032",
+  sql: `ALTER TABLE generation ADD COLUMN replica_read_generation_id TEXT;
+    CREATE TABLE surface_replica_reads (surface TEXT PRIMARY KEY, generation_id TEXT NOT NULL)
+      WITHOUT ROWID, STRICT;`,
+};
+
+const experimentCutNotes: Migration = {
+  id: "core.033",
+  sql: `CREATE TABLE experiment_cut_notes (${tables.experiment_cut_notes}) WITHOUT ROWID, STRICT;
+    ALTER TABLE generation ADD COLUMN experiment_cut_notes_generation_id TEXT;`,
+};
+
+const experimentReadRefusals: Migration = {
+  id: "experiment-read-refusals.001",
+  sql: `CREATE TABLE experiment_read_refusals (
+    kind TEXT PRIMARY KEY CHECK (kind IN ('core', 'foreground', 'history')),
+    generation_id TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    refusals TEXT NOT NULL CHECK (json_valid(refusals))
+  ) WITHOUT ROWID, STRICT;`,
+};
+
+const issueTimeline: Migration = {
+  id: "core.034",
+  sql: `CREATE TABLE issue_timeline_checkpoint (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), generation_id TEXT NOT NULL,
+    visibility_generation TEXT NOT NULL, cursor TEXT NOT NULL, observed_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE issue_timeline_versions (
+    project TEXT NOT NULL, issue_key TEXT NOT NULL, version TEXT NOT NULL, marks TEXT NOT NULL,
+    PRIMARY KEY (project, issue_key)
+  ) WITHOUT ROWID, STRICT;`,
+};
+
+const issueTimelineVisibility: Migration = {
+  id: "core.035",
+  sql: `CREATE TABLE issue_timeline_visibility_hold (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), generation_id TEXT NOT NULL
+  ) STRICT;
+  CREATE VIEW visible_markers AS SELECT m.* FROM markers m
+  WHERE (m.id NOT GLOB 'stage-*' AND m.id NOT GLOB 'pull-*')
+    OR NOT EXISTS (
+      SELECT 1 FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id
+    );`,
+};
+
+const issueTimelineProjectHolds: Migration = {
+  id: "issue-timeline-project-holds.001",
+  sql: `CREATE TABLE issue_timeline_project_holds (
+    project TEXT PRIMARY KEY, withdrawal TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0, 1))
+  ) WITHOUT ROWID, STRICT;
+  CREATE INDEX IF NOT EXISTS issue_timeline_versions_by_issue ON issue_timeline_versions (issue_key);
+  CREATE VIEW issue_timeline_marker_projects AS
+    SELECT m.issue_key, m.id, m.at, v.project
+    FROM markers m JOIN issue_timeline_versions v USING (issue_key), json_each(v.marks) mark
+    WHERE m.id = mark.value ->> '$.id' AND m.at = mark.value ->> '$.at'
+      AND m.kind = mark.value ->> '$.kind' AND m.label = mark.value ->> '$.label'
+      AND m.href IS mark.value ->> '$.href';
+  DROP VIEW visible_markers;
+  CREATE VIEW visible_markers AS SELECT m.* FROM markers m
+  WHERE (m.id NOT GLOB 'stage-*' AND m.id NOT GLOB 'pull-*')
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM issue_timeline_project_holds h WHERE h.active = 1 AND (
+          h.project IN (SELECT i.project FROM issues i WHERE i.issue_key = m.issue_key)
+          OR h.project IN (
+            SELECT p.project FROM issue_timeline_marker_projects p
+            WHERE p.issue_key = m.issue_key AND p.id = m.id
+          )
+        )
+      )
+    );`,
+};
+
+const issueTimelineWithdrawalScope: Migration = {
+  id: "issue-timeline-withdrawal-scope.001",
+  sql: `CREATE TABLE issue_timeline_withdrawal_scope (
+    issue_key TEXT NOT NULL, mark_id TEXT NOT NULL, project TEXT NOT NULL,
+    withdrawal TEXT NOT NULL, sequence INTEGER NOT NULL,
+    PRIMARY KEY (issue_key, mark_id, project)
+  ) WITHOUT ROWID, STRICT;
+  CREATE INDEX issue_timeline_withdrawal_scope_sequence ON issue_timeline_withdrawal_scope (sequence);
+  CREATE VIEW issue_timeline_held_scope AS
+    SELECT i.issue_key, '' AS mark_id, h.project, h.withdrawal
+    FROM issue_timeline_project_holds h CROSS JOIN issues i ON i.project = h.project
+    WHERE h.active = 1
+    UNION ALL
+    SELECT p.issue_key, p.id, h.project, h.withdrawal
+    FROM issue_timeline_project_holds h
+    CROSS JOIN issue_timeline_marker_projects p ON p.project = h.project
+    WHERE h.active = 1;
+  INSERT INTO issue_timeline_withdrawal_scope
+    SELECT issue_key, mark_id, project, withdrawal, 1 FROM issue_timeline_held_scope;`,
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
@@ -289,6 +511,23 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     workHistory,
     surfaceHistoryStatus,
     heldSessions,
+    issueEvents,
+    revisionAnswers,
+    issueClaims,
+    waitingMembers,
+    waitingRows,
+    linkRows,
+    visibleProjects,
+    cutHeldSessions,
+    sessionCutNotes,
+    replicaProof,
+    replicaReadCheckpoint,
+    experimentCutNotes,
+    experimentReadRefusals,
+    issueTimeline,
+    issueTimelineVisibility,
+    issueTimelineProjectHolds,
+    issueTimelineWithdrawalScope,
     ...migrations,
   ];
   const ids = new Set<string>();

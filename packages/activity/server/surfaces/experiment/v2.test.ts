@@ -167,8 +167,8 @@ test("a session count the reader cannot give is null with its reason at status 2
   expect(served.status).toBe(200);
   expect(served.body.items).toEqual([
     {
-      label: "experiment:linux-exp-a",
-      experiment: "linux-exp-a",
+      label: "experiment:forest-exp-a",
+      experiment: "forest-exp-a",
       sessions: null,
       sessions_unknown: "New sessions wait for the next refresh.",
     },
@@ -340,7 +340,7 @@ test("an item answers a window wholly outside the read model at 200, every count
   const coverage = readerRefusal(model, outside)?.message;
   expect(coverage).toEqual(expect.any(String));
   const schema = await itemSchema(model);
-  for (const path of [liveItem, "/api/v2/activity/experiments/linux-exp-a"]) {
+  for (const path of [liveItem, "/api/v2/activity/experiments/forest-exp-a"]) {
     const served = await get(model, path, { ...outside, include: "sessions" });
     expect([path, served.status]).toEqual([path, 200]);
     expect(schema.safeParse(served.body).success).toBe(true);
@@ -384,7 +384,7 @@ test.each([
       // An empty issues table of a building model says nothing about whether NOPE exists.
       ["/api/v2/projects/NOPE/activity/experiments", window],
       [liveItem, window],
-      ["/api/v2/activity/experiments/linux-exp-a", window],
+      ["/api/v2/activity/experiments/forest-exp-a", window],
       [comparisonPath, comparison],
     ];
     for (const [path, query] of reads) {
@@ -525,7 +525,7 @@ test("the comparison answers UNAVAILABLE while its module is not merged, and ref
   expect([missing.status, missing.body.code]).toEqual([404, "PROJECT_NOT_FOUND"]);
 });
 
-const liveItem = "/api/v2/projects/ACME/activity/experiments/experiment%3Alinux-exp-a";
+const liveItem = "/api/v2/projects/ACME/activity/experiments/experiment%3Aforest-exp-a";
 
 async function itemSchema(model: Model) {
   const document = await get(model, "/api/v2/openapi");
@@ -544,8 +544,8 @@ test("the label item answers from the experiment reader, valid against the v2 do
   expect(schema.safeParse(served.body).success).toBe(true);
   expect(schema.safeParse({ ...served.body, experiment: 7 }).success).toBe(false);
   expect(served.body).toMatchObject({
-    experiment: "linux-exp-a",
-    label: "experiment:linux-exp-a",
+    experiment: "forest-exp-a",
+    label: "experiment:forest-exp-a",
     window: { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" },
     record: null,
   });
@@ -845,9 +845,8 @@ function cutNoteVerdict(db: Model["db"], seam: string) {
 
 test("the v2 reader reads the cut notes whenever the read model holds them", () => {
   const seam = readFileSync(new URL("./v2-reader.ts", import.meta.url), "utf8");
-  // The failing branch, run on purpose: a scratch model that holds the table.
+  // The failing branch, run on purpose: a model that holds the table, which the migrations build.
   using scratch = experimentModel();
-  scratch.db.run("CREATE TABLE session_cut_notes (host TEXT, session_id TEXT)");
   expect(cutNoteVerdict(scratch.db, "SELECT host FROM session_spans")).toBe(cutNotesUnread);
   expect(cutNoteVerdict(scratch.db, "SELECT host FROM session_cut_notes")).toBe(cutNotesRead);
   scratch.db.run("DROP TABLE session_cut_notes");

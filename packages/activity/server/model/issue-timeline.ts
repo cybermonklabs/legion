@@ -1,0 +1,468 @@
+import type { Database } from "bun:sqlite";
+import type { Scope } from "../../shared/contract";
+import type {
+  IssueTimelineCheckpoint,
+  IssueTimelineRead,
+  ReadCut,
+  VisibleProject,
+} from "../sources/types";
+import type { WriteGeneration } from "./surface-steps";
+
+export const issueTimelineRefusal = "The issue timeline visibility receipt ";
+
+const reasons = {
+  missing: "is missing or unreadable.",
+  stale: "is stale for this observation.",
+  invalid: "does not cover the answer's checkpoint.",
+};
+
+export class IssueTimelineReadError extends Error {
+  constructor(reason: keyof typeof reasons) {
+    super(`${issueTimelineRefusal}${reasons[reason]}`);
+  }
+}
+
+function hasModelObject(db: Database, name: string): boolean {
+  return db.query("SELECT 1 FROM sqlite_schema WHERE name = ?").get(name) !== null;
+}
+
+export function issueTimelineMarkerTable(db: Database) {
+  return hasModelObject(db, "visible_markers") ? "visible_markers" : "markers";
+}
+
+export function issueTimelineCheckpoint(db: Database): IssueTimelineCheckpoint | null {
+  return hasModelObject(db, "issue_timeline_checkpoint")
+    ? db
+        .query<IssueTimelineCheckpoint, []>(
+          `SELECT t.visibility_generation AS visibilityGeneration, t.cursor, t.observed_at AS observedAt
+           FROM issue_timeline_checkpoint t JOIN generation g ON g.id = t.generation_id`
+        )
+        .get()
+    : null;
+}
+
+export type IssueTimelineVisibility = { held: boolean; revision: string };
+
+/** Reads withdrawal metadata without reading any saved marker content. */
+export function issueTimelineVisibility(
+  db: Database,
+  projects?: readonly string[],
+  otherProjects?: { exceptWithdrawals: readonly string[] }
+): IssueTimelineVisibility {
+  const legacy = hasModelObject(db, "issue_timeline_visibility_hold")
+    ? db
+        .query<{ revision: string; active: number }, []>(
+          `SELECT h.generation_id AS revision, g.id IS NOT NULL AS active
+           FROM issue_timeline_visibility_hold h LEFT JOIN generation g ON g.id = h.generation_id`
+        )
+        .get()
+    : null;
+  const holds =
+    (projects === undefined || projects.length > 0 || otherProjects !== undefined) &&
+    hasModelObject(db, "issue_timeline_project_holds")
+      ? db
+          .query<{ revision: string; active: number }, [string | null, string | null]>(
+            `SELECT withdrawal AS revision, active FROM issue_timeline_project_holds
+             WHERE CASE WHEN ?1 IS NULL THEN active = 1
+               ELSE project IN (SELECT value FROM json_each(?1))
+                 OR (?2 IS NOT NULL AND withdrawal NOT IN (SELECT value FROM json_each(?2)))
+               END ORDER BY project`
+          )
+          .all(
+            projects === undefined ? null : JSON.stringify(projects),
+            otherProjects === undefined ? null : JSON.stringify(otherProjects.exceptWithdrawals)
+          )
+      : [];
+  return {
+    held: legacy?.active === 1 || holds.some(({ active }) => active === 1),
+    revision: JSON.stringify([legacy?.revision ?? null, holds.map(({ revision }) => revision)]),
+  };
+}
+
+export type WholeIssueScope = Extract<Scope, { kind: "all" | "project" }>;
+type SavedWholeIssueScope =
+  | Extract<WholeIssueScope, { kind: "project" }>
+  | { kind: "all"; excludedWithdrawals: string[] };
+
+export function captureWholeIssueScope(
+  db: Database,
+  scope?: WholeIssueScope | null
+): SavedWholeIssueScope | null {
+  if (scope?.kind !== "all") return scope ?? null;
+  const excludedWithdrawals = hasModelObject(db, "issue_timeline_project_holds")
+    ? db
+        .query<{ withdrawal: string }, []>(
+          "SELECT DISTINCT withdrawal FROM issue_timeline_project_holds WHERE active = 1"
+        )
+        .all()
+        .map(({ withdrawal }) => withdrawal)
+    : [];
+  return { kind: "all", excludedWithdrawals };
+}
+
+type NamedIssueScope = { issueKeys: string[]; projects: string[] };
+
+export function captureNamedIssueScope(
+  db: Database,
+  issueKeys: readonly string[]
+): NamedIssueScope {
+  const projects = issueKeys.length
+    ? db
+        .query<{ project: string }, [string]>(
+          `SELECT DISTINCT i.project FROM json_each(?) k JOIN issues i ON i.issue_key = k.value
+           ORDER BY i.project`
+        )
+        .all(JSON.stringify(issueKeys))
+        .map(({ project }) => project)
+    : [];
+  return { issueKeys: [...issueKeys], projects };
+}
+
+export type IssueTimelineReplayProof = {
+  revision: string;
+  withdrawalSequence: number;
+  wholeScope: SavedWholeIssueScope | null;
+  namedScope: NamedIssueScope;
+  issueKeys: string[];
+  witnesses: VisibleProject[] | null;
+  events: { keys: [issueKey: string, id: string][]; digest: string } | null;
+};
+
+export type IssueTimelineReplayVisibility = IssueTimelineVisibility & {
+  generation: string | null;
+  withdrawalSequence: number;
+  witnesses: VisibleProject[] | null;
+  needsRevalidation: boolean;
+  witnessesMatch: boolean;
+};
+
+function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[] | null) {
+  return (
+    saved !== null &&
+    current !== null &&
+    saved.length === current.length &&
+    saved.every(({ project, issueKey }, index) => {
+      const witness = current[index];
+      return witness?.project === project && witness.issueKey === issueKey;
+    })
+  );
+}
+
+function issueScopeHeld(db: Database, resolvedKeys: readonly string[], named?: NamedIssueScope) {
+  const issueKeys = [...new Set([...(named?.issueKeys ?? []), ...resolvedKeys])];
+  if (issueKeys.length === 0 || !hasModelObject(db, "issue_timeline_project_holds")) return false;
+  return (
+    db
+      .query(
+        `WITH keys AS (SELECT value AS issue_key FROM json_each(?1))
+         SELECT 1 FROM issue_timeline_project_holds h
+         WHERE h.active = 1 AND (
+           h.project IN (
+             SELECT value FROM json_each(?2)
+             UNION ALL SELECT i.project FROM keys JOIN issues i USING (issue_key)
+           )
+           OR EXISTS (
+             SELECT 1 FROM keys
+             CROSS JOIN issue_timeline_withdrawal_scope s USING (issue_key)
+             WHERE s.mark_id = '' AND s.project = h.project AND s.withdrawal = h.withdrawal
+           )
+         ) LIMIT 1`
+      )
+      .get(JSON.stringify(issueKeys), JSON.stringify(named?.projects ?? [])) !== null
+  );
+}
+
+/** Checks committed project authorization before replaying an Ask answer. */
+export function issueTimelineReplayVisibility(
+  db: Database,
+  projects: readonly string[],
+  saved?: IssueTimelineReplayProof,
+  initial?: Pick<IssueTimelineReplayProof, "wholeScope" | "namedScope" | "issueKeys">
+): IssueTimelineReplayVisibility {
+  const { wholeScope, namedScope, issueKeys = [] } = saved ?? initial ?? {};
+  const recorded = new Set(projects);
+  if (wholeScope?.kind === "project") recorded.add(wholeScope.project);
+  const current = saved?.issueKeys.length
+    ? db
+        .query<{ project: string | null }, [string]>(
+          `SELECT DISTINCT i.project FROM json_each(?) k LEFT JOIN issues i ON i.issue_key = k.value`
+        )
+        .all(JSON.stringify(saved.issueKeys))
+    : [];
+  const missingIssue = current.some(({ project }) => project === null);
+  const addedProjects = current.flatMap(({ project }) =>
+    project !== null && !recorded.has(project) ? [project] : []
+  );
+  const replayProjects = [...recorded, ...addedProjects];
+  const generation = db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? null;
+  const scoped = issueTimelineVisibility(
+    db,
+    replayProjects,
+    wholeScope?.kind === "all" ? { exceptWithdrawals: wholeScope.excludedWithdrawals } : undefined
+  );
+  const withdrawalSequence = currentWithdrawalSequence(db);
+  const scope =
+    saved && withdrawalSequence > saved.withdrawalSequence
+      ? db
+          .query<{ sequence: number | null; held: number }, [string, string, number]>(
+            `WITH copied(issue_key, mark_id) AS (
+               SELECT value, '' FROM json_each(?1)
+               UNION ALL
+               SELECT value ->> 0, value ->> 1 FROM json_each(?2)
+             )
+             SELECT max(s.sequence) AS sequence, coalesce(max(h.active), 0) AS held
+             FROM copied c
+             CROSS JOIN issue_timeline_withdrawal_scope s USING (issue_key, mark_id)
+             LEFT JOIN issue_timeline_project_holds h
+               ON s.mark_id <> '' AND h.project = s.project AND h.withdrawal = s.withdrawal
+             WHERE s.sequence > ?3`
+          )
+          .get(
+            JSON.stringify(saved.issueKeys),
+            JSON.stringify(saved.events?.keys ?? []),
+            saved.withdrawalSequence
+          )
+      : null;
+  const revision = JSON.stringify([scoped.revision, scope?.sequence ?? null]);
+  const needsRevalidation =
+    saved !== undefined &&
+    (saved.revision !== revision || missingIssue || addedProjects.length > 0);
+  const visibility = {
+    held: scoped.held || scope?.held === 1 || issueScopeHeld(db, issueKeys, namedScope),
+    revision,
+    generation,
+    withdrawalSequence,
+    needsRevalidation,
+  };
+  if (visibility.held || !hasModelObject(db, "visible_projects"))
+    return { ...visibility, witnesses: null, witnessesMatch: false };
+  const rows = db
+    .query<VisibleProject, [string]>(
+      `SELECT project, issue_key AS issueKey FROM visible_projects
+       WHERE project IN (SELECT value FROM json_each(?)) ORDER BY project`
+    )
+    .all(JSON.stringify(replayProjects));
+  const witnesses =
+    rows.length === replayProjects.length
+      ? rows.filter(({ project }) => recorded.has(project))
+      : null;
+  const witnessesMatch =
+    saved !== undefined && !missingIssue && sameWitnesses(saved.witnesses, witnesses);
+  return { ...visibility, witnesses, witnessesMatch };
+}
+
+/** `selected` names the issues whose saved evidence the caller reads. */
+export function issueTimelineProjects(
+  db: Database,
+  cte: string,
+  bindings: Record<string, string | number | null>,
+  project?: string,
+  origins: false | { idPattern?: string } = {}
+): string[] {
+  const markerIdPattern = origins === false ? undefined : origins.idPattern;
+  const filters = [
+    bindings.from !== undefined && bindings.to !== undefined ? "p.at >= $from AND p.at < $to" : "",
+    markerIdPattern === undefined ? "" : "p.id LIKE $markerIdPattern",
+  ].filter(Boolean);
+  const markerProjects =
+    origins !== false && hasModelObject(db, "issue_timeline_marker_projects")
+      ? `UNION SELECT p.project FROM issue_timeline_marker_projects p JOIN selected USING (issue_key)
+       ${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}`
+      : "";
+  const projects = db
+    .query<{ project: string }, [typeof bindings]>(
+      `${cte}
+       SELECT DISTINCT i.project FROM issues i JOIN selected USING (issue_key)
+       ${markerProjects}`
+    )
+    .all(
+      markerProjects && markerIdPattern !== undefined ? { ...bindings, markerIdPattern } : bindings
+    )
+    .map(({ project }) => project);
+  return project ? [...projects, project] : projects;
+}
+
+export function issueTimelineHistoryProjects(db: Database): string[] {
+  return db
+    .query<{ project: string }, []>("SELECT DISTINCT project FROM issue_timeline_versions")
+    .all()
+    .map(({ project }) => project);
+}
+
+function currentWithdrawalSequence(db: Database) {
+  return (
+    db
+      .query<{ sequence: number }, []>(
+        "SELECT coalesce(max(sequence), 0) AS sequence FROM issue_timeline_withdrawal_scope"
+      )
+      .get()?.sequence ?? 0
+  );
+}
+
+export function recordIssueTimelineWithdrawalScope(db: Database, withdrawal?: string) {
+  if (
+    !db
+      .query(
+        `SELECT 1 FROM issue_timeline_project_holds
+     WHERE active = 1 AND (?1 IS NULL OR withdrawal = ?1) LIMIT 1`
+      )
+      .get(withdrawal ?? null)
+  )
+    return;
+  db.run(
+    `INSERT INTO issue_timeline_withdrawal_scope (issue_key, mark_id, project, withdrawal, sequence)
+     SELECT issue_key, mark_id, project, withdrawal, ?2 FROM issue_timeline_held_scope
+     WHERE ?1 IS NULL OR withdrawal = ?1
+     ON CONFLICT (issue_key, mark_id, project) DO UPDATE SET
+       withdrawal = excluded.withdrawal, sequence = excluded.sequence`,
+    [withdrawal ?? null, currentWithdrawalSequence(db) + 1]
+  );
+}
+
+/** Records the withdrawal separately from publication so a failed refresh keeps it in force. */
+export function holdIssueTimelineVisibility(
+  db: Database,
+  generation: string,
+  projects: readonly string[]
+) {
+  if (projects.length === 0) return;
+  db.transaction(() => {
+    const withdrawal = crypto.randomUUID();
+    db.run(
+      `INSERT INTO issue_timeline_project_holds (project, withdrawal, active)
+       SELECT p.value, ?1, 1 FROM json_each(?2) p WHERE EXISTS (SELECT 1 FROM generation WHERE id = ?3)
+       ON CONFLICT (project) DO UPDATE SET withdrawal = excluded.withdrawal, active = 1
+       WHERE issue_timeline_project_holds.active = 0`,
+      [withdrawal, JSON.stringify(projects), generation]
+    );
+    recordIssueTimelineWithdrawalScope(db, withdrawal);
+  })();
+}
+
+/** Carries a legacy hold into the next publication while each saved project is rebuilt. */
+export function retainLegacyIssueTimelineVisibility(db: Database, generation: string) {
+  if (
+    !db
+      .query("SELECT 1 FROM issue_timeline_visibility_hold WHERE generation_id = ?")
+      .get(generation)
+  )
+    return;
+  const projects = db
+    .query<{ project: string }, []>(
+      `SELECT project FROM issues
+       UNION SELECT project FROM visible_projects
+       UNION SELECT project FROM issue_timeline_versions`
+    )
+    .all()
+    .map(({ project }) => project);
+  holdIssueTimelineVisibility(db, generation, projects);
+}
+
+export function restoreIssueTimelineVisibility(db: Database, projects: readonly string[]) {
+  if (projects.length === 0) return;
+  db.run(
+    `UPDATE issue_timeline_project_holds SET active = 0
+     WHERE active = 1 AND project IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(projects)]
+  );
+}
+
+export function requireIssueTimelineReceipt(
+  answer: IssueTimelineRead | null,
+  observedAt: number
+): IssueTimelineRead {
+  if (!answer?.checkpoint?.visibilityGeneration || !answer.checkpoint.cursor)
+    throw new IssueTimelineReadError("missing");
+  if (answer.checkpoint.observedAt !== observedAt) throw new IssueTimelineReadError("stale");
+  if (
+    answer.withdrawnProjects !== undefined &&
+    (!Array.isArray(answer.withdrawnProjects) ||
+      answer.withdrawnProjects.some((project) => typeof project !== "string" || project === ""))
+  )
+    throw new IssueTimelineReadError("invalid");
+  return answer;
+}
+
+export function stageIssueTimeline(
+  db: Database,
+  cut: ReadCut,
+  previous: IssueTimelineCheckpoint | null,
+  answer: IssueTimelineRead
+): WriteGeneration {
+  const { base, checkpoint, replacements } = answer;
+  if (
+    !Array.isArray(replacements) ||
+    (base !== null &&
+      (!previous ||
+        base !== previous.cursor ||
+        checkpoint.visibilityGeneration !== previous.visibilityGeneration ||
+        (checkpoint.cursor === base) !== (replacements.length === 0)))
+  )
+    throw new IssueTimelineReadError("invalid");
+
+  db.transaction(() => {
+    db.exec(`CREATE TEMP TABLE IF NOT EXISTS stage_issue_timeline_versions AS
+      SELECT * FROM issue_timeline_versions WHERE 0;
+      CREATE UNIQUE INDEX IF NOT EXISTS stage_issue_timeline_key
+        ON stage_issue_timeline_versions (project, issue_key);
+      DELETE FROM stage_issue_timeline_versions;`);
+    const stage = db.query("INSERT INTO stage_issue_timeline_versions VALUES (?, ?, ?, ?)");
+    for (const { project, issueKey, version, marks } of replacements) {
+      if (!project || !issueKey || !version || !Array.isArray(marks))
+        throw new IssueTimelineReadError("invalid");
+      const ids = new Set<string>();
+      for (const { id, at, kind, label, href } of marks) {
+        if (
+          !id ||
+          ids.has(id) ||
+          !Number.isSafeInteger(at) ||
+          typeof label !== "string" ||
+          (href !== null && typeof href !== "string") ||
+          typeof kind !== "string" ||
+          (!(id.startsWith("stage-") && kind.startsWith("stage.")) &&
+            !(
+              id.startsWith("pull-") &&
+              (kind === "pull.opened" || kind === "pull.merged" || kind === "pull.closed")
+            ))
+        )
+          throw new IssueTimelineReadError("invalid");
+        ids.add(id);
+      }
+      stage.run(project, issueKey, version, JSON.stringify(marks));
+    }
+    db.run(
+      `WITH histories AS (
+        SELECT project, issue_key, marks FROM stage_issue_timeline_versions
+        UNION ALL
+        SELECT project, issue_key, marks FROM issue_timeline_versions WHERE ?1
+          AND (project, issue_key) NOT IN (SELECT project, issue_key FROM stage_issue_timeline_versions)
+      ), marks AS (
+        SELECT project, issue_key, value ->> '$.id' AS id, value ->> '$.at' AS at,
+          value ->> '$.kind' AS kind, value ->> '$.label' AS label, value ->> '$.href' AS href
+        FROM histories, json_each(marks) WHERE value ->> '$.at' >= ?2 AND value ->> '$.at' < ?3
+      ), ranked AS (
+        SELECT *, row_number() OVER (PARTITION BY issue_key, id
+          ORDER BY CASE WHEN kind GLOB 'stage.*' THEN project END,
+            at DESC, kind DESC, label DESC, coalesce(href, '') DESC) AS choice
+        FROM marks
+      )
+      INSERT INTO stage_markers
+      SELECT issue_key, id, at, kind, label, href, NULL, NULL FROM ranked WHERE choice = 1`,
+      [base !== null ? 1 : 0, cut.from, cut.to]
+    );
+  })();
+
+  return (written, generationId) => {
+    if (base === null) written.run("DELETE FROM issue_timeline_versions");
+    written.run(`INSERT OR REPLACE INTO issue_timeline_versions
+      SELECT * FROM stage_issue_timeline_versions`);
+    written.run("INSERT OR REPLACE INTO issue_timeline_checkpoint VALUES (1, ?, ?, ?, ?)", [
+      generationId,
+      checkpoint.visibilityGeneration,
+      checkpoint.cursor,
+      checkpoint.observedAt,
+    ]);
+    written.run("DELETE FROM stage_marks_missing");
+    written.run("DELETE FROM stage_issues_refused");
+  };
+}

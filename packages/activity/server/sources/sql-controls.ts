@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
 import { unmatchedSkillOffers } from "../../shared/skills";
-import { parseSkillLoads } from "../skill-loads";
 import {
   readSessionSkills,
   readSkillParent,
   readSkillSubagents,
+  readWorkflowSkillSessions,
   skillCallsQuery,
   skillHistoryCallsQuery,
   skillPriorCallsQuery,
+  transcriptSubagentsQuery,
   workflowSkillSessionsQuery,
 } from "../surfaces/timeline/skills";
+import {
+  cutGuardStatements,
+  cutHostsSql,
+  cutSessionsSql,
+  type OpenLoadWait,
+  openLoadWait,
+} from "./cut-guard";
 import {
   experimentMembershipQuery,
   labelMembershipQuery,
@@ -36,8 +44,15 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
-import { createReader, type StoreReader } from "./store";
+import {
+  createReader,
+  HostCoverageError,
+  type Param,
+  SessionCoverageError,
+  type StoreReader,
+} from "./store";
 import { storeAnswer } from "./store.fixture";
+import type { MembershipRecord, ReadCut, RejectedLink, SessionKey, Sources } from "./types";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
 const json = (value: unknown) => quote(JSON.stringify(value));
@@ -65,13 +80,15 @@ const tables: Record<string, string> = {
     ('DEMO-6','fixture-late','late-batch',${time(-100)},${time(-50)},'title','','worker',0,1))`,
   "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
     ('${h}','${s}',1,'Legion worker · DEMO-1','/legion/workspaces/example/job/demo-1',NULL,NULL,${time(6)},${time(990)}),
+    ('${h}','old-comment',1,NULL,NULL,NULL,NULL,NULL,NULL),
+    ('${h}','stale-link',0,NULL,'/legion/workspaces/example/job/demo-6',NULL,NULL,${time(-100)},${time(2000)}),
     ('${h}','stale-link',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
     ('fixture-late','late-batch',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
     ('${other}','${s}',1,NULL,'/legion/workspaces/example/job/demo-2',NULL,NULL,${time(1002)},${time(1997)}),
     ('uncovered','farm',1,NULL,'/example/agents/farm/demo-1-implementer',NULL,NULL,${time(11)},NULL),
     ('${experimentHost}','${experimentSession}',1,'',NULL,'${modernRoot}/${experimentId}/omp/run.jsonl','${experimentRole}',${time(59_000)},${time(61_000)}),
     ('${experimentHost}','${experimentSession}',3,'Replacement title',NULL,'${modernRoot}/fixture-renamed/omp/run.jsonl','new-role',${time(59_100)},NULL),
-    ('${experimentHost}','${experimentSession}',4,NULL,NULL,'${modernRoot}/fixture-pending/omp/run.jsonl',NULL,${time(59_200)},NULL),
+    ('${experimentHost}','${experimentSession}',4,NULL,NULL,'${modernRoot}/fixture-pending/omp/run.jsonl',NULL,${time(59_200)},${time(170_000)}),
     ('${experimentHost}','fixture-loose-path',1,'${experimentId}',NULL,'/fixture/linux-experiments/trials/Example',NULL,${time(100)},${time(200)}),
     ('${experimentHost}','fixture-uppercase-id',1,NULL,NULL,'${modernRoot}/Fixture-Upper/codex/run.jsonl',NULL,${time(100)},${time(200)}),
     ('${experimentHost}','fixture-notes-path',1,NULL,'${modernRoot}/${experimentId}/omp/run.jsonl','${modernRoot}/fixture-notes/notes/run.jsonl',NULL,${time(100)},${time(200)}),
@@ -105,6 +122,8 @@ const tables: Record<string, string> = {
     ('${h}',1,${time(0)},10),('${h}',2,${time(125_000)},20),('${h}',3,${time(140_000)},30),
     ('${h}',4,${time(-1)},0),('fixture-late',1,${time(500_000)},95),('${other}',2,${time(-1)},35),('${other}',1,${time(130_000)},40),
     ('uncovered',2,${time(130_000)},45),('fixture-clean',1,${time(119_000)},50),('fixture-held',1,${time(119_000)},60),
+    ('uncovered',0,${time(1)},43),('uncovered',1,${time(500_000)},97),('fixture-held',2,${time(500_000)},96),
+    ('fixture-loading',0,${time(1)},44),
     ('${experimentHost}',1,${time(60_100)},80),('${experimentHost}',2,${time(125_000)},81),
     ('${experimentHost}',3,${time(130_000)},82),('${legacyHost}',1,${time(60_100)},83),('',1,${time(200)},90))`,
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
@@ -112,6 +131,7 @@ const tables: Record<string, string> = {
   "events.session_batches": `values('host String, batch Int32, session_id String',
     ('${h}',1,'${s}'), ('${h}',1,'old-comment'), ('${h}',2,'old-comment'), ('${h}',3,'old-comment'),
     ('${h}',2,'corrected'), ('${h}',2,'${s}'), ('${h}',3,'${s}'), ('${other}',1,'future'), ('${other}',1,'${s}'),
+    ('fixture-held',2,'loading-session'),
     ('${h}',4,'membership-only'), ('${h}',4,'left-edge'), ('${h}',4,'other-project'),
     ('${h}',1,'future-invalidation'), ('${h}',1,'compacted-work'), ('${h}',99,'compacted-work'),
     ('${other}',2,'${s}'), ('uncovered',2,'farm'),
@@ -122,8 +142,10 @@ const tables: Record<string, string> = {
     ('${h}','invalidated',${time(115_000)},70), ('${h}','${s}',${time(7)},10),
     ('${h}','other-project',${time(130_001)},80), ('${h}','future-invalidation',${time(130_001)},80))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
-    ('${h}',2,${time(124_000)}), ('uncovered',1,${time(2)}), ('fixture-held',2,${time(119_500)}))`,
-  "transcripts.messages": `values('host String, session_id String, batch Int32, seq Int64, ts Nullable(DateTime64(3)), role String, kind String, text String, raw_file String, raw_line Int64, source_entry_id Nullable(String), source_entry_row Nullable(Int64)',
+    ('${h}',2,${time(124_000)}), ('uncovered',1,${time(2)}), ('fixture-held',2,${time(119_500)}),
+    ('fixture-loading',1,${time(2)}))`,
+  "transcripts.messages": `(SELECT *, toInt64(lengthUTF8(text)) AS text_chars, toLowCardinality('line') AS text_source
+   FROM values('host String, session_id String, batch Int32, seq Int64, ts Nullable(DateTime64(3)), role String, kind String, text String, raw_file String, raw_line Int64, source_entry_id Nullable(String), source_entry_row Nullable(Int64)',
     ('${h}','${s}',1,1,${time(4)},'assistant','assistant','too early','sample.jsonl',1,NULL,NULL),
     ('${h}','${s}',1,2,${time(8)},'assistant','assistant','first','sample.jsonl',2,'fixture-entry',0),
     ('${h}','${s}',1,2,${time(8)},'user','user','second','sample.jsonl',2,'fixture-entry',1),
@@ -140,12 +162,12 @@ const tables: Record<string, string> = {
     ('${legacyHost}','${legacySession}',1,1,${time(150)},'assistant','assistant','Synthetic legacy activity','run.jsonl',1,NULL,NULL),
     ('${legacyHost}','${experimentSession}',1,1,${time(150)},'assistant','assistant','Wrong corpus','run.jsonl',1,NULL,NULL),
     ('${experimentHost}','${legacySession}',1,1,${time(150)},'assistant','assistant','Wrong corpus','run.jsonl',1,NULL,NULL),
-    ('','${hostlessSession}',1,1,${time(20)},'assistant','assistant','Hostless activity must not publish','sample.jsonl',1,NULL,NULL))`,
+    ('','${hostlessSession}',1,1,${time(20)},'assistant','assistant','Hostless activity must not publish','sample.jsonl',1,NULL,NULL)))`,
   "transcripts.calls": `values('host String, session_id String, batch Int32, call_id String, started_at Nullable(DateTime64(3)), tool Nullable(String), intent Nullable(String), command Nullable(String), rev Int64',
-    ('${h}','${s}',3,'call',${time(120_000)},'tool',NULL,'outside',1),
+    ('${h}','${s}',3,'call',${time(130_000)},'tool',NULL,'outside',1),
     ('${h}','late-tool',3,'late-call',${time(25)},'tool',NULL,'unobserved replacement',2),
     ('${experimentHost}','${experimentSession}',1,'run-call',${time(60_030)},'tool',NULL,'synthetic check',1))`,
-  "events.session_intervals_epochs": "values('epoch UInt64', (6), (7))",
+  "events.session_intervals_epochs": `values('epoch UInt64, at DateTime64(3)', (6, ${time(-1000)}), (7, ${time(-500)}))`,
   "events.session_state_sets": `values('host String, session_id String, classifier String, outcome String, version UInt64, cut_loads Int64, cut_inval Int64, epoch UInt64, intervals Array(Tuple(state String, started_at DateTime64(3), ended_at DateTime64(3), clock String, counted UInt8))',
     ('${h}','${s}','r-old','ok',1,10,0,6,[('model',${time(8)},${time(900)},'whole',1)]),
     ('${h}','${s}','r6-2026-12-22.2','ok',2,30,10,7,[('stalled',${time(8)},${time(900)},'whole',1),('tool_work',${time(900)},${time(1000)},'120',1)]),
@@ -165,18 +187,21 @@ const tables: Record<string, string> = {
     ('DEMO','DEMO-1','visit-id','review',${time(123)},'done'))`,
   "events.issue_pull_requests_public": `values('issue_key String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
     ('DEMO-1','example/example',1,${time(100)},${time(200)},NULL))`,
+  "events.issue_lives_public": `values('project String, issue_key String',
+    ('DEMO','DEMO-1'), ('DEMO','DEMO-2'), ('DEMO','DEMO-3'), ('EXAMPLE','DEMO-4'))`,
   // The store has no `claim_periods` column until the store adds it.
   "system.columns": `values('database String, table String, name String',
     ('events','issue_sessions','found_by'), ('events','issue_sessions','version'))`,
 };
+tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
-   as assumenotnull cast char coalesce concat count countif distinct empty extract extractall from greatest
-   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   least length match max maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
-   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli toyyyymm tuple
+   as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractstring
+   least leftpad length lengthutf8 match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
+   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano toyyyymm tuple
    tupleelement upper using nullable prewhere where with`.split(/\s+/)
 );
 
@@ -186,13 +211,34 @@ export function fixtureQuery(
   replaced: Record<string, string> = {}
 ): string {
   const resetFixture =
-    (sql === queries.recoverableWork || sql === queries.recoverableWorkProofs) &&
+    [queries.recoverableWork, queries.recoverableWorkProofs, queries.intervalSizes].includes(sql) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
+  const changeFixture = params.some(
+    ([name, value]) =>
+      name === "previous" &&
+      Number(value) <= changeCut.previous &&
+      Number(value) >= changeCut.previous - 7_200_000
+  );
+  const guardFixture = params.some(
+    ([name, value]) => name === "observedAt" && value === String(guardCut.observedAt)
+  );
+  const revisionFixture = params.some(
+    ([name, value]) =>
+      name === "previous" &&
+      Number(value) <= revisionPrevious &&
+      Number(value) >= revisionPrevious - 7_200_000
+  );
   const skillFixture =
     sql === skillCallsQuery || sql === skillPriorCallsQuery || sql === skillHistoryCallsQuery;
   const relations: Record<string, string> = {
     ...tables,
     ...(resetFixture ? recoveryResetRelations : {}),
+    ...(changeFixture ? changeRelations : {}),
+    ...(revisionFixture ? revisionRelations : {}),
+    ...(metadataObservations.includes(Number(params.find(([name]) => name === "observedAt")?.[1]))
+      ? metadataRelations(Number(params.find(([name]) => name === "observedAt")?.[1]))
+      : {}),
+    ...(guardFixture ? guardRelations : {}),
     ...replaced,
   };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
@@ -269,10 +315,12 @@ export function fixtureQuery(
   for (const { start, end, replacement } of edits.sort((a, b) => b.start - a.start)) {
     sql = sql.slice(0, start) + replacement + sql.slice(end);
   }
-  // The inline relations have no MergeTree marks. Keep the same predicate as a logical filter.
+  // The inline relations have no MergeTree marks. Keep the same predicates as logical filters.
   if (sql.includes(" PREWHERE ")) {
-    assert.equal((sql.match(/\bPREWHERE\b/g) ?? []).length, 1);
-    sql = sql.replace(" PREWHERE (host, session_id) IN ", " WHERE (host, session_id) IN ");
+    sql = sql.replace(
+      /\s+PREWHERE \((host, session_id(?:, version)?)\) IN /g,
+      (_, key) => ` WHERE (${key}) IN `
+    );
     if (skillFixture) {
       sql = sql
         .replace("PREWHERE host = ", "WHERE host = ")
@@ -302,7 +350,7 @@ export function fixtureQuery(
       const array =
         key === "revisions"
           ? /^\[(?:'\d*'(?:,'\d*')*)?\]$/
-          : /^\[(?:'[a-zA-Z0-9_-]+'(?:,'[a-zA-Z0-9_-]+')*)?\]$/;
+          : /^\[(?:'[a-zA-Z0-9_-]*'(?:,'[a-zA-Z0-9_-]*')*)?\]$/;
       assert(array.test(value), "Unexpected synthetic fixture array");
     } else {
       assert(
@@ -341,6 +389,141 @@ const recoveryResetRelations = {
       .join(",")},
     ('${recoveryHost}','covered','fixture','ok',2,20,0,7,[('model',${time(200)},${time(430)},'whole',1)]))`,
 };
+
+type IssueRow = {
+  key: string;
+  project: string;
+  title: string | null;
+  ancestors: string[];
+  hasSnapshot: boolean;
+  newestEvent: string;
+  snapshotEvent: string;
+};
+
+/**
+ * The issue read after a previous refresh takes the events that refresh did not read, and its
+ * answer set against the earlier one, newer against older as the writer does, equals a whole read
+ * at the new cut. The earlier refresh observed at `at + 30` with its window ending there; the
+ * fixture's DEMO-1 then has a new artifact (written at 40 and again at 50), a comment issued past
+ * the window's end and an update written at the observation, which neither read takes.
+ */
+export async function verifyIssueChanges(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const issues = async (cut: {
+    to: number;
+    observedAt: number;
+    previous: number;
+    previousTo: number;
+  }) =>
+    (
+      await read(
+        queries.issues,
+        Object.entries({
+          from: String(sqlCut.from),
+          to: String(cut.to),
+          observedAt: String(cut.observedAt),
+          issueKeys: "[]",
+          previous: String(cut.previous),
+          previousTo: String(cut.previousTo),
+        })
+      )
+    )
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as IssueRow);
+  const earlier = await issues({ to: at + 30, observedAt: at + 30, previous: 0, previousTo: 0 });
+  const changed = await issues({
+    to: sqlCut.to,
+    observedAt: sqlCut.observedAt,
+    previous: at + 30,
+    previousTo: at + 30,
+  });
+  const whole = await issues({
+    to: sqlCut.to,
+    observedAt: sqlCut.observedAt,
+    previous: 0,
+    previousTo: 0,
+  });
+  const order = (issuedAt: number, eventId: number, writtenAt: number) =>
+    `${String(issuedAt).padStart(15, "0")}${String(eventId).padStart(20, "0")}${String(writtenAt).padStart(15, "0")}`;
+  assert.deepEqual(
+    changed.map(({ key, hasSnapshot, newestEvent }) => [key, hasSnapshot, newestEvent]),
+    [["DEMO-1", false, order(at + 55, 5, at + 50)]]
+  );
+  const merged = new Map(earlier.map((row) => [row.key, row]));
+  for (const row of changed) {
+    const kept = merged.get(row.key);
+    if (kept === undefined) {
+      merged.set(row.key, row);
+      continue;
+    }
+    const newer = row.newestEvent > kept.newestEvent ? row : kept;
+    const snapshot = row.snapshotEvent > kept.snapshotEvent ? row : kept;
+    merged.set(row.key, {
+      ...snapshot,
+      project: newer.project,
+      newestEvent: newer.newestEvent,
+      hasSnapshot: kept.hasSnapshot || row.hasSnapshot,
+    });
+  }
+  assert.deepEqual([...merged.values()], whole);
+  assert.deepEqual(
+    whole.map(({ key, title, hasSnapshot }) => [key, title, hasSnapshot]),
+    [
+      ["DEMO-1", "Child", true],
+      ["DEMO-2", null, false],
+      ["DEMO-3", "Top level", true],
+      ["DEMO-4", null, false],
+    ]
+  );
+}
+
+/**
+ * The visibility read names each kept project by its kept issue and every other project the lives
+ * show by its least issue key; a kept project whose kept issue the lives do not show is left out,
+ * and so is a kept project the lives do not show at all (the store hid it).
+ */
+export async function verifyVisibleProjects(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const visible = async (kept: readonly [string, string][]) =>
+    (
+      await read(
+        queries.visibleProjects,
+        Object.entries({
+          keptProjects: `[${kept.map(([project]) => quote(project)).join(",")}]`,
+          keptIssues: `[${kept.map(([, issue]) => quote(issue)).join(",")}]`,
+        })
+      )
+    )
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as { project: string; issueKey: string });
+  assert.deepEqual(await visible([]), [
+    { project: "DEMO", issueKey: "DEMO-1" },
+    { project: "EXAMPLE", issueKey: "DEMO-4" },
+  ]);
+  assert.deepEqual(
+    await visible([
+      ["DEMO", "DEMO-3"],
+      ["GONE", "GONE-1"],
+    ]),
+    [
+      { project: "DEMO", issueKey: "DEMO-3" },
+      { project: "EXAMPLE", issueKey: "DEMO-4" },
+    ]
+  );
+  assert.deepEqual(
+    await visible([
+      ["DEMO", "DEMO-7"],
+      ["EXAMPLE", "DEMO-4"],
+    ]),
+    [{ project: "EXAMPLE", issueKey: "DEMO-4" }]
+  );
+}
 
 export async function verifyRecoveryResets(
   read: (sql: string, params: BoundParameters) => string | Promise<string>
@@ -397,24 +580,609 @@ export async function verifyRecoveryResets(
       completeThrough: 1_900_000_021_000,
     },
   ]);
+  const sizeNdjson = await read(
+    queries.intervalSizes,
+    params.filter(([name]) => name !== "revisions")
+  );
+  const sizes = sizeNdjson
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .map(({ sessionId, intervals }) => [sessionId, Number(intervals)])
+    .sort(([a], [b]) => String(a).localeCompare(String(b)));
+  assert.deepEqual(
+    sizes,
+    recoverySessions.map((id) => [id, 1])
+  );
+}
+
+async function withLoopbackSources<T>(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>,
+  use: (sources: Sources) => Promise<T>,
+  options: Parameters<typeof createSources>[2] = {}
+): Promise<T> {
+  let failure: unknown;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      try {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        form.delete("query");
+        const params = Array.from(form, ([key, value]): [string, string] => [
+          key.slice("param_".length),
+          String(value),
+        ]);
+        return storeAnswer(await read(sql, params));
+      } catch (error) {
+        failure ??= error;
+        return new Response(null, { status: 422 });
+      }
+    },
+  });
+  try {
+    return await use(
+      createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href }, undefined, options)
+    );
+  } catch (error) {
+    throw failure ?? error;
+  } finally {
+    await store.stop(true);
+  }
+}
+
+const changePrevious = at + 100_000_000;
+export const changeCut = {
+  from: at,
+  to: changePrevious + 900_000,
+  observedAt: changePrevious + 900_000,
+  previous: changePrevious,
+  previousTo: changePrevious,
+};
+const changeHost = "fixture-change";
+const oldHistory = changePrevious - 3_000_000 - at;
+const lateVisible = changePrevious - 300_000 - at;
+const sincePrevious = changePrevious + 60_000 - at;
+const afterCut = changeCut.observedAt + 60_000 - at;
+const version = (offset: number) => String((at + offset) * 1000);
+const changeRelations = {
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${changeHost}',1,${time(oldHistory)},1), ('${changeHost}',2,${time(lateVisible)},2),
+    ('${changeHost}',3,${time(sincePrevious)},3), ('${changeHost}',4,${time(afterCut)},4),
+    ('${changeHost}',6,${time(lateVisible)},6))`,
+  "events.session_batches": `values('host String, batch Int32, session_id String',
+    ('${changeHost}',1,'unchanged'), ('${changeHost}',2,'late-visible-load'),
+    ('${changeHost}',3,'loaded-since'), ('${changeHost}',4,'committed-after-cut'),
+    ('${changeHost}',5,'loading'))`,
+  "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
+    ('${changeHost}',5,${time(sincePrevious)}))`,
+  "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
+    ('${changeHost}',6,'reset-in-late-batch',NULL), ('${changeHost}',3,'usage-only','usage'))`,
+  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
+    ('${changeHost}','old-invalidation',${time(oldHistory)},1),
+    ('${changeHost}','late-visible-invalidation',${time(lateVisible)},2),
+    ('${changeHost}','invalidated-after-cut',${time(afterCut)},3))`,
+  "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64',
+    ('DEMO-1','${changeHost}','old-link',${time(0)},${time(changePrevious + 600_000 - at)},'title','','',0,${version(oldHistory)}),
+    ('DEMO-1','${changeHost}','late-visible-link',${time(0)},${time(1000)},'title','','',0,${version(lateVisible)}),
+    ('DEMO-1','${changeHost}','moved-out-of-window',${time(-200_000)},${time(-100_000)},'title','','',0,${version(sincePrevious)}),
+    ('DEMO-1','${changeHost}','deleted-link',${time(0)},${time(1000)},'title','','',0,${version(oldHistory)}),
+    ('DEMO-1','${changeHost}','deleted-link',${time(0)},${time(1000)},'title','','',1,${version(sincePrevious)}),
+    ('DEMO-007','${changeHost}','invalid-key-link',${time(0)},${time(1000)},'title','','',0,${version(sincePrevious)}),
+    ('DEMO-1','','hostless-link',${time(0)},${time(1000)},'claim','','',0,${version(sincePrevious)}),
+    ('DEMO-1','${changeHost}','linked-after-cut',${time(0)},${time(1000)},'title','','',0,${version(afterCut)}))`,
+};
+
+/**
+ * The session-change read names every session whose rows a store write since the last refresh can
+ * have moved: rows the replica showed late, and rows the store wrote after this refresh's cut but
+ * before its reads, which the reads of the cut still see (a classifier answer is uncertified by a
+ * batch or an invalidation after the cut). It names every link written since, in any state, so
+ * the writer can read a changed session's links again; and it names no session for old history,
+ * however far that history's link reaches into the window.
+ */
+export async function verifyChangeSelection(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const named = await withLoopbackSources(read, async (sources) => {
+    assert(sources.changedSessions);
+    return Array.fromAsync(
+      sources.changedSessions(changeCut, AbortSignal.timeout(60_000)),
+      ({ host, sessionId }) => [host, sessionId]
+    );
+  });
+  assert.deepEqual(named, [
+    ["", "hostless-link"],
+    ...[
+      "committed-after-cut",
+      "deleted-link",
+      "invalid-key-link",
+      "invalidated-after-cut",
+      "late-visible-invalidation",
+      "late-visible-link",
+      "late-visible-load",
+      "linked-after-cut",
+      "loaded-since",
+      "loading",
+      "moved-out-of-window",
+      "reset-in-late-batch",
+    ].map((session) => [changeHost, session]),
+  ]);
+}
+
+const revisionPrevious = at + 200_000_000;
+const revisionHost = "fixture-revision";
+const beforeRevision = (minutes: number) => revisionPrevious - minutes * 60_000 - at;
+const revisionRelations = {
+  "events.session_intervals_epochs": `values('epoch UInt64, at DateTime64(3)',
+    (1,${time(beforeRevision(17))}))`,
+  "events.session_intervals_cuts": `values('taken_at DateTime64(3), cut_loads Int64, cut_inval Int64',
+    (${time(beforeRevision(45))},10,1), (${time(beforeRevision(25))},30,1),
+    (${time(beforeRevision(16))},30,2), (${time(beforeRevision(10))},40,2),
+    (${time(beforeRevision(-1))},50,3))`,
+  "events.session_state_sets": `values('host String, session_id String, version UInt64, cut_loads Int64, cut_inval Int64',
+    ('${revisionHost}','run-3-ended-before',3,10,1), ('${revisionHost}','run-4-floor',4,30,1),
+    ('${revisionHost}','run-5-shown-late',5,40,2), ('${revisionHost}','run-6-kept-newest',6,40,2),
+    ('${revisionHost}','run-7',7,50,3), ('${revisionHost}','loaded-since',7,50,3))`,
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${revisionHost}',1,${time(beforeRevision(35))},1),
+    ('${revisionHost}',2,${time(beforeRevision(13))},2),
+    ('${revisionHost}',3,${time(beforeRevision(-3))},3))`,
+  "events.session_batches": `values('host String, batch Int32, session_id String',
+    ('${revisionHost}',1,'loaded-long-before'), ('${revisionHost}',2,'loaded-in-overlap'),
+    ('${revisionHost}',3,'loaded-since'), ('${revisionHost}',4,'loading'))`,
+  "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
+    ('${revisionHost}',4,${time(beforeRevision(-2))}))`,
+  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
+    ('${revisionHost}','invalidated-long-before',${time(beforeRevision(35))},1),
+    ('${revisionHost}','invalidated-since',${time(beforeRevision(-3))},2))`,
+};
+
+/**
+ * The classifier change read, which runs just before the classifier revision read, names every
+ * session whose answer a store write may have moved since the last refresh read the answers: a
+ * batch loaded or invalidated from 15 minutes before that refresh's observation on (one the
+ * replica showed late, or one written after it), a batch still loading, and a result of a run
+ * that may have reached the replica after that read. Run 4's cut is older than the cut in effect
+ * 15 minutes before the observation, so run 4 started before then and may have ended after it;
+ * run 3 ended before run 4 started. The read names runs 4 to 7 with their run, and a session a
+ * batch names as well with none, and leaves out older loads, invalidations and runs. It answers
+ * null, so the writer reads every member, when the store wrote a classifier epoch since then, or
+ * when no run at or before the newest kept one took an older cut.
+ */
+export async function verifyRevisionChanges(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const cut = {
+    from: revisionPrevious - 86_400_000,
+    to: revisionPrevious + 900_000,
+    observedAt: revisionPrevious + 900_000,
+    previous: revisionPrevious,
+    previousTo: revisionPrevious,
+  };
+  const answers = await withLoopbackSources(read, async (sources) => {
+    assert(sources.revisionChanges);
+    const changes = sources.revisionChanges.bind(sources);
+    const signal = AbortSignal.timeout(60_000);
+    const named = async (readCut: ReadCut, since: string) =>
+      (await changes(readCut, since, signal))?.map(({ host, sessionId, revision }) => [
+        host,
+        sessionId,
+        revision ?? null,
+      ]) ?? null;
+    return {
+      kept: await named(cut, "6"),
+      epochSince: await named({ ...cut, previous: revisionPrevious - 180_000 }, "6"),
+      noOlderRun: await named(cut, "2"),
+    };
+  });
+  assert.deepEqual(answers, {
+    kept: [
+      ["invalidated-since", null],
+      ["loaded-in-overlap", null],
+      ["loaded-since", null],
+      ["loading", null],
+      ["run-4-floor", "4"],
+      ["run-5-shown-late", "5"],
+      ["run-6-kept-newest", "6"],
+      ["run-7", "7"],
+    ].map(([session, revision]) => [revisionHost, session, revision]),
+    epochSince: null,
+    noOlderRun: null,
+  });
+}
+
+/**
+ * A membership read of named sessions answers, for those sessions, what a read of every link
+ * answers: the same rows and the same rejected links. It also gives each row its session's
+ * transcript end, from batches loaded before the observation only. The fixture holds a link in the
+ * window by its transcript only, whose older batch has another title and folder, a deleted link, a
+ * link whose newest row moved its span, a link whose transcript load is after the cut, a link with
+ * no host and one with an invalid issue key.
+ */
+export async function verifyNamedMembers(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  await withLoopbackSources(read, async (sources) => {
+    const answer = async (cut: ReadCut) => {
+      const rejected: RejectedLink[] = [];
+      const rows = await Array.fromAsync(
+        sources.memberships(cut, AbortSignal.timeout(60_000), (link) => rejected.push(link))
+      );
+      return { rows, rejected };
+    };
+    const cut = { ...sqlCut, previous: null };
+    const whole = await answer(cut);
+    const linked = [
+      ...(tables["events.issue_sessions"] ?? "").matchAll(/\('[^']*','([^']*)','([^']*)'/g),
+    ]
+      .map(([, host = "", sessionId = ""]) => ({ host, sessionId }))
+      .concat([{ host: h, sessionId: "not-linked" }]);
+    const names = (rows: readonly SessionKey[]) => rows.map((row) => row.sessionId);
+    assert(names(whole.rows).includes("stale-link"));
+    assert(!names(whole.rows).includes("deleted"));
+    assert(!names(whole.rows).includes("late-batch"));
+    assert.deepEqual(
+      whole.rows.find((row) => row.sessionId === s && row.host === h)?.startedAt,
+      at + 8
+    );
+    assert.deepEqual(names(whole.rejected), ["malformed-link", hostlessSession]);
+    const withoutEnds = ({
+      rows,
+      rejected,
+    }: {
+      rows: MembershipRecord[];
+      rejected: RejectedLink[];
+    }) => ({
+      rows: rows.map(({ transcriptTo: _, ...row }) => row),
+      rejected: rejected.map(({ transcriptTo: _, ...link }) => link),
+    });
+    const named = await answer({ ...cut, sessions: linked });
+    assert.deepEqual(withoutEnds(named), whole);
+    assert.deepEqual(
+      named.rows
+        .filter((row) => [s, "stale-link", "membership-only"].includes(row.sessionId))
+        .map((row) => [row.host, row.sessionId, row.transcriptTo]),
+      [
+        [h, s, at + 990],
+        [other, s, null],
+        [h, "stale-link", at + 3000],
+        [h, "membership-only", null],
+      ]
+    );
+    const some = new Set(["stale-link", "deleted", "late-batch", s, hostlessSession]);
+    const chosen = (rows: readonly SessionKey[]) => rows.filter((row) => some.has(row.sessionId));
+    assert.deepEqual(withoutEnds(await answer({ ...cut, sessions: chosen(linked) })), {
+      rows: chosen(whole.rows),
+      rejected: chosen(whole.rejected),
+    });
+  });
+}
+
+const metadataCut = {
+  from: at + 800_000,
+  to: at + 850_000,
+  observedAt: at + 860_000,
+};
+const metadataObservations = [
+  metadataCut.observedAt,
+  metadataCut.observedAt + 1,
+  metadataCut.observedAt + 2,
+];
+const metadataHost = "fixture-meta";
+
+function metadataRelations(observedAt: number) {
+  const phase = metadataObservations.indexOf(observedAt);
+  const rows = ["issue-link", "child", "visit"].flatMap((id) =>
+    [100, 102, 105]
+      .filter((batch) => batch === 105 || (phase !== 2 && batch === 100) || phase === 1)
+      .map((batch) => {
+        const after = batch === 105;
+        return `('${metadataHost}','${id}',${batch},${time(801_000)},${time(845_000)},'${after ? "/legion/workspaces/example/repo/demo-1" : "/fixture/other"}','${after ? "Legion worker · DEMO-1" : "Committed title"}','${after ? "future-role" : "worker"}','root')`;
+      })
+  );
+  return {
+    "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)',
+      ('${metadataHost}',100,${time(820_000)}), ('${metadataHost}',102,${time(840_000)}), ('${metadataHost}',105,${time(870_000)}))`,
+    "transcripts.sessions": `values('host String, session_id String, batch Int32, started_at DateTime64(3), ended_at DateTime64(3), cwd String, title String, role String, parent_session String', ${rows.join(",")})`,
+    "events.session_batches": `values('host String, batch Int32, session_id String',
+      ${["issue-link", "child", "visit"].flatMap((id) => [100, 102, 105].map((batch) => `('${metadataHost}',${batch},'${id}')`)).join(",")})`,
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(9), ended_at DateTime64(9), found_by String, role String, worker_role String, version UInt64, is_deleted UInt8',
+      ('DEMO-1','${metadataHost}','issue-link',${time(801_000)},${time(845_000)},'claim','worker','',1,0))`,
+    "events.stage_visits_public": `values('issue_key String, started_at DateTime64(3), ended_at DateTime64(3), vid String, stage String, session String, sessions Array(String)',
+      ('DEMO-1',${time(801_000)},${time(845_000)},'step/one','worker','visit',[]))`,
+  };
+}
+
+function fixtureParam(value: Param, item = false): string {
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return item ? quote(value) : value;
+  return `[${value.map((entry) => fixtureParam(entry, true)).join(",")}]`;
+}
+
+/** Check committed link metadata, the session labels on both skills readers, and their refusals. */
+export async function verifySessionMetadataAtCut(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const store: StoreReader = async function* (sql, params, decode) {
+    const bound = Object.entries(params).map(([key, value]) => [key, fixtureParam(value)] as const);
+    for (const line of (await read(sql, bound)).split("\n"))
+      if (line.trim()) yield decode(JSON.parse(line));
+  };
+  const cut = {
+    ...metadataCut,
+    hosts: [metadataHost],
+    sessions: ["issue-link"],
+    issueKeys: ["DEMO-1"],
+  };
+  const signal = AbortSignal.timeout(60_000);
+  for (const sql of [queries.members, queries.namedMembers]) {
+    const [row] = await Array.fromAsync(
+      store(sql, cut, (value) => value as MembershipRecord, signal)
+    );
+    assert.equal(row?.title, "Committed title");
+    assert.deepEqual(row.evidence, ["claim"]);
+    assert.equal(row.sessionRowState, "approximate");
+  }
+  const skillCut = { ...metadataCut, host: metadataHost };
+  for (const [phase, observedAt] of metadataObservations.entries()) {
+    const children = readSkillSubagents(
+      store,
+      { ...skillCut, issue: "", observedAt, session: "root", child: "child", limit: 1, offset: 0 },
+      signal
+    );
+    const visits = readWorkflowSkillSessions(
+      store,
+      { ...skillCut, issue: "DEMO-1", observedAt, session: "" },
+      5,
+      signal
+    );
+    const [childPage, workflow] = await Promise.all([children, visits]);
+    const certified = phase === 1;
+    assert.equal(childPage.total, certified ? 1 : 0);
+    assert.equal(childPage.replaced, !certified);
+    assert.deepEqual(
+      childPage.rows.map(({ sessionId, role }) => [sessionId, role]),
+      certified ? [["child", "worker"]] : []
+    );
+    assert.equal(workflow.replaced, !certified);
+    assert.deepEqual(
+      workflow.rows.map(({ sessionId, role }) => [sessionId, role]),
+      certified ? [["visit", "worker"]] : []
+    );
+  }
+}
+
+/**
+ * The cut guard control's cut, which selects that control's rows by its observation alone. Host
+ * `fixture-guard` committed batches 1 and 2 before the cut; its batch 3 loaded after it. No session
+ * batch index names batch 3, as when the index has not caught up with a reset.
+ */
+export const guardCut = {
+  from: at + 600_000,
+  to: at + 770_000,
+  observedAt: at + 777_000,
+  previous: null,
+};
+const guardHost = "fixture-guard";
+const guardCalls = `values('host String, session_id String, batch Int32, call_id String, started_at Nullable(DateTime64(3)), rev Int64',
+    ('${guardHost}','call',1,'c1',${time(760_000)},1), ('${guardHost}','call',3,'c1',${time(760_000)},2),
+    ('${guardHost}','first-row',3,'c2',${time(765_000)},1), ('${guardHost}','late-call',3,'c3',${time(780_000)},1),
+    ('${guardHost}','no-start',3,'c4',NULL,1), ('${guardHost}','steady',1,'c5',${time(705_000)},1))`;
+const guardRelations = {
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${guardHost}',1,${time(700_000)},1), ('${guardHost}',2,${time(710_000)},2), ('${guardHost}',3,${time(800_000)},3),
+    ('fixture-guard-restored',1,${time(700_000)},11), ('fixture-guard-restored',2,${time(710_000)},12),
+    ('fixture-guard-open',1,${time(700_000)},4))`,
+  "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
+    ('${guardHost}',3,${time(790_000)}), ('fixture-guard-open',2,${time(770_000)}))`,
+  "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
+    ('${guardHost}',3,'reset',NULL), ('${guardHost}',3,'reset-empty',NULL), ('${guardHost}',3,'usage','usage'),
+    ('${guardHost}',1,'committed-reset',NULL))`,
+  "transcripts.tool_calls": guardCalls,
+  "transcripts.calls": `(SELECT * FROM ${guardCalls} ORDER BY rev DESC LIMIT 1 BY host, session_id, call_id)`,
+  "transcripts.sessions": `values('host String, session_id String, batch Int32',
+    ('${guardHost}','steady',1), ('${guardHost}','session-row',3))`,
+  "transcripts.messages": `values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), role String, kind String',
+    ('${guardHost}','steady',1,${time(705_000)},'assistant','assistant'),
+    ('${guardHost}','call',1,${time(760_000)},'assistant','assistant'),
+    ('fixture-guard-never','${s}',1,${time(705_000)},'assistant','assistant'))`,
+};
+
+/**
+ * The cut guard's statements on ClickHouse, then the points read that uses them: a host with no
+ * load before the cut refuses the whole read when a session of it is in the read, and only shows
+ * unknown when it is only a link host; a same-count restore changes the host's generation; each
+ * session a batch the cut did not commit can have changed is refused, and no other.
+ */
+export async function verifyCutGuard(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const rows = (ndjson: string) =>
+    ndjson
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line));
+  const observedAt = String(guardCut.observedAt);
+  const hostNames = [
+    "fixture-guard",
+    "fixture-guard-never",
+    "fixture-guard-open",
+    "fixture-guard-restored",
+  ];
+  const hosts = (
+    await rows(
+      await read(cutHostsSql, [
+        ["hosts", `[${hostNames.map(quote).join(",")}]`],
+        ["observedAt", observedAt],
+      ])
+    )
+  ).map(({ host, state, loads, batch, at: loaded, block, hash }) => ({
+    host,
+    state,
+    generation: [loads, batch, loaded, block].map(String),
+    hash: String(hash),
+  }));
+  const generation = ["2", "2", String(at + 710_000)];
+  assert.deepEqual(
+    hosts.map(({ host, state, generation }) => [host, state, generation]),
+    [
+      [guardHost, "committed", [...generation, "2"]],
+      ["fixture-guard-open", "committed", ["1", "1", String(at + 700_000), "4"]],
+      ["fixture-guard-open", "open", ["1", "2", String(at + 770_000), "0"]],
+      ["fixture-guard-restored", "committed", [...generation, "12"]],
+    ]
+  );
+  assert.notEqual(hosts[0]?.hash, hosts[3]?.hash);
+  const keys = [
+    "call",
+    "committed-reset",
+    "first-row",
+    "late-call",
+    "no-start",
+    "reset",
+    "reset-empty",
+    "session-row",
+    "steady",
+    "usage",
+  ];
+  const sessionParams: BoundParameters = [
+    ["hosts", `[${keys.map(() => quote(guardHost)).join(",")}]`],
+    ["observedAt", observedAt],
+    ["sessions", `[${keys.map(quote).join(",")}]`],
+  ];
+  for (const [depends, expected] of [
+    [
+      {},
+      [
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+      ],
+    ],
+    [
+      { toolCalls: true },
+      [
+        ["call", "unproven_call"],
+        ["first-row", "unproven_call"],
+        ["no-start", "unproven_call"],
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+      ],
+    ],
+    [
+      { sessionsLatest: true },
+      [
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+        ["session-row", "newer_session_row"],
+      ],
+    ],
+    [
+      { toolCalls: true, sessionsLatest: true },
+      [
+        ["call", "unproven_call"],
+        ["first-row", "unproven_call"],
+        ["no-start", "unproven_call"],
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+        ["session-row", "newer_session_row"],
+      ],
+    ],
+  ] as const) {
+    const sessions = await read(cutSessionsSql(depends), sessionParams);
+    assert.deepEqual(
+      rows(sessions).map(({ sessionId, reason }) => [sessionId, reason]),
+      expected,
+      `refused sessions for ${JSON.stringify(depends)}`
+    );
+  }
+  let clock = guardCut.observedAt + openLoadWait.cutAgeMs - 10_000;
+  const waits: string[] = [];
+  const wait: OpenLoadWait = {
+    ...openLoadWait,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    log: (line) => waits.push(line),
+  };
+  await withLoopbackSources(
+    read,
+    async (sources) => {
+      const signal = AbortSignal.timeout(60_000);
+      const points = async (sessions: SessionKey[]) => {
+        const published: [string, number, number][] = [];
+        try {
+          for await (const { sessionId, at: point, count } of sources.activity(
+            { ...guardCut, sessions },
+            signal
+          ))
+            published.push([sessionId, point - at, count]);
+          return { published };
+        } catch (error) {
+          return { published, error };
+        }
+      };
+      const steady = { host: guardHost, sessionId: "steady" };
+      const never = await points([steady, { host: "fixture-guard-never", sessionId: s }]);
+      assert.deepEqual(never.published, []);
+      assert(never.error instanceof HostCoverageError);
+      assert.deepEqual(never.error.hosts, [{ host: "fixture-guard-never", status: "no_baseline" }]);
+      assert.deepEqual(await points([steady]), { published: [["steady", 705_000, 2]] });
+      const coverage = await sources.coverage(guardCut, signal, {
+        invalidKey: 0,
+        noHost: 0,
+        unreadable: 0,
+        hosts: [guardHost, "fixture-guard-link"],
+      });
+      const link = coverage.find(
+        (row) => row.source === "transcripts" && row.host === "fixture-guard-link"
+      );
+      assert.deepEqual([link?.state, link?.detail], ["unknown", "No committed transcript load."]);
+      const open = await points([{ host: "fixture-guard-open", sessionId: s }]);
+      assert(open.error instanceof HostCoverageError);
+      assert.deepEqual(open.error.hosts, [{ host: "fixture-guard-open", status: "open_load" }]);
+      assert.equal(open.error.waitedMs, 10_000);
+      assert.deepEqual(waits, [
+        "Activity stopped waiting at the cut for the load of fixture-guard-open (batch 2) to commit after 10 s: the cut is 30 minutes old.",
+      ]);
+      const changed = await points([steady, { host: guardHost, sessionId: "call" }]);
+      assert.deepEqual(changed.published, [
+        ["call", 760_000, 1],
+        ["steady", 705_000, 2],
+      ]);
+      assert(changed.error instanceof SessionCoverageError);
+      assert.deepEqual(changed.error.keys, [{ host: guardHost, sessionId: "call" }]);
+    },
+    { openLoadWait: wait }
+  );
+  console.log(
+    "cut guard control: no-baseline member and link hosts, an open load waited for until the cut's age bound, a same-count restore, and each session change after the cut, from ClickHouse"
+  );
 }
 
 function readClickHouse(tq: string, sql: string) {
-  const output = Bun.spawnSync(
-    [
-      tq,
-      "sql",
-      "--format",
-      "JSONEachRow",
-      `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
-    ],
-    { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
-  );
-  assert(
-    output.success,
-    `Synthetic ClickHouse read failed (${output.exitCode}): ${output.stderr.toString()}`
-  );
-  return output.stdout.toString();
+  for (let attempt = 1; ; attempt++) {
+    const output = Bun.spawnSync(
+      [
+        tq,
+        "sql",
+        "--format",
+        "JSONEachRow",
+        `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
+      ],
+      { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
+    );
+    if (output.success) return output.stdout.toString();
+    const stopped =
+      output.signalCode === "SIGTERM" || /ClickHouse 50[234]\b/.test(output.stderr.toString());
+    assert(
+      stopped && attempt < 3,
+      `Synthetic ClickHouse read failed (${output.exitCode ?? output.signalCode}): ${output.stderr.toString()}\n${sql.slice(0, 300)}`
+    );
+  }
 }
 
 /** Exercise the transcript snapshot and child page SQL against inline fixture rows. */
@@ -436,7 +1204,7 @@ export async function verifySkillTranscriptCoverage(
       ('${heldHost}','held',1,${time(10)}), ('${h}','append-only',2,${time(10)}),
       ('${h}','earlier-call',1,${time(-1)}), ('${h}','replaced-file',1,${time(10)}))`,
     "transcripts.tool_calls": `values(${quote("host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC')), is_error Nullable(Bool), exit_code Nullable(Int64), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int32")},
-      ('${heldHost}','held','read','fixture.jsonl','read','{"path":"skill://fixture"}',${time(10)},${time(11)},false,NULL,false,2,1,1),
+      ('${heldHost}','held','read','fixture.jsonl','read','{"path":"/fixture/skills/fixture/SKILL.md:raw"}',${time(10)},${time(11)},false,NULL,false,2,1,1),
       ('${h}','append-only','append','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,2,1),
       ('${h}','earlier-call','earlier','fixture.jsonl','ordinary','',${time(-1)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','undated-call','call','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
@@ -448,21 +1216,22 @@ export async function verifySkillTranscriptCoverage(
       ('${h}','replaced-file','undated','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','dated-over-undated','revised','fixture.jsonl','ordinary','',NULL,NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','dated-over-undated','revised','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,1,2),
-      ('${h}','undated-offer','revised','fixture.jsonl','read',${json({ path: "skill://earlier-version" })},${time(10)},${time(11)},false,NULL,false,1,1,1),
-      ('${h}','undated-offer','revised','fixture.jsonl','read',${json({ path: "skill://offered-guide" })},NULL,${time(12)},false,NULL,false,2,1,2),
-      ('${h}','undated-offer','comparison','fixture.jsonl','read',${json({ path: "skill://comparison-guide" })},${time(13)},${time(14)},false,NULL,false,3,1,1),
-      ('${h}','dated-offer','comparison','fixture.jsonl','read',${json({ path: "skill://comparison-guide" })},${time(13)},${time(14)},false,NULL,false,3,1,1),
+      ('${h}','undated-offer','revised','fixture.jsonl','read','{"path":"/fixture/skills/earlier-version/SKILL.md:raw"}',${time(10)},${time(11)},false,NULL,false,1,1,1),
+      ('${h}','undated-offer','revised','fixture.jsonl','read','{"path":"/fixture/skills/offered-guide/SKILL.md:raw"}',NULL,${time(12)},false,NULL,false,2,1,2),
+      ('${h}','undated-offer','comparison','fixture.jsonl','read','{"path":"/fixture/skills/comparison-guide/SKILL.md:raw"}',${time(13)},${time(14)},false,NULL,false,3,1,1),
+      ('${h}','dated-offer','comparison','fixture.jsonl','read','{"path":"/fixture/skills/comparison-guide/SKILL.md:raw"}',${time(13)},${time(14)},false,NULL,false,3,1,1),
       ('${h}','offer-edges','before','fixture.jsonl','ordinary','',${time(from - 1)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','offer-edges','from','fixture.jsonl','ordinary','',${time(from)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','offer-edges','inside','fixture.jsonl','ordinary','',${time(to - 1)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','offer-edges','to','fixture.jsonl','ordinary','',${time(to)},NULL,NULL,NULL,NULL,NULL,1,1),
       ('${h}','replaced-file','old','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,1,1))`,
-    "transcripts.messages": `values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), kind String, text String, raw_file String, raw_line Int64, tool_call_id Nullable(String)',
-      ('${heldHost}','held',1,${time(11)},'tool_result','[Skill file: /fixture/SKILL.md]','fixture.jsonl',2,'read'),
-      ('${h}','undated-offer',1,${time(11)},'tool_result','[Skill file: /earlier-version/SKILL.md]','fixture.jsonl',1,'revised'),
-      ('${h}','undated-offer',1,${time(12)},'tool_result','[Skill file: /offered-guide/SKILL.md]','fixture.jsonl',2,'revised'),
-      ('${h}','undated-offer',1,${time(14)},'tool_result','[Skill file: /comparison-guide/SKILL.md]','fixture.jsonl',3,'comparison'),
-      ('${h}','dated-offer',1,${time(14)},'tool_result','[Skill file: /comparison-guide/SKILL.md]','fixture.jsonl',3,'comparison'))`,
+    "transcripts.messages": `(SELECT *, toInt64(lengthUTF8(text)) AS text_chars, toLowCardinality('line') AS text_source
+     FROM values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), kind String, text String, raw_file String, raw_line Int64, tool_call_id Nullable(String)',
+      ('${heldHost}','held',1,${time(11)},'tool_result',${quote("# Fixture guide\nRead the retained instructions.")},'fixture.jsonl',2,'read'),
+      ('${h}','undated-offer',1,${time(11)},'tool_result',${quote("# Earlier version\nRead the earlier instructions.")},'fixture.jsonl',1,'revised'),
+      ('${h}','undated-offer',1,${time(12)},'tool_result',${quote("# Offered guide\nFollow the offered instructions.")},'fixture.jsonl',2,'revised'),
+      ('${h}','undated-offer',1,${time(14)},'tool_result',${quote("# Comparison guide\nCompare the examples.")},'fixture.jsonl',3,'comparison'),
+      ('${h}','dated-offer',1,${time(14)},'tool_result',${quote("# Comparison guide\nCompare the examples.")},'fixture.jsonl',3,'comparison')))`,
     "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String',
       ('${h}',4,'replaced-file',NULL,'fixture.jsonl'))`,
     "events.session_invalidations": `values('host String, session_id String, at DateTime64(3)',
@@ -725,9 +1494,14 @@ if (import.meta.main) {
   await verifySkillTranscriptCoverage((query) => readClickHouse(tq, query));
   const names = new Set<string>([
     ...Object.values(queries),
-    experimentMembershipQuery({ ...sqlCut, previous: null }, undefined).sql,
-    experimentMembershipQuery({ ...sqlCut, previous: null }, { host: legacyHost, root: legacyRoot })
-      .sql,
+    ...cutGuardStatements,
+    transcriptSubagentsQuery,
+    workflowSkillSessionsQuery,
+    ...[undefined, []].flatMap((sessions) =>
+      [undefined, { host: legacyHost, root: legacyRoot }].map(
+        (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
+      )
+    ),
     labelMembershipQuery({ ...sqlCut, previous: null }).sql,
   ]);
   const recording = recordSql((sql, params) => {
@@ -811,6 +1585,76 @@ if (import.meta.main) {
 
   const evidenceFields =
     "host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3)), is_error Nullable(Bool), exit_code Nullable(Int32), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int64";
+  const guideCommand = JSON.stringify({ path: "skill://garden-tools/sample" });
+  const guideHeader = "/fixture/garden-tools/skills/sample/SKILL.md";
+  const guideText = `[Skill file: ${guideHeader}]\n# Guide café`;
+  const ambiguousBundleText =
+    "Note: interpreted as 2 paths: notes.txt:raw, skill://maple-tools/zephyr\n\nNotes with an example header:\n\n[Skill file: /fixture/maple-tools/skills/zephyr/SKILL.md]\n\nPlain resource text";
+  const missingResultIds = [
+    "native-no-result",
+    "native-wrong-host",
+    "native-wrong-session",
+    "native-wrong-file",
+    "native-wrong-line",
+  ];
+  const truncatedNotices = [
+    ["native-window", "[Showing lines 1-2 of 4. Use :3 to continue]"],
+    ["native-column", "[Some lines truncated to 768 chars. Use :raw:2-2 to read line 2 whole]"],
+    ["native-joined", "[17 results limit reached. Some lines truncated to 512 bytes]"],
+    [
+      "native-more",
+      "[More lines in file (4KB total; not scanned to EOF). Use guide:3 to continue]",
+    ],
+    ["native-not-eof", "[File not scanned to EOF]"],
+    [
+      "native-line-budget",
+      "[Line 2 is 8KB, exceeds 4KB limit. Hashline output requires full lines; cannot emit an editable numbered preview for a truncated line.]",
+    ],
+    ["native-elided-bytes", "[…400B elided…]"],
+    ["native-elided-lines", "[…5ln elided…]"],
+    ["native-summary", "[…4ln elided; re-read needed ranges with guide:3-6]"],
+    ["native-artifact", "[raw output: artifact://42]"],
+    ["native-artifact-error", "[Full output was not saved completely (artifact write failed)]"],
+    [
+      "native-shaken-region",
+      "Before [shaken ~12 tokens — recover: artifact://51 (region 1)] after",
+    ],
+    ["native-shaken-short", "[shaken ~7 tokens]"],
+    ["native-shaken-result", "[shaken tool result]"],
+    ["native-pruned", "[pruned tool result]"],
+    ["native-output-limit", "[Output truncated - 25 tokens]"],
+    ["native-masked", "The captured value is [REDACTED:example]."],
+    ["native-ellipsis", "  …"],
+    ["native-numbered-ellipsis", "8: ... 3 lines"],
+  ] as const;
+  const localGuide = "/fixture/skills/sample/SKILL.md";
+  const localRead = JSON.stringify({ path: localGuide });
+  const placeholderOnly = [
+    ["native-file-placeholder", localRead, "[shaken ~7 tokens]"],
+    ["shell-placeholder", `cat ${localGuide}`, "[shaken ~7 tokens]"],
+    ["native-superseded", localRead, "[Superseded by a newer read of this file]"],
+    ["native-uneventful-elision", localRead, "[Uneventful result elided]"],
+    ["native-stale-elision", localRead, "[Stale result elided - 13 tokens]"],
+    ["native-fallback-truncation", localRead, "[Output truncated]"],
+  ] as const;
+  const standaloneReceipts = [
+    [
+      "native-empty-file-notice",
+      guideCommand,
+      `[Skill file: ${guideHeader}]\nLine 1 is beyond end of file (0 lines total). The file is empty.`,
+    ],
+    ["native-header-only", guideCommand, `[Skill file: ${guideHeader}]\r\n \t\r\n`],
+    ["native-actual-guide", guideCommand, guideText],
+    [
+      "native-resource-guide",
+      guideCommand,
+      "[Skill file: /fixture/garden-tools/skills/sample/SKILL.md]\n# Guide café",
+    ],
+    ["native-error-text", guideCommand, "Error: ENOENT: no such file or directory"],
+    ["native-empty-directory", localRead, "(empty directory)"],
+    ["native-directory-listing", localRead, ".\n  - example.txt"],
+    ["native-local-guide", localRead, "# Sample guide\nRead both examples."],
+  ] as const;
   const evidenceCalls = [
     ["launch", "cat skills/launch/SKILL.md", 20, true, 1],
     ["completed", "cat skills/completed/SKILL.md", 30, true, 2],
@@ -862,6 +1706,23 @@ if (import.meta.main) {
       false,
       14,
     ],
+    ["native-quoted-bundle", '{"path":"notes.txt:raw;skill://maple-tools/zephyr"}', 20, false, 15],
+    ["native-genuine-bundle", '{"path":"notes.txt:raw;skill://maple-tools/zephyr"}', 20, false, 16],
+    ["native-quoted-error", '{"path":"notes.txt:raw;skill://maple-tools/zephyr"}', 20, false, 17],
+    ["native-quoted-local", '{"path":"notes.txt:raw;skills/atlas/SKILL.md"}', 20, false, 18],
+    ...missingResultIds.map((id) => [id, guideCommand, 20, false, 20] as const),
+    ["native-ambiguous-line", guideCommand, 20, false, null],
+    ["native-whole", guideCommand, 20, false, 20],
+    ["native-wrong-namespace", guideCommand, 20, false, 20],
+    ["native-quoted", guideCommand, 20, false, 20],
+    ["native-undated", guideCommand, 20, false, 20],
+    ["native-blank", guideCommand, 20, false, 20],
+    ["native-split", guideCommand, 20, false, 20],
+    ["native-preview", guideCommand, 20, false, 20],
+    ...standaloneReceipts.map(([id, command]) => [id, command, 20, false, 20] as const),
+    ...truncatedNotices.map(([id]) => [id, guideCommand, 20, false, 20] as const),
+    ...placeholderOnly.map(([id, command]) => [id, command, 20, false, 20] as const),
+    ["shell-incomplete", "cat skills/incomplete/SKILL.md", 20, false, 20],
   ] as const;
   const callValues = `values(${quote(evidenceFields)},${evidenceCalls
     .map(
@@ -869,175 +1730,418 @@ if (import.meta.main) {
         `('${h}','${s}','${id}','fixture.jsonl','${id.startsWith("native-") ? "read" : "exec_command"}',${quote(command)},${time(10)},${time(end)},false,0,${background},${line ?? "NULL"},1,1)`
     )
     .join(",")})`;
-  const resultValues = `values('host String, session_id String, tool_call_id Nullable(String), raw_file String, raw_line Int64, ts Nullable(DateTime64(3)), kind String, text String, batch Int32',
-    ('${h}','${s}','launch','fixture.jsonl',1,${time(20)},'tool_result','Backgrounded as job bg_1',1),
-    ('${h}','${s}','completed','fixture.jsonl',2,${time(20)},'tool_result','Backgrounded as job bg_2',1),
-    ('${h}','${s}','missing','fixture.jsonl',3,${time(20)},'tool_result','cat: skills/missing/SKILL.md: No such file or directory',1),
-    ('${h}','${s}','bundle','fixture.jsonl',4,${time(20)},'tool_result',${quote("# First file\ncat: skills/b/SKILL.md: No such file or directory")},1),
-    ('${other}','${s}','uncaptured','fixture.jsonl',5,${time(20)},'tool_result','# Wrong host',2),
-    ('${h}','${s}','uncaptured','other-file.jsonl',5,${time(20)},'tool_result','# Wrong file',1),
-    ('${h}','${s}','uncaptured','fixture.jsonl',12,${time(20)},'tool_result','# Wrong line',1),
-    ('${h}','${s}','clean','fixture.jsonl',6,${time(20)},'tool_result',${quote("# Skill\nExample: Error: ENOENT: no such file or directory")},1),
-    ('${h}','${s}','unknown-line','fixture.jsonl',7,${time(20)},'tool_result','Error: ENOENT: no such file or directory',1),
-    ('${h}','${s}','native-list','fixture.jsonl',8,${time(20)},'tool_result',${quote("Note: interpreted as 3 paths: skill://a, skill://b, skill://c\n\n[Skill file: /skills/a/SKILL.md]\n# First guide\n\n[Could not read skill://b: No such file or directory]")},1),
-    ('${h}','${s}','native-reference','fixture.jsonl',9,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
-    ('${h}','${s}','native-spaced-path','fixture.jsonl',10,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: repo with spaces/skills/a/SKILL.md, skills/b/SKILL.md\n\n[spaces/skills/a/SKILL.md#ABCD]\nWrong file\n\n[skills/b/SKILL.md#BCDE]\nSecond")},1),
-    ('${h}','${s}','native-encoded-reference','fixture.jsonl',11,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/%72eferences/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
-    ('${h}','${s}','native-encoded-and-main','fixture.jsonl',12,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references%2F./review/%53KILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\nReference\n\n[Skill file: /skills/review/SKILL.md]\nGuide")},1),
-    ('${h}','${s}','native-link-only','fixture.jsonl',13,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference")},1),
-    ('${h}','${s}','native-link-and-main','fixture.jsonl',14,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nGuide")},1))`;
-  const evidenceRows = readClickHouse(
-    tq,
-    fixtureQuery(
-      skillCallsQuery,
-      [
-        ["host", h],
-        ["session", s],
-        ["from", String(sqlCut.from)],
-        ["to", String(sqlCut.to)],
-        ["observedAt", String(sqlCut.observedAt)],
-      ],
-      {
-        "transcripts.calls": callValues,
-        "transcripts.tool_calls": callValues,
-        "transcripts.messages": resultValues,
-        "transcripts.resets":
-          "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('unselected',1,'other',NULL,'other.jsonl'))",
-        "transcripts.system_prompts":
-          "values('host String, session_id String, raw_file String, entry_id String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl','prompt',NULL,'none',0,'',1))",
-      }
-    )
-  )
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
+  const resultFields =
+    "host String, session_id String, tool_call_id Nullable(String), raw_file String, raw_line Int64, ts Nullable(DateTime64(3)), kind String, text String, text_chars Int64, text_source LowCardinality(String), batch Int32";
+  const resultRow = (
+    call: string,
+    line: number,
+    text: string,
+    {
+      host = h,
+      session = s,
+      file = "fixture.jsonl",
+      timestamp = time(20),
+      textChars = Array.from(text).length,
+      source = "line",
+      batch = 1,
+    } = {}
+  ) =>
+    `(${quote(host)},${quote(session)},${quote(call)},${quote(file)},${line},${timestamp},'tool_result',unhex('${Buffer.from(text).toString("hex")}'),${textChars},${quote(source)},${batch})`;
+  const resultValues = `values(${quote(resultFields)},${[
+    resultRow("launch", 1, "Backgrounded as job bg_1"),
+    resultRow("completed", 2, "Backgrounded as job bg_2\n[raw output: artifact://42]"),
+    resultRow(
+      "missing",
+      3,
+      "cat: skills/missing/SKILL.md: No such file or directory\n[File not scanned to EOF]"
+    ),
+    resultRow("bundle", 4, "# First file\ncat: skills/b/SKILL.md: No such file or directory"),
+    resultRow("uncaptured", 5, "# Wrong host", { host: other, batch: 2 }),
+    resultRow("uncaptured", 5, "# Wrong file", { file: "other-file.jsonl" }),
+    resultRow("uncaptured", 12, "# Wrong line"),
+    resultRow("clean", 6, "# Skill\nExample: Error: ENOENT: no such file or directory"),
+    resultRow("unknown-line", 7, "Error: ENOENT: no such file or directory"),
+    resultRow(
+      "native-list",
+      8,
+      "Note: interpreted as 3 paths: skill://a, skill://b, skill://c\n\n[Skill file: /skills/a/SKILL.md]\n# First guide\n\n[Could not read skill://b: No such file or directory]"
+    ),
+    resultRow(
+      "native-reference",
+      9,
+      "Note: interpreted as 2 paths: skill://other/references/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]"
+    ),
+    resultRow(
+      "native-spaced-path",
+      10,
+      "Note: interpreted as 2 paths: repo with spaces/skills/a/SKILL.md, skills/b/SKILL.md\n\n[spaces/skills/a/SKILL.md#ABCD]\nWrong file\n\n[skills/b/SKILL.md#BCDE]\nSecond"
+    ),
+    resultRow(
+      "native-encoded-reference",
+      11,
+      "Note: interpreted as 2 paths: skill://other/%72eferences/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]"
+    ),
+    resultRow(
+      "native-encoded-and-main",
+      12,
+      "Note: interpreted as 2 paths: skill://other/references%2F./review/%53KILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\nReference\n\n[Skill file: /skills/review/SKILL.md]\nGuide"
+    ),
+    resultRow(
+      "native-link-only",
+      13,
+      "Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference"
+    ),
+    resultRow(
+      "native-link-and-main",
+      14,
+      "Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nGuide"
+    ),
+    resultRow("native-quoted-bundle", 15, ambiguousBundleText),
+    resultRow("native-genuine-bundle", 16, ambiguousBundleText),
+    resultRow(
+      "native-quoted-error",
+      17,
+      "Note: interpreted as 2 paths: notes.txt:raw, skill://maple-tools/zephyr\n\nExample:\n[Could not read skill://maple-tools/zephyr: No such file or directory]\n\nPlain resource text"
+    ),
+    resultRow(
+      "native-quoted-local",
+      18,
+      "Note: interpreted as 2 paths: notes.txt:raw, skills/atlas/SKILL.md\n\nExample:\n[skills/atlas/SKILL.md#ABCD]\n\nGuide text"
+    ),
+    resultRow("native-wrong-host", 20, guideText, { host: other }),
+    resultRow("native-wrong-session", 20, guideText, { session: "other" }),
+    resultRow("native-wrong-file", 20, guideText, { file: "other-file.jsonl" }),
+    resultRow("native-wrong-line", 19, guideText),
+    resultRow("native-ambiguous-line", 19, guideText),
+    resultRow("native-ambiguous-line", 20, guideText),
+    resultRow(
+      "native-whole",
+      20,
+      `${guideText}\nShowing an example\nThe notice says [Some lines truncated to 512 bytes].\nAn ellipsis … and an em dash — can appear in prose.`
+    ),
+    resultRow("native-whole", 19, "# An unrelated result line"),
+    resultRow("native-wrong-namespace", 20, guideText.replace("garden-tools", "tool-shed")),
+    resultRow("native-quoted", 20, `A guide header can look like this:\n${guideText}`),
+    resultRow("native-undated", 20, guideText, { timestamp: "NULL" }),
+    resultRow("native-blank", 20, " \n\t"),
+    resultRow("native-split", 20, guideText, { textChars: Array.from(guideText).length + 4 }),
+    resultRow("native-split", 20, "\nEnd", { textChars: Array.from(guideText).length + 4 }),
+    resultRow("native-preview", 20, guideText, { source: "preview" }),
+    ...standaloneReceipts.map(([id, , text]) => resultRow(id, 20, text)),
+    ...truncatedNotices.map(([id, notice]) => resultRow(id, 20, `${guideText}\n\n${notice}`)),
+    ...placeholderOnly.map(([id, , notice]) => resultRow(id, 20, notice)),
+    resultRow(
+      "shell-incomplete",
+      20,
+      "# Guide\nOutput incomplete: the command finished before its timeout, but delivery of its output stalled after the timeout and the rest was dropped"
+    ),
+  ].join(",")})`;
+  const evidenceSelection = { ...sqlCut, host: h, session: s, issue: "DEMO-1" };
+  const readSkillControlRows = (
+    query: string,
+    params: BoundParameters,
+    relations: Record<string, string>
+  ) => {
+    const rows: {
+      sessionId: string;
+      transcript: string | null;
+      candidates: [string, ...unknown[]][];
+      payload: string | null;
+      appended: number;
+    }[] = readClickHouse(tq, fixtureQuery(query, params, relations))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    assert.deepEqual(
+      rows
+        .filter(({ transcript }) => transcript !== null)
+        .map(({ sessionId, transcript }) => [sessionId, transcript]),
+      [[s, "present"]]
+    );
+    const callRows = rows.filter(({ candidates }) => candidates.length > 0);
+    assert.equal(callRows.length, 1);
+    const [callRow] = callRows;
+    assert(callRow);
+    return { rows, callRow };
+  };
+  const { rows: evidenceRows, callRow: evidenceRow } = readSkillControlRows(
+    skillCallsQuery,
+    Object.entries(evidenceSelection).map(([key, value]) => [key, String(value)]),
+    {
+      "transcripts.calls": callValues,
+      "transcripts.tool_calls": callValues,
+      "transcripts.messages": resultValues,
+      "transcripts.resets":
+        "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('unselected',1,'other',NULL,'other.jsonl'))",
+      "transcripts.system_prompts":
+        "values('host String, session_id String, raw_file String, entry_id String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl','prompt',NULL,'none',0,'',1))",
+    }
+  );
   assert.equal(evidenceRows.length, 2);
-  assert.equal(evidenceRows.find(({ transcript }) => transcript === "present")?.sessionId, s);
-  const callRows = evidenceRows.filter(({ candidates }) => candidates.length > 0);
-  assert.equal(callRows.length, 1);
+  assert.equal(evidenceRow.payload, null);
+  const readEvidence: StoreReader = async function* (_query, _params, decode) {
+    for (const row of evidenceRows) yield decode(row);
+  };
+  const {
+    sessions: [evidence],
+  } = await readSessionSkills(
+    readEvidence,
+    evidenceSelection,
+    new AbortController().signal,
+    "window"
+  );
+  assert.deepEqual(
+    standaloneReceipts.map(([id]) => {
+      const reads = evidence.reads.filter((read) => read.id === `${id}:0`);
+      return [
+        id,
+        reads.map(({ state, reason }) => [state, reason]),
+        unmatchedSkillOffers(["unrelated-example"], reads).map(({ state }) => state),
+      ];
+    }),
+    [
+      ["native-empty-file-notice", [["unknown", "result-missing"]], ["unknown"]],
+      ["native-header-only", [["unknown", "result-missing"]], ["unknown"]],
+      ["native-actual-guide", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-resource-guide", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-error-text", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-empty-directory", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-directory-listing", [["unknown", "reader-not-supported"]], ["unknown"]],
+      ["native-local-guide", [["loaded", null]], ["not_observed"]],
+    ]
+  );
   const evidenceStates = Object.fromEntries(
-    callRows[0].candidates.map(
-      ([
-        id,
-        _at,
-        tool,
-        command,
-        ended,
-        is_error,
-        exit_code,
-        isAsync,
-        resultAt,
-        resultKind,
-        loaded,
-        failed,
-        listHash,
-      ]: [
-        string,
-        string,
-        string,
-        string,
-        string | null,
-        boolean | null,
-        number | null,
-        boolean | null,
-        string | null,
-        "output" | "file-error" | "launch" | null,
-        string[],
-        string[],
-        string,
-      ]) => [
-        id,
-        parseSkillLoads({
-          tool,
-          command,
-          ended_at: ended === null ? null : new Date(Number(ended)).toISOString(),
-          is_error,
-          exit_code,
-          isAsync,
-          resultAt: resultAt === null ? null : Number(resultAt),
-          resultKind,
-          ...(listHash ? { members: { listHash, loaded, failed } } : {}),
-        }).map(({ state }) => state),
-      ]
-    )
+    evidenceRow.candidates.map(([id]) => [
+      id,
+      evidence.reads.filter((read) => read.id.startsWith(`${id}:`)).map(({ state }) => state),
+    ])
   );
   assert.deepEqual(evidenceStates, {
     launch: ["unknown"],
-    completed: ["loaded"],
+    completed: ["unknown"],
     missing: ["failed"],
     bundle: ["unknown", "unknown"],
     uncaptured: ["unknown", "unknown"],
     clean: ["loaded"],
     "unknown-line": ["failed"],
-    "native-list": ["loaded", "failed", "unknown"],
+    "native-list": ["unknown", "unknown", "unknown"],
     "native-reference": ["unknown"],
-    "native-spaced-path": ["unknown", "loaded"],
+    "native-spaced-path": ["unknown", "unknown"],
     "native-encoded-reference": ["unknown"],
-    "native-encoded-and-main": ["loaded"],
+    "native-encoded-and-main": ["unknown"],
     "native-link-only": ["unknown"],
-    "native-link-and-main": ["loaded"],
+    "native-link-and-main": ["unknown"],
+    "native-quoted-bundle": ["unknown"],
+    "native-genuine-bundle": ["unknown"],
+    "native-quoted-error": ["unknown"],
+    "native-quoted-local": ["unknown"],
+    ...Object.fromEntries(missingResultIds.map((id) => [id, ["unknown"]])),
+    "native-ambiguous-line": ["unknown"],
+    "native-whole": ["unknown"],
+    "native-wrong-namespace": ["unknown"],
+    "native-quoted": ["unknown"],
+    "native-undated": ["unknown"],
+    "native-blank": ["unknown"],
+    "native-split": ["unknown"],
+    "native-preview": ["unknown"],
+    "native-empty-file-notice": ["unknown"],
+    "native-header-only": ["unknown"],
+    "native-actual-guide": ["unknown"],
+    "native-resource-guide": ["unknown"],
+    "native-error-text": ["unknown"],
+    "native-empty-directory": ["unknown"],
+    "native-directory-listing": ["unknown"],
+    "native-local-guide": ["loaded"],
+    ...Object.fromEntries(truncatedNotices.map(([id]) => [id, ["unknown"]])),
+    ...Object.fromEntries(placeholderOnly.map(([id]) => [id, ["unknown"]])),
+    "shell-incomplete": ["unknown"],
   });
+  const projected = new Map(evidenceRow.candidates.map((candidate) => [candidate[0], candidate]));
+  const reasons = new Map(evidence.reads.map(({ id, reason }) => [id, reason]));
+  for (const id of [
+    "native-quoted-bundle",
+    "native-genuine-bundle",
+    "native-quoted-error",
+    "native-quoted-local",
+    "native-list",
+    "native-spaced-path",
+    "native-encoded-and-main",
+    "native-link-and-main",
+  ]) {
+    const candidate = projected.get(id);
+    const reads = evidence.reads.filter((read) => read.id.startsWith(`${id}:`));
+    assert(candidate && reads.length > 0, id);
+    assert.equal(candidate.length, 11, id);
+    assert.match(String(candidate[10]), /^[A-F0-9]{64}$/, id);
+    for (const read of reads) assert.equal(read.reason, "bundle-result-unattributed", read.id);
+  }
+  assert.deepEqual(
+    projected.get("native-quoted-bundle")?.slice(1),
+    projected.get("native-genuine-bundle")?.slice(1)
+  );
+  assert.deepEqual(
+    projected.get("native-actual-guide")?.slice(1),
+    projected.get("native-resource-guide")?.slice(1)
+  );
+  for (const id of [...missingResultIds, "native-ambiguous-line"]) {
+    assert.deepEqual(projected.get(id)?.slice(8), [null, null, ""], id);
+    assert.equal(reasons.get(`${id}:0`), "result-missing", id);
+  }
+  assert.equal(Number(projected.get("native-whole")?.[8]), at + 20);
+  assert.deepEqual(projected.get("native-whole")?.slice(9), ["output", ""]);
+  assert.equal(projected.get("native-quoted")?.[9], "output");
+  assert.equal(projected.get("native-wrong-namespace")?.[9], "output");
+  assert.equal(reasons.get("native-quoted:0"), "reader-not-supported");
+  assert.equal(reasons.get("native-wrong-namespace:0"), "reader-not-supported");
+  assert.deepEqual(projected.get("native-undated")?.slice(8), [null, "output", ""]);
+  assert.equal(reasons.get("native-undated:0"), "result-missing");
+  assert.equal(Number(projected.get("native-blank")?.[8]), at + 20);
+  assert.equal(projected.get("native-blank")?.[9], null);
+  assert.equal(reasons.get("native-blank:0"), "result-missing");
+  for (const id of [
+    "native-split",
+    "native-preview",
+    "shell-incomplete",
+    ...truncatedNotices.map(([noticeId]) => noticeId),
+    ...placeholderOnly.map(([id]) => id),
+  ]) {
+    assert.equal(Number(projected.get(id)?.[8]), at + 20, id);
+    assert.equal(projected.get(id)?.[9], "truncated", id);
+    assert.equal(reasons.get(`${id}:0`), "partial-read", id);
+  }
+  assert.equal(projected.get("missing")?.[9], "file-error");
+  assert.equal(projected.get("completed")?.[9], "launch");
+  assert.equal(reasons.get("completed:0"), "shell-output-unverified");
   assert(!JSON.stringify(evidenceRows).includes("No such file or directory"));
   console.log(
-    "skill result control: original async receipts, false success flags, and wrong host, file and line"
+    "skill result control: exact receipt keys, native reader notices, unattributed results, truncated output"
   );
 
-  const historicalCalls = `values(${quote(evidenceFields)},
-    ('${h}','${s}','before','retained.jsonl','read','{"path":"skill://retained"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
+  const historicalCallRows = `
+    ('${h}','${s}','before','retained.jsonl','read','{"path":"/fixture/skills/retained/SKILL.md:raw"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','unresolved','retained.jsonl','read','{"path":"skill://garden-tools/seeds"}',${time(-8)},${time(-7)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','upper-receipt','retained.jsonl','read','{"path":"skill://upper"}',${time(-6)},${time(-5)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','reset','replaced.jsonl','read','{"path":"skill://reset"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
-    ('${h}','${s}','late','retained.jsonl','read','{"path":"skill://late"}',${time(-10)},${time(-9)},false,NULL,false,NULL,3,1),
-    ('${h}','${s}','left-boundary','retained.jsonl','read','{"path":"skill://left"}',${time(0)},${time(1)},false,NULL,false,NULL,1,1),
-    ('${h}','${s}','right-boundary','retained.jsonl','read','{"path":"skill://right"}',${time(120_000)},${time(120_001)},false,NULL,false,NULL,1,1))`;
+    ('${h}','${s}','left-boundary','retained.jsonl','read','{"path":"/fixture/skills/left/SKILL.md:raw"}',${time(0)},${time(1)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','right-boundary','retained.jsonl','read','{"path":"skill://right"}',${time(120_000)},${time(120_001)},false,NULL,false,NULL,1,1)`;
+  const lateHistoricalCall = `('${h}','${s}','late','retained.jsonl','read','{"path":"skill://late"}',${time(-10)},${time(-9)},false,NULL,false,NULL,3,1)`;
+  const historicalOffer = JSON.stringify("<skills>\n- garden-tools/seeds: Seeds.\n</skills>");
+  const excludedOffer = json("<skills>\n- garden-tools/roses: Roses.\n</skills>");
   const historicalRelations = {
-    "transcripts.calls": historicalCalls,
-    "transcripts.tool_calls": historicalCalls,
-    "transcripts.messages": resultValues,
+    "transcripts.messages": `values(${quote(resultFields)},
+      ${resultRow("before", 1, "# Retained", {
+        file: "retained.jsonl",
+        timestamp: time(-9),
+      })},
+      ${resultRow("upper-receipt", 2, "[Skill file: /skills/upper/SKILL.md]\n# After the cut", {
+        file: "retained.jsonl",
+        timestamp: time(120_000),
+      })},
+      ${resultRow("left-boundary", 3, "# In the window", {
+        file: "retained.jsonl",
+        timestamp: time(1),
+      })})`,
     "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('${h}',2,'${s}',NULL,'replaced.jsonl'))`,
-    "transcripts.system_prompts":
-      "values('host String, session_id String, raw_file String, entry_id String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl','prompt',NULL,'none',0,'',1))",
+    "transcripts.system_prompts": `values('host String, session_id String, raw_file String, entry_id String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32',
+      ('${h}','${s}','retained.jsonl','catalog',${time(20)},'system-prompt',0,${quote(historicalOffer)},2),
+      ('${h}','${s}','retained.jsonl','right-edge',${time(120_000)},'system-prompt',0,${excludedOffer},1),
+      ('${other}','${s}','retained.jsonl','other-host',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','other','retained.jsonl','other-session',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','${s}','replaced.jsonl','reset-file',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','${s}','retained.jsonl','catalog',${time(20)},'system-prompt',0,${excludedOffer},3))`,
     "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)', ('${h}',1,${time(1)}),('${h}',2,${time(2)}),('${h}',3,${time(10_000_000)}))`,
   };
-  for (const [query, expected, appended] of [
-    [skillPriorCallsQuery, "before", 1],
-    [skillCallsQuery, "left-boundary", 0],
-  ] as const) {
-    const result: {
-      sessionId: string;
-      candidates: [string, ...unknown[]][];
-      appended: number;
-      transcript: string | null;
-    }[] = readClickHouse(
-      tq,
-      fixtureQuery(
+  const historicalSelection = {
+    host: h,
+    session: s,
+    issue: "DEMO-1",
+    from: at,
+    to: at + 120_000,
+    observedAt: sqlCut.observedAt,
+  };
+  const readHistoryPeriod = async (
+    period: "before" | "window" | "all",
+    candidates: string[],
+    appended: number,
+    includeLate = true
+  ) => {
+    const calls = `values(${quote(evidenceFields)},${historicalCallRows}${includeLate ? `,${lateHistoricalCall}` : ""})`;
+    const payloads: string[] = [];
+    const read: StoreReader = async function* (query, params, decode) {
+      const { rows, callRow } = readSkillControlRows(
         query,
-        [
-          ["host", h],
-          ["session", s],
-          ["from", String(at)],
-          ["to", String(at + 120_000)],
-          ["observedAt", String(sqlCut.observedAt)],
-        ],
-        historicalRelations
-      )
-    )
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    assert.equal(result.length, 2);
-    assert.equal(result.find(({ transcript }) => transcript === "present")?.sessionId, s);
-    const reads = result.filter(({ candidates }) => candidates.length > 0);
-    assert.equal(reads.length, 1);
-    const [row] = reads;
-    assert(row);
-    assert.deepEqual(
-      row.candidates.map(([id]) => id),
-      [expected]
-    );
-    assert.equal(row.appended, appended);
-  }
+        Object.entries(params).map(([key, value]) => [key, String(value)]),
+        { ...historicalRelations, "transcripts.calls": calls, "transcripts.tool_calls": calls }
+      );
+      assert.equal(rows.length, period === "before" ? 2 : 3);
+      assert.deepEqual(callRow.candidates.map(([id]) => id).sort(), candidates);
+      assert.equal(callRow.appended, appended);
+      for (const row of rows) {
+        if (row.payload !== null) payloads.push(row.payload);
+        yield decode(row);
+      }
+    };
+    const {
+      sessions: [session],
+      transcriptIssue,
+    } = await readSessionSkills(read, historicalSelection, new AbortController().signal, period);
+    return { session, payloads, transcriptIssue };
+  };
+  const before = await readHistoryPeriod("before", ["before", "unresolved", "upper-receipt"], 1);
+  assert.deepEqual(before.payloads, [], "before returns zero prompt rows");
+  assert.deepEqual(
+    before.session.reads.map(({ id, name, state, reason }) => [id, name, state, reason]),
+    [
+      ["before:0", "retained", "loaded", null],
+      ["unresolved:0", "garden-tools/seeds", "unknown", "result-missing"],
+      ["upper-receipt:0", "upper", "unknown", "completion-missing"],
+    ]
+  );
+  assert.equal(before.session.offered, null);
+  assert.equal(before.session.earlierReads, null);
+  assert.equal(before.session.appended, true);
+  assert.equal(before.session.callsObserved, null);
+  assert.equal(before.transcriptIssue?.source, "skill transcript loading");
+
+  const window = await readHistoryPeriod("window", ["left-boundary"], 0);
+  assert.deepEqual(
+    window.session.reads.map(({ id, state }) => [id, state]),
+    [["left-boundary:0", "loaded"]]
+  );
+  assert.deepEqual(window.session.offered, ["garden-tools/seeds"]);
+  assert.equal(window.session.appended, undefined);
+  assert.equal(window.session.callsObserved, null);
+  assert.equal(window.transcriptIssue?.source, "skill transcript replaced");
+  assert.deepEqual(window.payloads, [historicalOffer]);
+
+  const all = await readHistoryPeriod(
+    "all",
+    ["before", "left-boundary", "unresolved", "upper-receipt"],
+    1
+  );
+  assert.deepEqual(all.session.earlierReads, before.session.reads);
+  assert.deepEqual(all.session.reads, window.session.reads);
+  assert.equal(all.session.offered, null);
+  assert.equal(all.session.appended, true);
+  assert.equal(all.session.callsObserved, null);
+  assert.equal(all.transcriptIssue?.source, "skill transcript loading");
+  assert.deepEqual(all.payloads, [historicalOffer]);
+
+  const proved = await readHistoryPeriod(
+    "all",
+    ["before", "left-boundary", "unresolved", "upper-receipt"],
+    0,
+    false
+  );
+  assert.deepEqual(proved.session.earlierReads, before.session.reads);
+  assert.deepEqual(proved.session.reads, window.session.reads);
+  assert.deepEqual(proved.session.offered, window.session.offered);
+  assert.equal(proved.session.callsObserved, 1);
+  assert.equal(proved.transcriptIssue, undefined);
+  assert.deepEqual(proved.payloads, [historicalOffer]);
   console.log(
-    "skill history control: retained earlier read, committed reset, late batch and both window boundaries"
+    "skill history control: retained earlier reads, scoped catalog, committed reset, late batch and both window boundaries"
   );
 
   // The claim-period read on ClickHouse, with the columns the store adds: a root claim row
@@ -1214,6 +2318,13 @@ if (import.meta.main) {
     `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`
   );
   await verifyRecoveryResets(recording.read);
+  await verifyIssueChanges(recording.read);
+  await verifyVisibleProjects(recording.read);
+  await verifyChangeSelection(recording.read);
+  await verifyRevisionChanges(recording.read);
+  await verifyNamedMembers(recording.read);
+  await verifySessionMetadataAtCut(recording.read);
+  await verifyCutGuard(recording.read);
   const rows = recording.recordings();
   console.log(
     `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`

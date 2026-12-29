@@ -61,7 +61,7 @@ export function withPage<T, Output>(
   identifiers: readonly string[],
   query: (page: PageRead<T>) => Output,
   expectedGeneration?: string,
-  surface?: { name: string; checkpoint?: string | null }
+  surface?: { name: string; checkpoint?: string | null; revision?: () => number }
 ) {
   const cursor = parseCursor(url, position, surface !== undefined);
   return withSelection(
@@ -90,7 +90,9 @@ export function withPage<T, Output>(
       const preparation = surface && surfacePreparation(model.db, surface.name);
       const checkpoint =
         preparation?.generation === generation
-          ? String(preparation.completeFrom ?? "complete")
+          ? [preparation.completeFrom ?? "complete", surface?.revision?.()]
+              .filter((x) => x !== undefined)
+              .join("/")
           : null;
       if (
         surface &&

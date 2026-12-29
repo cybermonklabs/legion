@@ -5,12 +5,16 @@ import { z } from "zod";
 import { errorSchema } from "../shared/contract";
 import { start } from "./index";
 import { serviceEntry, serviceSettings } from "./service.fixture";
-import { storeAnswer } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 
-// The real service, with the real surface registry, on an empty read model, with a setting that
-// makes a surface's refresh setup throw before the refresh reads anything.
+// The real service starts on an empty read model. Its invalid surface setting fails after the
+// replica check and before the refresh reads source data.
 const caller = { "Tailscale-User-Login": "operator@example.com" };
-const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
+const store = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: withReplicaFixture(() => storeAnswer("")),
+});
 let service: { url: URL; stop(): Promise<void> } | undefined;
 
 // Hooks run in the order they are added: the service stops before its directory goes.

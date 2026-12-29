@@ -19,7 +19,7 @@ import { experimentSurface } from "../surfaces/experiment/storage";
 import type { NativeCost } from "./method";
 import { type ComparisonAnswer, type ItemNumbers, type ItemSource, readComparison } from "./read";
 
-const experiment = "linux-exp-a";
+const experiment = "forest-exp-a";
 const before = { ref: experiment, from: day.from, to: day.from + 4 * hour };
 const after = { ref: experiment, from: before.to, to: before.to + 4 * hour };
 const request = { baseline: before, compared: after, changeAt: before.to };

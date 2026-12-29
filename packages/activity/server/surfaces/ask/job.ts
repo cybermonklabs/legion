@@ -7,7 +7,12 @@ import {
   askInputSchema,
   askResultSchema,
 } from "../../../shared/ask";
-import { issueKeySchema, type Selection, selectionSchema } from "../../../shared/contract";
+import {
+  issueKeySchema,
+  projectKeySchema,
+  type Selection,
+  selectionSchema,
+} from "../../../shared/contract";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
 import { withSelection } from "../../selection";
@@ -24,6 +29,8 @@ import {
 } from "./evidence";
 import { canBeFollowed, runQuery, SqlPlanRefusal, withPrior } from "./query";
 import { checkQuestion, parseQuestion } from "./question";
+import type { IssueEventsProof } from "./read";
+import { checkReplayEvidence } from "./replay";
 
 /** The main process sends one question to a fresh Ask child process after it reports ready. */
 export const runMessageSchema = z.strictObject({
@@ -44,6 +51,42 @@ export const runMessageSchema = z.strictObject({
 });
 export type RunMessage = z.infer<typeof runMessageSchema>;
 
+const issueEventsProofSchema = z.strictObject({
+  projects: z.array(z.string()),
+  revision: z.string(),
+  withdrawalSequence: z.number().int().nonnegative(),
+  wholeScope: z
+    .discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("all"), excludedWithdrawals: z.array(z.string()) }),
+      z.strictObject({ kind: z.literal("project"), project: projectKeySchema }),
+    ])
+    .nullable(),
+  namedScope: z.strictObject({
+    issueKeys: z.array(issueKeySchema),
+    projects: z.array(z.string()),
+  }),
+  issueKeys: z.array(issueKeySchema),
+  witnesses: z
+    .array(z.strictObject({ project: projectKeySchema, issueKey: issueKeySchema }))
+    .nullable(),
+  events: z
+    .strictObject({
+      keys: z.array(z.tuple([issueKeySchema, z.string()])),
+      digest: z.hash("sha256"),
+    })
+    .nullable(),
+});
+const replayMessageSchema = z.strictObject({
+  type: z.literal("replay"),
+  proof: issueEventsProofSchema,
+});
+export const replayResultSchema = z.strictObject({
+  type: z.literal("replayed"),
+  generation: z.string().nullable(),
+  revision: z.string(),
+  state: z.enum(["held", "confirmed", "unverified"]),
+});
+
 export const updateSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("ready") }),
   z.strictObject({ type: z.literal("reading") }),
@@ -53,6 +96,7 @@ export const updateSchema = z.discriminatedUnion("type", [
     sessions: z.array(z.string().min(1)),
     sessionHost: z.string().min(1).nullable(),
     followable: z.boolean(),
+    issueEventsProof: issueEventsProofSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("failed"),
@@ -156,6 +200,7 @@ export async function answer(
   sessions: string[];
   sessionHost: string | null;
   followable: boolean;
+  issueEventsProof?: IssueEventsProof;
 }> {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   const asked = parseQuestion(
@@ -192,6 +237,7 @@ export async function answer(
       queryId
     );
   };
+  let issueEventsProof: IssueEventsProof | undefined;
   const result = await query({
     deps,
     input,
@@ -205,6 +251,9 @@ export async function answer(
     signal,
     onReading,
     onPlanRefusal: (reason) => logPlanRefusal(id, reason),
+    onIssueEventsRead: (proof) => {
+      issueEventsProof = proof;
+    },
   });
   const checked = askResultSchema.safeParse(result);
   if (!checked.success) {
@@ -219,6 +268,7 @@ export async function answer(
     sessions: parsed.sessions,
     sessionHost: parsed.sessionHost,
     followable: checked.data.kind === "verified" && canBeFollowed(parsed, prior),
+    issueEventsProof,
   };
 }
 
@@ -229,6 +279,22 @@ export async function runJob(
 ): Promise<void> {
   const send = (update: JobUpdate) => channel.send(update);
   channel.receive((message) => {
+    const replay = replayMessageSchema.safeParse(message);
+    if (replay.success) {
+      try {
+        const result = checkReplayEvidence(deps.model.db, replay.data.proof);
+        channel.send({ type: "replayed", ...result });
+      } catch {
+        send({
+          type: "failed",
+          error: {
+            code: "answer_unavailable",
+            message: "Activity could not check the saved answer.",
+          },
+        });
+      }
+      return;
+    }
     const run = runMessageSchema.safeParse(message);
     if (!run.success) {
       send({

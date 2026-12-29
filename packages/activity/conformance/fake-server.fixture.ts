@@ -150,6 +150,8 @@ export function pageAnswer(): Experiment {
     perProof: { workMs, workMsReason: null, usd, usdReason: null, proofs: 1 },
     tools: {
       state: "costed",
+      from: window.from,
+      through: window.to,
       classes: [{ class: "shell", ms: shellMs, calls: 12, byRole: { builder: shellMs } }],
     },
     cost: { usd, usdReason: null, unpriced: 0, uncosted: 0 },

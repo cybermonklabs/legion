@@ -108,7 +108,7 @@ describe("the kind of each merge, by the published rule", () => {
     {
       from: "one merge with several completed theorems adds one proof",
       files: ["A", "B", "C", "D", "E"].map((name) =>
-        modified(`Linux/lib/${name}/Proof.lean`, 1, 0)
+        modified(`Linux/lantern-fixture/${name}/Proof.lean`, 1, 0)
       ),
       kind: "proof",
     },
@@ -119,7 +119,7 @@ describe("the kind of each merge, by the published rule", () => {
     },
     {
       from: "a missing count leaves the verdict unknown",
-      files: [modified("Linux/lib/tally/Count/Proof.lean", 1, null)],
+      files: [modified("Linux/lantern-fixture/tally/TernTally/Proof.lean", 1, null)],
       kind: "unknown",
     },
     {
@@ -311,9 +311,9 @@ describe("the kind of each merge, by the published rule", () => {
   test("a delivered proof counts once, however many proof files it lowers", () => {
     const db = model();
     merge(db, 1, "2026-12-25T10:00:00Z", [
-      modified("kernel/sched/Proof.lean", 1, 0),
-      modified("kernel/mm/Proof.lean", 2, 0),
-      modified("kernel/fs/Proof.lean", 0, 1),
+      modified("orchard/lantern/Proof.lean", 1, 0),
+      modified("orchard/quartz/Proof.lean", 2, 0),
+      modified("orchard/fern/Proof.lean", 0, 1),
     ]);
     expect({ ...counts(db), reason: read(db).delivered.reason }).toEqual({
       merges: 1,
@@ -331,8 +331,8 @@ describe("the kind of each merge, by the published rule", () => {
       7,
       "2026-12-25T10:00:00Z",
       [
-        renamed("kernel/old/Proof.lean", "kernel/sched/Proof.lean", 1, 0),
-        removed("kernel/gone/Proof.lean", 0),
+        renamed("orchard/ivy/Proof.lean", "orchard/lantern/Proof.lean", 1, 0),
+        removed("orchard/elm/Proof.lean", 0),
       ],
       { sha: "c0ffee" }
     );
@@ -346,8 +346,8 @@ describe("the kind of each merge, by the published rule", () => {
         mergedAt: "2026-12-25T10:00:00.000Z",
         kind: "proof",
         changedPaths: [
-          { path: "kernel/gone/Proof.lean", reason: null },
-          { path: "kernel/sched/Proof.lean", reason: null },
+          { path: "orchard/elm/Proof.lean", reason: null },
+          { path: "orchard/lantern/Proof.lean", reason: null },
         ],
       },
     ]);
@@ -420,9 +420,9 @@ describe("the kind of each merge, by the published rule", () => {
 
   test("merges whose evidence is not complete leave the counts unknown, and the merge count known", () => {
     const db = model();
-    merge(db, 1, "2026-12-25T10:00:00Z", [modified("kernel/sched/Proof.lean", 1, 0)]);
+    merge(db, 1, "2026-12-25T10:00:00Z", [modified("orchard/lantern/Proof.lean", 1, 0)]);
     merge(db, 2, "2026-12-25T11:00:00Z", [], { evidence: "declarations_incomplete" });
-    merge(db, 3, "2026-12-25T12:00:00Z", [modified("kernel/mm/Proof.lean", 1, null)]);
+    merge(db, 3, "2026-12-25T12:00:00Z", [modified("orchard/quartz/Proof.lean", 1, null)]);
     expect(counts(db)).toEqual({ merges: 3, proofs: null, proofChanges: null, unknown: 2 });
     expect(read(db).delivered.pulls.map((pull) => pull.kind)).toEqual([
       "proof",
@@ -433,8 +433,8 @@ describe("the kind of each merge, by the published rule", () => {
 
   test("each UTC day counts its own merges, and a day with an unknown merge shows no proof count", () => {
     const db = model();
-    merge(db, 1, "2026-12-25T10:00:00Z", [modified("kernel/sched/Proof.lean", 1, 0)]);
-    merge(db, 2, "2026-12-25T20:00:00Z", [modified("kernel/mm/Proof.lean", 0, 0)]);
+    merge(db, 1, "2026-12-25T10:00:00Z", [modified("orchard/lantern/Proof.lean", 1, 0)]);
+    merge(db, 2, "2026-12-25T20:00:00Z", [modified("orchard/quartz/Proof.lean", 0, 0)]);
     merge(db, 3, "2026-12-26T09:00:00Z", []);
     merge(db, 4, "2026-12-26T10:00:00Z", [], { evidence: "declarations_incomplete" });
     expect(read(db).delivered.days).toEqual([
@@ -445,12 +445,12 @@ describe("the kind of each merge, by the published rule", () => {
 
   test("a merge of another experiment's answer, or outside the window, is not counted", () => {
     const db = model();
-    const two = { experiment: "linux-exp-two", repositoryId: 4002 };
-    covered(db, { ...two, coverageRepo: "acme/linux-exp-two" });
+    const two = { experiment: "spruce-two", repositoryId: 4002 };
+    covered(db, { ...two, coverageRepo: "acme/linux-exp-spruce-two" });
     merge(db, 1, from, [modified(proof, 1, 0)]);
     merge(db, 2, "2026-12-25T11:00:00Z", [modified(proof, 1, 0)], {
       ...two,
-      factRepo: "acme/linux-exp-two",
+      factRepo: "acme/linux-exp-spruce-two",
     });
     merge(db, 3, from - 1, [modified(proof, 1, 0)]);
     merge(db, 4, to, [modified(proof, 1, 0)]);
@@ -462,13 +462,13 @@ describe("the kind of each merge, by the published rule", () => {
 describe("merges whose attribution the facts do not settle", () => {
   const twoPullNumbers = () => {
     using db = model();
-    covered(db, { experiment: "linux-exp-two" });
+    covered(db, { experiment: "spruce-two" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
     merge(db, 8, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], {
       sha: "m1",
-      experiment: "linux-exp-two",
+      experiment: "spruce-two",
     });
-    return read(db, ["linux-exp-one", "linux-exp-two"]).delivered;
+    return read(db, ["linux-exp-one", "spruce-two"]).delivered;
   };
 
   test("a merge with no positive pull request number has kind unknown, and the counts it is in are unknown", () => {
@@ -619,9 +619,9 @@ describe("the merges of a window are known only where the read's coverage holds 
 
   test("two experiments, one read, are unknown", () => {
     const db = model();
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"])).toEqual(unknownCounts);
-    covered(db, { experiment: "linux-exp-two", coverageRepo: "acme/linux-exp-two" });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"]).merges).toBe(0);
+    expect(counts(db, ["linux-exp-one", "spruce-two"])).toEqual(unknownCounts);
+    covered(db, { experiment: "spruce-two", coverageRepo: "acme/linux-exp-spruce-two" });
+    expect(counts(db, ["linux-exp-one", "spruce-two"]).merges).toBe(0);
   });
 
   test.each(["partial", "waiting", null])(
@@ -785,13 +785,13 @@ describe("one merge revision counts once", () => {
 
   test("two experiments of one scope sharing a repository and a pull request count it once", () => {
     const db = model();
-    covered(db, { experiment: "linux-exp-two" });
+    covered(db, { experiment: "spruce-two" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], {
       sha: "m1",
-      experiment: "linux-exp-two",
+      experiment: "spruce-two",
     });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"])).toEqual({
+    expect(counts(db, ["linux-exp-one", "spruce-two"])).toEqual({
       merges: 1,
       proofs: 1,
       proofChanges: 0,
@@ -801,13 +801,13 @@ describe("one merge revision counts once", () => {
 
   test("its control: two revisions of one repository are two merges", () => {
     const db = model();
-    covered(db, { experiment: "linux-exp-two" });
+    covered(db, { experiment: "spruce-two" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
     merge(db, 8, "2026-12-25T11:00:00Z", [modified(proof, 1, 0)], {
       sha: "m2",
-      experiment: "linux-exp-two",
+      experiment: "spruce-two",
     });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"]).merges).toBe(2);
+    expect(counts(db, ["linux-exp-one", "spruce-two"]).merges).toBe(2);
   });
 });
 
@@ -1152,10 +1152,10 @@ describe("the order of the reasons of one answer, and of its sources", () => {
       covered(db, { experiment, coverageRepo, repositoryId, key });
     source("linux-exp-three", "acme/b", 4002, "k-1");
     source("linux-exp-three", "acme/b", 4001, "k-1");
-    source("linux-exp-two", "acme/b", 4001, "k-2");
+    source("spruce-two", "acme/b", 4001, "k-2");
     source("linux-exp-one", "acme/b", 4001, "k-1");
     source("linux-exp-one", "acme/a", 4003, "k-1");
-    const { delivered } = read(db, ["linux-exp-one", "linux-exp-two", "linux-exp-three"]);
+    const { delivered } = read(db, ["linux-exp-one", "spruce-two", "linux-exp-three"]);
     expect([delivered.merges, delivered.repositories]).toEqual([
       0,
       [
@@ -1297,7 +1297,7 @@ describe("commits pushed outside a pull request", () => {
   test("a direct push that adds a proof file is listed as a change outside a pull request, and is not counted", () => {
     const db = model();
     merge(db, 1, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)]);
-    commit(db, "d1", "direct", "2026-12-25T12:00:00Z", [added("kernel/mm/Proof.lean", 0)]);
+    commit(db, "d1", "direct", "2026-12-25T12:00:00Z", [added("orchard/quartz/Proof.lean", 0)]);
     const { delivered } = read(db);
     expect(counts(db)).toEqual({ merges: 1, proofs: 1, proofChanges: 0, unknown: 0 });
     expect(delivered.days).toEqual([
@@ -1311,14 +1311,14 @@ describe("commits pushed outside a pull request", () => {
         sha: "d1",
         committedAt: "2026-12-25T12:00:00.000Z",
         kind: "proof",
-        changedPaths: [{ path: "kernel/mm/Proof.lean", reason: null }],
+        changedPaths: [{ path: "orchard/quartz/Proof.lean", reason: null }],
       },
     ]);
   });
 
   test("an undated direct push from older facts counts nothing", () => {
     const db = model();
-    commit(db, "d3", "direct", null, [added("kernel/mm/Proof.lean", 0)]);
+    commit(db, "d3", "direct", null, [added("orchard/quartz/Proof.lean", 0)]);
     db.run(
       `UPDATE experiment_merge_facts
        SET evidence = 'complete', comparison = NULL, declaration_kind = NULL, declaration_gap = NULL
@@ -1340,14 +1340,18 @@ describe("commits pushed outside a pull request", () => {
   test("an unresolved commit touching a proof file leaves the delivered proofs unknown, with a reason", () => {
     const db = model();
     merge(db, 1, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)]);
-    commit(db, "u1", "conflict", "2026-12-25T12:00:00Z", [modified("kernel/mm/Proof.lean", 1, 0)]);
+    commit(db, "u1", "conflict", "2026-12-25T12:00:00Z", [
+      modified("orchard/quartz/Proof.lean", 1, 0),
+    ]);
     const one = read(db);
     expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 0 });
     expect(one.gaps.unresolved).toBe(1);
     expect(one.delivered.reason).toMatch(standalone(1));
     expect(one.delivered.commits).toEqual([]);
 
-    commit(db, "u2", "conflict", "2026-12-25T13:00:00Z", [modified("kernel/mm/Proof.lean", 1, 0)]);
+    commit(db, "u2", "conflict", "2026-12-25T13:00:00Z", [
+      modified("orchard/quartz/Proof.lean", 1, 0),
+    ]);
     const two = read(db);
     expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 0 });
     expect(two.gaps.unresolved).toBe(2);
@@ -1371,7 +1375,7 @@ describe("commits pushed outside a pull request", () => {
 
   test("a none commit touching a proof file is unknown, and not listed as a direct push", () => {
     const db = model();
-    commit(db, "n1", "none", "2026-12-25T12:00:00Z", [added("kernel/mm/Proof.lean", 0)]);
+    commit(db, "n1", "none", "2026-12-25T12:00:00Z", [added("orchard/quartz/Proof.lean", 0)]);
     const { delivered } = read(db);
     expect([delivered.merges, delivered.proofs, delivered.commits]).toEqual([0, null, []]);
   });
@@ -1384,7 +1388,7 @@ describe("commits pushed outside a pull request", () => {
 
   test("an unresolved commit outside the window has no effect on its proofs", () => {
     const db = model();
-    commit(db, "n3", "none", "2026-12-27T00:00:00Z", [added("kernel/mm/Proof.lean", 0)]);
+    commit(db, "n3", "none", "2026-12-27T00:00:00Z", [added("orchard/quartz/Proof.lean", 0)]);
     expect(read(db).delivered.proofs).toBe(0);
   });
 });
@@ -1489,7 +1493,7 @@ describe("the age of the merges the page shows", () => {
     expect(whole.source.reason).toContain(newerIso);
 
     using combined = model({ cover: false });
-    const other = "linux-exp-two";
+    const other = "spruce-two";
     covered(combined, { version: "p-old", runAt: older });
     covered(combined, { experiment: other, version: "p-new", runAt: newer });
     merge(combined, 7, from + hour, [modified(proof, 1, 0)]);
@@ -1511,7 +1515,7 @@ describe("the age of the merges the page shows", () => {
     ["2026-12-26T22:00:00.000Z", "2026-12-26T23:00:00.000Z"],
   ])("publications %s and %s keep their exact instants in the source's reason", (first, second) => {
     using db = model({ cover: false });
-    const other = "linux-exp-two";
+    const other = "spruce-two";
     covered(db, { version: "p-first", runAt: at(first) });
     covered(db, { experiment: other, version: "p-second", runAt: at(second) });
     const { source, delivered } = read(db, [experimentId, other]);
@@ -1522,7 +1526,7 @@ describe("the age of the merges the page shows", () => {
   });
 
   describe("a scope whose experiments' answers come from two publications", () => {
-    const both = ["linux-exp-one", "linux-exp-two"];
+    const both = ["linux-exp-one", "spruce-two"];
     const scope = (olderOn: string | null) => {
       const db = model({ cover: false });
       for (const id of both)

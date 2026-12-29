@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { routeRunner } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
@@ -24,8 +24,8 @@ const local = (sql: string) =>
   sql
     .replace(/\bevents\.tool_call_days_scoped\b/g, `${database}.tool_days`)
     .replace(/\bFROM usage\b/g, `FROM ${database}.usage`)
-    .replace(/\btranscripts\.load_starts\b/g, `${database}.load_starts`)
-    .replace(/\btranscripts\.loads\b/g, `${database}.loads`);
+    .replace(/\bevents\.session_batches\b/g, `${database}.session_batches`)
+    .replace(/\btranscripts\.(load_starts|loads|usage|tool_calls|resets)\b/g, `${database}.$1`);
 const reader = createReader({ TRANSCRIPT_STORE_URL: clickhouse ?? "http://127.0.0.1:1/" });
 const store: StoreReader = (sql, params, decode, signal, seconds, id) =>
   reader(local(sql), params, decode, signal, seconds, id);
@@ -42,22 +42,27 @@ async function statement(sql: string) {
 const window = { from: "2026-12-26T19:09:00.123Z", to: "2026-12-27T01:09:00.456Z" };
 const span = { from: at("2026-12-26T18:00:00Z"), to: at("2026-12-27T02:00:00Z") };
 
-async function publish(model: Model) {
+const experimentWindow = { ...span, previous: null, observedAt: span.to };
+
+async function publish(model: Model, observedAt = experimentWindow.observedAt) {
   const steps = await prepareSurfaces(
     model.db,
-    refresh(store),
-    { ...span, previous: null, observedAt: span.to },
+    surfaceGenerationRead(model.db, "experiment_memberships"),
+    refresh(store, { openLoadWait: null }),
+    { ...experimentWindow, observedAt },
     AbortSignal.timeout(15_000),
     surfaceStepBudgetMs
   );
-  model.db.transaction(() => writeSurfaces(model.db, steps, "g", span.to, surfaceStepBudgetMs))();
+  model.db.transaction(() =>
+    writeSurfaces(model.db, steps, "g", observedAt, surfaceStepBudgetMs)
+  )();
 }
 
 async function item(model: Model, bounds: { from: string; to: string }): Promise<Experiment> {
   const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
     routeRunner(routes({ model } as unknown as SurfaceDependencies))
   );
-  const params = new URLSearchParams({ experiment: "linux-exp-a", ...bounds });
+  const params = new URLSearchParams({ experiment: "forest-exp-a", ...bounds });
   const reply = await runner.run(
     new Request(`http://activity.test/api/experiment?${params}`),
     "tester",
@@ -70,6 +75,7 @@ async function item(model: Model, bounds: { from: string; to: string }): Promise
 describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () => {
   let created = false;
   beforeAll(async () => {
+    await statement("CREATE DATABASE IF NOT EXISTS transcripts");
     await statement(`CREATE DATABASE ${database}`);
     created = true;
     await statement(`CREATE TABLE ${database}.facts (
@@ -86,21 +92,41 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
         AND (empty({days:Array(Date)}) OR day IN {days:Array(Date)})
         AND (NOT {starts_only:Bool} OR started = 1)`);
     await statement(`CREATE TABLE ${database}.usage (
-      host String, session_id String, ts DateTime64(3, 'UTC'), cost_usd Nullable(Float64)
+      host String, session_id String, ts DateTime64(3, 'UTC'), cost_usd Nullable(Float64),
+      batch UInt64
     ) ENGINE = Memory`);
-    for (const table of ["load_starts", "loads"])
-      await statement(
-        `CREATE TABLE ${database}.${table} (host String, batch UInt64) ENGINE = Memory`
-      );
+    await statement(`CREATE TABLE ${database}.load_starts (
+      host String, batch UInt64, started_at DateTime64(3, 'UTC')
+    ) ENGINE = Memory`);
+    await statement(`CREATE TABLE ${database}.loads (
+      host String, batch UInt64, loaded_at DateTime64(3, 'UTC')
+    ) ENGINE = ReplacingMergeTree ORDER BY (host, batch) SETTINGS enable_block_number_column = 1`);
+    await statement(`CREATE TABLE ${database}.session_batches (
+      host String, session_id String, batch UInt64
+    ) ENGINE = Memory`);
+    await statement(`CREATE TABLE ${database}.tool_calls (
+      host String, session_id String, batch UInt64,
+      started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC'))
+    ) ENGINE = Memory`);
+    await statement(`CREATE TABLE ${database}.resets (
+      host String, session_id String, batch UInt64, scope Nullable(String)
+    ) ENGINE = Memory`);
+    await statement(`INSERT INTO ${database}.load_starts VALUES
+      ('box-1', 1, '2026-12-27 01:20:00.000'),
+      ('box-1', 2, '2026-12-27 01:50:00.000')`);
+    await statement(`INSERT INTO ${database}.loads VALUES
+      ('box-1', 1, '2026-12-27 01:30:00.000'),
+      ('box-1', 2, '2026-12-27 02:00:00.000')`);
     await statement(`INSERT INTO ${database}.usage VALUES
-      ('box-1', 'measured', '2026-12-26 19:05:00.000', 37),
-      ('box-1', 'measured', '2026-12-26 19:09:00.123', 2),
-      ('box-1', 'measured', '2026-12-26 19:15:00.000', 3),
-      ('box-1', 'measured', '2026-12-26 20:01:00.000', 5),
-      ('box-1', 'measured', '2026-12-27 01:05:00.000', 7),
-      ('box-1', 'measured', '2026-12-27 01:09:00.456', NULL),
-      ('box-1', 'outside', '2026-12-26 19:05:00.000', 41),
-      ('box-1', 'outside', '2026-12-26 19:15:00.000', 11)`);
+      ('box-1', 'measured', '2026-12-26 19:05:00.000', 37, 1),
+      ('box-1', 'measured', '2026-12-26 19:09:00.123', 2, 1),
+      ('box-1', 'measured', '2026-12-26 19:15:00.000', 3, 1),
+      ('box-1', 'measured', '2026-12-26 20:01:00.000', 5, 1),
+      ('box-1', 'measured', '2026-12-27 01:05:00.000', 7, 1),
+      ('box-1', 'measured', '2026-12-27 01:09:00.456', NULL, 1),
+      ('box-1', 'outside', '2026-12-26 19:05:00.000', 41, 1),
+      ('box-1', 'outside', '2026-12-26 19:15:00.000', 11, 1),
+      ('box-1', 'measured', '2026-12-26 20:02:00.000', 101, 2)`);
     await statement(`INSERT INTO ${database}.facts VALUES
       ('box-1', 'measured', 'straddles', 1, '2026-12-26 19:09:00.122', '2026-12-26 19:09:00.126'),
       ('box-1', 'measured', 'ends at start', 1, '2026-12-26 19:09:00.121', '2026-12-26 19:09:00.123'),
@@ -117,29 +143,43 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
   test("an open load on a selected host withholds the item cost and tool time", async () => {
     using model = experimentModel(span);
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
-    await statement(`INSERT INTO ${database}.load_starts VALUES ('box-2', 1)`);
+    await statement(`INSERT INTO ${database}.load_starts VALUES
+      ('box-2', 1, '2026-12-27 01:55:00.000')`);
     await publish(model);
+    expect(model.db.query("SELECT host FROM experiment_read_hosts ORDER BY host").all()).toEqual([
+      { host: "box-1" },
+    ]);
     const before = await item(model, window);
     model.db.run("DELETE FROM experiment_read_hosts WHERE host = 'box-1'");
     const unread = await item(model, window);
     model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
-    await statement(`INSERT INTO ${database}.load_starts VALUES ('box-1', 1)`);
+    await statement(`INSERT INTO ${database}.load_starts VALUES
+      ('box-1', 3, '2026-12-27 01:57:00.000')`);
     await publish(model);
     const during = await item(model, window);
-    await statement(`INSERT INTO ${database}.loads VALUES ('box-1', 1)`);
+    await statement(`INSERT INTO ${database}.loads VALUES
+      ('box-1', 3, '2026-12-27 02:00:00.001')`);
     await publish(model);
     const after = await item(model, window);
     expect(before.cost?.usd).toBe(17);
-    expect(before.tools.state).toBe("costed");
+    expect(before.tools).toMatchObject({ state: "costed", from: window.from, through: window.to });
+    expect(before.total.sessions).toBe(1);
     expect(during.cost).toBeNull();
     expect(during.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
+    expect(unread.cost).toBeNull();
     expect(unread.tools).toMatchObject({ state: "notRead", hosts: ["box-1"] });
     const duringReason = during.tools.state === "notRead" ? during.tools.reason : null;
     const unreadReason = unread.tools.state === "notRead" ? unread.tools.reason : null;
     expect(typeof duringReason).toBe("string");
+    expect(typeof unreadReason).toBe("string");
     expect(duringReason).not.toBe(unreadReason);
     expect(after.cost).toEqual(before.cost);
     expect(after.tools).toEqual(before.tools);
+
+    await publish(model, experimentWindow.observedAt + 1);
+    const advanced = await item(model, window);
+    expect(advanced.cost).toEqual({ usd: 118, usdReason: null, unpriced: 0, uncosted: 0 });
+    expect(advanced.tools).toEqual(before.tools);
   });
 
   test("the store writer clips both edges and counts a start only within the window", async () => {
@@ -153,7 +193,13 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
           since: "2026-12-26 19:09:00",
           until: "2026-12-26 19:09:00",
         },
-        (raw) => raw as { class: string; ms: number | string; calls: number | string },
+        (raw) =>
+          raw as {
+            class: string;
+            ms: number | string;
+            calls: number | string;
+            slices: [number, number, 0 | 1][];
+          },
         AbortSignal.timeout(15_000),
         15
       )
@@ -161,6 +207,10 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     expect(rows.map((row) => [row.class, Number(row.ms), Number(row.calls)]).sort()).toEqual([
       ["starts inside", 1, 1],
       ["straddles", 2, 0],
+    ]);
+    expect(rows.map(({ class: name, slices }) => [name, slices]).sort()).toEqual([
+      ["starts inside", [[540124, 540125, 1]]],
+      ["straddles", [[540123, 540125, 0]]],
     ]);
   });
 
@@ -184,6 +234,7 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     const result = await item(model, window);
     expect(result.receipt.window).toEqual(window);
     expect(result.delivered.pulls.map((pull) => pull.number)).toEqual([12, 13]);
+    expect(result.total.sessions).toBe(1);
     expect(result.total.parts?.work).toBe(1_800_000);
     expect(result.cost).toEqual({ usd: 17, unpriced: 0, uncosted: 0, usdReason: null });
     expect(result.perProof).toEqual({

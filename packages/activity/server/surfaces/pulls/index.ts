@@ -1,7 +1,7 @@
+import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { timestampSchema } from "../../../shared/contract";
 import { defineRoute, HttpError, type RouteContext } from "../../http";
-import { surfacePreparation } from "../../model";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import { iso, markSurfaceAge, type SelectionRead } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
@@ -27,7 +27,7 @@ import {
   pulledCut,
   pullRow,
 } from "./read";
-import { pullsSurface } from "./schema";
+import { pullsHistoryRevision, pullsSurface } from "./schema";
 
 export { migrations } from "./schema";
 export { refresh } from "./storage";
@@ -46,10 +46,10 @@ const numberParameter = z
 const observedParameter = {
   name: "observedAt",
   description:
-    "Count only receipts the store received at or before this UTC time. The default is the observation time of the saved data.",
+    "Count receipts at or before this UTC time, limited to the observation time of the saved Pulls data. With no time supplied, use the saved observation.",
 };
 
-function observation(url: URL, read: SelectionRead) {
+function pullObservation(db: Database, url: URL, read: SelectionRead) {
   const requested = param(url, "observedAt", timestampSchema);
   const observed = requested === undefined ? read.observedAt : Date.parse(requested);
   if (observed > read.observedAt)
@@ -58,7 +58,44 @@ function observation(url: URL, read: SelectionRead) {
       "invalid_observation",
       `The observation time must be at or before ${iso(read.observedAt)}.`
     );
-  return observed;
+  const cut = pulledCut(db);
+  if (cut.window === null && cut.preparation.generation !== read.receipt.generation)
+    throw new HttpError(
+      503,
+      "pulls_unavailable",
+      "The saved pull request refresh has no recorded window. Try again after a successful refresh."
+    );
+  const window = cut.window ?? read;
+  const from = Math.max(read.from, window.from);
+  const to = Math.min(read.to, window.to);
+  if (from >= to)
+    throw new HttpError(
+      416,
+      "window_unavailable",
+      `The saved pull request data covers ${iso(window.from)} to ${iso(window.to)}.`
+    );
+  const receipt =
+    from !== read.from || to !== read.to
+      ? {
+          ...read.receipt,
+          window: { from: iso(from), to: iso(to) },
+          coverage: [
+            ...read.receipt.coverage,
+            {
+              source: "Pull request window",
+              host: null,
+              through: iso(window.to),
+              state: "partial" as const,
+              detail: `The available pull request window is ${iso(from)} to ${iso(to)}.`,
+            },
+          ],
+        }
+      : read.receipt;
+  return {
+    cut,
+    read: { ...read, from, to, receipt, observedAt: cut.observedAt },
+    observed: Math.min(observed, cut.observedAt),
+  };
 }
 
 export function routes({ model }: Pick<SurfaceDependencies, "model">) {
@@ -83,16 +120,16 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       listPosition,
       identifiers,
       ({ read, after, page }) => {
-        const observed = observation(url, read);
-        const result = list(model.db, read, observed, pulledCut(model.db), filters, after);
+        const pulled = pullObservation(model.db, url, read);
+        const result = list(model.db, pulled.read, pulled.observed, pulled.cut, filters, after);
         const { rows, next } = page(
           result.rows,
           (row): ListPosition => [row.sortKey, row.repo, row.number],
           pullRow
         );
         return {
-          receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
-          observedAt: iso(observed),
+          receipt: markSurfaceAge(result.receipt, pulled.cut.preparation),
+          observedAt: iso(pulled.observed),
           total: result.total,
           behind: result.behind,
           rows,
@@ -100,7 +137,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
         };
       },
       param(url, "generation", identifier),
-      { name: pullsSurface }
+      { name: pullsSurface, revision: () => pullsHistoryRevision(model.db) }
     );
   }
 
@@ -117,16 +154,24 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       eventPosition,
       [pull.repo, String(pull.number), url.searchParams.get("observedAt") ?? "", view],
       ({ read, after, page }) => {
-        const observed = observation(url, read);
-        const result = detail(model.db, read, observed, pulledCut(model.db), pull, view, after);
+        const pulled = pullObservation(model.db, url, read);
+        const result = detail(
+          model.db,
+          pulled.read,
+          pulled.observed,
+          pulled.cut,
+          pull,
+          view,
+          after
+        );
         const { rows, next } = page(
           result.events,
           (row): EventPosition => [row.undated, row.timeline, row.id],
           pullEvent
         );
         return {
-          receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
-          observedAt: iso(observed),
+          receipt: markSurfaceAge(result.receipt, pulled.cut.preparation),
+          observedAt: iso(pulled.observed),
           behind: result.behind,
           pull: result.pull,
           events: rows,
@@ -134,7 +179,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
         };
       },
       param(url, "generation", identifier, true),
-      { name: pullsSurface }
+      { name: pullsSurface, revision: () => pullsHistoryRevision(model.db) }
     );
   }
 

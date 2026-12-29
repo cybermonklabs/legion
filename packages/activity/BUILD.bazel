@@ -130,7 +130,7 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA,
+    data = _TEST_DATA + ["scripts/prepare-comparison-calibration.ts"],
 )
 
 bun_test(
@@ -166,8 +166,8 @@ bun_test(
         name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
         size = "small",
         srcs = _SURFACE_TESTS[name],
-        data = _TEST_DATA,
         bun_args = ["--isolate"] if name == "timeline" else [],
+        data = _TEST_DATA,
     )
     for name, target in _SURFACE_TEST_TARGETS.items()
 ]
