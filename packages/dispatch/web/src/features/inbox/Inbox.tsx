@@ -69,11 +69,8 @@ import {
 } from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   focusVisibleRing,
-  linkHoverText,
-  linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -4757,14 +4754,13 @@ function InboxBody({
   // the reads have loaded is drawn: a match can be on the page behind it.
   const doneShowMore =
     threads.showMore === undefined ? null : (
-      <button
-        className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
+      <Button
         data-inbox-show-more="done"
-        {...heldPress(threads.showingMore, threads.showMore)}
-        type="button"
+        onClick={heldPress(threads.showingMore, threads.showMore).onClick}
+        pending={threads.showingMore}
       >
         {threads.showingMore ? "Loading…" : "Show more"}
-      </button>
+      </Button>
     );
 
   if (shown.length === 0 && held.length === 0) {
