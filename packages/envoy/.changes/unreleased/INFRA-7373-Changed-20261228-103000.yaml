@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  Dispatch drops thirteen tables that no release from `legion-envoy-v51.5.9` on uses: the records of
+  the ten one-time fills that finished (`session_titles_backfill`, `document_search_backfill`,
+  `issue_sessions_fill`, `embeddings_project_key_backfill`, `search_items_fill`,
+  `search_coverage_filled`, `issue_resolved_fill`, `priority_members_fill`,
+  `priority_members_fields_fill` and `priority_members_order_fill`), and `parent_status_fix`,
+  `broker_revocations` and `access_events_scrubbed`.
+  Before you upgrade an existing database, check that its fills finished ("Migrations" in Running
+  Dispatch has the query). If they did not, stop the auto-deployer, which starts the newest
+  image without asking, and run `legion-envoy-v51.1.1` on the database until they do. The migration
+  does not check this. Once it has run on unfinished fills, no release can finish them: go back to the
+  backup from before the upgrade, and raise its event ids by hand before an older release starts on
+  it ("Migrations" has the statement).
+  A release before `legion-envoy-v51.5.9` does not start, or never becomes ready, on the new
+  schema.
+  An upgrade can remove or rename a table or column. Saved SQL, your own database tools and a
+  secrets broker that uses Dispatch's tables are not checked and can break. Dispatch's restore
+  command removes everything that Dispatch's login owns in the target database first, so a backup
+  must hold all it needs.
+time: 2026-12-28T10:30:00Z
+custom:
+    Issue: INFRA-7373
