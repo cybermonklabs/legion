@@ -11,7 +11,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - `e2e/` is the Playwright suite, over a real Dispatch server and the fakes, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
-- API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+- API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
