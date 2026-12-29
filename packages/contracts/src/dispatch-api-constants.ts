@@ -458,10 +458,11 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
- * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
- * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A repeat of a `POST /api/v1/definitions` that
- * committed its definition is answered that definition instead, without another model call.
+ * asks again after. A 5xx, 401, 408, 429 or `409 IDEMPOTENCY_KEY_IN_FLIGHT` is not stored, so the
+ * next attempt runs the request again - unless the first attempt's write committed before its answer
+ * was lost, which a repeat is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A repeat of a
+ * `POST /api/v1/definitions` that committed its definition is answered that definition instead,
+ * without another model call.
  * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
  * states. A repeat under that key receives the refusal again and never writes the handoff after a

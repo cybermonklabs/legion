@@ -54,9 +54,9 @@ var requestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
 
 var maskedBoundary = []byte("\x00boundary\x00")
 
-var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
-	"another attempt under this %s took the request over; this attempt was not run: ask again under the same key",
-	contracts.IdempotencyKeyHeader)
+var errRequestKeyTakenOver = &apiError{code: apicode.KeyInFlight, retryAfter: 1,
+	message: "another attempt under this " + contracts.IdempotencyKeyHeader +
+		" took the request over before this one ended: ask again under the same key"}
 
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
@@ -167,6 +167,7 @@ type requestKeyClaim struct {
 	login   string
 	key     string
 	attempt int
+	first   bool
 }
 
 type requestKeyClaimKey struct{}
@@ -906,13 +907,16 @@ func (s *server) claimRequestKey(
 	for range keyedClaimTries {
 		claim = requestKeyClaim{login: login, key: key}
 		recovery = nil
+		// A release deletes the row, so attempts that began at 1 would come back: a run that outlived its
+		// lease would then match the next row of its key. No later transaction has this one's id.
 		err := pool.QueryRow(ctx, `
-			insert into request_keys (login, idempotency_key, request_digest, method, path)
-			values ($1, $2, $3, $4, $5)
+			insert into request_keys (login, idempotency_key, request_digest, method, path, attempt)
+			values ($1, $2, $3, $4, $5, 1 + txid_current() % 1073741824)
 			on conflict do nothing
 			returning attempt
 		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
 		if err == nil {
+			claim.first = true
 			return claim, false
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -1333,6 +1337,8 @@ func storedAnswer(status int, body []byte) bool {
 	switch status {
 	case http.StatusForbidden:
 		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+	case http.StatusConflict:
+		return keptRefusalCode(body) != contracts.IdempotencyKeyInFlight
 	case http.StatusServiceUnavailable:
 		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 	}
