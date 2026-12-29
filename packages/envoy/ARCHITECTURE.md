@@ -200,6 +200,11 @@ The three share one module, which pins their dependency versions, and one image;
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
 
+- An agent operation's updates keep the CRDT elements of top-level blocks it leaves unchanged, even when another block moves across them.
+  Root updates align blocks by their first ID holder and recreate moved blocks, rather than assigning another block's ID and content to an existing element a browser may be editing.
+  Missing and repeated IDs are repaired on the elements that held them, without changing the first holder.
+  Publication merges those updates with browser commits, while the stored version and its token describe only the write's read point plus its own updates.
+
 - No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take `pg_advisory_xact_lock` in their own transaction, and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
   A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.

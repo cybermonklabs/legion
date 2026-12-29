@@ -8,6 +8,9 @@ body: |-
   touches since the write's read point, including a block with no block id, or when it changes the block list
   after a browser did. Browser edits of other blocks stay in the room, and the write's stored
   version holds only the state it read plus its own updates.
+  Top-level moves keep unchanged blocks' CRDT elements, so browser text typed between operations
+  stays in its original block after publication. Missing and repeated block IDs are repaired
+  without changing their first holder.
 time: 2026-12-29T10:15:00Z
 custom:
     Issue: INFRA-7430

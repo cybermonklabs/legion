@@ -2029,7 +2029,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		outcome.UnguardedBlocks = unguarded
 		err = recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
-			return pmdoc.UpdateDocument(txn, fragment, write.valid, tree)
+			return pmdoc.UpdateDocumentBlocks(txn, fragment, write.valid.Sparse(), write.batch.blockRuns(current.Node()))
 		})
 		return write.valid, err
 	})
@@ -2157,7 +2157,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return pmdoc.ValidDocument{}, err
 		}
 		err = recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
-			return pmdoc.UpdateDocument(txn, fragment, write.valid, tree)
+			return pmdoc.UpdateDocumentBlocks(txn, fragment, write.valid.Sparse(), write.batch.blockRuns(current.Node()))
 		})
 		return write.valid, err
 	})
