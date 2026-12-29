@@ -31,16 +31,23 @@ function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null 
   return after ?? controls.at(-1) ?? null;
 }
 
-export function KeptWrites(): ReactNode {
+function WriteList({
+  name,
+  rows,
+  words,
+}: {
+  readonly name: string;
+  readonly rows: readonly Write[];
+  readonly words: (login: string | undefined) => string;
+}): ReactNode {
   const writes = useWrites();
-  const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
   if (rows.length === 0) return null;
   const logins = [...new Set(rows.map((row) => row.login))];
   return (
-    <section aria-label="Kept changes" className="mt-6 space-y-3 text-sm">
+    <section aria-label={name} className="mt-6 space-y-3 text-sm">
       {logins.map((login) => (
         <div key={login}>
-          <p className={textSecondaryOnSurface}>Kept until you sign in again as {login}:</p>
+          <p className={textSecondaryOnSurface}>{words(login)}</p>
           <ul className="mt-2 space-y-1">
             {rows
               .filter((row) => row.login === login)
@@ -82,5 +89,25 @@ export function KeptWrites(): ReactNode {
         </div>
       ))}
     </section>
+  );
+}
+
+export function KeptWrites(): ReactNode {
+  const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
+  return (
+    <>
+      <WriteList
+        name="Changes not kept"
+        rows={rows.filter((row) => !row.stored)}
+        words={(login) =>
+          `Signing in drops this. Check it after you sign in as ${login}, and do it again if needed:`
+        }
+      />
+      <WriteList
+        name="Kept changes"
+        rows={rows.filter((row) => row.stored)}
+        words={(login) => `Kept until you sign in again as ${login}:`}
+      />
+    </>
   );
 }

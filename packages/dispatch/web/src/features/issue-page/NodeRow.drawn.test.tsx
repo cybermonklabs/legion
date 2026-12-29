@@ -3174,6 +3174,24 @@ test("NodeFacts shows Copy failed and not Copied when copying a command fails", 
   }
 });
 
+test("the Copy beside a command is the shared button, drawn in the page's palette", () => {
+  const view = renderRow(
+    node({
+      facts: [{ draw: "command", name: "run", value: "bun run test:web" }],
+      id: "check-1",
+      type: "check",
+    })
+  );
+  try {
+    const copy = view.getByRole("button", { name: CONTROL_LABELS.copy_command });
+    expect(copy.getAttribute("data-palette")).toBe("page");
+    expect(copy.hasAttribute("data-design-focus")).toBe(true);
+    expect(copy.textContent).toBe(CONTROL_LABELS.copy);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("NodeRow Copy reference shows Copy failed and not Copied when copying fails", async () => {
   const user = userEvent.setup();
   const restoreCopy = stubFailedCopy();

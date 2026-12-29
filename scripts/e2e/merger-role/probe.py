@@ -336,7 +336,7 @@ def run(args, role, key, case):
            f'Pull request: https://github.com/{REPO}/pull/{NUMBER} (own, merge)\n' \
            'Resume this merger task. Use the available GitHub, Dispatch, Envoy and Legion tools for this turn.'
     (record / 'run.json').write_text(json.dumps({'case': key, 'model': args.model, 'source': args.rev or str(args.worktree)}))
-    flags = ['-p', '--mode=json', '--no-session', '--no-tools', '--no-extensions', '--no-skills',
+    flags = ['-p', '--mode=json', '--no-session', '--tools=', '--no-extensions', '--no-skills',
              '--no-rules', '--no-context-files', '--thinking=medium', f'--model={args.model}',
              '--max-time=180', '--append-system-prompt', role, '-e', 'tools.mjs', task]
     if args.sandbox:

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -379,10 +378,10 @@ func connect(ctx context.Context, servers, seedFile string, readToken func(conte
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dialer := acquisitionDialer{state: ctx.Value(acquisitionStateKey{}).(*acquisitionState), dialer: net.Dialer{Timeout: connectTimeout}}
+	state := ctx.Value(acquisitionStateKey{}).(*acquisitionState)
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
 		nats.Timeout(connectTimeout), nats.MaxReconnects(0), handler,
-		nats.SetCustomDialer(&dialer), nats.SkipHostLookup()}
+		nats.SetCustomDialer(state.dialer(net.Dialer{Timeout: connectTimeout})), nats.SkipHostLookup()}
 	if seedFile != "" {
 		credential, err := acquisitionSeed(ctx, seedFile)
 		if err != nil {
@@ -403,23 +402,6 @@ func connect(ctx context.Context, servers, seedFile string, readToken func(conte
 		return nil, err
 	}
 	return nats.Connect(servers, options...)
-}
-
-type acquisitionDialer struct {
-	state  *acquisitionState
-	dialer net.Dialer
-}
-
-func (d *acquisitionDialer) Dial(network, address string) (net.Conn, error) {
-	conn, err := natsconn.WithHandshakeDeadline(d.dialer.DialContext, d.dialer.Timeout)(d.state.ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	if err := d.state.ownSocket(conn); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
 }
 
 var errAcquisitionBoundEnded = errors.New("the admission wait ended")
