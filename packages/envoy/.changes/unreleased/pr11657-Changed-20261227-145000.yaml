@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `subscription.remove_requested` without `pending: true` carries the unsubscribe request.
+  `subscription.removed` with `reported: true` confirms that the agent program reported it.
+  The report route returns `404 UNSUBSCRIBE_REQUEST_NOT_FOUND` for a request it cannot find.
+  A compatible Dispatch web page advertises the `unsubscribe-request` capability.
+time: 2026-12-27T14:50:00Z
+custom:
+  Issue: pr11657
