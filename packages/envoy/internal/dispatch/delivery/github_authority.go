@@ -95,8 +95,10 @@ type architectureReach struct {
 
 // markGrant marks, in one transaction with the claim of the grant's delivery, each architecture
 // source the grant reaches. A delivery the intake receives again claims nothing and marks nothing.
+// The transaction is fenced by the intake's hold, as endGitHubAuthority's is: a process whose hold
+// another process has since taken claims and marks nothing (duty.ErrFenced).
 func (in *Intake) markGrant(ctx context.Context, installationID int64, account string) (int64, error) {
-	tx, err := in.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
 		return 0, err
 	}

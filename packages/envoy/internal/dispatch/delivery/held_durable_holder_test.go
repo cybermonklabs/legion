@@ -166,6 +166,12 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 	if len(revoked) != 1 {
 		t.Fatalf("a revocation is %d envelopes, want 1", len(revoked))
 	}
+	granted := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "late", EventID: "late", TraceID: "late",
+		Body: map[string]any{"action": "created", "installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
+			"repositories": []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}}}, "@legion")
+	if len(granted) != 1 {
+		t.Fatalf("a grant is %d envelopes, want 1", len(granted))
+	}
 	const mergedRows = `select coalesce(string_agg(number::text, ','), 'none') from delivery_pull_requests`
 	for _, row := range []struct {
 		name   string
@@ -205,6 +211,14 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			exec(t, ctx, pool, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, connection_generation)
 				values ('https://issuer.example', 'octocat', 'connected', 1, 'octocat', 'gh1:throwaway', 2)`)
 		}, route(nil, revoked[0]), `select state || coalesce(' with ' || access_token, '') from github_connections`},
+		{"a grant's claim of its delivery, with its marks of the architecture sources", nil, func(t *testing.T, pool *store.Pool) func(context.Context) error {
+			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
+			in.pushes = &recordingPushes{}
+			return func(ctx context.Context) error {
+				_, err := in.route(ctx, nil, &granted[0])
+				return err
+			}
+		}, `select count(*)::text from applied_deliveries where effect = 'github_authority'`},
 		{"a settlement over an unread one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
 				values ('acme/widgets', 7, 'h1', $1, '{build}', true)`, windowOlderBuildsView)

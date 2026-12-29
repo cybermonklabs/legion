@@ -19,7 +19,8 @@ const markDueTimeout = 5 * time.Second
 // reads. It answers only once the marks are written. claim, when not nil, runs first in the
 // transaction that writes the marks: a claim that answers false (the push's delivery was handed
 // over before) leaves the marks unwritten, so a delivery the intake receives again reads GitHub
-// only once.
+// only once. The transaction is fenced by the intake's hold (inTransaction): a process whose hold
+// another process has since taken claims and marks nothing, and Pushed answers duty.ErrFenced.
 func (i *Importer) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
 	if !i.HasApp() {
 		return nil
