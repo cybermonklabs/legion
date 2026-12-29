@@ -103,6 +103,7 @@ import {
   valuesOf,
 } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
+import { keptWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -1320,10 +1321,12 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-  await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+  const selected = page.locator("[data-inbox-selected]");
+  await expect(selected).toHaveCount(1);
+  const first = (await selected.getAttribute("data-inbox-row")) ?? "";
   await page.locator("body").focus();
   await page.keyboard.press("j");
-  await expect(page.locator("[data-inbox-selected]")).toHaveCount(1);
+  await expect(selected).not.toHaveAttribute("data-inbox-row", first);
   await page.keyboard.press("x");
   await expect(control(page.getByTestId("main-content"), CONTROL.selectionBar)).toBeVisible();
   await page.goto("/projects/CORE/issues");
@@ -4165,10 +4168,11 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         );
       } finally {
         holding = false;
-        const answers = held.map((route) => route.request().response());
         for (const route of held.splice(0)) await route.continue();
-        await Promise.all(answers);
       }
+      await expect
+        .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+        .toBe(0);
       await expect(bar).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0);
@@ -5465,6 +5469,9 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
         `${where}: once the rows left the focus is on ${focus.body ? "the page body" : focus.name}`
       );
     }
+    await expect
+      .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+      .toBe(0);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
