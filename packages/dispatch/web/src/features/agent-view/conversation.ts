@@ -621,14 +621,16 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
       }
     }
   }
-  const listed = drawnImages(message);
-  const placeholders = placeholdersOf(listed);
+  const placeholders = placeholdersOf(
+    shownImages(message.images, message.imagesOmitted, message.id)
+  );
+  const drawn = drawnImages(message);
   const shownData =
     placeholders === 0 ? data : { ...data, body: withoutPlaceholderLines(data.body, placeholders) };
   const event = { data: shownData, name: AGENT_EVENT_PART, type: "data" } as const;
-  return listed === undefined
+  return drawn === undefined
     ? [event]
-    : [event, { data: listed, name: AGENT_IMAGES_PART, type: "data" }];
+    : [event, { data: drawn, name: AGENT_IMAGES_PART, type: "data" }];
 }
 
 function threadParts(
