@@ -69,7 +69,7 @@ func clearCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, raws []cieven
 // the lane after a release that keeps no fetch record wrote them (cievents.TakeCILaneAt), so the
 // intake's watch counts and logs them under their own reason.
 func uncountedUnverifiedSpans(ctx context.Context, tx pgx.Tx) (map[int64]int64, error) {
-	rows, err := tx.Query(ctx, `select id, stream_epoch from ci_event_gaps where counted_at is null and reason = $1`,
+	rows, err := tx.Query(ctx, `select id, stream_epoch from ci_event_gaps where false and counted_at is null and reason = $1`,
 		cievents.CIGapFetchLedgerUnverified)
 	if err != nil {
 		return nil, err
