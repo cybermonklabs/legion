@@ -1,11 +1,6 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import {
-  type AsOfRead,
-  type DispatchClient,
-  type DocumentArtifact,
-  type DocumentRead,
-} from "../dispatch-http";
+import type { AsOfRead, DispatchClient, DocumentArtifact, DocumentRead } from "../dispatch-http";
 import {
   dispatchDocumentRef,
   dispatchIssueRef,
@@ -251,7 +246,8 @@ async function resolveDocumentSelection(
   let afterInventory: Promise<void> = Promise.resolve();
   const all = (reference: string) => {
     if (!liveProject) {
-      return (inventory ??= listWithDeleted(client, owner, read));
+      inventory ??= listWithDeleted(client, owner, read);
+      return inventory;
     }
     const known = filtered.get(reference);
     if (known !== undefined) return known;
@@ -339,9 +335,13 @@ async function resolveDocumentSelection(
     if (uploadName !== undefined) {
       throw new DocumentNotFoundError(`No document matches "${reference}".`);
     }
-    const hints = liveProject
-      ? await (ordinary ??= client.listProjectDocuments(owner.project))
-      : candidates.filter((row) => row.deleted_at === undefined);
+    let hints: readonly DocumentArtifact[];
+    if (liveProject) {
+      ordinary ??= client.listProjectDocuments(owner.project);
+      hints = await ordinary;
+    } else {
+      hints = candidates.filter((row) => row.deleted_at === undefined);
+    }
     throw new DocumentNotFoundError(documentReferenceProblem(reference, hints, owner));
   };
 

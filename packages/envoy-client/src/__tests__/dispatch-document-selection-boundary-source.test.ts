@@ -574,12 +574,10 @@ function selectorBypasses(
         (!held.exactArguments || call?.arguments.length === held.destination.length) &&
         held.destination.every((argument, i) => {
           const actual = call?.arguments[i];
-          return (
-            actual !== undefined &&
-            tokens(actual.getText(source)) === argument &&
-            (argument !== resolvedArtifactId ||
-              usesResolvedArtifactId(actual, (checker ??= checkerFor(source))))
-          );
+          if (actual === undefined || tokens(actual.getText(source)) !== argument) return false;
+          if (argument !== resolvedArtifactId) return true;
+          checker ??= checkerFor(source);
+          return usesResolvedArtifactId(actual, checker);
         })
     );
     if (index < 0) report(node, name);
