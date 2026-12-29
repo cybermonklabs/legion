@@ -368,7 +368,7 @@ func (h *held) step() {
 			h.sendClaim()
 		}
 	}
-	if h.held && h.read && (!h.leaving || c.breaks("reads on after the host gave the role up")) && !h.noLease && (h.reading == nil || c.breaks("reads twice at one time")) && (len(h.page) == 0 && h.gave() || h.fromStart) {
+	if h.held && h.read && (!h.leaving || c.breaks("reads on after the host gave the role up")) && !h.noLease && (h.reading == nil || c.breaks("reads twice at one time")) && h.readsOn() {
 		h.sendRead()
 	}
 	h.give()
@@ -621,6 +621,8 @@ func (h *held) fresh() {
 func (h *held) savedGap(at uint64) {
 	h.gaps = slices.DeleteFunc(h.gaps, func(x uint64) bool { return x == at })
 }
+
+func (h *held) readsOn() bool { return len(h.page) == 0 && h.gave() || h.fromStart }
 
 func (h *held) readStart() {
 	h.read, h.fromStart, h.reread = true, !h.c.breaks("reads on from its last place at a new hold"), false
@@ -1090,7 +1092,7 @@ func (h *held) give() {
 		}
 		h.page = h.page[1:]
 	}
-	if h.held && !h.leaving && h.read && h.reading == nil && !h.noLease && (len(h.page) == 0 && h.gave() || h.fromStart || c.breaks("reads on before the host has the page")) {
+	if h.held && !h.leaving && h.read && h.reading == nil && !h.noLease && (h.readsOn() || c.breaks("reads on before the host has the page")) {
 		h.sendRead()
 	}
 }

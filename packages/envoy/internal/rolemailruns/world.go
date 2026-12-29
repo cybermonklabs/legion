@@ -160,11 +160,9 @@ type role struct {
 	mail  []*stored
 	gapAt uint64
 
-	wanted  bool
-	forced  time.Time
-	gaveUp  time.Time
-	saved   uint64
-	savedIn string
+	wanted bool
+	forced time.Time
+	gaveUp time.Time
 
 	gapsSaved []uint64
 
@@ -188,6 +186,8 @@ type present struct {
 
 	gapsGiven []uint64
 	gapsKnown []uint64
+	unhanded  map[string]time.Time
+	savedHere []uint64
 
 	back, taken, carried, onWay int
 	putOff                      *hostCall
@@ -245,19 +245,16 @@ type present struct {
 
 type known struct {
 	goneAt                time.Time
-	stoppedOn             int
+	stoppedOn             standing
 	stoppedAt             time.Time
 	within                time.Duration
 	beatNot               time.Time
 	waits, untaken, ready map[string]bool
-	given                 map[string]bool
-	takenAt, notGivenAt   map[string]time.Time
 	decidedAt             map[string]time.Time
 	pages                 int
 	firstPages            map[string]int
 	heldAtStop            map[string]bool
 	brought               map[string][]native.RoleMailCopy
-	paged                 map[string]bool
 	ends                  map[string]uint64
 	mayWait               map[string]time.Time
 
@@ -668,12 +665,16 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 	w.faces(o, f, kind, 0)
 }
 
+type standing struct{ conn, reconnects int }
+
+func (w *world) standing() standing { return standing{w.conn, w.reconnects} }
+
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, notGivenAt: map[string]time.Time{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, paged: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }

@@ -225,12 +225,24 @@ func (w *world) judgeCatchup(c call) {
 			return
 		}
 		for _, m := range w.of[c.l].mail {
-			if m.copy.Seq <= c.after && w.paged[m.copy.Copy] && gives(m) && w.sees(w.rights, c.l, m) && !m.ended && w.record[m.name] == "" && !w.given[m.name] && !w.notGivenAt[m.name].Equal(now) {
+			if at, waits := w.of[c.l].unhanded[m.name]; waits && !at.Equal(now) && m.copy.Seq <= c.after && gives(m) && w.sees(w.rights, c.l, m) && !m.ended && w.record[m.name] == "" {
 				w.fail("the limits", "the next page of %s's mail is read, and the host has not had %s of the page before", c.l, m.name)
 				return
 			}
 		}
 	})
+}
+
+func (w *world) owesPage(l string, after uint64, copies []native.RoleMailCopy) {
+	if after == 0 {
+		w.of[l].unhanded = map[string]time.Time{}
+	}
+	for _, m := range w.of[l].mail {
+		brings := slices.ContainsFunc(copies, func(x native.RoleMailCopy) bool { return x.Copy == m.copy.Copy })
+		if brings && !w.isOpen(l, m.name) && !w.untaken[m.name] {
+			w.of[l].unhanded[m.name] = time.Time{}
+		}
+	}
 }
 
 func (w *world) judgeStop() {
@@ -389,7 +401,7 @@ func (w *world) judgeBeat(end bool) {
 }
 
 func (w *world) judgeAgain(o *Outside, end, first bool) {
-	at, conn, limit, what := time.Now(), w.conn, beatWithin, "heartbeat"
+	at, on, limit, what := time.Now(), w.standing(), beatWithin, "heartbeat"
 	if end {
 		limit, what = endWithin, "end"
 		if !w.goneAt.IsZero() {
@@ -397,7 +409,7 @@ func (w *world) judgeAgain(o *Outside, end, first bool) {
 		}
 	}
 	w.beatOwed = true
-	if !w.up || end && (!first || conn != w.stoppedOn) {
+	if !w.up || end && (!first || on != w.stoppedOn) {
 		return
 	}
 	if !end {
@@ -406,7 +418,7 @@ func (w *world) judgeAgain(o *Outside, end, first bool) {
 	w.later(limit, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if o == w.out && conn == w.conn && w.beatOwed && w.beatAt.Equal(at) && (end || !w.stopping) {
+		if o == w.out && on == w.standing() && w.beatOwed && w.beatAt.Equal(at) && (end || !w.stopping) {
 			w.fail("heartbeat again", "the %s without an answer has not gone again after %v", what, limit)
 		}
 	})
@@ -637,23 +649,15 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 			r.steppedAt = time.Now()
 			w.moves(l)
 		}
-		if counts && c.after == 0 {
-			for _, m := range r.mail {
-				delete(w.paged, m.copy.Copy)
-			}
+		if counts {
+			w.owesPage(l, c.after, a.page.Copies)
 		}
 		if c.epoch == r.heard && under == w.conn0() {
 			for _, m := range a.page.Copies {
-				w.paged[m.Copy] = w.paged[m.Copy] || counts
 				w.brought[m.Copy] = append(w.brought[m.Copy], m)
 				w.ready[m.Copy] = w.ready[m.Copy] || counts
 			}
 			if counts {
-				for _, m := range r.mail {
-					if !w.isOpen(l, m.name) && !w.untaken[m.name] && !w.takenAt[m.name].After(c.at) && slices.ContainsFunc(a.page.Copies, func(x native.RoleMailCopy) bool { return x.Copy == m.copy.Copy }) {
-						delete(w.given, m.name)
-					}
-				}
 				w.judgeSoon(l)
 			}
 		}
@@ -949,7 +953,6 @@ func (w *world) judgeStart(l string, c *hostCall) {
 
 func (w *world) judgeTaken(l string, c *hostCall, a Answer) {
 	delete(w.untaken, c.what)
-	w.takenAt[c.what] = time.Now()
 	first := w.of[l].putOff
 	if a == NotNow {
 		w.of[l].taken++
@@ -1001,7 +1004,7 @@ func (w *world) judgeGap(l, key string, at uint64) {
 	if !slices.Contains(w.of[l].gapsGiven, at) {
 		w.fail("only a new read", "the host gets a gap of %s at %d, and no page gave that time", l, at)
 	}
-	if w.of[l].saved >= at && w.of[l].savedIn == w.out.env.Process {
+	if slices.Contains(w.of[l].savedHere, at) {
 		w.fail("order", "the host gets a gap of %s again that it has saved", l)
 	}
 	if w.isOpen(l, key) {
@@ -1171,7 +1174,7 @@ func (w *world) judgeQuiet() {
 				w.fail("at the end", "%s (%s) is still in the mailbox; the host's record of it is %q", m.name, m.kind, w.record[m.name])
 			}
 		}
-		if w.of[l].gapAt > w.of[l].saved {
+		if at := w.of[l].gapAt; at != 0 && !slices.Contains(w.of[l].gapsSaved, at) {
 			w.fail("at the end", "the host has not saved the last gap of role %s", l)
 		}
 		for _, at := range w.of[l].gapsKnown {

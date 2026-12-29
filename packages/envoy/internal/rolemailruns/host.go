@@ -29,7 +29,13 @@ type hostCall struct {
 }
 
 func (c *hostCall) laterThan(x *hostCall) bool {
-	return c.place > x.place && (c.gap == 0 && x.gap == 0 || c.turn > x.turn)
+	return c.behind(x) && (c.gap == 0 && x.gap == 0 || c.turn > x.turn)
+}
+
+func (c *hostCall) behind(x *hostCall) bool { return byPlace(c, x) > 0 }
+
+func byPlace(x, y *hostCall) int {
+	return cmp.Or(cmp.Compare(x.place, y.place), cmp.Compare(x.turn, y.turn))
 }
 
 type answered struct {
@@ -94,7 +100,7 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 		place = max(place, x.place|1)
 	}
 	return w.host(o, l, &hostCall{what: key, gap: at, place: place, number: number, answer: answer, mood: mood{takes: 1, off: 1}, decide: func() Answer {
-		w.of[l].saved, w.of[l].savedIn = max(w.of[l].saved, at), o.env.Process
+		w.of[l].savedHere = append(w.of[l].savedHere, at)
 		w.of[l].gapsSaved = append(w.of[l].gapsSaved, at)
 		return Handled
 	}})
@@ -122,7 +128,9 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 	switch {
 	case w.meets(c.at, "host_not_given"):
 		w.say("the host does not get %s", c.what)
-		w.notGivenAt[c.what] = time.Now()
+		if _, waits := w.of[l].unhanded[c.what]; waits {
+			w.of[l].unhanded[c.what] = time.Now()
+		}
 		c.begun, w.untaken[c.what] = w.of[l].begun, true
 		w.judgeTaken(l, c, NotNow)
 		return false
@@ -130,7 +138,7 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 		w.mayFail(o, l, c)
 	}
 	w.of[l].open = append(w.of[l].open, c)
-	w.given[c.what] = true
+	delete(w.of[l].unhanded, c.what)
 	w.later(w.data.World.ArrivesAfter[l].d(), func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -168,7 +176,7 @@ func (w *world) isPutOffNow(l string, c *hostCall) bool {
 		if x.mood.fails {
 			at = x.endsAt
 		}
-		return x.arrived && x.place < c.place && w.asked[x.what] < x.mood.off && w.record[x.what] == "" && at.Sub(time.Now()).Abs() < time.Millisecond
+		return x.arrived && c.behind(x) && w.asked[x.what] < x.mood.off && w.record[x.what] == "" && at.Sub(time.Now()).Abs() < time.Millisecond
 	})
 }
 
@@ -204,7 +212,7 @@ func (w *world) arrives(o *Outside, l string, c *hostCall) {
 func (w *world) behind(l string, c *hostCall) []*hostCall {
 	var out []*hostCall
 	for _, x := range w.of[l].open {
-		if x.arrived && x.place > c.place {
+		if x.arrived && x.behind(c) {
 			out = append(out, x)
 		}
 	}
@@ -212,10 +220,10 @@ func (w *world) behind(l string, c *hostCall) []*hostCall {
 }
 
 func (w *world) row(l string) []*hostCall {
-	row := slices.SortedFunc(slices.Values(w.of[l].open), func(x, y *hostCall) int { return cmp.Compare(x.place, y.place) })
+	row := slices.SortedFunc(slices.Values(w.of[l].open), byPlace)
 	row = slices.DeleteFunc(row, func(c *hostCall) bool { return !c.arrived })
 	row = slices.DeleteFunc(row, func(c *hostCall) bool {
-		return slices.ContainsFunc(w.of[l].underWay, func(x *hostCall) bool { return x.place < c.place })
+		return slices.ContainsFunc(w.of[l].underWay, func(x *hostCall) bool { return c.behind(x) })
 	})
 	if i := slices.IndexFunc(row, w.fails); i >= 0 {
 		row = row[:i]
@@ -268,7 +276,7 @@ func (w *world) putOff(o *Outside, l string, calls []*hostCall) {
 }
 
 func (w *world) recorded(l string, c *hostCall) bool {
-	return w.record[c.what] != "" || c.gap != 0 && w.of[l].saved >= c.gap
+	return w.record[c.what] != "" || c.gap != 0 && slices.Contains(w.of[l].gapsSaved, c.gap)
 }
 
 func (w *world) answers(o *Outside, l string, calls []*hostCall) {
