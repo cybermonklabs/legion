@@ -129,30 +129,64 @@ export async function removeSessionNotice(file: string): Promise<void> {
   await rm(file, { force: true })
 }
 
+function sessionNoticeRetryFile(file: string): string {
+  return `${file}.retry`
+}
+
 /**
- * Atomically claim a pending notice file by renaming it. Returns the claimed
- * file path and its text when the rename succeeds, or `undefined` when the file
- * does not exist (another hook already claimed it, or no notice was pending).
- * The caller outputs the text, then removes the claimed file. A new outage
- * episode can safely write to the original path while the claimed file exists.
+ * Atomically claim a pending notice file by renaming it. Checks the retry path
+ * first (a prior delivery that failed to write to stdout), then the original.
+ * Returns the claimed file path, its text, and the original path, or `undefined`
+ * when nothing is pending. The caller outputs the text, then removes the claimed
+ * file. A new outage episode can safely write to the original path while the
+ * claimed file exists at a different path.
  */
 export function claimSessionNotice(
   file: string,
-): { readonly claimed: string; readonly text: string } | undefined {
-  const claimed = `${file}.${process.pid}.${Date.now()}.claimed`
+): { readonly claimed: string; readonly text: string; readonly original: string } | undefined {
+  // Try the retry file first — a prior delivery that failed to write to stdout.
+  for (const source of [sessionNoticeRetryFile(file), file]) {
+    const claimed = `${file}.${process.pid}.${Date.now()}.claimed`
+    try {
+      renameSync(source, claimed)
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) continue
+      throw error
+    }
+    try {
+      const content = readFileSync(claimed, "utf8")
+      if (content.length === 0) {
+        rm(claimed, { force: true }).catch(() => {})
+        continue
+      }
+      return { claimed, text: content, original: file }
+    } catch {
+      // Read failed after a successful claim — park the file at the retry path
+      // so the next prompt picks it up. Do not rename back to `file` because a
+      // new episode may have been written there.
+      try {
+        renameSync(claimed, sessionNoticeRetryFile(file))
+      } catch {
+        // Both the read and the recovery rename failed. Leave the claimed file
+        // for pruneStaleSessionNotices to clean up eventually.
+      }
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/**
+ * After a successful claim, if the stdout write fails, park the claimed file at
+ * the retry path so the next prompt picks it up. Does not rename back to the
+ * original path because a new episode may have been written there.
+ */
+export function releaseSessionNotice(claimed: string, original: string): void {
   try {
-    renameSync(file, claimed)
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) return undefined
-    throw error
+    renameSync(claimed, sessionNoticeRetryFile(original))
+  } catch {
+    // If the rename fails, leave the claimed file for pruning.
   }
-  const text = readSessionNoticeSync(claimed)
-  if (text === undefined) {
-    // The file was empty or unreadable after the claim; clean up and report nothing.
-    rm(claimed, { force: true }).catch(() => {})
-    return undefined
-  }
-  return { claimed, text }
 }
 
 export async function pruneStaleSessionNotices(stateDirectory: string): Promise<void> {

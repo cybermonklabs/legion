@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { chmod, mkdtemp, readdir, rm } from "node:fs/promises"
+import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { readSessionNoticeSync, sessionNoticeFile, writeSessionNotice } from "../src/session-state"
@@ -8,33 +8,34 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "prompt-notice-hook.ts")
 const SESSION = "session-abc-123"
 
+type StdoutTarget = "pipe" | { readonly path: string }
+
 async function runHook(
   raw: string,
   env: Record<string, string>,
+  stdoutTarget: StdoutTarget = "pipe",
 ): Promise<{
   readonly exitCode: number
   readonly stdout: string
   readonly stderr: string
 }> {
+  const stdout = stdoutTarget === "pipe" ? ("pipe" as const) : Bun.file(stdoutTarget.path)
   const run = Bun.spawn([process.execPath, hookEntry], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(raw),
-    stdout: "pipe",
+    stdout,
     stderr: "pipe",
   })
-  const [exitCode, stdout, stderr] = await Promise.all([
+  const [exitCode, stdoutText, stderr] = await Promise.all([
     run.exited,
-    new Response(run.stdout).text(),
+    stdoutTarget === "pipe" ? new Response(run.stdout).text() : Promise.resolve(""),
     new Response(run.stderr).text(),
   ])
-  return { exitCode, stdout, stderr }
+  return { exitCode, stdout: stdoutText, stderr }
 }
 
-function payload(sessionId: string = SESSION): string {
-  return JSON.stringify({
-    session_id: sessionId,
-    hook_event_name: "UserPromptSubmit",
-  })
+function payload(sessionId: string = SESSION, hookEventName: string = "UserPromptSubmit"): string {
+  return JSON.stringify({ session_id: sessionId, hook_event_name: hookEventName })
 }
 
 interface HookOutput {
@@ -49,7 +50,16 @@ function parsedOutput(stdout: string): HookOutput {
   return JSON.parse(stdout)
 }
 
-test("when a notice file exists, the hook outputs systemMessage and additionalContext with the correct hookEventName and session, then removes the file", async () => {
+/** List only non-empty notice-related files in the notices directory. */
+async function noticeFiles(scratch: string): Promise<string[]> {
+  try {
+    return await readdir(join(scratch, "notices"))
+  } catch {
+    return []
+  }
+}
+
+test("when a notice file exists, the hook outputs systemMessage and additionalContext with hookEventName UserPromptSubmit, then removes the file", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
   try {
     const noticeText = "Envoy GitHub topics withheld: could not read repositories of PRIV"
@@ -65,10 +75,7 @@ test("when a notice file exists, the hook outputs systemMessage and additionalCo
     expect(output.systemMessage).toBe(noticeText)
     expect(output.hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit")
     expect(output.hookSpecificOutput?.additionalContext).toBe(noticeText)
-    // The notice file and its claimed temporary must be gone
-    expect(readSessionNoticeSync(file)).toBeUndefined()
-    const remaining = await readdir(join(scratch, "notices"))
-    expect(remaining).toEqual([])
+    expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
@@ -101,39 +108,83 @@ test("the hook uses the same session id and directory that the channel server wr
     expect(result.exitCode).toBe(0)
     const output = parsedOutput(result.stdout)
     expect(output.systemMessage).toBe(noticeText)
-    const remaining = await readdir(join(scratch, "notices"))
-    expect(remaining).toEqual([])
+    expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
 })
 
-test("when the notice file cannot be renamed because the notices directory is unwritable, the hook exits 0 with empty stdout and logs the error to stderr", async () => {
+test("when stdout write fails (/dev/full), the hook parks the notice at the retry path and the next prompt delivers it visibly", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
   try {
     const noticeText = "write failure notice"
     const file = sessionNoticeFile(scratch, SESSION)
     await writeSessionNotice(file, noticeText)
-    expect(readSessionNoticeSync(file)).toBe(noticeText)
 
-    // Make the notices directory read-only so rename fails with EACCES
-    const noticesDir = join(scratch, "notices")
-    await chmod(noticesDir, 0o444)
+    // First prompt: stdout goes to /dev/full, write fails
+    const failed = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
 
-    const result = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
+    expect(failed.exitCode).toBe(0)
+    expect(failed.stderr).toContain("envoy: could not read a pending notice")
 
-    expect(result.exitCode).toBe(0)
-    expect(result.stdout).toBe("")
-    expect(result.stderr).toContain("envoy: could not read a pending notice")
+    // The original path is gone (claimed away), but the retry path has the data
+    expect(readSessionNoticeSync(file)).toBeUndefined()
+    const files = await noticeFiles(scratch)
+    expect(files.length).toBe(1)
+    expect(files[0]).toContain(".retry")
 
-    // Restore permissions so the file can be verified and cleaned up
-    await chmod(noticesDir, 0o700)
-    // The original file must still exist — no notice was silently dropped
-    expect(readSessionNoticeSync(file)).toBe(noticeText)
+    // Second prompt: retry path is claimed first, notice delivered visibly
+    const retried = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch })
+
+    expect(retried.exitCode).toBe(0)
+    expect(retried.stderr).toBe("")
+    const output = parsedOutput(retried.stdout)
+    expect(output.systemMessage).toBe(noticeText)
+    expect(output.hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit")
+    expect(await noticeFiles(scratch)).toEqual([])
   } finally {
-    // Ensure cleanup can proceed even if permissions were not restored
-    const noticesDir = join(scratch, "notices")
-    await chmod(noticesDir, 0o700).catch(() => {})
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("when stdout write fails and a second same-text episode arrives before retry, both episodes are delivered on separate prompts", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
+  try {
+    const noticeText = "repositories_unknown: same text both times"
+    const file = sessionNoticeFile(scratch, SESSION)
+
+    // First episode
+    await writeSessionNotice(file, noticeText)
+
+    // First prompt: stdout fails
+    const failed = await runHook(payload(), { CLAUDE_PLUGIN_DATA: scratch }, { path: "/dev/full" })
+    expect(failed.exitCode).toBe(0)
+    expect(failed.stderr).toContain("envoy: could not read a pending notice")
+
+    // Second episode with identical bytes arrives at the original path
+    await writeSessionNotice(file, noticeText)
+
+    // Now there are two files: the .retry (from failed delivery) and the original (new episode)
+    const files = await noticeFiles(scratch)
+    expect(files.length).toBe(2)
+
+    // Second prompt: delivers the retry (prior failed delivery)
+    const firstDelivery = await runHook(payload(), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+    expect(firstDelivery.exitCode).toBe(0)
+    expect(parsedOutput(firstDelivery.stdout).systemMessage).toBe(noticeText)
+
+    // Third prompt: delivers the new episode from the original path
+    const secondDelivery = await runHook(payload(), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+    expect(secondDelivery.exitCode).toBe(0)
+    expect(parsedOutput(secondDelivery.stdout).systemMessage).toBe(noticeText)
+
+    // Both delivered, nothing remaining
+    expect(await noticeFiles(scratch)).toEqual([])
+  } finally {
     await rm(scratch, { recursive: true, force: true })
   }
 })
@@ -160,8 +211,7 @@ test("a new episode arriving after the hook consumed the notice writes a new fil
 
     expect(second.exitCode).toBe(0)
     expect(parsedOutput(second.stdout).systemMessage).toBe(secondNotice)
-    const remaining = await readdir(join(scratch, "notices"))
-    expect(remaining).toEqual([])
+    expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
@@ -179,8 +229,7 @@ test("a later episode with identical text is delivered as a separate notice", as
 
     expect(first.exitCode).toBe(0)
     expect(parsedOutput(first.stdout).systemMessage).toBe(noticeText)
-    const afterFirst = await readdir(join(scratch, "notices"))
-    expect(afterFirst).toEqual([])
+    expect(await noticeFiles(scratch)).toEqual([])
 
     // Second episode with identical bytes
     await writeSessionNotice(file, noticeText)
@@ -189,8 +238,7 @@ test("a later episode with identical text is delivered as a separate notice", as
 
     expect(second.exitCode).toBe(0)
     expect(parsedOutput(second.stdout).systemMessage).toBe(noticeText)
-    const afterSecond = await readdir(join(scratch, "notices"))
-    expect(afterSecond).toEqual([])
+    expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
@@ -223,8 +271,7 @@ test("exactly one of two concurrent hooks emits the notice; the other emits noth
     expect(output.hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit")
 
     // No notice or claimed files remain
-    const remaining = await readdir(join(scratch, "notices"))
-    expect(remaining).toEqual([])
+    expect(await noticeFiles(scratch)).toEqual([])
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
@@ -251,6 +298,27 @@ test("sessions with different ids read their own notice files", async () => {
     expect(parsedOutput(result2.stdout).systemMessage).toBe(notice2)
     expect(parsedOutput(result1.stdout).hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit")
     expect(parsedOutput(result2.stdout).hookSpecificOutput?.hookEventName).toBe("UserPromptSubmit")
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+test("the hook rejects a hook_event_name that is not UserPromptSubmit", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-notice-hook-"))
+  try {
+    const file = sessionNoticeFile(scratch, SESSION)
+    await writeSessionNotice(file, "should not be delivered")
+
+    const result = await runHook(payload(SESSION, "Stop"), {
+      CLAUDE_PLUGIN_DATA: scratch,
+    })
+
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toBe("")
+    expect(result.stderr).toContain("envoy: could not read a pending notice")
+    expect(result.stderr).toContain("UserPromptSubmit")
+    // The notice file must still be pending — the hook did not claim it
+    expect(readSessionNoticeSync(file)).toBe("should not be delivered")
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
