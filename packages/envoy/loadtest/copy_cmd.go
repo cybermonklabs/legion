@@ -116,7 +116,10 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		}
 	}
 	if opts.CheckComplete {
-		return nil, checkCopyComplete(ctx, database, opts.CopyID, logger)
+		if err := checkCopyComplete(ctx, database, opts.CopyID, logger); err != nil {
+			return nil, err
+		}
+		return nil, copyProgress{pool: database.Pool, copyID: opts.CopyID}.requireScrubIdentity(ctx, opts)
 	}
 	if opts.ProbeProjects {
 		return runCopyProbeProjects(ctx, database, opts, logger)
@@ -150,10 +153,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, rankCopyDatabase(ctx, target.targetDSN(), targetInfo.DatabaseName, opts.MakeRankCopy, logger)
 	}
 
-	seed := opts.ScrubSeed
-	if seed == 0 {
-		seed = copyDefaultScrubSeed
-	}
+	seed := opts.scrubSeed()
 	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart)
 	if err != nil {
 		return nil, err
@@ -170,6 +170,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		logger.Print("the image-migrated schema passed compatibility; the compiled migrations will not run")
 	}
 	if err := progress.ensure(ctx); err != nil {
+		return nil, err
+	}
+	if err := progress.requireScrubIdentity(ctx, opts); err != nil {
 		return nil, err
 	}
 	rec, err := progress.savedRecord(ctx)
@@ -256,6 +259,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			if existing, err := readCopyRecordFile(opts.OutDir); err == nil {
 				rec.Largest = existing.Largest
 			}
+		}
+		if err := progress.saveScrubIdentity(ctx, opts); err != nil {
+			return nil, err
 		}
 		if _, _, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed, checkpoint); err != nil {
 			return nil, fmt.Errorf("scrub private text: %w", err)
@@ -637,7 +643,8 @@ func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.
-  -check-complete  Check the progress records for -copy-id without writing.
+  -check-complete  Check without writing the progress records for -copy-id, and that this build's
+                   privacy rules, -scrub-seed and, where given, -private-projects scrubbed it.
   -make-rank-copy  Make the ranking copy, dispatch_rank, a file copy of the target on its server.
   -drop-rank-copy  Drop the ranking copy.
   Default          Multiply the source by -multiple, or by the smallest whole multiple at which
@@ -852,6 +859,13 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	if cfg.checkComplete {
 		if opts.CopyID == "" {
 			return nil, copyOptions{}, errors.New("-copy-id is required for -check-complete")
+		}
+		if cfg.privateProjects != "" {
+			private, err := parsePrivateProjectsFlag(cfg.privateProjects)
+			if err != nil {
+				return nil, copyOptions{}, err
+			}
+			opts.PrivateProjects = private
 		}
 		return target, opts, nil
 	}
