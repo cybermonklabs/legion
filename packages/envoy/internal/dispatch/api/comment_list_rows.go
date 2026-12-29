@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -40,6 +41,7 @@ type commentListKey struct {
 	filter   string
 	trees    bool
 	sight    string
+	schema   string
 }
 
 type commentListRow struct {
@@ -212,7 +214,8 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
-	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
+	schema := pmdoc.ServedSchema()
+	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight, schema: schema.Digest()}
 	var answer *commentList
 	var err error
 	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
@@ -220,6 +223,9 @@ func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner o
 		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
 	} else {
 		answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis)
+	}
+	if pmdoc.ServedSchema() != schema {
+		return nil, pmdoc.ErrSchemaChangedTwice
 	}
 	if err != nil {
 		return nil, err

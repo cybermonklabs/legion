@@ -39,6 +39,10 @@ var (
 )
 
 func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
+	return builtDisplayTreeUnder(pmdoc.ServedSchema(), sum, markdown, mode)
+}
+
+func builtDisplayTreeUnder(schema pmdoc.Schema, sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
 	var builds *singleflight.Group
 	switch mode {
 	case pmdoc.DisplayLatest:
@@ -46,10 +50,10 @@ func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) jso
 	case pmdoc.DisplayBody:
 		builds = &bodyDisplayTreeBuilds
 	default:
-		return pmdoc.DisplayJSONOf(sum, markdown, mode)
+		return pmdoc.DisplayJSONUnder(schema, sum, markdown, mode)
 	}
-	built, _, _ := builds.Do(markdown, func() (any, error) {
-		return pmdoc.DisplayJSONOf(sum, markdown, mode), nil
+	built, _, _ := builds.Do(schema.Digest()+markdown, func() (any, error) {
+		return pmdoc.DisplayJSONUnder(schema, sum, markdown, mode), nil
 	})
 	tree, _ := built.(json.RawMessage)
 	return tree
@@ -58,8 +62,12 @@ func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) jso
 var displayExactJudgements singleflight.Group
 
 func judgedDisplayExact(sum [32]byte, markdown string) bool {
-	judged, _, _ := displayExactJudgements.Do(string(sum[:]), func() (any, error) {
-		return pmdoc.DisplayExact(sum, markdown), nil
+	return judgedDisplayExactUnder(pmdoc.ServedSchema(), sum, markdown)
+}
+
+func judgedDisplayExactUnder(schema pmdoc.Schema, sum [32]byte, markdown string) bool {
+	judged, _, _ := displayExactJudgements.Do(schema.Digest()+string(sum[:]), func() (any, error) {
+		return pmdoc.DisplayExactUnder(schema, sum, markdown), nil
 	})
 	exact, _ := judged.(bool)
 	return exact

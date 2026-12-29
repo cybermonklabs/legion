@@ -2671,6 +2671,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
+		SchemaDigest:  stamp.SchemaDigest,
 		TaskRunStarts: taskRunStarts,
 	})
 	if err != nil {

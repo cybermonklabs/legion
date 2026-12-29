@@ -200,6 +200,7 @@ go_test(
         "display_encode_test.go",
         "display_json_test.go",
         "display_places_test.go",
+        "display_schema_install_test.go",
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",

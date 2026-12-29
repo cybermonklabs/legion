@@ -412,6 +412,7 @@ var checkKinds = map[string]checkClass{
 	"request_keys.request_keys_attempt_check":                                      numericInvariant,
 	"request_keys.request_keys_check":                                              rowInvariant,
 	"request_keys.request_keys_check1":                                             rowInvariant,
+	"block_schema_baseline.block_schema_baseline_singleton_check":                  singleton,
 	"route_roster.route_roster_id_check":                                           singleton,
 	"route_roster_session_projects.route_roster_session_projects_id_check":         singleton,
 	"search_builtin_ranking.search_builtin_ranking_singleton_check":                singleton,

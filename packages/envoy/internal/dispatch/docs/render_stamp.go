@@ -10,8 +10,9 @@ import (
 )
 
 type RenderStamp struct {
-	Token    *string
-	Renderer *int
+	Token        *string
+	Renderer     *int
+	SchemaDigest string
 }
 
 const RenderStampHead = `with head as (select ` + headVersion + ` as version)`
@@ -33,7 +34,7 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 		return RenderStamp{}
 	}
 	renderer := pmdoc.RendererVersion
-	return RenderStamp{Token: &token, Renderer: &renderer}
+	return RenderStamp{Token: &token, Renderer: &renderer, SchemaDigest: pmdoc.ServedSchema().Digest()}
 }
 
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
@@ -49,12 +50,13 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 
 var storedVersionSQL = `
 		select v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
-			coalesce(v.declared, 0), s.version, s.row_xmin
+			coalesce(v.declared, 0), s.version, s.row_xmin, v.schema_digest
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
 			select ` + versions.TextOf("latest") + ` as text, latest.document_token, latest.head_version,
-				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared
+				latest.doc_update_row, latest.renderer_version, ` + versions.SchemaVersionOf("latest") + ` as declared,
+				` + versions.SchemaDigestOf("latest") + ` as schema_digest
 			from artifact_versions latest where latest.artifact_id = $1 order by latest.number desc limit 1
 		) v on true`
 
@@ -72,17 +74,19 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	var markdown, token, row *string
 	var head *int64
 	var renderer *int
+	var schemaDigest *string
 	var declared int
 	var stamp DocumentStamp
 	if err := s.store.Pool.QueryRow(ctx, storedVersionSQL, artifactID).Scan(
-		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row,
+		&markdown, &token, &head, &row, &renderer, &declared, &stamp.Version, &stamp.Row, &schemaDigest,
 	); err != nil {
 		return versions.Stored{}, "", false, fmt.Errorf("read the document's stored version: %w", err)
 	}
-	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil {
+	if markdown == nil || token == nil || head == nil || row == nil || renderer == nil || schemaDigest == nil {
 		return versions.Stored{}, "", false, nil
 	}
-	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row {
+	if *renderer != pmdoc.RendererVersion || *head != stamp.Version || *row != stamp.Row ||
+		!pmdoc.ServedSchema().MatchesStoredDigest(*schemaDigest) {
 		return versions.Stored{}, "", false, nil
 	}
 	rendering := s.renderingOf(live)
