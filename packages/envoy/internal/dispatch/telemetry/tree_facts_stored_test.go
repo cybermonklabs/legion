@@ -65,11 +65,11 @@ func stopRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
 		database, table, _ := strings.Cut(name, ".")
 		identifier := func(s string) string { return "(" + regexp.QuoteMeta(s) + "|`" + regexp.QuoteMeta(s) + "`)" }
 		stale[name] = true
-		mentions[name] = regexp.MustCompile("(^|[^\\w.`])" + identifier(database) + `\.` + identifier(table) + "($|[^\\w`])")
+		mentions[name] = regexp.MustCompile("(^|[^\\w.`])(" + identifier(database) + `\.` + identifier(table) + "|`" + regexp.QuoteMeta(name) + "`)($|[^\\w`])")
 	}
 	readsStale := func(query string) bool {
-		for _, mention := range mentions {
-			if mention.MatchString(query) {
+		for name, mention := range mentions {
+			if _, table, _ := strings.Cut(name, "."); strings.Contains(query, table) && mention.MatchString(query) {
 				return true
 			}
 		}
