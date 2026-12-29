@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The OpenAPI schemas of both accept bodies (`AcceptDeliveryInput`, `AcceptDeliveryStateInput`) now
+  say that `write_receipt` takes null beside `required`, as the server reads it: null is the member
+  left out.
+time: 2026-12-29T03:27:52Z
+custom:
+    Issue: INFRA-10057

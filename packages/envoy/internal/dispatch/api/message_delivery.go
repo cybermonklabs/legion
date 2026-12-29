@@ -159,7 +159,7 @@ type acceptDeliveryInput struct {
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
 	FirstHandling           string          `json:"first_handling,omitempty"`
-	WriteReceipt            *string         `json:"write_receipt,omitempty" enum:"required"`
+	WriteReceipt            *string         `json:"write_receipt,omitempty" enum:"required" nullable:"true"`
 }
 
 const maxPluginReceiptToAcceptMS = 60_000

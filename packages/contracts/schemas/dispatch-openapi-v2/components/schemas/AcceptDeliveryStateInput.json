@@ -18,9 +18,13 @@
     },
     "write_receipt": {
       "enum": [
-        "required"
+        "required",
+        null
       ],
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "type": "object"
