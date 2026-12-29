@@ -96,11 +96,11 @@ cmd_shape() {
   [ "$SWAP_MODE" != swap ] || [ -n "${OPT[hub-claim-bytes]+set}" ] ||
     die "shape: --swap-index swap needs --hub-claim-bytes, claims that hold the swap's bytes beside the run's store, which the campaign gives"
   SHAPE_WARMUP_S=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
-  ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS)) ||
-    die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) is under $((SHAPE_WARMUP_MIN_SECONDS / 60)) minutes at the ten-times rate; give --warmup ${SHAPE_WARMUP_MIN_SECONDS}s or more"
+  ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS && SHAPE_WARMUP_S <= SHAPE_CACHE_WARMUP_SECONDS)) ||
+    die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) must be at least 30 minutes and at most 2 hours"
   shape_cache_planned
-  [ -z "$SHAPE_CACHE_PLANNED" ] || [ -z "${OPT[webhook-rates]:-}" ] ||
-    die "shape: --webhook-rates sends for the warm-up and the window as planned, and with --data-cache the window opens when the cache's warm-up ends, up to 2 hours in, so the sender would outlast the window and hold the step past its end; give a shape with the data cache no --webhook-rates"
+  [ -z "${OPT[webhook-rates]:-}" ] ||
+    die "shape: --webhook-rates sends for the warm-up and the window as planned, while the measured warm-up ends at its file or at 2 hours; the sender cannot follow that window"
   SHAPE_PREWARM_LOG_PATTERN=${OPT[prewarm-log-pattern]-$PREWARM_LOG_PATTERN_DEFAULT}
   [[ -n $SHAPE_PREWARM_LOG_PATTERN && $SHAPE_PREWARM_LOG_PATTERN != *$'\n'* ]] ||
     die "shape: --prewarm-log-pattern is empty or holds a newline: it is the text the Dispatch pods' lines of the meaning-vector prewarm hold, one line"
@@ -163,7 +163,7 @@ shape_hub_claim() {
     note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, --hub-claim-bytes $HUB_CLAIM_BYTES in whole GiB; the store watch's stop line is $HUB_STORE_STOP_PCT% of it"
   else
     hub_claim_inputs
-    [ -z "$SHAPE_CACHE_PLANNED" ] || HUB_W=$((HUB_W + SHAPE_CACHE_WARMUP_SECONDS - HUB_WU))
+    HUB_W=$((HUB_W + SHAPE_CACHE_WARMUP_SECONDS - HUB_WU))
     for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
       HUB_W=$((HUB_W + $(awk -v f="$f" -v s=$((HUB_WU + SHAPE_HEADROOM_SECONDS)) 'BEGIN { x = f * s; printf "%d", (x == int(x) ? x : int(x) + 1) }')))
     done
@@ -296,6 +296,8 @@ shape_prewarm_opts() {
     count[$kind]=$((${count[$kind]:-0} + 1))
     id=$kind
     ((${count[$kind]} == 1)) || id=$kind-${count[$kind]}
+    dispatch_env_compatible "$(jq -cn --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" \
+      --argjson s "$(prewarm_settings_json "$setting")" '$d + $p + $s')" "shape --prewarm $item"
     [ -z "${seen[$key]:-}" ] || [ "$id" = "$SHAPE_PAST_60" ] || die "$why: the step $item comes twice"
     seen[$key]=1
     PREWARM_LIST+=("$id")
@@ -369,9 +371,7 @@ shape_run() {
   CONNECTION_MEMORY_STEP=shape ROUND_TRIP_STEP=shape
   [ -z "$SWAP_BYTES" ] || printf '%s\n' "$SWAP_BYTES" >"$RUN_DIR/$HUB_STORE_RESERVE" || die "shape: writing $RUN_DIR/$HUB_STORE_RESERVE failed"
   REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
-  if [ -n "$SHAPE_CACHE_ON" ]; then
-    OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
-  fi
+  OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
   if shape_start_passed; then
     runner_exec mkdir -p /work/steps/shape || die "shape: mkdir /work/steps/shape in the runner failed"
     shape_own_late
@@ -528,23 +528,25 @@ shape_unschedule() {
 }
 
 shape_record() {
-  local bounds record max=$SHAPE_WARMUP_S
-  [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS
+  local bounds record max=$SHAPE_CACHE_WARMUP_SECONDS
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
   # shellcheck disable=SC2016
-  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson pe "$(jq -c '.production_env // {}' "$STATE")" --argjson up "$SHAPE_UPKEEP" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
+  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson pe "$(jq -c '.production_env // {}' "$STATE")" --slurpfile up <(printf '%s' "$SHAPE_UPKEEP") --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
     --argjson gf "$(jq -c '.github_fake // null | if . == null then null else {latency, image} end' "$STATE")" --arg mpd "${OPT[merges-per-day]:-}" \
-    --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
-    --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
-    --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
-    --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
+    --slurpfile steps <(printf '%s' "$SCRATCH_STEPS") --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
+    --slurpfile p <(printf '%s' "$PREWARM_STEPS_JSON") --slurpfile g <(printf '%s' "$SHAPE_GATE") --argjson late "$SHAPE_LATE" --slurpfile rates <(printf '%s' "$SHAPE_PREWARM_RATES") \
+    --slurpfile set <(printf '%s' "$SCRATCH_SETTINGS") --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
+    --argjson max "$max" --slurpfile r <(printf '%s' "$record") --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
     --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" --argjson sp "$(sql_proxy_record)" \
-    '{dispatch_env: $e, production_env: $pe, index_upkeep: $up, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
+    "$ONE_DOCUMENT_JQ"'
+    ($up | one("shape.json: index_upkeep")) as $up | ($steps | one("shape.json: steps")) as $steps | ($p | one("shape.json: prewarm_steps")) as $p
+    | ($set | one("shape.json: settings")) as $set | ($r | one("shape.json: warmup.replay")) as $r | ($g | one("shape.json: prewarm")) as $g | ($rates | one("shape.json: prewarm_rate_exit")) as $rates
+    | {dispatch_env: $e, production_env: $pe, index_upkeep: $up, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
       hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end), schedule: $sch,
-      warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r},
+      warmup: {data_cache: ($cache != ""), end_file: $end, min_s: $min, max_s: $max, replay: $r},
       copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
       copy_source_kind: (if $ck == "" then null else $ck end),
       start_by: (if $sb == "" then null else $sb end), run_started_at: ($r.start // null), sql_proxy: $sp}
@@ -585,8 +587,9 @@ kept_periods_measured() {
     restarts: ([($l[0].items // [])[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .restartCount][0] // 0)}]' \
     "$dir/pods.json" 2>/dev/null) || pods='[]'
   # shellcheck disable=SC2016 # jq's variables
-  jq -n --slurpfile m "$dir/meta.json" --arg stopped "$REPLAY_STOPPED_AT" --argjson pods "$pods" --argjson gap "$KEPT_HOUR_GAP_AFTER_SECONDS" \
-    '[{name: "hour", from: $m[0].window_start, to: $m[0].window_end, logs: "final-metrics-", gap_after_s: $gap, pods: $pods},
+  jq -n --slurpfile m "$dir/meta.json" --arg stopped "$REPLAY_STOPPED_AT" --slurpfile pods <(printf '%s' "$pods") --argjson gap "$KEPT_HOUR_GAP_AFTER_SECONDS" \
+    "$ONE_DOCUMENT_JQ"'($pods | one("the hour'"'"'s pods")) as $pods
+    | [{name: "hour", from: $m[0].window_start, to: $m[0].window_end, logs: "final-metrics-", gap_after_s: $gap, pods: $pods},
       {name: "drain", from: $m[0].window_end, to: $stopped, logs: "final-metrics-", ends: "planned_stop", gap_after_s: 0, pods: $pods}]' \
     >"$dir/$KEPT_PERIODS_FILE" || die "replay-mix $name: writing $dir/$KEPT_PERIODS_FILE failed"
 }
@@ -685,7 +688,8 @@ after_hour_servers_up() {
   for line in "${lines[@]}"; do
     copy_is_ours "deployment ${line% *}" ||
       die "refusing to scale deployment ${line% *} to ${line#* }: the lock does not give this run that deployment (above)"
-    kube scale deployment "${line% *}" --replicas "${line#* }" >/dev/null || die "kubectl could not scale deployment ${line% *} to ${line#* }"
+    copy_server_change dispatch "" "${line#* }" kube scale deployment "${line% *}" --replicas "${line#* }" >/dev/null ||
+      die "kubectl could not scale deployment ${line% *} to ${line#* }"
   done
 }
 
@@ -762,8 +766,9 @@ after_hour_run() {
   fi
   # shellcheck disable=SC2016 # jq's variables
   jq -n --arg su "$scale_up" --arg stopping "$REPLAY_STOPPING_AT" --arg stopped "$REPLAY_STOPPED_AT" --arg collected "$started" \
-    --arg lost "$lost" --argjson pods "$AFTER_HOUR_PODS" 'def t: if . == "" then null else . end;
-    {scale_up_at: ($su | t), step_stopping_at: ($stopping | t), step_stopped_at: ($stopped | t), collected_at: ($collected | t)}
+    --arg lost "$lost" --slurpfile pods <(printf '%s' "$AFTER_HOUR_PODS") "$ONE_DOCUMENT_JQ"'def t: if . == "" then null else . end;
+    ($pods | one("the restarted pods")) as $pods
+    | {scale_up_at: ($su | t), step_stopping_at: ($stopping | t), step_stopped_at: ($stopped | t), collected_at: ($collected | t)}
     + if $lost != "" then {lost: $lost} else ([$pods[] | select(.ready_at != null)] | sort_by(.ready_at) | first) as $f
       | {first_pod: $f.pod, first_ready_at: $f.ready_at, first_started_at: ([$pods[].started_at | strings] | min)} end' \
     >"$dir/$AFTER_HOUR_READY_FILE" || die "shape: writing $dir/$AFTER_HOUR_READY_FILE failed"
@@ -789,8 +794,9 @@ after_hour_run() {
   fi
   if [ -z "$lost" ] && [ -s "$dir/$KEPT_PERIODS_FILE" ]; then
     # shellcheck disable=SC2016 # jq's variables
-    jq --arg from "$scale_up" --arg to "$reads_ended" --argjson pods "$final" \
-      '. + [{name: "after_hour", from: $from, to: $to, logs: "after-", starts: "planned_restart", gap_after_s: 0, pods: [$pods[] | {pod, started_at, restarts}]}]' \
+    jq --arg from "$scale_up" --arg to "$reads_ended" --slurpfile pods <(printf '%s' "$final") \
+      "$ONE_DOCUMENT_JQ"'($pods | one("the restarted pods")) as $pods
+      | . + [{name: "after_hour", from: $from, to: $to, logs: "after-", starts: "planned_restart", gap_after_s: 0, pods: [$pods[] | {pod, started_at, restarts}]}]' \
       "$dir/$KEPT_PERIODS_FILE" >"$dir/$KEPT_PERIODS_FILE.new" && mv -- "$dir/$KEPT_PERIODS_FILE.new" "$dir/$KEPT_PERIODS_FILE" ||
       die "shape: adding item 2's restart to $dir/$KEPT_PERIODS_FILE failed"
   fi
@@ -815,7 +821,7 @@ swap_post_not_run() {
   local dir=$RUN_DIR/steps/shape
   note "shape: the index swap does not run: $1"
   # shellcheck disable=SC2016 # jq's variables
-  jq -n --arg m "$SWAP_MODE" --arg why "$1" '{mode: $m, not_run: $why}' >"$dir/$SWAP_FILE" || die "shape: writing $dir/$SWAP_FILE failed"
+  jq -n --arg m "$SWAP_MODE" --rawfile why <(printf '%s' "$1") '{mode: $m, not_run: $why}' >"$dir/$SWAP_FILE" || die "shape: writing $dir/$SWAP_FILE failed"
   runner_put "$dir/$SWAP_FILE" "/work/steps/shape/$SWAP_FILE"
   step_job_files shape "$SWAP_FILE"
 }
@@ -855,7 +861,7 @@ swap_stand_ins() {
 
 swap_follow() {
   # shellcheck disable=SC2016 # jq's variables
-  SWAP_PODS_SEEN=$(jq -c --argjson n "$1" '[(. + $n) | group_by(.pod)[] | last]' <<<"$SWAP_PODS_SEEN") || die "shape: recording the swap's pods failed"
+  SWAP_PODS_SEEN=$(jq -c --slurpfile n <(printf '%s' "$1") "$ONE_DOCUMENT_JQ"'[(. + ($n | one("the swap'"'"'s pods"))) | group_by(.pod)[] | last]' <<<"$SWAP_PODS_SEEN") || die "shape: recording the swap's pods failed"
   after_hour_follow "$1" "$RUN_DIR/steps/shape" /work/steps/shape swap
 }
 
@@ -1014,15 +1020,16 @@ swap_post() {
     lb=$((SWAP_STOPPED_S - start_s))
   fi
   # shellcheck disable=SC2016 # jq's variables
-  jq -n --arg mode "$SWAP_MODE" --arg asked "$SWAP_ASKED_AT" --arg up "$(swap_at "$SWAP_SCALE_UP_S")" --argjson pods "$SWAP_PODS_SEEN" \
-    --arg bs "$(swap_at "$SWAP_BACK_START_S")" --arg be "$(swap_at "$SWAP_BACK_END_S")" --argjson times "$SWAP_PSQL_TIMES" --arg read "$SWAP_BACK_READ" \
+  jq -n --arg mode "$SWAP_MODE" --arg asked "$SWAP_ASKED_AT" --arg up "$(swap_at "$SWAP_SCALE_UP_S")" --slurpfile pods <(printf '%s' "$SWAP_PODS_SEEN") \
+    --arg bs "$(swap_at "$SWAP_BACK_START_S")" --arg be "$(swap_at "$SWAP_BACK_END_S")" --argjson times "$SWAP_PSQL_TIMES" --rawfile read <(printf '%s' "$SWAP_BACK_READ") \
     --arg main "$SWAP_MAIN_READ" --arg bound "$(swap_at "$SWAP_BOUND_END_S")" --argjson bound_s "$SWAP_BOUND_SECONDS" \
-    --arg sl "$SWAP_START_LINE" --arg sa "$(swap_at "$start_s")" --arg el "$SWAP_END_LINE" --arg ea "$(swap_at "$end_s")" \
-    --arg fl "$SWAP_FAIL_LINE" --arg fa "$(swap_at "$fail_s")" --arg stopped "$(swap_at "$SWAP_STOPPED_S")" --arg def "$SWAP_DEF" \
-    --argjson next "$SWAP_NEXT" --argjson old "$SWAP_OLD" --arg ended "$SWAP_ENDED" --arg at "$(swap_at "$SWAP_ENDED_S")" --arg why "$SWAP_WHY" --argjson lb "$lb" '
+    --rawfile sl <(printf '%s' "$SWAP_START_LINE") --arg sa "$(swap_at "$start_s")" --rawfile el <(printf '%s' "$SWAP_END_LINE") --arg ea "$(swap_at "$end_s")" \
+    --rawfile fl <(printf '%s' "$SWAP_FAIL_LINE") --arg fa "$(swap_at "$fail_s")" --arg stopped "$(swap_at "$SWAP_STOPPED_S")" --rawfile def <(printf '%s' "$SWAP_DEF") \
+    --argjson next "$SWAP_NEXT" --argjson old "$SWAP_OLD" --arg ended "$SWAP_ENDED" --arg at "$(swap_at "$SWAP_ENDED_S")" --rawfile why <(printf '%s' "$SWAP_WHY") --argjson lb "$lb" "$ONE_DOCUMENT_JQ"'
     def t: if . == "" then null else . end;
     def line($l; $a): if $l == "" then null else {at: ($a | t), line: $l} end;
-    {mode: $mode, asked_at: ($asked | t), scale_up_at: ($up | t), servers: $pods,
+    ($pods | one("the swap'"'"'s pods")) as $pods
+    | {mode: $mode, asked_at: ($asked | t), scale_up_at: ($up | t), servers: $pods,
      index_back: (if $bs == "" then null else {started_at: $bs, ended_at: ($be | t), psql_times: $times, read: $read, ok: ($read == $main)} end),
      bound_s: $bound_s, bound_end: ($bound | t), build_start: line($sl; $sa), build_end: line($el; $ea), build_failure: line($fl; $fa),
      replay_stopped_at: ($stopped | t), search_items_search: ($def | t), search_items_search_next: $next, search_items_search_old: $old,
@@ -1031,9 +1038,10 @@ swap_post() {
   runner_put "$dir/$SWAP_FILE" "$step/$SWAP_FILE"
   if [ -n "$SWAP_SCALE_UP_S" ] && [ -s "$dir/$KEPT_PERIODS_FILE" ] && ((SWAP_SERVERS_STOPPED_S > SWAP_SCALE_UP_S)); then
     # shellcheck disable=SC2016 # jq's variables
-    jq --arg from "$(hold_at "$SWAP_SCALE_UP_S")" --arg to "$(hold_at "$SWAP_SERVERS_STOPPED_S")" --argjson pods "$SWAP_PODS_SEEN" \
+    jq --arg from "$(hold_at "$SWAP_SCALE_UP_S")" --arg to "$(hold_at "$SWAP_SERVERS_STOPPED_S")" --slurpfile pods <(printf '%s' "$SWAP_PODS_SEEN") \
       --arg killed "$REPLAY_KILLED_POD" --arg kat "$REPLAY_KILLED_AT" \
-      '. + [{name: "swap_index", from: $from, to: $to, logs: "swap-", ends: "planned_stop", gap_after_s: 0,
+      "$ONE_DOCUMENT_JQ"'($pods | one("the swap'"'"'s pods")) as $pods
+      | . + [{name: "swap_index", from: $from, to: $to, logs: "swap-", ends: "planned_stop", gap_after_s: 0,
         pods: [$pods[] | {pod, started_at, restarts} + (if .pod == $killed then {stopped_at: $kat} else {} end)]}]' \
       "$dir/$KEPT_PERIODS_FILE" >"$dir/$KEPT_PERIODS_FILE.new" && mv -- "$dir/$KEPT_PERIODS_FILE.new" "$dir/$KEPT_PERIODS_FILE" ||
       die "shape: adding the swap to $dir/$KEPT_PERIODS_FILE failed"
@@ -1119,11 +1127,12 @@ shape_idle_readings() {
 
 shape_warmup_plan() {
   SHAPE_CACHE_ON=""
-  [ "$(jq -r '.dataCacheEnabled == true' "$RUN_DIR/instance.json")" = true ] || return 0
-  [ -n "$SHAPE_CACHE_PLANNED" ] ||
-    die "shape: the clone $(state .cloudsql.instance) has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on, so the hub's claims hold no warm-up of $SHAPE_CACHE_WARMUP_SECONDS s; give the shape --data-cache"
-  SHAPE_CACHE_ON=1
-  note "shape: the clone's data cache is on, so the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in the runner pod $RUNNER_POD. The campaign touches it once the cache settled: Cloud Monitoring's data_cache/bytes_used of $(state .cloudsql.instance), which moves in steps of 15 GiB, took no step for 15,000 minutes over its size in GiB (27 minutes at 600 GB). For a run without a campaign, touch it then by hand: kubectl -n $NS exec $RUNNER_POD -c runner -- touch $SHAPE_WARMUP_END_FILE"
+  if [ "$(jq -r '.dataCacheEnabled == true' "$RUN_DIR/instance.json")" = true ]; then
+    [ -n "$SHAPE_CACHE_PLANNED" ] ||
+      die "shape: the clone $(state .cloudsql.instance) has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on"
+    SHAPE_CACHE_ON=1
+  fi
+  note "shape: the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in runner pod $RUNNER_POD. The campaign touches it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes. Missing minutes are waited for, never zero. At 2 hours the record says not settled"
 }
 
 # Cloud SQL's agent, a superuser whose sessions no login of ours may end, opens sessions on every
@@ -1294,6 +1303,7 @@ shape_prewarm() {
     else
       note "shape: the prewarm step $id ended at its yield or fix-room file before its restart, so it has no prewarm report"
     fi
+    isolated run_files_save "prewarm-$id"
     prewarm_cut_record "$id"
     [ -z "$PREWARM_CUT_WHY" ] || skip=$PREWARM_CUT_WHY
     [ "$id" = "$SHAPE_PAST_60" ] || continue
@@ -1334,6 +1344,7 @@ shape_prewarm_setting() {
   done
   [ -z "$setting" ] || IFS=, read -r -a own <<<"$setting"
   pairs+=(${own[@]+"${own[@]}"})
+  dispatch_env_compatible "$(jq -c --argjson s "$(prewarm_settings_json "$setting")" '.dispatch_env + $s' "$STATE")" "shape --prewarm $1"
   PREWARM_SET=$setting
   ((${#pairs[@]} > 0)) || return 0
   for d in $(dispatch_replicas | cut -d' ' -f1); do
@@ -1381,6 +1392,7 @@ shape_past_60_watch() {
       case $walked in
         0) note "replay-mix $name: the meaning graphs are walkable again, so the prewarm has ended; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
         1) note "replay-mix $name: the prewarm log did not grow for $SHAPE_GRAPH_STALL_AFTER, so the prewarm has ended at its last pass line with the meaning graphs not walkable; the step's window runs $SHAPE_PREWARM_SECONDS s at least" ;;
+        5) note "replay-mix $name: the meaning graphs are not measured: this server keeps no such record; the step records no warm time" ;;
         4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $step/$(prewarm_log_file "$name"), the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds; see $dir/$job.log" ;;
         *) die "replay-mix $name: loadgen graph-walkable after the $id step's restart ended with '$walked'; see $dir/$job.log" ;;
       esac
@@ -1481,21 +1493,33 @@ prewarm_graph_wait() {
   case $PREWARM_WRC in
     0) ;;
     1) note "replay-mix $name: the meaning graphs were not walkable again within the $rest s left of the step's window, or before its yield; the step's report says they did not return" ;;
+    5) note "replay-mix $name: the meaning graphs are not measured: this server keeps no such record; the step records no warm time" ;;
     4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log /work/steps/$name/$(prewarm_log_file "$name"), the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds; see $dir/$job.log" ;;
     *) die "replay-mix $name: loadgen graph-walkable after the $id step's ${PREWARM_KIND[$id]} ended with '$PREWARM_WRC'; see $dir/$job.log" ;;
   esac
 }
 
 shape_past_60_end() {
-  local name=$1 id=$PREWARM_STEP rate file=$RUN_DIR/steps/$1/prewarm-end-$PREWARM_STEP.json
-  rate=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$name/$(prewarm_rate_file "$name")" 2>/dev/null) &&
-    jq -e 'objects' <<<"$rate" >/dev/null 2>&1 || rate='{}'
+  local name=$1 id=$PREWARM_STEP rate record said missing="" file=$RUN_DIR/steps/$1/prewarm-end-$PREWARM_STEP.json
+  rate=$(prewarm_rate_file "$name")
+  record=$RUN_DIR/steps/$name/$rate
+  if ! said=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$name/$rate" 2>&1 >"$record"); then
+    missing="reading $rate in the runner failed: ${said:0:1000}"
+    rm -f -- "$record"
+  elif ! jq -e '.totals.read_bytes // .session_totals.read_bytes | numbers' "$record" >/dev/null 2>&1; then
+    missing="$rate is no record with a total of the bytes read"
+  fi
+  [ -z "$missing" ] || {
+    note "replay-mix $name: the bytes that the prewarm read are missing: $missing"
+    record=/dev/null
+  }
   # shellcheck disable=SC2016
-  jq -n --argjson r "$rate" --arg e "$SHAPE_PAST_60_ENDED" --arg at "$SHAPE_PAST_60_AT" --argjson scope "$SHAPE_SCOPE_BYTES" '
-    ($r.totals.read_bytes // $r.session_totals.read_bytes // 0) as $read | ([$scope - $read, 0] | max) as $left
+  jq -n --slurpfile r "$record" --arg e "$SHAPE_PAST_60_ENDED" --arg at "$SHAPE_PAST_60_AT" --argjson scope "$SHAPE_SCOPE_BYTES" --arg why "$missing" '
+    $r[0] as $r | ($r.totals.read_bytes // $r.session_totals.read_bytes) as $read | (if $read == null then null else [$scope - $read, 0] | max end) as $left
     | {ended: $e, at: $at, bytes_read: $read, bytes_left: $left,
-       projected_end: (if $e == "prewarm_end" or ($r.rate_bytes_per_s // 0) <= 0 then null
-         else ($at | fromdateiso8601) + ($left / $r.rate_bytes_per_s | ceil) | todateiso8601 end)}' >"$file" ||
+       projected_end: (if $e == "prewarm_end" or $left == null or ($r.rate_bytes_per_s // 0) <= 0 then null
+         else ($at | fromdateiso8601) + ($left / $r.rate_bytes_per_s | ceil) | todateiso8601 end)}
+      + (if $why == "" then {} else {bytes_missing: $why} end)' >"$file" ||
     die "replay-mix $name: writing $file failed"
   runner_put "$file" "/work/steps/$name/prewarm-end-$id.json"
   # shellcheck disable=SC2016
@@ -1506,12 +1530,13 @@ shape_past_60_end() {
 }
 
 graph_walkable_script() {
-  local out=$1 bounds="" bound kinds=${1%/*}/graph-kinds.json
+  local out=$1 bounds="" bound kinds=${1%/*}/graph-kinds.json copy=""
   shift
   for bound in ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}; do bounds+=" -bound '$bound'"; done
+  if state_is '.copy_image_migrated // false'; then copy=" -copy-meta $COPY_DIR/copy.json"; fi
   # shellcheck disable=SC2016
-  printf '# graph-walkable\nDSN_DBNAME=dispatch\n%s\n/work/loadgen graph-walkable -pg-file "$f" -wait %s%s -out %s -graph-kinds %s\n' \
-    "$COPY_DSN_ENV_PREFIX" "$*" "$bounds" "$out" "$kinds"
+  printf '# graph-walkable\nDSN_DBNAME=dispatch\n%s\n/work/loadgen graph-walkable -pg-file "$f" -wait %s%s -out %s -graph-kinds %s%s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$*" "$bounds" "$out" "$kinds" "$copy"
 }
 
 replay_graphs_warm() {
@@ -1537,7 +1562,7 @@ replay_graphs_warm() {
   [ -z "$output" ] || note "$output"
   scratch_step "graphs-warm-$name" "$started"
   case $rc in
-    0 | 1) ;;
+    0 | 1 | 5) ;;
     3) [ -n "$deadline" ] || die "replay-mix $name: loadgen graph-walkable ended late (exit 3), though its wait had no -deadline: $output" ;;
     4) die "replay-mix $name: loadgen graph-walkable refused its wait (exit 4): it cannot read its stall log $log, the catalog holds copies of a kind no --graph-bound gives a bound of, or an HNSW graph matches no kind of --graph-kinds: $output" ;;
     *) die "replay-mix $name: loadgen graph-walkable ended with exit $rc (above), so whether the meaning graphs are walkable is unknown and no replay ran" ;;
@@ -1562,6 +1587,8 @@ replay_graphs_warm() {
     note "shape: LATE: the step $name's graph wait reached $deadline, the dump's snapshot $SHAPE_DUMP_SNAPSHOT plus 24 hours, so its replay would start after the dump turned 24 hours old: $SHAPE_LATE_NOTE. Tell the architect"
   elif ((rc == 1)); then
     note "replay-mix $name: loadgen graph-walkable gave up before the meaning graphs were walkable ($out), so the step is void for a cold graph: neither its replay nor any later step's runs, and the run ends with its record, down and the clone's delete"
+  elif ((rc == 5)); then
+    note "replay-mix $name: the meaning graphs are not measured: this server keeps no such record; no replay ran and no graph is recorded warm"
   fi
 }
 
@@ -1681,4 +1708,55 @@ replay_arm_prewarm() {
       ready_at: $d, ready_source: "first accepted connection", graphs_walkable_wait_s: $w, graphs_walkable_exit: $x}' >"$RUN_DIR/steps/$name/prewarm-arm-$id.json" ||
     die "replay-mix $name: writing prewarm-arm-$id.json failed"
   runner_put "$RUN_DIR/steps/$name/prewarm-arm-$id.json" "/work/steps/$name/prewarm-arm-$id.json"
+}
+
+job_log_keep() { tee -a -- "$RUN_DIR/$JOB_LOG_FRAMES"; }
+
+job_log_held() { grep -E '^loadtest-file [^ ]+ [^ ]+ (begin|end)( |$)' -- "$RUN_DIR/$JOB_LOG_FRAMES" 2>/dev/null || true; }
+
+run_files_save() {
+  local step=${1:-} file bounds=(-run "${RUN_NAME:-$RUN}" -max-bytes "$FILES_SAVE_BYTES" -max-time "$((FILES_SAVE_SECONDS / 2))s")
+  if [ -n "$step" ]; then
+    files_save "the runner pod's files of the step $step" runner_exec -i -t "$FILES_SAVE_SECONDS" \
+      /work/loadgen job-files -tree "/work/steps/$step" -prefix "steps/$step" "${bounds[@]}" -held -
+    return 0
+  fi
+  [ -d "$RUN_DIR/steps" ] || return 0
+  files_save "the runner pod's files of the steps" runner_exec -i -t "$FILES_SAVE_SECONDS" \
+    /work/loadgen job-files -tree /work/steps -prefix steps "${bounds[@]}" -held -
+  mkdir -p -- "$RUN_DIR/steps/shape"
+  for file in verbs.json instance.json run.json shape.json cgroup.jsonl "$HUB_STORE_READINGS"; do
+    [ ! -f "$RUN_DIR/$file" ] || cp -f -- "$RUN_DIR/$file" "$RUN_DIR/steps/shape/$file" || note "shape: $file could not be put beside the Job's own files of the steps"
+  done
+  files_save "the Job's own files of the steps" loadgen_local job-files -tree "$RUN_DIR/steps" -prefix steps-job "${bounds[@]}" -held -
+}
+
+files_save() {
+  local what=$1 dir pid rc=0 deadline=$((EPOCHSECONDS + FILES_SAVE_SECONDS))
+  shift
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/cluster-save.XXXXXX") || {
+    note "shape: $what were not handed over: no directory could be made for them"
+    return 0
+  }
+  job_log_held >"$dir/held"
+  local -
+  set -m
+  (set +m; "$@") <"$dir/held" >"$dir/out" 2>"$dir/err" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((EPOCHSECONDS >= deadline)); then
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      note "shape: the handover of $what did not end within $FILES_SAVE_SECONDS s and was stopped"
+      break
+    fi
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null || rc=$?
+  [ ! -s "$dir/err" ] || cat -- "$dir/err" >&2
+  if ((rc == 0)); then
+    job_log_keep <"$dir/out" || note "shape: $JOB_LOG_FRAMES does not hold $what, though the Job's log does"
+  else
+    note "shape: $what were not handed over (exit $rc, above)"
+  fi
+  rm -rf -- "$dir"
 }
