@@ -14,6 +14,41 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type write func(context.Context, pgx.Tx) error
+
+// meet runs first and then second, each up to its wait behind the rows that stop locks, and lets both go.
+func (r *keptRig) meet(stop string, first, second write) {
+	r.t.Helper()
+	held, err := r.store.Pool().BeginTx(r.ctx, pgx.TxOptions{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(r.ctx) }()
+	if _, err := held.Exec(r.ctx, stop); err != nil {
+		r.t.Fatalf("%s: %v", stop, err)
+	}
+	done := make(chan error, 2)
+	for waiting, run := range []write{first, second} {
+		go func() {
+			done <- Transact(r.ctx, r.store.Pool(), run)
+		}()
+		testwait.Eventually(r.t, fmt.Sprintf("transaction %d of 2 to wait", waiting+1), func() bool {
+			var blocked int
+			err := r.store.Pool().QueryRow(r.ctx, `select count(*) from pg_stat_activity
+				where datname = current_database() and `+lockwaittest.Waiting).Scan(&blocked)
+			return err == nil && blocked == waiting+1
+		})
+	}
+	if err := held.Commit(r.ctx); err != nil {
+		r.t.Fatalf("let the rows go: %v", err)
+	}
+	for range 2 {
+		if err := testwait.Receive(r.t, "both transactions to end", done); err != nil {
+			r.t.Error(err)
+		}
+	}
+}
+
 // Each case stops two transactions at the approval of LEGION-300, in an order in which each would then need what the
 // other holds if one of them took the approval before a decision.
 func TestNoTransactionTakesAKeptApprovalBeforeADecision(t *testing.T) {
@@ -21,7 +56,6 @@ func TestNoTransactionTakesAKeptApprovalBeforeADecision(t *testing.T) {
 	const tree, child, other, third = "LEGION-300", "LEGION-301", "LEGION-302", "LEGION-303"
 	const named, held, moved = "dispatch://LEGION-300/ask/named", "dispatch://LEGION-300/ask/held", "dispatch://LEGION-300/ask/moved"
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-300", Approved: 3, Latest: 4}
-	type write func(context.Context, pgx.Tx) error
 	delivery := func(r *keptRig, id string, issue, ref string) supervise.Delivery {
 		d := r.task(id, issue, ref)
 		var kept record.KeptDecisions
@@ -147,34 +181,30 @@ func TestNoTransactionTakesAKeptApprovalBeforeADecision(t *testing.T) {
 			r.exec(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version) values ($1, 'spec', $2, $3, $4)`,
 				tree, approval.Artifact, approval.Approved, approval.Latest)
 			first, second := arrange(r)
-			stop, err := r.store.Pool().BeginTx(r.ctx, pgx.TxOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = stop.Rollback(r.ctx) }()
-			if _, err := stop.Exec(r.ctx, "select 1 from readmitted_approvals where issue = $1 for update", tree); err != nil {
-				t.Fatalf("hold the approval: %v", err)
-			}
-			done := make(chan error, 2)
-			for waiting, run := range []write{first, second} {
-				go func() {
-					done <- Transact(r.ctx, r.store.Pool(), run)
-				}()
-				testwait.Eventually(t, fmt.Sprintf("transaction %d of 2 to wait", waiting+1), func() bool {
-					var blocked int
-					err := r.store.Pool().QueryRow(r.ctx, `select count(*) from pg_stat_activity
-						where datname = current_database() and `+lockwaittest.Waiting).Scan(&blocked)
-					return err == nil && blocked == waiting+1
-				})
-			}
-			if err := stop.Commit(r.ctx); err != nil {
-				t.Fatalf("let the approval go: %v", err)
-			}
-			for range 2 {
-				if err := testwait.Receive(t, "both transactions to end", done); err != nil {
-					t.Error(err)
-				}
-			}
+			r.meet("select 1 from readmitted_approvals where issue = '"+tree+"' for update", first, second)
 		})
+	}
+}
+
+// The copy of a message takes its claims over under no tree lock, so it can meet the end of a message that names the
+// same decisions. The rows stand in the table in the order opposite to that of their refs.
+func TestAMoveOfClaimsLocksItsDecisionsInOrder(t *testing.T) {
+	t.Parallel()
+	const tree, first, last = "LEGION-300", "dispatch://LEGION-300/ask/a", "dispatch://LEGION-300/ask/b"
+	r := newKeptRig(t)
+	r.issue(tree, tree)
+	from, to := r.startRow(tree), r.startRow(tree)
+	r.keep(tree, last, from)
+	r.keep(tree, first, from)
+	named := record.KeptDecisions{Decisions: []record.DecisionMark{{Issue: tree, Ref: last, At: r.at}, {Issue: tree, Ref: first, At: r.at}}}
+	r.meet("select 1 from parked_decisions where ref = '"+first+"' for update", func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().ReleaseNoticeClaims(ctx, tx, tree, 999, named)
+	}, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().MoveKeptClaims(ctx, tx, from, to)
+	})
+	for _, ref := range []string{first, last} {
+		if _, claimedBy, _, _ := r.row(ref); claimedBy != to {
+			t.Errorf("%s is claimed by outbox row %d, want the copy %d", ref, claimedBy, to)
+		}
 	}
 }

@@ -725,6 +725,12 @@ func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree strin
 }
 
 func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "select 1 from parked_decisions where claimed_by = $1 order by issue, ref for update", from); err != nil {
+		return fmt.Errorf("lock the decisions that outbox row %d claims: %w", from, err)
+	}
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
 		if _, err := tx.Exec(ctx, "update "+table+" set claimed_by = $2 where claimed_by = $1", from, to); err != nil {
 			return fmt.Errorf("move the claims of outbox row %d to %d: %w", from, to, err)
