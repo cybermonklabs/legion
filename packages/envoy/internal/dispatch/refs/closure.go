@@ -90,8 +90,32 @@ const closureLinkKinds = "$3"
 
 const closureViewer = "$4"
 
-func blockRefLinked(alias string) string {
-	return textLink(alias, closureLinkKinds) + ` and ` + blockRefListed(alias, alias+`.to_id`)
+func blockRefLinked(alias, declared string) string {
+	return textLink(alias, closureLinkKinds) + ` and ` + blockRefListedAmong(alias, alias+`.to_id`, declared)
+}
+
+const declaredTargets = `declared_targets (type, name, seq, targets) as materialized (
+			select held.to_id, attribute.attributes->>'name', held.seq,
+			       case when attribute.attributes ? 'targets'
+			            then array(select jsonb_array_elements_text(attribute.attributes->'targets')) end
+			from graph_tuples held
+			join graph_nodes attribute on attribute.kind = held.from_kind and attribute.id = held.from_id and attribute.state <> 'gone'
+			where held.kind = 'attribute_of' and held.to_kind = 'supertag' and held.from_kind = 'attribute' and held.asserted
+			  and not exists (
+				select 1 from graph_tuples later
+				where later.from_kind = held.from_kind and later.from_id = held.from_id and later.kind = held.kind
+				  and later.to_kind = held.to_kind and later.to_id = held.to_id and later.seq > held.seq
+			  )
+		)`
+
+func declaredPointerTargets(alias string) string {
+	return `(
+				select declared.targets from document_blocks source
+				join declared_targets declared on declared.type = source.type and declared.name = ` + alias + `.kind
+				where source.node_id = ` + alias + `.from_node
+				order by declared.seq desc
+				limit 1
+			)`
 }
 
 func closureViewerParam() string { return closureViewer }
@@ -109,7 +133,7 @@ func linksOut() string {
 			from own_documents o
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id,
-				       ` + blockRefLinked("r") + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts
+				       ` + blockRefLinked("r", blockPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts
 				from block_refs r
 				where r.artifact_id = o.id
 				offset 0
@@ -217,7 +241,7 @@ func linksIn(viewer func() string) string {
 	const refsNames, blockNames = `from_kind, from_id, kind, to_kind, to_id`, `from_kind, from_id, kind, to_kind, to_id, counts`
 	refsColumns := `r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id`
 	documentColumns := `'artifact', r.artifact_id::text, r.kind, r.to_kind, r.to_id,
-					` + blockRefLinked("r") + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen)
+					` + blockRefLinked("r", declaredPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen)
 	blockLinks := []string{byKeys(documentColumns, `block_refs r`, blockNames)}
 	rangeReads := []string{
 		byRange("refs", refsColumns+`, true`, `refs r`, blockNames),
@@ -254,8 +278,9 @@ func linksIn(viewer func() string) string {
 			`) + `
 		),
 		keys (kind, ids) as (
-			select t.kind, array_agg(t.id) from targets t group by t.kind
+			select t.kind, array_agg(t.id order by t.id) from targets t group by t.kind
 		),
+		` + declaredTargets + `,
 		ranges (kind, low, high, via_kind, via_id) as (
 			` + strings.Join(ranges, `
 			union all

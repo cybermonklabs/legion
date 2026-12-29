@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -90,8 +91,15 @@ func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q d
 	return appliedInTx(ctx, db, effect, write)
 }
 
+func beginWindowWrite(ctx context.Context, db windowDB) (pgx.Tx, error) {
+	if pool, ok := db.(duty.Writer); ok {
+		return duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	}
+	return db.Begin(ctx)
+}
+
 func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
-	tx, err := db.Begin(ctx)
+	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return err
 	}
