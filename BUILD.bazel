@@ -30,7 +30,7 @@ tool_harness_test(
 )
 
 # Each part writes every fixture of the test but makes only every eighth of its
-# 260 check runs, so no part makes them all one after another.
+# check runs, so no part makes them all one after another.
 _CHECK_RELEASE_CREDENTIALS_PARTS = 8
 
 [
