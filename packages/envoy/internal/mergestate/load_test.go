@@ -231,7 +231,7 @@ func (b *loadBucket) Delete(key string, revision uint64) error {
 }
 
 func (b *loadBucket) Scan(_ context.Context, filter string, visit func(string, []byte) error) error {
-	prefix, _, _ := strings.Cut(strings.TrimSuffix(filter, AllKeys), "*")
+	prefix, _, _ := strings.Cut(strings.TrimSuffix(filter, ">"), "*")
 	type entry struct {
 		key   string
 		value []byte
@@ -243,7 +243,9 @@ func (b *loadBucket) Scan(_ context.Context, filter string, visit func(string, [
 		if !strings.HasPrefix(key, prefix) {
 			break
 		}
-		entries = append(entries, entry{key, b.values[key].value})
+		if keyMatches(filter, key) {
+			entries = append(entries, entry{key, b.values[key].value})
+		}
 	}
 	b.mu.Unlock()
 	for _, kept := range entries {
