@@ -113,6 +113,9 @@ pub struct Today {
     /// Each answer to "may it be kept" in this run that said all that it rests on, with what that is. It is never a layer,
     /// and the load program is asked it where it rests on the load.
     grounds: Map<Key, (Answer, Vec<NoteNo>)>,
+    /// On what each answer of this run rests that is no layer, or whose layer went: "may it be kept", and one under which
+    /// something changed while it was found. A unit can be kept by it, and nothing else says later on what that rests.
+    unlayered: Map<Key, Set<QuestionNo>>,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -482,7 +485,7 @@ impl Today {
     }
 
     /// [`Today::rests_on`], also through the layers that the store kept, for an answer that a layer gave in this attempt
-    /// and that nobody found anew: what that layer rests on.
+    /// and that nobody found anew: what that layer rests on. And through each answer of this run that is no layer.
     pub fn rests_on_or_layered(
         &self,
         facts: &crate::facts::Facts,
@@ -498,12 +501,23 @@ impl Today {
             if seen.insert(question) {
                 let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
                 next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
-                let layers = [(asker, question), (None, question)].map(|key| self.layers.get(&key));
-                let notes = layers.into_iter().flatten().flat_map(|layer| layer.notes.iter());
+                let notes = self.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
                 next.extend(notes.map(|note| facts.notes.get(*note).question));
+                next.extend(self.unlayered(asker, question).flatten());
             }
         }
         false
+    }
+
+    /// The layers that have the answer to a question: the one for this asker, and the one for all.
+    pub fn layers_of(&self, asker: Option<AskerNo>, question: QuestionNo) -> impl Iterator<Item = &Layer> {
+        [(asker, question), (None, question)].into_iter().filter_map(|key| self.layers.get(&key))
+    }
+
+    /// On what an answer of this run rests that is no layer, for this asker and for all. Where that has another answer by now,
+    /// or had one for a while, nobody knows whether the plug-in still says the same.
+    pub fn unlayered(&self, asker: Option<AskerNo>, question: QuestionNo) -> impl Iterator<Item = &Set<QuestionNo>> {
+        [(asker, question), (None, question)].into_iter().filter_map(|key| self.unlayered.get(&key))
     }
 
     /// The answer for this asker. What nobody found is not known.
@@ -633,8 +647,11 @@ impl Today {
                     self.found.insert(key, layer.found.clone());
                 } else {
                     self.counts.dropped += 1;
-                    let notes = layer.notes.iter().map(|note| from.store.facts.notes.get(*note).question).collect();
+                    let notes: Vec<QuestionNo> =
+                        layer.notes.iter().map(|note| from.store.facts.notes.get(*note).question).collect();
                     self.layers.remove(&key);
+                    // A unit can have been kept by it before.
+                    self.unlayered.entry(key).or_default().extend(&notes);
                     ask.push((key.1, notes));
                 }
             }
@@ -843,7 +860,7 @@ impl Today {
             let (began, seen) = if is_layer { (layers_began, &mut seen_by_layers) } else { (self.began, &mut seen) };
             let mut steady = found.answer != Answer::Unknown || found.by_asker;
             let mut notes = Vec::with_capacity(rests_on.len());
-            for rest in rests_on {
+            for &rest in &rests_on {
                 let answer = self.answer(asker, rest).clone();
                 let since = began.map(|began| {
                     let from = &*from;
@@ -851,6 +868,9 @@ impl Today {
                 });
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
+            }
+            if !(steady && is_layer) && !rests_on.is_empty() {
+                self.unlayered.entry(key).or_default().extend(rests_on);
             }
             if !steady {
                 continue;

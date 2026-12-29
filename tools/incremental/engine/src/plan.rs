@@ -14,6 +14,8 @@ pub struct Plan {
     by_name: HashMap<String, No>,
     ready: Vec<No>,
     held_back: Vec<No>,
+    /// Whether a unit was taken before one from which it turned out to read had its end.
+    took_early: bool,
 }
 
 struct Planned {
@@ -141,6 +143,7 @@ impl Plan {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
             let waits = |one: &Planned| one.is_needed && !one.is_decided && one.waits == 0;
             self.ready = (0..self.all.len()).filter(|no| waits(&self.all[*no])).collect();
+            self.took_early |= !self.ready.is_empty();
         }
         // One can be ready twice: as one that waits only to read, and again once it waits for nothing. A portion of such
         // ones alone would look like the end, while others are ready.
@@ -150,6 +153,12 @@ impl Plan {
         let ready = ready.into_iter().filter(|no| !std::mem::replace(&mut self.all[*no].is_decided, true));
         let ready: Vec<No> = ready.collect();
         ready.into_iter().map(|no| self.all[no].unit.clone()).collect()
+    }
+
+    /// Whether each unit that was taken had all before it that the list says, and the list was whole from the start: no unit
+    /// adds others to it.
+    pub fn is_in_order(&self) -> bool {
+        !self.took_early && !self.all.iter().any(|one| one.unit.makes)
     }
 
     /// This unit was taken, and is ready again once [`Plan::release`] is called.
@@ -299,6 +308,26 @@ mod tests {
         let mut plan = plan();
         assert_eq!(plan.take(false, usize::MAX).len(), 1, "only `a` is ready");
         plan.circle();
+    }
+
+    #[test]
+    fn a_plan_is_out_of_order_once_a_unit_is_taken_early_or_where_one_makes_others() {
+        let mut plan = plan();
+        for unit in ["a", "b"] {
+            assert_eq!(plan.take(true, 1).len(), 1);
+            plan.settle(unit, true).expect(unit);
+        }
+        assert!(plan.take(true, 1).is_empty() && plan.is_in_order());
+        let mut plan = Plan::default();
+        plan.add(None, &[unit(r#"{"unit":"a","makes":true}"#)], &BTreeMap::new(), |_| true).expect("it takes the unit");
+        assert!(!plan.is_in_order());
+        // Each of two units turned out to read from the other, so one is taken before the other has its end.
+        let mut plan = Plan::default();
+        let reads = [("a", "b"), ("b", "a")].map(|(one, other)| (one.to_owned(), [other.to_owned()].into()));
+        let units = [unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#)];
+        plan.add(None, &units, &BTreeMap::from(reads), |_| true).expect("it takes the units");
+        assert!(plan.take(false, 1).is_empty() && plan.is_in_order());
+        assert!(plan.take(true, 1).len() == 1 && !plan.is_in_order());
     }
 
     /// `a` and `b` turned out to read from each other, so both are ready where nothing runs, and `b` is ready a second time

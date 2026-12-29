@@ -34,6 +34,11 @@ impl End {
     pub fn is_good(&self) -> bool {
         matches!(self, Self::Kept(_) | Self::Restored(_) | Self::Ran(..))
     }
+
+    /// Whether the unit ran or an output of it was put back.
+    fn did_something(&self) -> bool {
+        !matches!(self, Self::Kept(_) | Self::CannotRun(_) | Self::Unplaced(_))
+    }
 }
 
 /// Settles these units and all that they need, or all units where `wanted` is empty. Up to `jobs` requests to run units
@@ -273,7 +278,7 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
 
 /// Asks for the units of the project, or for those that a unit made. A wanted unit that is not among those of the project can
 /// be one that another unit makes, and nobody knows which, so each unit that makes others is wanted then.
-fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<()> {
+fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<Rc<[Unit]>> {
     let units = engine.units(maker)?;
     let of_project: BTreeMap<&str, bool> = units.iter().map(|unit| (unit.unit.as_str(), unit.makes)).collect();
     let seeks = maker.is_none() && wanted.iter().any(|one| !of_project.contains_key(one.as_str()));
@@ -285,7 +290,8 @@ fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[Str
         engine.meet(needed(&units, |unit| maker.is_some() || is_wanted(unit)));
     }
     let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
-    plan.add(maker, &units, &reads, is_wanted)
+    plan.add(maker, &units, &reads, is_wanted)?;
+    Ok(units)
 }
 
 /// Those of these units that are wanted, with all that they need.
@@ -324,6 +330,8 @@ struct Drive<'a, 'b> {
     wanted: &'a [String],
     jobs: usize,
     plan: Plan,
+    /// The units of the project, as `plan` got them.
+    listed: Option<Rc<[Unit]>>,
     /// The units that have a result and make others, for which nobody asked yet.
     makers: Vec<String>,
     settled: HashMap<String, Settled>,
@@ -361,6 +369,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             wanted,
             jobs: jobs.max(1),
             plan: Plan::default(),
+            listed: None,
             makers: Vec::new(),
             settled: HashMap::new(),
             decided: HashMap::new(),
@@ -412,11 +421,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             if let Some((unit, need)) = self.plan.waiting().next() {
                 return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
             }
-            let ran = self
-                .settled
-                .values()
-                .any(|one| !matches!(one.end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
-            if !ran || !self.list_again()? {
+            if !self.settled.values().any(|one| one.end.did_something()) || !self.list_again()? {
                 let needed: BTreeSet<&str> = self.plan.needed().collect();
                 let ends = self.settled.into_iter().filter(|(unit, _)| needed.contains(unit.as_str()));
                 return Ok(ends.map(|(unit, one)| (unit, one.end)).collect());
@@ -430,7 +435,31 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     fn list(&mut self, maker: Option<&str>) -> Result<()> {
-        list(self.engine, &mut self.plan, maker, self.wanted)
+        let units = list(self.engine, &mut self.plan, maker, self.wanted)?;
+        if maker.is_none() {
+            self.listed = Some(units);
+        }
+        Ok(())
+    }
+
+    /// Whether nothing that ran or came back can have changed the order in which the units were decided: the project has the
+    /// same units, each was decided after all that it needs and reads from, and what ran changed neither from which unit
+    /// another one reads nor read itself from one that was settled later. Then a new list would say to decide nothing again,
+    /// and this asks only about what ran, and not about each path of the project.
+    fn is_still_in_order(&mut self) -> Result<bool> {
+        let units = self.engine.units(None)?;
+        if !self.plan.is_in_order() || !self.listed.as_ref().is_some_and(|listed| Rc::ptr_eq(listed, &units)) {
+            return Ok(false);
+        }
+        let did = self.settled.iter().filter(|(_, one)| one.end.did_something());
+        let did: Vec<Unit> = did.filter_map(|(unit, _)| self.plan.unit(unit).cloned()).collect();
+        let Some(reads) = self.engine.reads_since(&units, &did)? else { return Ok(false) };
+        // One without an end is not wanted here, and did nothing.
+        let is_before = |unit: &str, other: &str| match (self.settled.get(unit), self.settled.get(other)) {
+            (Some(one), Some(other)) => other.settled <= one.decided,
+            _ => true,
+        };
+        Ok(reads.iter().all(|(unit, others)| others.iter().all(|other| is_before(unit, other))))
     }
 
     /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing
@@ -438,6 +467,9 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn list_again(&mut self) -> Result<bool> {
         // What each unit made is read from its record.
         self.engine.flush()?;
+        if self.is_still_in_order()? {
+            return Ok(false);
+        }
         self.plan = Plan::default();
         self.list(None)?;
         loop {
@@ -589,8 +621,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         let (mut given, mut done) = (self.engine.give_all(&asked)?.into_iter(), Vec::with_capacity(asked.len()));
         for (unit, verdict) in taken {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
-            let has_made =
-                before.is_some_and(|end| !matches!(end, End::Kept(_) | End::CannotRun(_) | End::Unplaced(_)));
+            let has_made = before.is_some_and(End::did_something);
             let was_good = before.is_some_and(End::is_good);
             if has_made && !matches!(verdict, Verdict::Keep { .. }) {
                 self.twice.insert(unit.unit.clone());

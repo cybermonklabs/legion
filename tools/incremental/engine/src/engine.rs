@@ -12,7 +12,7 @@ use crate::message::{
 use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program, WithoutRun};
 use crate::profile;
-use crate::reads::{Places, Reads};
+use crate::reads::{Places, Reads, ReadsFrom};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
@@ -375,6 +375,27 @@ pub struct Ready {
     maker: Maker,
     today: Today,
     stamps: Stamps,
+}
+
+/// Gives, for a question of a unit, those on which its answer rests, through other answers and through the layers that the
+/// store kept. Where it rests on nothing, which is so for every question of a project whose plug-in gives no such answer, the
+/// walk ends at the question itself: one look in what this attempt found, one in the layers, and no path.
+fn rests_on<'e>(
+    store: &'e Store,
+    today: &'e Today,
+    held: &'e HashMap<String, Held>,
+) -> impl Fn(&str, QuestionNo) -> Vec<QuestionNo> + 'e {
+    move |unit, question| {
+        let asker = held.get(unit).and_then(|held| held.asker);
+        let rests = std::cell::RefCell::new(Vec::new());
+        today.rests_on_or_layered(&store.facts, asker, question, |one| {
+            if one != question {
+                rests.borrow_mut().push(one);
+            }
+            false
+        });
+        rests.into_inner()
+    }
 }
 
 impl Ready {
@@ -1046,22 +1067,25 @@ impl<'a> Engine<'a> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
-        let (store, world, today, held) = (&self.store, &self.world, &self.today, &self.held);
-        // The questions on which the answer to one rests, through other answers and through the layers that the store
-        // kept. Where nothing rests on it, which is every question of a project whose plug-in gives no such answer, the
-        // walk ends at the question itself: one look in what this attempt found, one in the layers, and no path.
-        let rests_on = |unit: &str, question| {
-            let asker = held.get(unit).and_then(|held| held.asker);
-            let rests = std::cell::RefCell::new(Vec::new());
-            today.rests_on_or_layered(&store.facts, asker, question, |one| {
-                if one != question {
-                    rests.borrow_mut().push(one);
-                }
-                false
-            });
-            rests.into_inner()
-        };
-        Ok(self.reads.of(store, world, units, makers, &self.touched_by, rests_on))
+        let rests_on = rests_on(&self.store, &self.today, &self.held);
+        Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by, rests_on))
+    }
+
+    /// From which units the units of the project read, as far as that is another thing since they were listed: `did` are all
+    /// that did something since then. For these it is all from which they read, and for the others only that on which an
+    /// answer of the plug-in rests, which may have come only now. `None` where it can be more than that: an output is at a path
+    /// where none was, or a path that led to an output of theirs, or through one, leads elsewhere.
+    pub fn reads_since(&mut self, units: &[Unit], did: &[Unit]) -> Result<Option<Vec<ReadsFrom>>> {
+        let names = || did.iter().map(|unit| unit.unit.as_str());
+        let paths = self.reads.paths();
+        self.reads(&[], names())?;
+        if self.reads.paths() != paths || !self.reads.lead_as_before(&self.store, &self.world, names()) {
+            return Ok(None);
+        }
+        let all_of_these = self.reads(did, names())?;
+        let rests_on = rests_on(&self.store, &self.today, &self.held);
+        let by_answers = self.reads.of_answers(&self.store, &self.world, units, rests_on);
+        Ok(Some(all_of_these.into_iter().chain(by_answers).collect()))
     }
 
     /// How often this engine waited until the clock of the files moved on, before it looked at anything.
@@ -1080,7 +1104,8 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether this unit may have seen something else than what is there now at some path where one of these others makes
-    /// something, by the record that it was kept for or that its run made.
+    /// something, by the record that it was kept for or that its run made. What an answer of the plug-in rests on counts too:
+    /// where that answer is no layer ([`Today::unlayered`]), it counts as another one if it rests on such a path at all.
     pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> bool {
         if self.held.get(unit).is_some_and(|held| held.moved) {
             return true;
@@ -1093,12 +1118,38 @@ impl<'a> Engine<'a> {
                 |makers: &Makers, place: &Path| makers.around(place).into_iter().any(|unit| others.contains(unit));
             places.any(|(place, _)| around(&self.made, place) || around(&self.touched, place))
         };
+        let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut ways = Ways::new(&self.world);
-        let mut notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
-        notes.any(|note| {
-            let question = self.store.facts.questions.get(note.question);
-            ways.of(question).is_some_and(is_theirs) && self.world.answer(question).as_ref() != Some(&note.answer)
-        })
+        let mut next: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
+        let mut seen: Set<NoteNo> = Set::default();
+        while let Some(number) = next.pop() {
+            if !seen.insert(number) {
+                continue;
+            }
+            let note = facts.notes.get(number);
+            let question = facts.questions.get(note.question);
+            if let Some(at) = ways.of(question) {
+                if is_theirs(at) && self.world.answer(question).as_ref() != Some(&note.answer) {
+                    return true;
+                }
+                continue;
+            }
+            for layer in self.today.layers_of(asker, note.question) {
+                // Another unit was decided since, and got another answer.
+                if !layer.found.by_asker && layer.found.answer != note.answer {
+                    return true;
+                }
+                next.extend(&layer.notes);
+            }
+            // Nobody kept what that answer was, and with which answer of the other.
+            if self.today.unlayered(asker, note.question).next().is_some() {
+                let mut rests = rests_on(&self.store, &self.today, &self.held)(unit, note.question).into_iter();
+                if rests.any(|one| ways.of(facts.questions.get(one)).is_some_and(is_theirs)) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Looks at everything anew, because another run worked in this project since these units were decided: drops every

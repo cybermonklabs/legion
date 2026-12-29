@@ -2989,3 +2989,29 @@ fn the_others_are_decided_while_a_unit_runs() {
         assert!(while_it_ran > 1000, "{jobs} at a time: only {while_it_ran} of {all} questions came before its end");
     }
 }
+
+/// A unit reads the output of another one for the first time, and that one ends after the first was decided. Nothing is at a
+/// new path, and the one that read is decided again all the same.
+#[test]
+fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
+    let scratch = Scratch::new();
+    scratch.write("reads", "own");
+    scratch.write("own", "1");
+    scratch.write("in", "1");
+    let run = |name: &str| {
+        if name == "makes" {
+            scratch.write("made", &scratch.read("in"));
+            return with_path(done(name, vec![Asked::Alone(file("in"))]), "out", "made");
+        }
+        let from = scratch.read("reads");
+        scratch.write("read", &scratch.read(&from));
+        with_path(done(name, vec![Asked::Alone(file("reads")), Asked::Alone(file(&from))]), "out", "read")
+    };
+    let mut plugin = Closures::new(vec![unit("reader"), unit("makes")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("reads", "made");
+    scratch.write("in", "2");
+    (plugin.takes, plugin.slowest) = (4, Some("makes".to_owned()));
+    let ends = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap();
+    assert_eq!(scratch.read("read"), "2", "{ends:?}");
+}
