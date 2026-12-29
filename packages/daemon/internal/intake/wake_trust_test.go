@@ -199,9 +199,10 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	js := testnats.InProcessJetStream(t)
 	const streamID = "wake-replay-stream"
 	const subject = "notifications.legion.capture.wake"
+	const privateSubject = "private.CAPTURE.notifications.legion.capture.wake"
 	const name = "legion-go-CAPTURE-wake-project"
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream,
-		Subjects: []string{"notifications.>"}, Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: streamID}})
+		Subjects: []string{"notifications.>", "private.*.notifications.legion.*.wake"}, Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: streamID}})
 	pool := migratedPool(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.AckWait = testwait.Remaining(t)
@@ -210,7 +211,11 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliver := func(body []byte) (jetstream.Msg, *jetstream.MsgMetadata) {
+	privateCopy, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "test-private-copy", FilterSubject: privateSubject, AckPolicy: jetstream.AckExplicitPolicy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliverOn := func(c jetstream.Consumer, subject string, body []byte) (jetstream.Msg, *jetstream.MsgMetadata) {
 		t.Helper()
 		if _, err := js.Publish(ctx, subject, body); err != nil {
 			t.Fatal(err)
@@ -227,6 +232,10 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 		return message, meta
+	}
+	deliver := func(body []byte) (jetstream.Msg, *jetstream.MsgMetadata) {
+		t.Helper()
+		return deliverOn(c, subject, body)
 	}
 	eventBody := func(event string) []byte {
 		t.Helper()
@@ -251,13 +260,15 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer active.Close()
-	p := active.projectWake.Load()
-	if p == nil {
-		t.Fatal("project wake durable not active")
+	p := active.projectWake.Load().reader(false)
+	if p == nil || active.projectWake.Load().reader(true) == nil {
+		t.Fatal("project wake durables not active")
 	}
 	newer, newerMeta := deliver(eventBody("newer"))
 	unverified, unverifiedMeta := deliver(eventBody("legacy"))
 	malformedNew, malformedNewMeta := deliver([]byte("{"))
+	publicUnderPrivate, publicUnderPrivateMeta := deliver(eventBody("public-wake-recorded-under-the-private-reader"))
+	privateUnderPublic, privateUnderPublicMeta := deliverOn(privateCopy, privateSubject, eventBody("private-wake-recorded-under-the-public-reader"))
 	evidence := func(message jetstream.Msg, meta *jetstream.MsgMetadata, verify bool) record.IntakeMessage {
 		t.Helper()
 		run := consumerRun{spec: spec}
@@ -274,6 +285,16 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	legacyRecord := storedGiveUpOf(t, pool, evidence(unverified, unverifiedMeta, false), 1)
 	oldMalformedRecord := storedUndecodableOf(t, pool, evidence(malformedOld, malformedOldMeta, true), "invalid envelope")
 	newMalformedRecord := storedUndecodableOf(t, pool, evidence(malformedNew, malformedNewMeta, true), "invalid envelope")
+	misnamed := func(message jetstream.Msg, meta *jetstream.MsgMetadata, consumer string) record.IntakeMessage {
+		t.Helper()
+		run := consumerRun{spec: spec}
+		run.wake.streamID = streamID
+		recorded := run.intakeMessage(message, meta, "envoy", "")
+		recorded.Consumer = consumer
+		return recorded
+	}
+	publicUnderPrivateRecord := storedGiveUpOf(t, pool, misnamed(publicUnderPrivate, publicUnderPrivateMeta, name+"%2"), 1)
+	privateUnderPublicRecord := storedGiveUpOf(t, pool, misnamed(privateUnderPublic, privateUnderPublicMeta, name), 1)
 	var got []string
 	replay, err := NewGiveUps(active.Records(), handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		got = append(got, fact.(ListenerWake).Report)
@@ -291,6 +312,8 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 		{legacyRecord.ID, ReplayFailed, "above the committed boundary"},
 		{oldMalformedRecord.ID, ReplayFailed, "above the committed boundary"},
 		{newMalformedRecord.ID, ReplayFailed, "decode Envoy envelope"},
+		{publicUnderPrivateRecord.ID, ReplayFailed, "names consumer legion-go-CAPTURE-wake-project%2, not legion-go-CAPTURE-wake-project,"},
+		{privateUnderPublicRecord.ID, ReplayFailed, "names consumer legion-go-CAPTURE-wake-project, not legion-go-CAPTURE-wake-project%2,"},
 		{newRecord.ID, ReplayApplied, ""},
 	} {
 		answer, err := replay.Replay(ctx, record.IntakeSelector{ID: check.id}, "operator")
@@ -537,7 +560,7 @@ func TestWakeTrustRetriesWithOnlyTheCommittedRecord(t *testing.T) {
 	ctx := testwait.Context(t)
 	js := testnats.InProcessJetStream(t)
 	config := wakeTestConfig()
-	config.MaxConsumers = len(fixedNames("CAPTURE")) + 1
+	config.MaxConsumers = len(fixedNames("CAPTURE")) + len(projectWakes{})
 	stream := testnats.CreateStream(t, js, config)
 	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "occupy-last-place"}); err != nil {
 		t.Fatal(err)
@@ -1087,8 +1110,10 @@ func TestWakeTrustCommitsBeforeItCreatesTheProjectConsumer(t *testing.T) {
 		}
 		return waiting
 	})
-	if _, err := stream.Consumer(ctx, name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		t.Fatalf("project consumer lookup before the boundary committed = %v; want no consumer", err)
+	for _, reader := range []string{"legion-go-CAPTURE-wake-project", name} {
+		if _, err := stream.Consumer(ctx, reader); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			t.Fatalf("project consumer %s lookup before the boundary committed = %v; want no consumer", reader, err)
+		}
 	}
 	if err := hold.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -1101,13 +1126,112 @@ func TestWakeTrustCommitsBeforeItCreatesTheProjectConsumer(t *testing.T) {
 		spec.Project, streamID).Scan(&boundary); err != nil || uint64(boundary) != ack.Sequence {
 		t.Fatalf("committed boundary = %d, %v; want sequence %d", boundary, err, ack.Sequence)
 	}
-	consumer, err := stream.Consumer(ctx, name)
-	if err != nil {
-		t.Fatal(err)
+	for _, reader := range []struct{ name, subject string }{
+		{"legion-go-CAPTURE-wake-project", "notifications.legion.capture.wake"},
+		{name, subject},
+	} {
+		consumer, err := stream.Consumer(ctx, reader.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := consumer.CachedInfo().Config
+		if got.FilterSubject != reader.subject || got.OptStartSeq != ack.Sequence+1 || got.DeliverPolicy != jetstream.DeliverByStartSequencePolicy {
+			t.Fatalf("project consumer %s = %+v; want filter %q starting after %d", reader.name, got, reader.subject, ack.Sequence)
+		}
 	}
-	got := consumer.CachedInfo().Config
-	if got.FilterSubject != subject || got.OptStartSeq != ack.Sequence+1 || got.DeliverPolicy != jetstream.DeliverByStartSequencePolicy {
-		t.Fatalf("project consumer = %+v; want filter %q starting after %d", got, subject, ack.Sequence)
+}
+
+// A committed wake trust record opens both project wake durables whatever its privacy, each on its
+// own subject at the boundary. A wake on the subject the record's privacy does not name, published
+// after the boundary, is applied once, and the wake at the boundary is not.
+func TestWakeTrustOpensBothProjectWakeDurablesWhateverTheRecordsPrivacy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                       string
+		recordPrivate, wakePrivate bool
+	}{
+		{"private-record-public-wake", true, false},
+		{"public-record-private-wake", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			js := testnats.InProcessJetStream(t)
+			stream := testnats.CreateStream(t, js, wakeTestConfig())
+			pool := migratedPool(t)
+			spec := consumerSpec(&lockedBuffer{})
+			spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+			subject, name := "notifications.legion.capture.wake", wakeTestPublicProject
+			if row.wakePrivate {
+				subject, name = wakeTestPrivate, wakeTestProject
+			}
+			boundary := publishWakeTestFact(t, js, subject, "at-the-boundary")
+			trust := wakeTestRecord(boundary.Sequence)
+			trust.Private = row.recordPrivate
+			writeWakeTrustRecord(t, spec.WakeTrustFile, trust)
+			applied := make(chan string, 2)
+			defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
+			for _, reader := range []struct{ name, subject string }{
+				{wakeTestPublicProject, "notifications.legion.capture.wake"},
+				{wakeTestProject, wakeTestPrivate},
+			} {
+				if info := heldInfo(t, stream, reader.name); info == nil || info.Config.FilterSubject != reader.subject || info.Config.OptStartSeq != boundary.Sequence+1 {
+					t.Fatalf("project wake durable %s = %+v; want it on %s from sequence %d", reader.name, info, reader.subject, boundary.Sequence+1)
+				}
+			}
+			after := publishWakeTestFact(t, js, subject, "after-the-boundary")
+			assertAcknowledgedThrough(t, stream, name, after)
+			requireWakeTestFact(t, applied, "after-the-boundary")
+			select {
+			case got := <-applied:
+				t.Fatalf("applied %q as well; want only the wake after the boundary, once", got)
+			default:
+			}
+		})
+	}
+}
+
+// A project wake durable that is already on the other project wake subject is refused at the start,
+// not updated: the start writes one line that names the durable and both filters, opens no project
+// wake intake, and leaves the durable's filter as it found it.
+func TestAProjectWakeDurableOnTheOtherSubjectIsRefusedNotUpdated(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, own, other string }{
+		{wakeTestPublicProject, "notifications.legion.capture.wake", wakeTestPrivate},
+		{wakeTestProject, wakeTestPrivate, "notifications.legion.capture.wake"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			js := testnats.InProcessJetStream(t)
+			stream := testnats.CreateStream(t, js, wakeTestConfig())
+			pool := migratedPool(t)
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+			boundary := publishWakeTestFact(t, js, wakeTestPrivate, "before-mount")
+			writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(boundary.Sequence))
+			if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: row.name, FilterSubject: row.other,
+				AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
+				t.Fatal(err)
+			}
+			readers := openIntake(t, js, pool, spec)
+			defer readers.Close()
+			if pair := readers.projectWake.Load(); pair != nil {
+				t.Errorf("the start opened project wake intake beside %s on the other subject", row.name)
+			}
+			if info := heldInfo(t, stream, row.name); info == nil || info.Config.FilterSubject != row.other {
+				t.Fatalf("the start left %s as %+v; want it still on %s", row.name, info, row.other)
+			}
+			var refusals []string
+			for line := range strings.SplitSeq(logs.String(), "\n") {
+				if strings.Contains(line, "project wake intake refused") {
+					refusals = append(refusals, line)
+				}
+			}
+			if want := row.name + " reads " + row.other + " on the server, not its own subject " + row.own; len(refusals) != 1 || !strings.Contains(refusals[0], want) {
+				t.Fatalf("the start's refusal lines = %q; want one that holds %q", refusals, want)
+			}
+		})
 	}
 }
 
@@ -1194,54 +1318,111 @@ func TestMissingProjectWakeDurableResumesAfterItsStoredFloor(t *testing.T) {
 	requireWakeTestFact(t, applied, "project-after-pause")
 }
 
-func TestFreshProjectWakeDurableResumesAfterItsSelectedFloor(t *testing.T) {
+// In consumer_names: fresh the two project wake durables keep their literal names, as in the fixed
+// mode: no generation name, no selection record. A restart keeps each one's name and filter, and
+// after an operator deletes both, the next start creates each again under its literal name after
+// its own saved acknowledgement floor.
+func TestFreshProjectWakeDurablesKeepTheirLiteralNamesAndResumeAfterTheirSavedFloors(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
-	js, stream, id := freshJetStream(t)
-	const subject = "notifications.legion.capture.wake"
+	js := testnats.JetStream(t)
+	id := consumernames.FreshName("stream")
+	config := wakeTestConfig()
+	config.Metadata = map[string]string{consumernames.StreamIdentityMetadataKey: id}
+	stream := testnats.CreateStream(t, js, config)
 	spec := freshSpec(t, &lockedBuffer{}, js)
 	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
-	boundary := publishWakeTestFact(t, js, subject, "before-fresh-boundary")
+	readers := []struct{ name, subject, event string }{
+		{wakeTestPublicProject, "notifications.legion.capture.wake", "public"},
+		{wakeTestProject, wakeTestPrivate, "private"},
+	}
+	boundary := publishWakeTestFact(t, js, readers[0].subject, "before-fresh-boundary")
 	writeWakeTrustRecord(t, spec.WakeTrustFile, WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
 		StreamID: id, Sequence: boundary.Sequence})
-	floor := publishWakeTestFact(t, js, subject, "after-fresh-boundary")
-	readers := openIntake(t, js, pool, spec)
-	selected := selectionOf(t, pool, wakeTestPublicProject)
-	current := selected.Current
-	if selected.Start != boundary.Sequence+1 {
-		t.Fatalf("fresh project wake durable reserved %d, want the first sequence after boundary %d", selected.Start, boundary.Sequence)
+	literal := func(stage string) []jetstream.ConsumerConfig {
+		t.Helper()
+		configs := make([]jetstream.ConsumerConfig, len(readers))
+		for i, reader := range readers {
+			info := heldInfo(t, stream, reader.name)
+			if info == nil || info.Name != reader.name || info.Config.FilterSubject != reader.subject {
+				t.Fatalf("%s: project wake durable %s = %+v, want it under its literal name on %s", stage, reader.name, info, reader.subject)
+			}
+			configs[i] = info.Config
+		}
+		for _, name := range consumerNames(t, stream) {
+			if strings.HasPrefix(name, wakeTestPublicProject) && strings.Contains(name, "~") {
+				t.Fatalf("%s: the stream holds %s, a generation name of a project wake durable", stage, name)
+			}
+		}
+		family := rigFamily()
+		var records int
+		if err := pool.QueryRow(ctx, `select count(*) from intake_consumers where logical = $1 or logical = $2`,
+			consumernames.PGKey(family, readers[0].name), consumernames.PGKey(family, readers[1].name)).Scan(&records); err != nil || records != 0 {
+			t.Fatalf("%s: selection records of the project wake durables = %d, %v; want none", stage, records, err)
+		}
+		return configs
 	}
-	if !isFresh(wakeTestPublicProject, current) {
-		t.Fatalf("project wake selection = %q, want a fresh physical name", current)
+	floors := make([]*jetstream.PubAck, len(readers))
+	for i, reader := range readers {
+		floors[i] = publishWakeTestFact(t, js, reader.subject, "after-fresh-boundary-"+reader.event)
 	}
-	requireProjectWakeAbsent(t, stream)
-	info := heldInfo(t, stream, current)
-	if info == nil || info.Config.FilterSubject != subject || info.Config.OptStartSeq != boundary.Sequence+1 {
-		t.Fatalf("fresh project wake durable = %v, want filter %q starting after %d", info, subject, boundary.Sequence)
+	first := openIntake(t, js, pool, spec)
+	configs := literal("the first start")
+	for i, reader := range readers {
+		if configs[i].OptStartSeq != boundary.Sequence+1 {
+			t.Fatalf("project wake durable %s starts at %d, want the first sequence after boundary %d", reader.name, configs[i].OptStartSeq, boundary.Sequence)
+		}
 	}
 	applied := make(chan string, 4)
-	stop := runConsumers(t, readers, wakeTestHandler(applied))
-	requireWakeTestFact(t, applied, "after-fresh-boundary")
-	assertAcknowledgedThrough(t, stream, current, floor)
-	readers.saveWakeFloors(ctx, make(map[string]uint64))
-	if got := selectionOf(t, pool, wakeTestPublicProject).LastFloor; got == nil || got.Name != current ||
-		got.StreamID != sentinelStreamID || got.Floor != floor.Sequence {
-		t.Fatalf("selected project wake floor = %+v, want %s/%s at %d", got, sentinelStreamID, current, floor.Sequence)
+	stop := runConsumers(t, first, wakeTestHandler(applied))
+	requireBoth := func(prefix string) {
+		t.Helper()
+		got := []string{testwait.Receive(t, "a project wake", applied), testwait.Receive(t, "a project wake", applied)}
+		slices.Sort(got)
+		if want := []string{prefix + "-private", prefix + "-public"}; !slices.Equal(got, want) {
+			t.Fatalf("applied %v, want %v", got, want)
+		}
+	}
+	requireBoth("after-fresh-boundary")
+	for i, reader := range readers {
+		assertAcknowledgedThrough(t, stream, reader.name, floors[i])
+	}
+	first.saveWakeFloors(ctx, make(map[string]uint64))
+	for i, reader := range readers {
+		var saved uint64
+		if err := pool.QueryRow(ctx, `select stream_seq from wake_ack_floors where consumer = $1 and stream_id = $2`,
+			reader.name, id).Scan(&saved); err != nil || saved != floors[i].Sequence {
+			t.Fatalf("saved floor of %s = %d, %v; want %d", reader.name, saved, err, floors[i].Sequence)
+		}
 	}
 	stop()
-	readers.Close()
-	if err := stream.DeleteConsumer(ctx, current); err != nil {
-		t.Fatal(err)
+	first.Close()
+
+	openIntake(t, js, pool, spec).Close()
+	for i, restarted := range literal("a restart") {
+		if restarted.Durable != configs[i].Durable || restarted.FilterSubject != configs[i].FilterSubject ||
+			restarted.DeliverPolicy != configs[i].DeliverPolicy || restarted.OptStartSeq != configs[i].OptStartSeq {
+			t.Fatalf("a restart changed project wake durable %s from %+v to %+v", readers[i].name, configs[i], restarted)
+		}
 	}
-	later := publishWakeTestFact(t, js, subject, "after-fresh-restart")
+
+	later := make([]*jetstream.PubAck, len(readers))
+	for i, reader := range readers {
+		if err := stream.DeleteConsumer(ctx, reader.name); err != nil {
+			t.Fatal(err)
+		}
+		later[i] = publishWakeTestFact(t, js, reader.subject, "after-fresh-restart-"+reader.event)
+	}
 	defer runConsumers(t, openIntake(t, js, pool, spec), wakeTestHandler(applied))()
-	next := selectionOf(t, pool, wakeTestPublicProject).Current
-	info = heldInfo(t, stream, next)
-	if next == current || info == nil || info.Config.OptStartSeq != floor.Sequence+1 {
-		t.Fatalf("fresh project wake durable did not restart after selected floor %d: %v", floor.Sequence, info)
+	for i, recreated := range literal("the start after an operator deleted both") {
+		if recreated.OptStartSeq != floors[i].Sequence+1 {
+			t.Fatalf("project wake durable %s starts at %d, want the first sequence after its saved floor %d", readers[i].name, recreated.OptStartSeq, floors[i].Sequence)
+		}
 	}
-	assertAcknowledgedThrough(t, stream, next, later)
-	requireWakeTestFact(t, applied, "after-fresh-restart")
+	requireBoth("after-fresh-restart")
+	for i, reader := range readers {
+		assertAcknowledgedThrough(t, stream, reader.name, later[i])
+	}
 }

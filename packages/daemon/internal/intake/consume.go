@@ -114,7 +114,7 @@ type Consumers struct {
 	lanes  []intakeLane
 	names  consumerNaming
 
-	projectWake              atomic.Pointer[projectWake]
+	projectWake              atomic.Pointer[projectWakes]
 	waitingForWakeTrustMount bool
 
 	maxAge      time.Duration
@@ -365,6 +365,9 @@ func (c *Consumers) open(ctx context.Context, config jetstream.ConsumerConfig) (
 }
 
 func (c *Consumers) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	if isProjectWakeName(c.spec.Project, name) {
+		return c.wakeReaderInfo(ctx, name)
+	}
 	info, err := c.names.info(ctx, name)
 	if errors.Is(err, errNoConsumerSelection) {
 		c.spec.Logger.Error(nameNotSettledLine, "consumer", name, "physical", "", "op", string(consumernames.OperationSelect), "error", err.Error())
@@ -517,6 +520,10 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		return nil, err
 	}
 	created := existing.CachedInfo().Config
+	if isProjectWakeName(spec.Project, config.Durable) && !slices.Equal(filtersOf(created), filtersOf(config)) {
+		return nil, fmt.Errorf("project wake durable %s reads %s on the server, not its own subject %s: the daemon never changes the filter of a project wake durable",
+			config.Durable, strings.Join(filtersOf(created), " "), strings.Join(filtersOf(config), " "))
+	}
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
 	eventline.APIError("openConsumer", "CONSUMER.CREATE", err)
@@ -1044,11 +1051,11 @@ func (p *consumerProgress) lastHandled() time.Time {
 // nothing. A scoped daemon's grant holds no STREAM.MSG.GET, and it opens no probe for the age, so
 // there only a message that this process holds has an age.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
-	progress := make([]*consumerProgress, len(c.lanes), len(c.lanes)+1)
+	progress := make([]*consumerProgress, len(c.lanes), len(c.lanes)+len(projectWakes{}))
 	for i := range c.lanes {
 		progress[i] = c.lanes[i].progress
 	}
-	if p := c.projectWake.Load(); p != nil {
+	for _, p := range c.projectWake.Load().all() {
 		progress = append(progress, p.progress)
 	}
 	lags := make([]ConsumerLag, len(progress))
@@ -1240,7 +1247,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		subject := message.Subject()
 		inFilter := !c.spec.Scoped || metadata == nil || metadata.NumDelivered < 2 || filterTakes(filter, subject)
 		var wake wakeEvidence
-		if p := c.projectWake.Load(); p != nil && progress == p.progress {
+		if p := c.projectWake.Load().of(progress); p != nil {
 			wake.projectWake = p
 			wake.streamID, wake.unverified = c.projectWakeEvidence(ctx, p, metadata)
 			if stopped := ctx.Err(); stopped != nil && errors.Is(wake.unverified, stopped) {

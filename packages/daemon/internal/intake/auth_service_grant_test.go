@@ -239,15 +239,20 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 }
 
-// A daemon started with its wake trust record opens and runs its project wake reader under the daemon
-// grant the auth service issues. On a stream that carries the private wake lane, the start through
-// the auth service opens legion-go-CAPTURE-wake-project%2 on private.CAPTURE.notifications.legion.capture.wake,
-// the reader takes a private wake published after the record's boundary and acknowledges it, and
-// NATS refuses the daemon nothing. The names are written out here, not read from the code.
+// A daemon started with its wake trust record opens and runs both project wake readers under the
+// daemon grant the auth service issues. On a stream that carries the private wake lane, the start
+// through the auth service opens legion-go-CAPTURE-wake-project on notifications.legion.capture.wake
+// and legion-go-CAPTURE-wake-project%2 on private.CAPTURE.notifications.legion.capture.wake, whatever
+// the record's privacy; each reader takes the wake published on its subject after the record's
+// boundary and acknowledges it, and NATS refuses the daemon nothing. The names are written out here,
+// not read from the code.
 //
 //nolint:paralleltest // like TestTheConsumersRunUnderTheAuthServicesDaemonGrant, its start's reads hold only while each NATS read beats a wall-clock bound the load of tests beside it can cross.
 func TestTheProjectWakeReaderRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	const durable, filter = "legion-go-CAPTURE-wake-project%2", "private.CAPTURE.notifications.legion.capture.wake"
+	readers := []struct{ durable, filter string }{
+		{"legion-go-CAPTURE-wake-project", "notifications.legion.capture.wake"},
+		{"legion-go-CAPTURE-wake-project%2", "private.CAPTURE.notifications.legion.capture.wake"},
+	}
 	ctx := context.Background()
 	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
 	admin, err := jetstream.New(hub.Admin(t))
@@ -261,7 +266,7 @@ func TestTheProjectWakeReaderRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
-	boundary := publishWakeTestFact(t, admin, filter, "before-mount")
+	boundary := publishWakeTestFact(t, admin, readers[1].filter, "before-mount")
 	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(boundary.Sequence))
 	pool := migratedPool(t)
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
@@ -281,13 +286,20 @@ func TestTheProjectWakeReaderRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		t.Fatalf("OpenConsumers with a wake trust record under the auth service's daemon grant: %v\n%s", err, refusals())
 	}
 	defer consumers.Close()
-	if info := heldInfo(t, stream, durable); info == nil || info.Config.FilterSubject != filter {
-		t.Fatalf("the start under the auth service's daemon grant opened %s as %+v, want it on %s\n%s", durable, info, filter, refusals())
+	for _, reader := range readers {
+		if info := heldInfo(t, stream, reader.durable); info == nil || info.Config.FilterSubject != reader.filter {
+			t.Fatalf("the start under the auth service's daemon grant opened %s as %+v, want it on %s\n%s", reader.durable, info, reader.filter, refusals())
+		}
 	}
-	sent := publishWakeTestFact(t, admin, filter, "after-mount")
+	sent := make([]*jetstream.PubAck, len(readers))
+	for i, reader := range readers {
+		sent[i] = publishWakeTestFact(t, admin, reader.filter, "after-mount-"+reader.durable)
+	}
 	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
 	defer stop()
-	assertAcknowledgedThrough(t, stream, durable, sent)
+	for i, reader := range readers {
+		assertAcknowledgedThrough(t, stream, reader.durable, sent[i])
+	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)
 	}

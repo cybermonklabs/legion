@@ -428,11 +428,11 @@ type sweptPass struct {
 }
 
 func (c *Consumers) failureSweep() *failureSweep {
-	names := make([]string, len(c.lanes), len(c.lanes)+1)
+	names := make([]string, len(c.lanes), len(c.lanes)+len(projectWakes{}))
 	for i := range c.lanes {
 		names[i] = c.lanes[i].progress.name
 	}
-	if p := c.projectWake.Load(); p != nil {
+	for _, p := range c.projectWake.Load().all() {
 		names = append(names, p.progress.name)
 	}
 	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
@@ -442,12 +442,14 @@ func (c *Consumers) sweepFailures(ctx context.Context) error {
 	sweep := c.failureSweep()
 	seen := make(map[string]uint64)
 	return runFailureSweep(ctx, c.sweepEvery, func(ctx context.Context) {
-		p := c.projectWake.Load()
-		if p != nil && !slices.Contains(sweep.names, p.progress.name) {
-			sweep.names = append(sweep.names, p.progress.name)
+		pair := c.projectWake.Load()
+		for _, p := range pair.all() {
+			if !slices.Contains(sweep.names, p.progress.name) {
+				sweep.names = append(sweep.names, p.progress.name)
+			}
 		}
 		sweep.pass(ctx)
-		if p != nil {
+		if pair != nil {
 			read, cancel := context.WithTimeout(ctx, consumerLagBound)
 			c.saveWakeFloors(read, seen)
 			cancel()

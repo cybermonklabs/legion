@@ -19,11 +19,11 @@ var daemonDurableNames = []struct {
 	{"legion-go-CAPTURE-github", false},
 	{"legion-go-CAPTURE-kept", true},
 	{"legion-go-CAPTURE-wake", true},
-	{"legion-go-CAPTURE-wake-project", false}, // the public reader; a private record opens its %2 (privateWakeReader)
+	{"legion-go-CAPTURE-wake-project", true}, // the public reader; every start with a wake trust record also opens its %2 (privateWakeReader)
 	{"legion-go-capture-answers", false},
 }
 
-// privateWakeReader reads a private project's wake subject: the fixed alternate %2 of the project
+// privateWakeReader reads the project's private wake subject: the fixed alternate %2 of the project
 // wake name (projectWakeName), which the listener may not delete either.
 const privateWakeReader = "legion-go-CAPTURE-wake-project%2"
 
@@ -101,13 +101,18 @@ func TestABootedDaemonWithItsWakeTrustRecordOpensTheNamedDurables(t *testing.T) 
 	if !slices.Equal(held, want) {
 		t.Fatalf("the booted daemon holds %q, want %q", held, want)
 	}
-	var private []string
-	for _, name := range held {
-		if info := heldInfo(t, stream, name); info != nil && info.Config.FilterSubject == wakeTestPrivate {
-			private = append(private, name)
+	for _, reader := range []struct{ name, filter string }{
+		{"legion-go-CAPTURE-wake-project", "notifications.legion.capture.wake"},
+		{privateWakeReader, wakeTestPrivate},
+	} {
+		var readers []string
+		for _, name := range held {
+			if info := heldInfo(t, stream, name); info != nil && info.Config.FilterSubject == reader.filter {
+				readers = append(readers, name)
+			}
 		}
-	}
-	if !slices.Equal(private, []string{privateWakeReader}) {
-		t.Fatalf("the durables reading %s = %q, want %s", wakeTestPrivate, private, privateWakeReader)
+		if !slices.Equal(readers, []string{reader.name}) {
+			t.Errorf("the durables reading %s = %q, want %s", reader.filter, readers, reader.name)
+		}
 	}
 }

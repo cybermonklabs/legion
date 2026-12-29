@@ -30,7 +30,7 @@ type Records struct {
 	Pool        store.TxPool
 	Spec        ConsumerSpec
 	Held        func(issue string) bool
-	projectWake func() *projectWake
+	projectWake func() *projectWakes
 	js          jetstream.JetStream
 	Handoff     HandoffHandler
 }
@@ -39,7 +39,7 @@ type GiveUps struct {
 	pool        store.TxPool
 	spec        ConsumerSpec
 	held        func(issue string) bool
-	projectWake func() *projectWake
+	projectWake func() *projectWakes
 	js          jetstream.JetStream
 	handlers    []Handler
 	handoff     HandoffHandler
@@ -129,7 +129,11 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		if g.projectWake == nil {
 			return g.failed(ctx, replayed, errors.New("project wake intake is not active"))
 		}
-		p := g.projectWake()
+		private := strings.HasPrefix(given.Subject, "private.")
+		if want := projectWakeName(g.spec.Project, private); given.Consumer != want {
+			return g.failed(ctx, replayed, fmt.Errorf("recorded project wake names consumer %s, not %s, the durable of its subject", given.Consumer, want))
+		}
+		p := g.projectWake().reader(private)
 		if !p.accepts(given.Subject, given.WakeStreamID, given.StreamSeq) {
 			return g.failed(ctx, replayed, errors.New("recorded project wake has no verified sequence above the committed boundary"))
 		}

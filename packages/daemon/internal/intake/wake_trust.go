@@ -16,9 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"golang.org/x/sync/errgroup"
 )
 
 const WakeTrustPath = "/etc/legion-wake-trust/wake-trust.json"
@@ -37,6 +39,37 @@ type projectWake struct {
 	subject  string
 	consumer jetstream.Consumer
 	progress *consumerProgress
+}
+
+type projectWakes [2]*projectWake
+
+func (w *projectWakes) all() []*projectWake {
+	if w == nil {
+		return nil
+	}
+	return w[:]
+}
+
+func (w *projectWakes) reader(private bool) *projectWake {
+	if w == nil {
+		return nil
+	}
+	if private {
+		return w[1]
+	}
+	return w[0]
+}
+
+func (w *projectWakes) of(progress *consumerProgress) *projectWake {
+	if w == nil {
+		return nil
+	}
+	for _, p := range w {
+		if p.progress == progress {
+			return p
+		}
+	}
+	return nil
 }
 
 func readWakeTrustFile(path string) (*WakeTrustRecord, error) {
@@ -132,7 +165,7 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 	return wakeTrustLookup{record: record, rejectedMount: mountErr}, nil
 }
 
-func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamInfo) (*projectWake, error) {
+func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamInfo) (*projectWakes, error) {
 	if c.spec.WakeTrustFile == "" {
 		return nil, nil
 	}
@@ -148,52 +181,75 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 		c.spec.Logger.Error("intake: mounted project wake trust record refused; using the committed record", "error", lookup.rejectedMount)
 	}
 	trust := lookup.record
-	subject, err := listenerwire.ProjectWakeSubject(trust.Project, trust.Private)
+	var pair projectWakes
+	for i, private := range []bool{false, true} {
+		if pair[i], err = c.openWakeReader(ctx, trust, private); err != nil {
+			return nil, err
+		}
+	}
+	c.projectWake.Store(&pair)
+	for _, p := range pair {
+		c.spec.Logger.Info("intake: project wake durable opened", "consumer", p.progress.name, "stream_id", trust.StreamID, "boundary", trust.Sequence)
+	}
+	return &pair, nil
+}
+
+func (c *Consumers) openWakeReader(ctx context.Context, trust WakeTrustRecord, private bool) (*projectWake, error) {
+	subject, err := listenerwire.ProjectWakeSubject(trust.Project, private)
 	if err != nil {
 		return nil, err
 	}
-	name := projectWakeName(trust.Project, trust.Private)
-	consumer, err := c.open(ctx, jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
+	name := projectWakeName(trust.Project, private)
+	consumer, err := openConsumer(ctx, c.js, c.stream, c.pool, c.spec, c.remade, jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
 		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq: trust.Sequence + 1})
 	if err != nil {
-		return nil, fmt.Errorf("open the project wake durable: %w", err)
+		return nil, fmt.Errorf("open the project wake durable %s: %w", name, err)
 	}
 	progress := newConsumerProgress(name)
 	progress.opened = c.spec.Clock.Now()
-	p := &projectWake{trust: trust, subject: subject, consumer: consumer, progress: progress}
-	c.projectWake.Store(p)
-	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence)
-	return p, nil
+	return &projectWake{trust: trust, subject: subject, consumer: consumer, progress: progress}, nil
+}
+
+func (c *Consumers) wakeReaderInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	consumer, err := c.stream.Consumer(ctx, name)
+	eventline.APIError("Consumers.wakeReaderInfo", "CONSUMER.INFO", err)
+	if err != nil {
+		return nil, err
+	}
+	return consumer.CachedInfo(), nil
 }
 
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
-	if p := c.projectWake.Load(); p != nil {
-		return c.consumeConsumer(ctx, intakeLane{consumer: p.consumer, progress: p.progress}, handlers)
-	}
-	c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-		project, err := c.retryProjectWake(ctx)
-		if err != nil {
-			c.spec.Logger.Error("intake: project wake intake refused", "error", err)
-			continue
-		}
-		if project != nil {
-			return c.consumeConsumer(ctx, intakeLane{consumer: project.consumer, progress: project.progress}, handlers)
+	pair := c.projectWake.Load()
+	if pair == nil {
+		c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for pair == nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+			}
+			var err error
+			if pair, err = c.retryProjectWake(ctx); err != nil {
+				c.spec.Logger.Error("intake: project wake intake refused", "error", err)
+			}
 		}
 	}
+	group, ctx := errgroup.WithContext(ctx)
+	for _, p := range pair {
+		group.Go(func() error {
+			return c.consumeConsumer(ctx, intakeLane{consumer: p.consumer, progress: p.progress}, handlers)
+		})
+	}
+	return group.Wait()
 }
 
 const projectWakeRetryBound = 30 * time.Second
 
-func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) {
+func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWakes, error) {
 	if c.waitingForWakeTrustMount {
 		if _, err := os.Stat(c.spec.WakeTrustFile); errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -280,8 +336,8 @@ func wakeFloor(ctx context.Context, pool store.TxPool, stream *jetstream.StreamI
 }
 
 func (c *Consumers) saveWakeFloors(ctx context.Context, seen map[string]uint64) {
-	p := c.projectWake.Load()
-	if p == nil {
+	pair := c.projectWake.Load()
+	if pair == nil {
 		return
 	}
 	stream, err := readNotificationStream(ctx, c.js)
@@ -290,9 +346,15 @@ func (c *Consumers) saveWakeFloors(ctx context.Context, seen map[string]uint64) 
 		return
 	}
 	info := stream.CachedInfo()
-	if p.trust.validate(c.spec.Project, info) != nil {
-		return
+	for _, p := range pair {
+		if p.trust.validate(c.spec.Project, info) != nil {
+			return
+		}
+		c.saveWakeFloor(ctx, p, info, seen)
 	}
+}
+
+func (c *Consumers) saveWakeFloor(ctx context.Context, p *projectWake, info *jetstream.StreamInfo, seen map[string]uint64) {
 	name, id := p.progress.name, p.trust.StreamID
 	consumer, err := c.consumerInfo(ctx, name)
 	if err != nil {
@@ -303,17 +365,12 @@ func (c *Consumers) saveWakeFloors(ctx context.Context, seen map[string]uint64) 
 	if floor <= seen[key] || floor > info.State.LastSeq || floor >= math.MaxInt64 {
 		return
 	}
-	switch names := c.names.(type) {
-	case *durableNames:
-		err = names.recordLastFloor(ctx, name, consumer.Name, consumer)
-	case *fixedNaming:
-		err = store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq) values ($1, $2, $3)
-				on conflict (consumer, stream_id) do update set stream_seq = greatest(wake_ack_floors.stream_seq, excluded.stream_seq)`,
-				name, id, int64(floor))
-			return err
-		})
-	}
+	err = store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq) values ($1, $2, $3)
+			on conflict (consumer, stream_id) do update set stream_seq = greatest(wake_ack_floors.stream_seq, excluded.stream_seq)`,
+			name, id, int64(floor))
+		return err
+	})
 	if err != nil {
 		c.spec.Logger.Warn("intake: cannot save wake acknowledgement floor", "consumer", name, "error", err)
 		return
