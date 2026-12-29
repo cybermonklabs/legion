@@ -499,8 +499,8 @@ export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
  *  the first request under the key rather than ran again. */
 export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotency-Replayed";
 
-/** The code of the `409` (with `Retry-After: 1`) for a key whose first request is still running;
- *  nothing was run, and the client asks again under the same key. */
+/** The code of the `409` (with `Retry-After: 1`) for a key that another attempt holds: the outcome
+ *  of the request is not known yet, and the client asks again under the same key. */
 export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";
 
 /** The code of the `409` for a key whose write landed before its answer was lost: Dispatch will
