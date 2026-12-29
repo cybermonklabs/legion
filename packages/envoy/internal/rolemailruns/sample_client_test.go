@@ -367,7 +367,7 @@ func (h *held) step() {
 			h.sendClaim()
 		}
 	}
-	if h.held && h.read && (!h.leaving || c.breaks("reads on after the host gave the role up")) && !h.noLease && (h.reading == nil || c.breaks("reads twice at one time")) && (len(h.page) == 0 || h.fromStart) {
+	if h.held && h.read && (!h.leaving || c.breaks("reads on after the host gave the role up")) && !h.noLease && (h.reading == nil || c.breaks("reads twice at one time")) && (len(h.page) == 0 && h.gave() || h.fromStart) {
 		h.sendRead()
 	}
 	h.give()
@@ -982,10 +982,11 @@ func (h *held) sendRead() {
 }
 
 type item struct {
-	copy  native.RoleMailCopy
-	gap   uint64
-	place uint64
-	run   int
+	copy   native.RoleMailCopy
+	gap    uint64
+	place  uint64
+	run    int
+	missed bool
 }
 
 func (h *held) give() {
@@ -1075,7 +1076,7 @@ func (h *held) give() {
 		}
 		h.page = h.page[1:]
 	}
-	if h.held && !h.leaving && h.read && h.reading == nil && !h.noLease && (len(h.page) == 0 || h.fromStart || c.breaks("reads on before the host has the page")) {
+	if h.held && !h.leaving && h.read && h.reading == nil && !h.noLease && (len(h.page) == 0 && h.gave() || h.fromStart || c.breaks("reads on before the host has the page")) {
 		h.sendRead()
 	}
 }
@@ -1090,9 +1091,13 @@ func formatOf(body string) string {
 	return ""
 }
 
+func (h *held) gave() bool {
+	return !slices.ContainsFunc(h.put, func(x item) bool { return x.missed })
+}
+
 func (h *held) start(x item) {
 	c := h.c
-	x.run = h.run
+	x.run, x.missed = h.run, false
 	h.open[x.place] = true
 	number := h.offs
 	if c.breaks("carries a number from after the start") {
@@ -1146,6 +1151,7 @@ func (h *held) start(x item) {
 			}
 		})
 	}) {
+		x.missed = true
 		h.answered(x, rolemailruns.NotNow, nil)
 	}
 }

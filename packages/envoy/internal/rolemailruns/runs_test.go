@@ -151,7 +151,7 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 1", "answer_lost")}, Script: rolemailruns.Script{Name: "the program ends behind a claim", Steps: []rolemailruns.Step{begins, {At: 1, Do: "host_release", Role: "b"}, {At: 2, Do: "stop"}}}},
 			[]string{beside},
 			[]string{"read b", "release b epoch"},
-			"", "",
+			"claims after the program was told to end", "the end: a claim of * goes out * after the program was told to end",
 		},
 		{
 			rolemailruns.Run{Faults: []rolemailruns.At{lost("claim b 2", "request_lost")}, Script: rolemailruns.Script{Name: "the program ends behind the claim of a held role", Steps: []rolemailruns.Step{begins, {At: 10, Do: "host_claim", Role: "b"}, {At: 11, Do: "host_release", Role: "b"}, {At: 12, Do: "stop"}}}},
@@ -224,12 +224,6 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			[]string{"", quick, slow, beside},
 			[]string{"catchup b: superseded", "read b"},
 			"repeats its claim beside its own look", "one at a time: a claim of * goes out while a read has no answer",
-		},
-		{
-			rolemailruns.Run{Stuck: "claim b", Script: rolemailruns.Script{Name: "the program ends while a claim has no answer", Steps: []rolemailruns.Step{begins, {At: 7, Do: "stop"}}}},
-			[]string{"", quick, slow, beside},
-			nil,
-			"claims after the program was told to end", "the end: a claim of * goes out * after the program was told to end",
 		},
 		{
 			rolemailruns.Run{Stuck: "release b", Faults: []rolemailruns.At{lost("catchup b 2", "answer_late")}, Script: rolemailruns.Script{Name: "a not_allowed comes for rights that are gone", Steps: []rolemailruns.Step{begins, {At: 10, Do: "rights", Rights: "narrow"}, {At: 11, Do: "rights", Rights: "full"}, {At: 13, Do: "host_release", Role: "b"}}}},

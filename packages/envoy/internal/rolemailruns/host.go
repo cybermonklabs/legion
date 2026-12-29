@@ -87,7 +87,7 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 		return true
 	}
 	w.say("host gets a gap of %s with %d", l, number)
-	key := fmt.Sprintf("gap %s %d", l, at)
+	key := gapName(l, at)
 	w.judgeGap(l, key, at)
 	place := uint64(1)
 	for _, x := range w.of[l].open {
@@ -122,6 +122,7 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 	case w.meets(c.at, "host_not_given"):
 		w.say("the host does not get %s", c.what)
 		c.begun, w.untaken[c.what] = w.of[l].begun, true
+		delete(w.given, c.what)
 		w.judgeTaken(l, c, NotNow)
 		return false
 	case w.asked[c.what] >= c.mood.off && !w.recorded(l, c):
@@ -283,6 +284,7 @@ func (w *world) answers(o *Outside, l string, calls []*hostCall) {
 			w.untaken[c.what] = true
 		}
 		w.say("host answers %s: %s", c.what, a)
+		w.decidedAt[c.what] = time.Now()
 		w.of[l].answers = append(w.of[l].answers, answered{c.message, a})
 		if w.recorded(l, c) && w.meets(c.at, "crash_after_record") {
 			w.mu.Unlock()
@@ -352,6 +354,8 @@ func (w *world) hostAnswers() map[string]string {
 	}
 	return out
 }
+
+func gapName(l string, at uint64) string { return fmt.Sprintf("gap %s %d", l, at) }
 
 func inWords(l string, all []answered) string {
 	var parts []string
