@@ -1,0 +1,192 @@
+//! What a status says of a unit whose output a run would put back, and of the units behind it: the same as the run does.
+#![allow(missing_docs)]
+
+mod common;
+
+use common::*;
+use incremental::drive::{End, Now, status};
+use incremental::message::{Asked, Question, Why};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+/// What the status says of each unit, as `unit: Now`.
+fn now(scratch: &Scratch, plugin: &mut Closures) -> BTreeMap<String, Now> {
+    status(&mut scratch.engine(plugin), &[]).unwrap()
+}
+
+/// `make` writes a directory `tree` of two files, and `count` needs it and reads it whole.
+fn tree_and_reader(scratch: &Scratch) -> Closures<'_> {
+    let run = |name: &str| match name {
+        "make" => {
+            scratch.write("tree/f0.txt", "file 0\n");
+            scratch.write("tree/f1.txt", "file 1\n");
+            with_path(done(name, Vec::new()), "tree", "tree")
+        }
+        _ => done(name, vec![Asked::Alone(Question::Tree("tree".to_owned()))]),
+    };
+    Closures::new(vec![unit("make"), needs("count", &["make"])], |_, asked| yes(asked), run)
+}
+
+#[test]
+fn a_unit_that_reads_a_directory_that_the_run_puts_back_holds_in_the_status_as_in_the_run() {
+    let scratch = Scratch::new();
+    let mut plugin = tree_and_reader(&scratch);
+    runs_then_keeps(&scratch, &mut plugin);
+    // One byte of one file, at the same size.
+    scratch.write("tree/f1.txt", "File 1\n");
+    let said = now(&scratch, &mut plugin);
+    assert!(matches!(said["make"], Now::Restores(..)), "{said:?}");
+    assert!(matches!(said["count"], Now::Holds(_)), "{said:?}");
+    assert_eq!(scratch.read("tree/f1.txt"), "File 1\n", "the status puts nothing back");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["make"], &ends["count"]), (&RESTORED, &KEPT));
+    assert_eq!(scratch.read("tree/f1.txt"), "file 1\n");
+}
+
+#[test]
+fn a_unit_that_reads_a_file_that_the_run_puts_back_holds_in_the_status_as_in_the_run() {
+    let scratch = Scratch::new();
+    let run = |name: &str| match name {
+        "make" => {
+            scratch.write("made.txt", "made");
+            with_path(done(name, Vec::new()), "text", "made.txt")
+        }
+        _ => done(name, vec![Asked::Alone(file("made.txt"))]),
+    };
+    let mut plugin = Closures::new(vec![unit("make"), needs("use", &["make"])], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    for edit in [Some("Made"), None] {
+        match edit {
+            Some(text) => scratch.write("made.txt", text),
+            None => fs::remove_file(scratch.path("made.txt")).unwrap(),
+        }
+        let said = now(&scratch, &mut plugin);
+        assert!(matches!(said["make"], Now::Restores(..)), "{edit:?}: {said:?}");
+        assert!(matches!(said["use"], Now::Holds(_)), "{edit:?}: {said:?}");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!((&ends["make"], &ends["use"]), (&RESTORED, &KEPT), "{edit:?}");
+    }
+}
+
+/// `make` copies `in` to `made.txt`, and `use` writes what it read of that file, with its code, to `use.txt`.
+fn copy_and_reader<'a>(scratch: &'a Scratch, code: &'a std::cell::Cell<&'a str>) -> Closures<'a> {
+    let run = move |name: &str| match name {
+        "make" => {
+            let text = scratch.read("in");
+            scratch.write("made.txt", &text);
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "made.txt")
+        }
+        _ => {
+            scratch.write("use.txt", &format!("{} of {}", code.get(), scratch.read("made.txt")));
+            let asked = vec![Asked::Alone(file("made.txt")), got(own("code", "use"), code.get())];
+            with_path(done(name, asked), "text", "use.txt")
+        }
+    };
+    let answer = move |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(kind, _) if kind == "code" => found(code.get()),
+        _ => yes(asked),
+    };
+    Closures::new(vec![unit("make"), needs("use", &["make"])], answer, run)
+}
+
+#[test]
+fn a_unit_is_decided_by_what_the_run_puts_back_and_not_by_what_lies_there() {
+    let scratch = Scratch::new();
+    let code = std::cell::Cell::new("v1");
+    let mut plugin = copy_and_reader(&scratch, &code);
+    scratch.write("in", "1");
+    scratch.drive(&mut plugin);
+    scratch.write("in", "2");
+    scratch.drive(&mut plugin);
+    // `make` has a record for 1 and `use` has one that read 1. The input is set back, and made.txt still holds 2, which
+    // the newest record of `use` read: by what lies there that one holds, but the run puts back 1 first.
+    scratch.write("in", "1");
+    let said = now(&scratch, &mut plugin);
+    assert!(matches!(said["make"], Now::Restores(..)), "{said:?}");
+    assert!(matches!(said["use"], Now::Restores(..)), "its older record holds, and use.txt is put back: {said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["make"], &ends["use"]), (&RESTORED, &RESTORED));
+    assert_eq!(scratch.read("use.txt"), "v1 of 1");
+}
+
+#[test]
+fn a_unit_that_never_saw_what_the_run_puts_back_runs_in_the_status_as_in_the_run() {
+    let scratch = Scratch::new();
+    let code = std::cell::Cell::new("v1");
+    let mut plugin = copy_and_reader(&scratch, &code);
+    scratch.write("in", "1");
+    scratch.drive(&mut plugin);
+    scratch.write("in", "2");
+    scratch.drive(&mut plugin);
+    // Only the old code of `use` read 1.
+    code.set("v2");
+    scratch.drive(&mut plugin);
+    scratch.write("in", "1");
+    fs::remove_file(scratch.path("made.txt")).unwrap();
+    let said = now(&scratch, &mut plugin);
+    assert!(matches!(said["make"], Now::Restores(..)), "{said:?}");
+    let Now::Runs(Why::Changed { question, .. }) = &said["use"] else { panic!("{said:?}") };
+    assert_eq!(*question, file("made.txt"));
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["make"], RESTORED);
+    assert!(ran_for(&ends["use"], &file("made.txt")), "{ends:?}");
+}
+
+#[test]
+fn a_directory_that_can_not_be_put_back_fails_in_the_status_as_in_the_run() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes into any directory
+    }
+    let scratch = Scratch::new();
+    let run = |name: &str| match name {
+        "tree" => {
+            scratch.write("out/tree/a.txt", "a");
+            with_path(done(name, Vec::new()), "tree", "out/tree")
+        }
+        _ => done(name, vec![Asked::Alone(Question::Tree("out/tree".to_owned()))]),
+    };
+    let mut plugin = Closures::new(vec![unit("tree"), needs("reader", &["tree"])], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("out/tree/a.txt", "edited");
+    let parent = scratch.path("out");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    let said = now(&scratch, &mut plugin);
+    let ends = scratch.drive(&mut plugin);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    let Now::Unplaced(unplaced) = &said["tree"] else { panic!("{said:?}") };
+    let at = (unplaced.output.as_str(), unplaced.path.as_str(), unplaced.errno);
+    assert_eq!(at, ("tree", &*parent.to_string_lossy(), Some(libc::EACCES)), "{said:?}");
+    assert!(matches!(said["reader"], Now::Waits(_)), "{said:?}");
+    assert_eq!(ends["tree"], End::Unplaced(unplaced.clone()), "the run fails as the status says");
+    assert_eq!(scratch.read("out/tree/a.txt"), "edited", "nothing was written");
+    assert_eq!(names(&parent), ["tree"], "nothing is left beside it");
+}
+
+#[test]
+fn a_file_is_put_back_into_a_directory_that_can_not_be_written_where_it_is_there() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}.txt"), name);
+        with_path(done(name, Vec::new()), "text", &format!("out/{name}.txt"))
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("out/a.txt", "edited");
+    fs::remove_file(scratch.path("out/b.txt")).unwrap();
+    let parent = scratch.path("out");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    let said = now(&scratch, &mut plugin);
+    let ends = scratch.drive(&mut plugin);
+    let mode = fs::metadata(&parent).unwrap().permissions().mode();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    // `a` is there, so its directory is made writable for it; `b` is not, and after `a` the directory can be written.
+    assert!(matches!(said["a"], Now::Restores(..)), "{said:?}");
+    assert!(matches!(said["b"], Now::Restores(..)), "{said:?}");
+    assert_eq!((&ends["a"], &ends["b"]), (&RESTORED, &RESTORED));
+    assert_eq!(mode & 0o200, 0o200, "the directory stays writable, as with Pivot before the engine");
+    assert_eq!(scratch.read("out/a.txt"), "a");
+}

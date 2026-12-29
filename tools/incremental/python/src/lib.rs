@@ -12,7 +12,7 @@ use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
-use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Why};
+use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Why};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
@@ -328,6 +328,14 @@ type Told = (String, String, Reason);
 enum Reason {
     Text(String),
     Why(Why),
+    /// The outputs that a run puts back.
+    Restores {
+        restores: Vec<String>,
+    },
+    /// An output that can not be put in its place, or whose place can not be read.
+    Unplaced {
+        unplaced: Unplaced,
+    },
 }
 
 fn whole(
@@ -791,14 +799,14 @@ fn ended(unit: String, end: End) -> Told {
             format!("{word}; it ran, because {}", because(&why)),
         ),
         End::CannotRun(why) => told("no run", unit, why),
-        End::Unplaced(word) => told("failed", unit, word),
+        End::Unplaced(unplaced) => ("failed".to_owned(), unit, Reason::Unplaced { unplaced }),
     }
 }
 
 fn is(unit: String, now: Now) -> Told {
     match now {
         Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
-        Now::Restores => told("restores", unit, String::new()),
+        Now::Restores(_, restores) => ("restores".to_owned(), unit, Reason::Restores { restores }),
         Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
         Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
         Now::Unknown => told(
@@ -806,6 +814,7 @@ fn is(unit: String, now: Now) -> Told {
             unit,
             "it rests on the load of the project".to_owned(),
         ),
+        Now::Unplaced(unplaced) => ("unplaced".to_owned(), unit, Reason::Unplaced { unplaced }),
     }
 }
 

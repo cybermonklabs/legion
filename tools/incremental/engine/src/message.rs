@@ -697,6 +697,65 @@ pub enum Why {
     OutputLost(String),
 }
 
+/// Why an output of a result that holds is not put in its place: the unit has no result then, and it does not run. A run
+/// says this where it fails such a unit, and a status where it says that the run would fail it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unplaced {
+    /// The name of the output.
+    pub output: String,
+    /// Where the system refused: a directory that can not be written in, or the place of the output.
+    pub path: String,
+    /// The number of the error, where the system gave one.
+    pub errno: Option<i32>,
+    /// The error, as the system says it.
+    pub error: String,
+    /// What could not be done.
+    pub step: Step,
+}
+
+/// What could not be done with an output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    /// To put it in its place.
+    Put,
+    /// To read what is in its place.
+    Read,
+}
+
+impl Unplaced {
+    /// The output of this name, which the system did not let the run put in its place, at this path with this error.
+    pub fn put(output: &str, path: &std::path::Path, error: &std::io::Error) -> Self {
+        Self::new(output, path, error, Step::Put)
+    }
+
+    /// The output of this name, whose place the system did not let the run read, at this path with this error.
+    pub fn read(output: &str, path: &std::path::Path, error: &std::io::Error) -> Self {
+        Self::new(output, path, error, Step::Read)
+    }
+
+    fn new(output: &str, path: &std::path::Path, error: &std::io::Error, step: Step) -> Self {
+        let errno = error.raw_os_error();
+        let text = error.to_string();
+        // The system's words, without the number that `errno` has.
+        let error = match errno {
+            Some(number) => text.strip_suffix(&format!(" (os error {number})")).unwrap_or(&text).to_owned(),
+            None => text,
+        };
+        Self { output: output.to_owned(), path: path.to_string_lossy().into_owned(), errno, error, step }
+    }
+}
+
+impl fmt::Display for Unplaced {
+    fn fmt(&self, to: &mut fmt::Formatter) -> fmt::Result {
+        let doing = match self.step {
+            Step::Put => "put back",
+            Step::Read => "read",
+        };
+        write!(to, "its output {} can not be {doing}: {}: {}", self.output, self.path, self.error)
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !value
 }

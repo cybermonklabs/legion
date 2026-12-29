@@ -733,7 +733,9 @@ fn the_status_says_what_holds_and_changes_nothing() {
     scratch.drive(&mut plugin);
     assert_eq!(now(&mut plugin, &[]), "a: Holds(PlugIn), b: Holds(PlugIn), c: Holds(PlugIn), d: Holds(PlugIn)");
     fs::remove_file(scratch.path("c")).unwrap();
-    assert_eq!(now(&mut plugin, &[]), r#"a: Holds(PlugIn), b: Holds(PlugIn), c: Restores, d: Waits("c")"#);
+    // The run puts `c` back, and `d` is decided by what it puts there.
+    let restores = r#"a: Holds(PlugIn), b: Holds(PlugIn), c: Restores(PlugIn, ["text"]), d: Holds(PlugIn)"#;
+    assert_eq!(now(&mut plugin, &[]), restores);
     assert!(!scratch.path("c").exists());
     scratch.write("in", "2");
     let changed = now(&mut plugin, &["b"]);
@@ -756,7 +758,7 @@ fn the_status_says_a_unit_runs_where_the_store_does_not_have_what_it_would_put_b
     };
     for lost in [true, false] {
         fs::remove_file(scratch.path("c")).unwrap();
-        assert_eq!(now(&mut plugin), r#"c: Restores, d: Waits("c")"#, "the store has it");
+        assert_eq!(now(&mut plugin), r#"c: Restores(PlugIn, ["text"]), d: Holds(PlugIn)"#, "the store has it");
         let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
         let object = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"made")).collect::<Vec<_>>();
         assert_eq!(object.len(), 1, "the object of the output");
@@ -784,7 +786,7 @@ fn the_status_says_a_unit_runs_where_the_store_does_not_have_a_file_of_a_directo
     scratch.drive(&mut plugin);
     let now = |plugin: &mut Closures| format!("{:?}", status(&mut scratch.engine(plugin), &[]).unwrap());
     fs::remove_dir_all(scratch.path("e")).unwrap();
-    assert_eq!(now(&mut plugin), r#"{"e": Restores}"#, "the store has it");
+    assert_eq!(now(&mut plugin), r#"{"e": Restores(PlugIn, ["text"])}"#, "the store has it");
     let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
     let inner = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"inner")).collect::<Vec<_>>();
     assert_eq!(inner.len(), 1, "the object of the file in the directory");
