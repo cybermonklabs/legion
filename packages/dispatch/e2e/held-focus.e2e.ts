@@ -593,7 +593,6 @@ for (const label of ["Reply box"] as const) {
     );
     await page.goto("/");
     await selectRow(page, replyRowId(id));
-    // The card holds a settled ask's reply box in its foot, outside the thread's list.
     const foot = inboxPane(page).locator("[data-held-foot]");
     const box = foot.getByRole("textbox", { name: "Reply" });
     await box.fill("The last hour is right.");
@@ -687,7 +686,6 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     }
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    // The card lists its recipients from the foot's Reaches, not from a dialog.
     const recipients = await openCardRecipients(card);
     await expect(recipients, `${label}: the recipient and asker are listed`).toContainText(
       "Reaches 2"

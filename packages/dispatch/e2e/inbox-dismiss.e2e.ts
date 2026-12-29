@@ -252,9 +252,6 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     await selectRow(page, agentRowId(seeded.agent));
     await page.mouse.move(0, 0);
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
-    // With the Agent row still marked, the selection bar replaces the reading strip: no strip is
-    // drawn, so the strip holds no control at all. The one More left in the reading view is the
-    // card's own, in its head.
     await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
     const more = readingView(page).getByRole("button", { exact: true, name: "More" });
     await expect(more).toHaveCount(1);

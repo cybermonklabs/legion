@@ -174,9 +174,6 @@ async function changing(host: Locator): Promise<Locator> {
   return host.locator("[data-ask-header]").first();
 }
 
-/** What the accepted card's head band draws where the card opens. In the split Inbox the band
- *  holds the issue; below the split width the card opens in the reading view, whose strip holds
- *  the issue instead, drawn whole, and the band holds none (card-map.md, "Phone reading view"). */
 async function frameHead(card: Locator, issueKey: string, what: string): Promise<Drawn> {
   if (!isPhone(card.page())) return FRAME_HEAD;
   const head = card.locator("[data-ask-card-head]").first();
@@ -205,8 +202,6 @@ async function frameHead(card: Locator, issueKey: string, what: string): Promise
   return READING_VIEW_HEAD;
 }
 
-/** The Inbox's accepted card draws its head band and its byline where the shared header stood
- *  (card-map.md): both hold at the narrow widths the header held at. */
 async function cardHoldsNarrow(card: Locator, issueKey: string, what: string): Promise<void> {
   await holdsAt(
     card.locator("[data-ask-card-head]").first(),
@@ -222,8 +217,6 @@ async function cardHoldsNarrow(card: Locator, issueKey: string, what: string): P
   );
 }
 
-/** At each width of the card's body, the byline's foot stands above the question's top, and the
- *  question takes the body's whole width. */
 async function clearsQuestion(card: Locator, widths: readonly number[], what: string) {
   const body = card.locator("[data-ask-body]").first();
   await expect(body.locator("[data-ask-byline]")).toBeVisible();
@@ -329,7 +322,6 @@ test("an open ask's narrow header clears a long question, for a person and a tok
       })
     ).toHaveCount(1);
     await expect(ownedName).toContainText(`${planner.title} (for alice)`);
-    // The byline draws the agent's title as the link to its live conversation.
     const live = ownedName.getByRole("link", { name: planner.title, exact: true });
     await expect(live).toBeVisible();
     await expect(live).toHaveAttribute("href", /^\/agents\/[^/]+\/live$/);
@@ -648,7 +640,6 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
 
 type PartBoxes = Record<string, { height: number; left: number; top: number; width: number }>;
 
-/** Where the head band and each of its parts stand, from the band's own left and top. */
 function headParts(head: Locator, drawn: Drawn): Promise<PartBoxes> {
   return head.evaluate((band, fields) => {
     const own = band.getBoundingClientRect();
@@ -698,9 +689,6 @@ async function openMore(card: Locator): Promise<Locator> {
   return menu;
 }
 
-/** The accepted card's Copy reference stands in its head's More (card-map.md): a failed copy's
- *  words stand on a line of their own in that menu, under the copy control, with the reference
- *  selectable, and move no part of the head. */
 async function holdsFailedCopyInMore(card: Locator, issueKey: string, what: string): Promise<void> {
   const head = card.locator("[data-ask-card-head]").first();
   const drawn = await frameHead(card, issueKey, what);
@@ -742,8 +730,6 @@ async function holdsFailedCopyInMore(card: Locator, issueKey: string, what: stri
   ).not.toBe("none");
 }
 
-/** A press of the accepted card's Copy reference, in its head's More, moves no part of the head,
- *  and confirms in the control's own box: its check mark, with no line added to the menu. */
 async function holdsCopiedInMore(card: Locator, issueKey: string, what: string): Promise<void> {
   const head = card.locator("[data-ask-card-head]").first();
   const drawn = await frameHead(card, issueKey, what);

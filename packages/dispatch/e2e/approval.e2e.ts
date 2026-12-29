@@ -1048,8 +1048,6 @@ async function openDrawer(page: Page): Promise<void> {
   await expect(drawer(page)).toBeVisible();
 }
 
-/** A short row draws one mark on its line; a card draws a line per gated step in its body, and the
- *  mark of a line is its pill. */
 const ROW_MARK = "[data-inbox-approval]";
 const CARD_MARK = "[data-inbox-approval-line] [data-inbox-approval-state]";
 
@@ -1057,7 +1055,6 @@ function markOf(scope: Page | Locator, rowId: string, mark: string = ROW_MARK): 
   return scope.locator(`[data-inbox-row="${rowId}"] ${mark}`);
 }
 
-/** The open card of the reading pane, which draws the gate's lines under its head. */
 function paneCard(page: Page): Locator {
   return inboxPane(page).locator("article[data-ask-card], article[data-inbox-thread-card]").first();
 }
@@ -1562,8 +1559,6 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
   }
 });
 
-/** A short row's key is the owner link's first span and its mark is the row mark; the accepted
- *  card's key is in its head's issue link and its mark is the pill of a line. */
 const ROW_PARTS = { key: "[data-inbox-owner] > span", mark: ROW_MARK };
 const CARD_PARTS = { key: "[data-ask-issue-key]", mark: CARD_MARK };
 
@@ -1656,7 +1651,6 @@ test("the approval mark at phone width @phone @phone-only", async ({ browser }) 
     await expect(
       drawer(page).locator(`[data-inbox-row="${row}"] [data-inbox-thread-card]`)
     ).toBeVisible();
-    // The drawer draws the accepted card: a line per gated step under its head, each with its pill.
     await expect(markOf(drawer(page), ask.id, CARD_MARK)).toHaveText("Approved v1");
     await expect(markOf(drawer(page), row, CARD_MARK)).toHaveText("Approved v1");
     await expect(

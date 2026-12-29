@@ -128,9 +128,6 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
   return held;
 }
 
-/** The same facts as `headerFacts`, read where the accepted Inbox card draws them: urgency, state
- *  and reference in its head, asker and time in the byline under it. Only this card's own head
- *  and byline count, not those of a card in its document. An open ask's head draws no state. */
 async function cardFacts(card: Locator): Promise<Record<string, string | undefined>> {
   await expect(card.locator("[data-ask-card-head]").first()).toBeAttached();
   await expect(card.locator("[data-ask-byline]").first()).toBeAttached();

@@ -384,8 +384,6 @@ for (const width of [1280]) {
     const fold = card.getByRole("button", { name: /earlier repl/ });
     const longReply = card.getByText("The mirror holds every ledger row").first();
     const readReply = card.getByText("The mirror is ready.", { exact: true });
-    // The card opens with the two oldest replies folded, the long one and the newest shown: the
-    // fold this names is drawn here, so the reading of it after the landing reply is not blind.
     await expect(fold).toHaveText("Show 2 earlier replies");
     await expect(answer).toBeInViewport();
     await expect(longReply).toBeVisible();
@@ -399,8 +397,6 @@ for (const width of [1280]) {
       asSession()
     );
     await expect(card.getByText("The ledger is ready too.", { exact: true })).toBeVisible();
-    // The card keeps the fold where the reader opened it (`useSteadyThreadLayout`): the landing
-    // reply folds the long one away no more, so nothing the reader reads goes out under them.
     await expect(fold).toHaveText("Show 2 earlier replies");
     await expect(longReply).toBeVisible();
     await frameAndTask(page);

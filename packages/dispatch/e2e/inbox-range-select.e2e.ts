@@ -280,9 +280,6 @@ async function rootWords(page: Page, id: string, what: string): Promise<string> 
   return words;
 }
 
-/** Expects the open thread card in `scope` to be the thread of the row `id` (`reply:<root id>`),
- *  its root turn reading `words`. The card draws no subject heading: a thread opens with its first
- *  turn, the root. */
 async function expectThreadShown(
   scope: Locator,
   id: string,

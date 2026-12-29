@@ -558,8 +558,6 @@ for (const layout of ["reading column", "phone reading view"] as const) {
       }
       await opened();
       const pane = inboxPane(page);
-      // The card's head says how the ask closed: its status holds the state word, drawn only while
-      // the ask is not open (the old record's resolution badge is not drawn in Inbox cards).
       const stateWord = pane.locator(
         "[data-ask-card-head] [data-ask-head-status] [data-ask-state]"
       );

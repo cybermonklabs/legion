@@ -171,8 +171,6 @@ test("resolved-ask: a resolved ask's question and reason draw every form of a st
   await page.goto("/");
   await selectRow(page, replyRowId(ask.id));
   const record = inboxPane(page).getByTestId(`ask-${ask.id}`);
-  // A framed record draws no state label of its own: the card's head holds the state word
-  // (`FramedAskHeaderContext`, AskFrameHead `[data-ask-head-status]`).
   await expect(
     inboxPane(page).locator(
       `article[data-ask-card="${ask.id}"] [data-ask-head-status] [data-ask-state]`

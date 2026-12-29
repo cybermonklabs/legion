@@ -339,8 +339,6 @@ async function expectStatusPill(scope: Locator, words: string): Promise<void> {
   await expectDecorative(pill.locator("> span").first());
 }
 
-// The card's frame draws no urgency accent: its head says the urgency in a word, the
-// list part's "head" form.
 async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promise<Locator> {
   const card = scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`);
   await expect(card).toHaveRole("article");
@@ -365,8 +363,6 @@ async function expectRecordNotch(
   const header = record.locator("[data-ask-header]");
   await expect(header).toHaveAttribute("data-ask-state", seeded.state);
   await expect(header).toHaveAttribute("data-ask-urgency", seeded.urgency);
-  // The framed record's row shows the answer time; the card's byline beside it shows the asked
-  // age in its short form.
   await expectAge(
     listForm(
       record.locator("xpath=..").locator("[data-ask-byline] [data-byline-time]"),

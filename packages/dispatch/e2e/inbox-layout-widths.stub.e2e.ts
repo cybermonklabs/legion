@@ -691,10 +691,6 @@ const PHONE_WINDOWS = [
 /** The most of the window's top that may stand above the opened item's card. */
 const CARD_AT_MOST = 128;
 
-/** The opened item's card, whatever its kind: a question's or an approval's card frame (with its
- *  head band inside it), a record, or a thread's card frame. The thread's `[data-inbox-thread]`
- *  is its reply list inside the frame, under the head and the approval lines, so it is not the
- *  card. */
 const ITEM_CARD = ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])";
 
 /** How the reader presses a row: the mouse clicks it and a finger taps it. */
@@ -879,9 +875,6 @@ interface CardParts {
   readonly question: { readonly top: number; readonly width: number } | null;
 }
 
-/** The card frame of `askId` and the pane it stands in (`CardParts`), or null where neither is
- *  drawn. The card holds the pane's scroller and its `[data-inbox-pane-content]`, so the pane the
- *  card stands in is the Inbox pane around the frame; the asker's line is the card's byline. */
 function cardParts(page: Page, askId: string): Promise<CardParts | null> {
   return page.evaluate((id): CardParts | null => {
     const card = [...document.querySelectorAll(`article[data-ask-card="${id}"]`)].find(

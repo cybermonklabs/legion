@@ -504,8 +504,6 @@ export async function openAskRecipients(card: Locator): Promise<Locator> {
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
 }
 
-/** The Inbox card draws who its question reaches in its foot: the `Reaches N` button there
- *  opens the recipients in place, inside the card, not in the asker's popover. */
 export async function openCardRecipients(card: Locator): Promise<Locator> {
   const reaches = card.locator("[data-ask-reaches]");
   await reaches.click();

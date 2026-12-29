@@ -137,8 +137,6 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
   });
   await expect(snooze).toBeVisible();
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  // The card's head keeps Copy reference in its shut More menu, so the control that now stands
-  // where Un-snooze stood, the head's Snooze, takes the focus.
   await expectHandoff(snooze, `Snooze ${issue.key}`);
 });
 
@@ -405,8 +403,6 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
       await page.goto("/");
       const head = await askControls(page, ask.id);
-      // Request changes sits in the card's held foot and opens its reason box there, not a
-      // dialog; the foot's Send request for changes sends it as the ask's answer.
       await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
       const reason = head.getByRole("textbox", { exact: true, name: "Reason (required)" });
       await expect(reason).toBeVisible();
@@ -547,8 +543,6 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const approve = head
         .getByRole("button", { exact: true, name: "Approve" })
         .and(head.locator("[data-approval-request-approve]"));
-      // The held foot draws Approve held (aria-disabled) while the request's documents load, and
-      // the live Approve once they have: the reader presses the live one.
       await expect(approve).toBeVisible();
       await expect(approve).not.toHaveAttribute("aria-disabled", "true");
       await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));

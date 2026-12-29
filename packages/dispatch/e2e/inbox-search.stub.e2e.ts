@@ -125,11 +125,6 @@ test.describe("inbox search", () => {
     await expect(rows(page)).toHaveCount(1);
     await expect(inboxRow(page, scene.leaseAskId)).toBeVisible();
 
-    // The reading column follows the one row left, and its card reads the asker's state and
-    // the issue's subscribers (Reaches). The row ends once both answers are drawn, so the run
-    // that records it holds both reads: a recording that ended at the line above dropped them
-    // while they were in flight, and the replay, which draws the card at once, found them
-    // unanswered.
     const card = inboxPane(page).getByTestId(`ask-${scene.leaseAskId}`);
     await expect(card.locator("[data-ask-byline] [data-agent-name]")).toHaveAttribute(
       "data-agent-state",

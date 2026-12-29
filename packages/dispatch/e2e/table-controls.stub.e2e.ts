@@ -13,11 +13,6 @@ import {
   widthsOf,
 } from "./table-controls";
 
-// The spec's text read is the hover preview's warm read (`prefetchReference`): the search bar's
-// narrowing leaves the pointer over a result, and the page reads the result's issue and then its
-// spec's text only when that issue read answers before the row's next act, so a recording run
-// against the harness answers it at some speeds alone. The seed mints the spec at each recording,
-// so the entry names its id as `{uuid}`; a fixed id went stale at the next recording.
 const abortsUnanswered = knownMisses(
   {
     project: "stub",

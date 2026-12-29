@@ -76,8 +76,6 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
 }) => {
   await page.goto("/");
   const card = await askCard(page, scene.runAsk);
-  // The accepted card draws the asker as one link to the live conversation in its byline, and
-  // keeps the session's copy handles in its head's More, as `inbox.e2e.ts` reads them there.
   const live = card
     .locator("[data-ask-byline] [data-byline-name]")
     .getByRole("link", { exact: true, name: runCurrent });

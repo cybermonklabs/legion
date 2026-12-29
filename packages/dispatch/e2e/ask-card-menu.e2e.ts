@@ -47,12 +47,8 @@ function menu(page: Page): Locator {
 
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
-// The Inbox draws the accepted card: a head band and a foot. Issue pages keep the old card.
 const INBOX_SURFACES: readonly Surface[] = ["inbox row", "reading pane", "reply thread"];
 
-// Every action on the question stays in the split button's one menu. The Inbox card adds two
-// controls of its own: the head's More (`[data-ask-more]`), a menu of the card's facts (Open page,
-// Copy reference, …), and in the foot of a question, Decline to answer beside Reaches.
 async function expectOneSplitButton(
   card: Locator,
   framed: boolean,
@@ -141,7 +137,6 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
     await expect(high).toBeVisible();
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   } else if (INBOX_SURFACES.includes(surface)) {
-    // The Inbox card says its urgency once, as a word in its head; the old card drew no word.
     const word = card.locator("[data-ask-card-head] [data-ask-head-urgency]");
     await expect(word).toHaveAttribute("data-ask-urgency", "high");
     await expect(word).toHaveText("High");
@@ -260,8 +255,6 @@ async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded
     await hand.question.click({ position: { x: 2, y: 2 } });
   }
   if (surface === "reply thread") {
-    // The Inbox card holds its own scroller, the column's one focus stop (`PaneScroller`), so a
-    // click on the question gives the focus to that scroller, inside the card: the card is in hand.
     const scroller = hand.card.locator("[data-inbox-pane-scroller]");
     await expect(scroller).toHaveCount(1);
     await expect(scroller).toBeFocused();
@@ -501,7 +494,6 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     await peekTrigger(page).click();
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
     await expect(card).toBeVisible();
-    // An approval's foot holds Approve and Request changes, and no Decline to answer.
     await expectOneSplitButton(card, true, false);
     const grab = async () => {
       const option = card.locator("[data-ask-option]").first();
@@ -590,8 +582,6 @@ test("the held foot's Reaches opens the Reaches list, whose Unfollow takes a ses
   try {
     const page = await alice.newPage();
     const hand: Hand = await openSurface(page, "reading pane", seeded);
-    // The accepted card draws who the question reaches in its held foot, `Reaches N` beside
-    // Decline to answer, shut until it is pressed (the old card opened it from the asker's name).
     const shut = hand.card.locator("[data-held-foot]").getByRole("region", { name: "Recipients" });
     await expect(shut.locator("[data-ask-reaches]")).toHaveAttribute("aria-expanded", "false");
     await expect(shut.getByRole("list")).toHaveCount(0);

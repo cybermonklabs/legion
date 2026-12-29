@@ -33,10 +33,8 @@ function inboxAt(askId: string): string {
   return `/?item=${askId}&assignee=everyone`;
 }
 
-/** The request's question, drawn once, by the approval's card. */
 const QUESTION = "[data-ask-question]";
 
-/** The approval card's foot, held at the column's bottom: its note box sends a reply with Reply. */
 const FOOT = "[data-held-foot]";
 const NOTE = { name: "Note (optional)" } as const;
 

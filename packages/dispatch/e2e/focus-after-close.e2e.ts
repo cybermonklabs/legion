@@ -363,8 +363,6 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const other = id === first ? second : first;
         const row = inboxRow(page, id);
         const scroller = paneScroller(page);
-        // The thread card draws no subject heading: it opens with its first turn, the root, so
-        // the pane shows a thread when its card is that thread's and its root turn reads the subject.
         const expectPaneThread = async (rowId: string, message: string) => {
           const thread = rowId === first ? firstThread : secondThread;
           await expect(

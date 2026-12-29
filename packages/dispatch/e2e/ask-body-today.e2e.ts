@@ -125,7 +125,6 @@ interface Surface {
   readonly id: (seed: AskTodaySeed) => string;
   readonly block?: boolean;
   readonly changing?: boolean;
-  /** The Inbox's accepted card: a head band, then a byline above the question (card-map.md). */
   readonly framed?: boolean;
   readonly multiple?: boolean;
   readonly question: string;
@@ -392,10 +391,6 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   }
 }
 
-/** The first lines of the Inbox's accepted card, in place of the shared header row: the head band
- *  with the kind at its right stands above the byline; the byline names the asker, then the
- *  time, on one line, above the question's first line; the question takes the body's whole width;
- *  Copy reference stands in the head's More; the old header row is not drawn. */
 async function expectCardRow(
   card: Locator,
   question: string,
@@ -445,8 +440,6 @@ async function expectCardRow(
   ).toBeLessThanOrEqual(1);
 }
 
-/** The question takes the whole column: beside the bullet in today's card, and the whole body in
- *  the Inbox's accepted card, which draws no bullet. */
 async function expectWholeColumn(body: Locator, question: string, framed = false): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
@@ -530,8 +523,6 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       await expect(body.locator(OPTION)).toHaveCount(options.length);
       const other = body.getByRole(role, { exact: true, name: "Other" });
       await expect(other).not.toHaveAttribute("data-ask-option");
-      // The Inbox card draws the answer box, its buttons and an ask's thread under the body, the
-      // box and buttons in the foot held at the column's bottom.
       const below = surface.framed ? card : body;
       await expectOrdered([
         ...(surface.block ? [] : [body.getByText(surface.question, { exact: true }).first()]),
@@ -574,7 +565,6 @@ async function askAsCarol(key: string): Promise<string> {
 }
 
 interface LineSurface {
-  /** The Inbox's accepted card: a head band, then a byline above the question (card-map.md). */
   readonly framed?: boolean;
   readonly name: string;
   open(
@@ -888,12 +878,9 @@ test("the reading pane keeps its approval view and the block draws the body with
   await selectRow(page, data.records.block);
   const frame = block(pane);
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  // The pane's card draws the block's urgency in its head, in place of the block's pill.
   const urgency = pane.locator("[data-ask-card-head] [data-ask-head-urgency]");
   await expect(urgency).toHaveAttribute("data-ask-urgency", "high");
   await expect(urgency).toHaveText("High");
-  // The card draws the ask's body (byline, question, choices) at its top, under the head; the block
-  // in the document draws its question once and no second body.
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toHaveCount(1);
   await expect(frame.locator(BODY)).toHaveCount(0);
   const card = ask(pane, data.records.block);

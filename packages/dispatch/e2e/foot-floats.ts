@@ -64,8 +64,6 @@ export async function seedRefusedMove() {
   return createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
 }
 
-/** Seeds `count` issues under one epic, so a refused "Take out of epic" of all of them leaves
- *  `count` pending writes. */
 export async function seedRefusedMoves(count: number) {
   await createProject({ key: "CORE", name: "Core" });
   const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
@@ -79,7 +77,6 @@ export async function seedRefusedMoves(count: number) {
   return moves;
 }
 
-/** Refuses a "Take out of epic" of each key, so each stays a pending write, then opens `path`. */
 export async function openWithRefusedMoves(
   page: Page,
   refusedKeys: readonly string[],

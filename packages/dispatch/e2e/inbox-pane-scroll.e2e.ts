@@ -461,9 +461,6 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    // The head's More sits inside the held column, so a pointer press or a key on it releases the
-    // placement before Skip runs. Clicks with no press before them (as assistive technology can
-    // send) leave the release to Skip alone: the test fails if Skip leaves the placement holding.
     const head = (await headControls(page)).locator("[data-ask-card-head]").first();
     const more = head.locator("[data-ask-more]");
     await more.dispatchEvent("click");

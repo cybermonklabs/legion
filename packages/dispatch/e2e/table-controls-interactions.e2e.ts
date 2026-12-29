@@ -1392,7 +1392,6 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
     await expect
       .poll(() =>
         page.evaluate((id) => {
-          // The record of the closed ask keeps its test id; its card's head says the state.
           const shown = document.querySelector(`[data-testid="ask-${id}"]`);
           const head = shown
             ?.closest(`[data-ask-card="${id}"]`)

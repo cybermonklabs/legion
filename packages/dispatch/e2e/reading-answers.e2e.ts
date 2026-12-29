@@ -123,8 +123,6 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
   for (const [index, forms] of groups.entries()) {
     const root = roots[index] ?? "";
     await selectRow(page, replyRowId(root));
-    // The card draws no subject heading: a thread opens with its root turn, which reads the
-    // subject line (e2e/inbox-range-select.e2e.ts `expectThreadShown`).
     const subject = inboxPane(page).locator(
       `article[data-inbox-thread-card="${root}"] [data-inbox-thread-turn="${root}"]`
     );

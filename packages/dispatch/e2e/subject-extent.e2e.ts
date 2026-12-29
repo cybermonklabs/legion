@@ -25,9 +25,6 @@ function references(line: Locator, key: string): Locator {
   return line.locator(`[data-dispatch-ref="dispatch://${key}"]`);
 }
 
-/** The reading column's subject line: the open thread card's root turn. The card draws no
- *  subject heading, so a thread opens with its root turn, which reads the subject the list
- *  row's title reads (e2e/inbox-range-select.e2e.ts `expectThreadShown`). */
 function paneSubject(page: Page, root: string): Locator {
   return inboxPane(page).locator(
     `article[data-inbox-thread-card="${root}"] [data-inbox-thread-turn="${root}"]`

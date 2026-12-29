@@ -1639,7 +1639,6 @@ for (const refusal of [
         ).toBeLessThanOrEqual(viewport);
         const key = await controls
           .locator("[data-ask-card-head] [data-issue-unit]")
-          // On a phone the issue key is the reading view's title link, not part of the card head.
           .or(readingView(page).locator("[data-inbox-reading-title] a"))
           .first()
           .boundingBox();

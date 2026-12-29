@@ -394,8 +394,6 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  // The pane draws no <header> of its own: the card's head (`[data-ask-card-head]`) opens the
-  // column's stop, the card's own scroller, and scrolls with the card's words.
   const opensWithHead = await scroller.evaluate((stop) => {
     const card = stop.closest("article[data-ask-card], article[data-inbox-thread-card]");
     const head = stop.querySelector("[data-ask-card-head]");

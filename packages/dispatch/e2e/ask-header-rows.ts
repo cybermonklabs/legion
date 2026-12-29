@@ -80,9 +80,6 @@ export const ANSWERED_BLOCK: Drawn = {
   row: "header",
 };
 
-/** The Inbox's accepted card draws no shared header: a head band (inbox/AskFrameHead.tsx) above
- *  the card's body holds the issue, priority, urgency, More and the kind's glyph, whose word folds
- *  away where the band is narrow; its container query sizes on the wrapper around the band. */
 export const FRAME_HEAD: Drawn = {
   fields: {
     issue: "[data-ask-issue-key]",
@@ -95,9 +92,6 @@ export const FRAME_HEAD: Drawn = {
   sized: ":has(> [data-ask-card-head])",
 };
 
-/** Below the Inbox's split width the card opens in the reading view (inbox/PhoneReadingView.tsx):
- *  its strip draws the issue between Back and Previous, and the head band draws every other part
- *  of FRAME_HEAD and no issue (AskFrameHead.tsx's "phone-strip" placement). */
 export const READING_VIEW_HEAD: Drawn = {
   ...FRAME_HEAD,
   fields: Object.fromEntries(
@@ -105,14 +99,11 @@ export const READING_VIEW_HEAD: Drawn = {
   ),
 };
 
-/** The reading view's strip, read at its own width: its title link draws the card's issue. */
 export const READING_STRIP: Drawn = {
   fields: { issue: "[data-inbox-reading-title] a" },
   row: "[data-inbox-reading-title]",
 };
 
-/** The accepted card's byline (ask-body/AskBody.tsx `AskByline`): asker, `asked` and the time, on
- *  one line above the question. */
 export const BYLINE: Drawn = {
   fields: {
     asked: "[data-byline-asked]",

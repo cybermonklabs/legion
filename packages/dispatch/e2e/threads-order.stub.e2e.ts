@@ -68,10 +68,6 @@ askTest("an ask's thread folds and places its box by the chosen order", async ({
     await row.locator("time").first().click();
     const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
     await expect(thread, order).toBeVisible();
-    // The card holds the reply box in its foot, held at the column's bottom in both orders
-    // (as `inbox-thread-order.e2e.ts` reads it): the thread orders its fold and its replies by
-    // the chosen order, holds no box of its own, and the card's one Reply box stands in
-    // `[data-held-foot]`.
     const { box: threadBox, ...threadParts } = foldParts(thread, 4);
     expect(await verticalOrder(threadParts), order).toEqual(
       expected.filter((part) => part !== "box")

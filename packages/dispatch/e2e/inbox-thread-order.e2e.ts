@@ -123,8 +123,6 @@ async function seedThreads(): Promise<Seeded> {
 
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
-  // The card keeps an undrawn copy of the ask's question (it has no box) ahead of the drawn
-  // question, so the root is the first copy the page draws.
   if (thread.root !== undefined) {
     named.root = thread.scope.getByText(thread.root).filter({ visible: true }).first();
   }

@@ -50,9 +50,6 @@ function wideLayout(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= WIDE_LAYOUT_MIN_PX;
 }
 
-/** The Inbox card's held foot with its answer box: the control the card's "Skip to the answer"
- *  goes to, drawn once the opened ask's body is drawn. It stands in for the pane head's own
- *  "Skip to the answer" button, which is now a menuitem in the card head's shut More menu. */
 export function inboxAnswerFootDrawn(page: Page): Locator {
   return page
     .getByTestId("inbox-pane")
@@ -60,10 +57,6 @@ export function inboxAnswerFootDrawn(page: Page): Locator {
     .filter({ has: page.locator("[data-ask-answer], [data-ask-box-controls]") });
 }
 
-/** The Inbox card's opened approval with its document drawn: the pane's card that shows its
- *  question (`[data-ask-question]`), and in that card's approval area
- *  (`[data-inbox-approval-content]`, which only an approval draws) a Document article holding
- *  text. The card draws no `pane-approval-question`, which the pane drew before it. */
 export function inboxApprovalCardDrawn(page: Page): Locator {
   return page
     .getByTestId("inbox-pane")

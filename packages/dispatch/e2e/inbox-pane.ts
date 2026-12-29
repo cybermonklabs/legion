@@ -112,8 +112,6 @@ export async function askControls(page: Page, askId: string): Promise<Locator> {
   return headControls(page);
 }
 
-/** Opens More in the head of a card (`headControls`' card) and returns its open menu, whose items
- *  (Skip to the answer, Next change, Open page, Reviews, Copy reference, …) have the role menuitem. */
 export async function openCardMore(card: Locator): Promise<Locator> {
   const head = card.locator("[data-ask-card-head]").first();
   const more = head.locator("[data-ask-more]");

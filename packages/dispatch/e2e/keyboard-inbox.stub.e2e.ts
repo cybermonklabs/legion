@@ -36,10 +36,6 @@ import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-// The approval's document read is sent only at some speeds: the pane reads the approval on the
-// first row when it opens there before the row moves on. The seed mints the document at each
-// recording, so each entry names its id as `{uuid}`; the fixed ids written here before went stale
-// at the next recording.
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
@@ -405,8 +401,6 @@ paneTest(
     await goToRow(page, 1);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
 
-    // The card is the scroller's frame: the row's card holds the pane's one scroller, and the
-    // question stands in that scroller, which `l` focuses.
     const scroller = paneScroller(page);
     const card = inboxPane(page).getByTestId(`ask-${scene.cardAskId}`);
     await expect(scroller).toHaveCount(1);

@@ -41,8 +41,6 @@ async function expectOpen(page: Page, id: string, what: string): Promise<void> {
     .toBe(id);
 }
 
-/** The card's answer box. The card holds the column now: its box stands in the held foot, in the
- *  slot under the pane's scroller (`[data-held-foot-slot]`), not inside the scroller. */
 function answerBox(page: Page): Locator {
   return inboxPane(page)
     .locator("[data-held-foot]")
@@ -620,7 +618,6 @@ test.describe("the middle-width Inbox", () => {
       const toolbar = size.width < SPLIT_WIDTH ? "[data-inbox-phone-bar]" : "[data-inbox-head]";
       expect(await designFindings(page, toolbar, "presses"), `${size.width}px toolbar`).toEqual([]);
       await first.locator("time").first().tap();
-      // The card holds the column now: its frame stands around the pane's scroller, not inside it.
       const card = inboxPane(page)
         .locator(
           ":is(article[data-ask-card], article[data-inbox-thread-card], [data-ask-record], [data-inbox-approval-question])"
