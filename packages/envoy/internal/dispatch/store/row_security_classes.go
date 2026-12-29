@@ -1105,6 +1105,7 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"doc_room_state":                         {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
+	"person_answers":                         {Class: RowSecurityOpen},
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
 	"repository_default_branches":            {Class: RowSecurityOpen},
