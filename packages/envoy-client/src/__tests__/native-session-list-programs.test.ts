@@ -117,6 +117,8 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
     request: { start: true, base: null, whole: false },
   });
   rig.answer("list", { status: "no_list" });
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(0);
+  saveAll(rig);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
   rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
   expect(rig.last("list").request).toMatchObject({

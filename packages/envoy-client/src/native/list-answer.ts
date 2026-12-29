@@ -1,5 +1,12 @@
 import type { SessionList, SessionListResult } from "@legion/contracts/envoy-native";
-import { chain, type Follows, type ListCall, type PendingChange, withWhole } from "./follows";
+import {
+  chain,
+  type Follows,
+  isAskMarked,
+  type ListCall,
+  type PendingChange,
+  withWhole,
+} from "./follows";
 import {
   isAnswerBeingSaved,
   listAt,
@@ -19,7 +26,8 @@ export function takeAnswer(
   call: ListCall,
   answer: SessionListResult | "list_too_large",
   now: number,
-  random: () => number
+  random: () => number,
+  saving?: number
 ): Follows {
   if (state.endIsOut || call.version !== state.version || call.call <= state.answeredCall)
     return state;
@@ -29,9 +37,9 @@ export function takeAnswer(
   const next =
     otherList !== undefined && call.call <= otherList.after ? { ...rest, otherList } : rest;
   const isKnown = next.due === "whole" && !call.whole;
-  if (answer.status === "no_list") return isKnown ? next : askWhole(next, call);
-  if (answer.status === "stored") return takeStored(state, next, call, answer, now, random);
-  return takeChanged(state, next, call, answer);
+  if (answer.status === "no_list") return isKnown ? next : askWhole(next, call, saving);
+  if (answer.status === "stored") return takeStored(next, call, answer, now, random);
+  return takeChanged(next, call, answer);
 }
 
 const isRestore = (call: ListCall): boolean => call.whole && call.base !== null;
@@ -58,18 +66,19 @@ function splitCall(state: Follows, call: ListCall): Follows {
   });
 }
 
-const isAskMarked = (state: Follows): boolean =>
-  state.listWasAsked && !state.news.some(({ news }) => news.listAskIsOver);
-
-function askWhole(state: Follows, { base, topics }: ListCall): Follows {
-  if (base !== null) {
-    const { firstPageHadGap, recovery, ...asked } = state;
-    const at = listAt(base);
-    const next: Follows = { ...asked, due: "whole", whole: { at, topics } };
-    return isAskMarked(state) ? next : queueNews(next, { listWasAsked: true });
-  }
-  const { base: lost, recovery, ...rest } = state;
-  return { ...rest, due: "whole", whole: "wanted" };
+function askWhole(state: Follows, { base, topics }: ListCall, saving?: number): Follows {
+  const { isPastGaps, recovery, ...asked } = state;
+  const next: Follows = {
+    ...asked,
+    due: "whole",
+    news: state.news.filter(({ id, news }) => !news.listAskIsOver || id === saving),
+  };
+  const isMarked = isAskMarked(next) || (base === null && state.isNew);
+  const isBeingMarked = next.news.some(({ news }) => news.listWasAsked);
+  const waits = isMarked || isBeingMarked ? next : queueNews(next, { listWasAsked: true });
+  if (base !== null) return { ...waits, whole: { at: listAt(base), topics } };
+  const { base: lost, ...unbased } = waits;
+  return { ...unbased, whole: isMarked ? "wanted" : "saving-mark" };
 }
 
 function isListLost(state: Follows, { base, whole, start }: ListCall, list: SessionList): boolean {
@@ -79,34 +88,29 @@ function isListLost(state: Follows, { base, whole, start }: ListCall, list: Sess
   return whole || (start && isAskMarked(state));
 }
 
-function takeChanged(
-  before: Follows,
-  state: Follows,
-  call: ListCall,
-  { list }: Exclude<Taken, Stored>
-): Follows {
-  if (isListLost(before, call, list)) {
+function takeChanged(state: Follows, call: ListCall, { list }: Exclude<Taken, Stored>): Follows {
+  if (isListLost(state, call, list)) {
     const { base, firstList, list: old, ...rest } = state;
     const due = state.due === "whole" ? "start" : state.due;
     return {
       ...rest,
+      ...(due === undefined && firstList !== undefined ? { firstList } : {}),
       due: "whole",
       whole: "wanted",
       recovery: { list, ...(due === undefined ? {} : { due }) },
     };
   }
   const { due, ...adopted } = adopt(state, list, false);
-  const isRecovering = call.whole || (call.start && call.base === null && isAskMarked(before));
+  const isRecovering = call.whole || (call.start && call.base === null && isAskMarked(state));
   const news = {
-    ...differences(before, list, { addsBack: isRecovering && call.base === null }),
-    ...listNews(before, list),
+    ...differences(state, list, { addsBack: isRecovering && call.base === null }),
+    ...listNews(state, list),
   };
   if (due === undefined || !isRecovering)
     return queueNews(due === undefined ? adopted : { ...adopted, due }, news);
   return afterList({ ...adopted, due: "start" }, list, news);
 }
 
-/** The sign-in on a list waits for its save exactly where that save tells of a topic that is added back. */
 function afterList(
   state: Follows,
   { topics }: SessionList,
@@ -119,14 +123,12 @@ function afterList(
 
 export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
   if (state.whole !== "wanted") {
-    const next = words === "not-known" ? state : { ...state, changes: withWhole(state, words) };
-    return state.listWasAsked ? next : queueNews(next, { listAskIsOver: true });
+    return words === "not-known" ? state : { ...state, changes: withWhole(state, words) };
   }
-  const { firstPageHadGap, recovery, ...rest } = state;
+  const { recovery, ...rest } = state;
   const isKnown = words !== "not-known";
   const next: Follows = {
     ...rest,
-    listWasAsked: !state.isNew,
     ...(isKnown ? { changes: withWhole(state, words) } : {}),
   };
   if (typeof recovery === "object") {
@@ -141,7 +143,6 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
 }
 
 function takeStored(
-  before: Follows,
   state: Follows,
   call: ListCall,
   answer: Stored,
@@ -149,7 +150,7 @@ function takeStored(
   random: () => number
 ): Follows {
   const { due, recovery, ...adopted } = adopt(state, answer.list, true);
-  const { changes, answered, made } = settle(before, call, answer, now, random);
+  const { changes, answered, made } = settle(state, call, answer, now, random);
   return queueNews(
     {
       ...adopted,
@@ -163,9 +164,9 @@ function takeStored(
     {
       answered,
       ...(made.length === 0 ? {} : { changes: made }),
-      refused: newRefusals(before, call, answer, answered),
-      ...differences(before, answer.list, { stored: { call, answer } }),
-      ...listNews(before, answer.list),
+      refused: newRefusals(state, call, answer, answered),
+      ...differences(state, answer.list, { stored: { call, answer } }),
+      ...listNews(state, answer.list),
       ...(answer.path_change_saved === undefined
         ? {}
         : { pathChangeSaved: answer.path_change_saved }),
@@ -173,14 +174,13 @@ function takeStored(
   );
 }
 
-function adopt(state: Follows, list: SessionList, isSignIn: boolean): Follows {
+function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   const { log_id, list_seq, list_id } = list;
   const base = listBase(listAt(list));
   const { firstList } = state;
   const isFirst =
-    firstList === undefined || firstList.log_id !== log_id
-      ? isSignIn
-      : list_seq < firstList.list_seq;
+    isStored &&
+    (firstList === undefined || firstList.log_id !== log_id || list_seq < firstList.list_seq);
   return {
     ...state,
     base: { ...base, list_id },

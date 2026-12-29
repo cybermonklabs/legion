@@ -4,7 +4,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { firstPage, retryList, signIn } from "./follows";
+import { pastGaps, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { acknowledge, complete, confirmIn, outdateReads, type ReadCall, takePage } from "./mailbox";
 import type { Entry } from "./row";
@@ -173,12 +173,23 @@ function listAnswered(
     malformed(turn, call);
     return;
   }
-  const follows = takeAnswer(turn.state.follows, attempt.list, result, turn.now, turn.random);
+  const { saving } = turn.state;
+  const follows = takeAnswer(
+    turn.state.follows,
+    attempt.list,
+    result,
+    turn.now,
+    turn.random,
+    saving?.until === undefined ? saving?.id : undefined
+  );
   const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
   const isLost = follows.due === "whole" && turn.state.follows.due !== "whole";
   settle(turn, "list", call);
   if (!isNew) return;
-  update(turn, { follows });
+  update(turn, {
+    follows,
+    saving: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined,
+  });
   if (isLost) update(turn, { mailbox: outdateReads(turn.state.mailbox) });
   fit(turn, "list");
   if (result.status === "stored" && attempt.list.signIn && !turn.state.ready) {
@@ -229,14 +240,15 @@ function pageAnswered(
         notice: { kind: "last-handled", messageId: page.host_handled.message_id },
       });
   }
-  const first = firstPage(turn.state.follows, next.gaps.length > 0);
-  update(turn, { follows: first.state });
+  if (next.isPastGaps) update(turn, { follows: pastGaps(turn.state.follows) });
   queueGaps(
     turn,
     next.gaps.map((gap) => ({
       store: page.mailbox_id,
       gap,
-      ...(first.followsSlept ? { followsSlept: true as const } : {}),
+      ...(turn.state.follows.listWasAsked && gap.kind === "lost" && gap.session === name
+        ? { followsSlept: true as const }
+        : {}),
     }))
   );
   ingest(turn, next.copies, page.mailbox_id);

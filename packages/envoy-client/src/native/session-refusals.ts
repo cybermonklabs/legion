@@ -1,5 +1,6 @@
 import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
 import type { Spot } from "./mailbox";
+import type { SessionCopyReading } from "./read-session-copy";
 import { type Pace, reconnect as reconnectPace } from "./session-waits";
 
 export interface Refusal extends Pace {
@@ -11,6 +12,14 @@ export interface Refusal extends Pace {
 export interface Refusals {
   readonly pending: ReadonlyMap<string, Refusal>;
   readonly reasons: ReadonlyMap<string, SessionRefuseReason>;
+}
+
+export function refusalOf(
+  reason: Extract<SessionCopyReading, { readonly kind: "unreadable" }>["reason"]
+): SessionRefuseReason {
+  return "format" in reason && !Number.isSafeInteger(reason.format)
+    ? { kind: reason.kind }
+    : reason;
 }
 
 export function remember(

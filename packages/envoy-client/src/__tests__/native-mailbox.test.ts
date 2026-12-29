@@ -928,7 +928,12 @@ test("RD2: a live copy during a page's wait is dropped, and one read after it br
 
 test("RD5: what the host puts off after a break comes with a read from the place, and nothing open comes twice", () => {
   const state = reread(cut(page(newMailbox("s"), range(1, 5), 5).state));
-  expect(readWanted(state, { now: 0, isFree: false })).toEqual({ version: 1, after: new Map() });
+  expect(readWanted(state, { now: 0, isFree: false })).toEqual({
+    version: 1,
+    mailbox_id: "m1",
+    after: new Map(),
+    reach: 5n,
+  });
   const next = page(state, range(1, 5), 5, new Set(["m1", "m3", "m4", "m5"]));
   expect(ids(next.copies)).toEqual(["m2"]);
 });
@@ -959,7 +964,9 @@ test("RD7: the first read of a connection goes over a full row", () => {
   const state = cut(page(newMailbox("s"), range(1, 16), 16).state);
   expect(readWanted(state, { now: 0, isFree: false, hasWaiting: true })).toEqual({
     version: 1,
+    mailbox_id: "m1",
     after: new Map(),
+    reach: 16n,
   });
 });
 

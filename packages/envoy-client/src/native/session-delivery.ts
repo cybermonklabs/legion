@@ -5,10 +5,10 @@ import type {
   SessionMailPageGap,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
-import { gapSaved, signIn } from "./follows";
+import { signIn } from "./follows";
 import type { HostWord } from "./host";
 import { complete, cut, isNext, otherMailbox, reread, saveGap } from "./mailbox";
-import { readSessionCopy, refusalOf } from "./read-session-copy";
+import { readSessionCopy } from "./read-session-copy";
 import {
   type Entry,
   forget,
@@ -20,7 +20,7 @@ import {
   reached,
   takeWord,
 } from "./row";
-import { remember, restore as restoreRefusals, seen } from "./session-refusals";
+import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
 export function free(state: Session): boolean {
@@ -227,11 +227,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
   if (result.taken === undefined) return;
   const { item, goes, index } = result.taken;
   if (goes === "ended") {
-    if ("gap" in item)
-      update(turn, {
-        mailbox: saveGap(turn.state.mailbox, item.gap),
-        follows: item.followsSlept ? gapSaved(turn.state.follows) : turn.state.follows,
-      });
+    if ("gap" in item) update(turn, { mailbox: saveGap(turn.state.mailbox, item.gap) });
     else if (item.item.kind === "unreadable")
       refuse(turn, item.mail, item.store, refusalOf(item.item.reason));
     else if (answer === "handled" || answer === "handled-before")

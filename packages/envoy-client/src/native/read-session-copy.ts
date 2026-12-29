@@ -26,14 +26,6 @@ export type SessionCopyReading =
     }
   | { readonly kind: "refused"; readonly reason: SessionRefuseReason };
 
-/** The reason as a request can carry it. A format above the range of a request has no number there; the host hears it exactly. */
-export function refusalOf(
-  reason: Extract<SessionCopyReading, { readonly kind: "unreadable" }>["reason"]
-): SessionRefuseReason {
-  return "format" in reason && !Number.isSafeInteger(reason.format) ? { kind: reason.kind } : reason;
-}
-
-/** Mail to the session's own name, or to the name of one of its subagents. */
 function isDirect(subject: string, project: string, session: string): boolean {
   const address = subject.slice(subject.lastIndexOf(".") + 1);
   const perSession = perSessionForm(subject);
