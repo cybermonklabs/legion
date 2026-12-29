@@ -1,0 +1,9 @@
+# Ignore the subscription's recorded installation.
+# must fail: TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation
+--- a/packages/envoy/internal/cipher/proxy/github_events.go
++++ b/packages/envoy/internal/cipher/proxy/github_events.go
+@@ -155,3 +155,3 @@
+ 	recorder, ok := s.grants.(eventSubscriptionRecorder)
+-	if !ok {
++	if true || !ok {
+ 		return githubAccount{}, nil

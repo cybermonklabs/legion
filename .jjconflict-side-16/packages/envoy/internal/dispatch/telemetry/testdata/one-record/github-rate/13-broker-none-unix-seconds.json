@@ -1,0 +1,27 @@
+{
+  "route": "github-rate",
+  "payload": {
+    "scope_kind": "none",
+    "scope_id": "broker",
+    "app_id": null,
+    "installation_id": null,
+    "account": "",
+    "deployment": "envoy-broker",
+    "project": "",
+    "program": "broker",
+    "process": "envoy-broker-5d8c9-zt2wq/1",
+    "process_started_at": "2026-12-18T06:00:00Z",
+    "seq": 271,
+    "read_at": "1797589830",
+    "previous_read_at": "2026-12-18T10:29:30Z",
+    "leaving": false,
+    "windows": [],
+    "callers": [
+      { "caller": "airlock:default", "calls": [] },
+      { "caller": "broker_app_ops", "calls": [] },
+      { "caller": "broker_installations", "calls": [] },
+      { "caller": "broker_mint", "calls": [] }
+    ],
+    "holds_set": []
+  }
+}
