@@ -1,0 +1,481 @@
+package delivery
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// replayCallerHeader carries the caller kind of a request (githubrate.CallerOf) from the client
+// to the fake GitHub, which sees no context value.
+const replayCallerHeader = "X-Replay-Cost-Caller"
+
+type callerMarking struct{ base http.RoundTripper }
+
+func (m callerMarking) RoundTrip(r *http.Request) (*http.Response, error) {
+	marked := r.Clone(r.Context())
+	marked.Header.Set(replayCallerHeader, githubrate.CallerOf(r.Context()))
+	return m.base.RoundTrip(marked)
+}
+
+// replayRequest is one request the fake GitHub took: who made it (the caller kind), with which
+// credential (an App's JWT, named by its issuer, or an installation's token), and what it asked.
+type replayRequest struct {
+	caller, credential, method, path string
+}
+
+func (r replayRequest) String() string {
+	return fmt.Sprintf("%s [%s] %s %s", r.caller, r.credential, r.method, r.path)
+}
+
+type replayRequests struct {
+	mu   sync.Mutex
+	seen []replayRequest
+}
+
+func (rs *replayRequests) record(r *http.Request) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.seen = append(rs.seen, replayRequest{
+		caller: r.Header.Get(replayCallerHeader), credential: credentialOf(r.Header.Get("Authorization")),
+		method: r.Method, path: r.URL.Path,
+	})
+}
+
+func (rs *replayRequests) mark() int {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return len(rs.seen)
+}
+
+func (rs *replayRequests) between(from, to int) []replayRequest {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return slices.Clone(rs.seen[from:to])
+}
+
+// credentialOf names the credential of an Authorization header: "app <issuer>" for an App's JWT,
+// "installation <id>" for a token the fake minted for installation <id> (ghs_fake_<id>_<n>).
+func credentialOf(header string) string {
+	value := strings.TrimPrefix(header, "Bearer ")
+	if value == "" {
+		return "none"
+	}
+	if rest, ok := strings.CutPrefix(value, "ghs_fake_"); ok {
+		id, _, _ := strings.Cut(rest, "_")
+		return "installation " + id
+	}
+	if parts := strings.Split(value, "."); len(parts) == 3 {
+		if claims, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+			var jwt struct {
+				Issuer string `json:"iss"`
+			}
+			if json.Unmarshal(claims, &jwt) == nil && jwt.Issuer != "" {
+				return "app " + jwt.Issuer
+			}
+		}
+	}
+	return "other"
+}
+
+func byCallerAndCredential(requests []replayRequest) map[string]int {
+	counts := map[string]int{}
+	for _, r := range requests {
+		counts[r.caller+" / "+r.credential]++
+	}
+	return counts
+}
+
+func replayAsked(requests []replayRequest, method, path string) bool {
+	return slices.ContainsFunc(requests, func(r replayRequest) bool { return r.method == method && r.path == path })
+}
+
+const (
+	replayDeployRun   = 600
+	replayChecksRun   = 601
+	replayUntracked   = 500
+	replayRunning     = 501
+	replayFinal       = 502
+	replayMergedPR    = 42
+	replayQueuedPR    = 43
+	replayCancelAppID = 4242
+	replaySentinelMsg = "dispatch delivery: job event with a malformed run_id"
+)
+
+// replayCostGitHub is the fake GitHub of the replay test: a merged pull request and its commits,
+// the workflow runs of the deploy, the pull-request checks and the CI-results workflows, which it
+// answers in progress until completed is set, every run's jobs, and the merge queue's timeline.
+// Any other request is answered 404 and still recorded.
+func replayCostGitHub(t *testing.T, completed func() bool) *fakeGitHub {
+	t.Helper()
+	fake := newFakeGitHub(t)
+	stamp := "2026-12-29T01:00:00Z"
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": replayMergedPR, "title": "a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+			"user": map[string]any{"login": "octocat"}, "labels": []any{},
+			"created_at": "2026-12-28T00:00:00Z", "merged_at": "2026-12-28T02:00:00Z",
+			"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
+			"head": map[string]any{"ref": "topic/widget"},
+		})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			mustEncode(t, w, []any{})
+			return
+		}
+		mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", 4241),
+			"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2026-12-28T00:00:00Z"}}}})
+	})
+	paths := map[int64]string{
+		replayDeployRun: ".github/workflows/deploy.yml", replayChecksRun: ".github/workflows/pr-checks.yml",
+		replayFinal: ".github/workflows/deploy.yml", ciResultsRunID: contracts.CIResultsPushPath,
+	}
+	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("run_id"), 10, 64)
+		run := map[string]any{
+			"id": id, "run_attempt": 1, "path": paths[id], "event": "push", "head_branch": "topic",
+			"head_sha": fmt.Sprintf("%040x", id), "status": "in_progress",
+			"html_url":   fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
+			"created_at": stamp, "run_started_at": stamp, "updated_at": stamp,
+			"repository": map[string]any{"full_name": "acme/widgets"}, "referenced_workflows": []any{},
+		}
+		if completed() {
+			run["status"], run["conclusion"] = "completed", "success"
+		}
+		mustEncode(t, w, run)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
+			"started_at": stamp, "completed_at": stamp,
+		}}})
+	})
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+			"timelineItems": map[string]any{"nodes": []any{map[string]any{"__typename": "AddedToMergeQueueEvent", "createdAt": stamp}}},
+		}}}})
+	})
+	return fake
+}
+
+func replayCostPEM(t *testing.T) string {
+	t.Helper()
+	key, err := fixtureAppKey()
+	if err != nil {
+		t.Fatalf("generate fixture key: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+}
+
+func replayEnvelope(guid, topic, payload string) contracts.Envelope {
+	return contracts.Envelope{
+		EventID: "event-" + guid, Source: "github", SourceEventID: guid, DedupeKey: "github." + guid,
+		Topic: topic, Payload: payload, TraceID: "trace-" + guid, IssuedAt: time.Now().UnixMilli(),
+	}
+}
+
+func replayPayload(t *testing.T, fields map[string]string) string {
+	t.Helper()
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode a payload: %v", err)
+	}
+	return string(encoded)
+}
+
+func sentinelsLogged(logs func() []map[string]any) int {
+	n := 0
+	for _, record := range logs() {
+		if record["msg"] == replaySentinelMsg {
+			n++
+		}
+	}
+	return n
+}
+
+// A take-over that replays every message from a held floor, through the production router of
+// both GitHub durables (startIntakes: the delivery durable and delivery-jobs), spends no GitHub
+// request on work the deliveries it replays already handled, for any caller or credential.
+//
+// The holder before the take-over handles a mix: a merged pull request (its row costs the pull
+// request, its first commit and its commits), a pull request entering the merge queue (the
+// window's timeline read), a deploy run and a pull-request-checks run GitHub answers in
+// progress, a CI-results run whose completed event GitHub still answers in progress (its read
+// is pending), an in-progress deploy delivery and a job event of a run whose final jobs are
+// stored, job events of a run not yet tracked and of a tracked running run, and a merge group's
+// checks_requested and destroyed events, which the cancel decides failed and handed off. Then
+// GitHub answers each run completed, the untracked run becomes tracked, the two deliveries of the
+// final run lose their receipts (deliveries the release before this one handled, which wrote
+// none), and both durables are created again at the first message, a floor held below everything
+// they handled. The new holder takes both over and replays every message, and one pass of the
+// merge-group cancel runs.
+//
+// The original deliveries' requests are the control that the fake sees each kind's calls; a
+// fresh merge group after the replay is the control that it sees the cancel's. The replay must
+// make none: comparing the requests by caller and credential, the replay's map is empty.
+//
+// Fails at main and at #15816's head (7c6dad69), where the replay reads the merged pull request
+// again, reads the deploy and checks runs and then their job pages now they completed, reads the
+// CI-results run again, reads the jobs of each of the three runs, and reopens the failed and the
+// handed-off merge group events, whose cancel then reads GitHub again.
+func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
+	started := time.Date(2026, 12, 28, 23, 0, 0, 0, time.UTC)
+	if err := UpsertRun(ctx, pool, changeTestRun(replayRunning, DeliveryRunKindDeploy, started, started)); err != nil {
+		t.Fatalf("seed the running run %d: %v", replayRunning, err)
+	}
+	seedDeployRun(t, ctx, pool, replayFinal, started, started.Add(time.Hour), DeliveryJobConclusionSuccess)
+
+	var completed sync.Map
+	fake := replayCostGitHub(t, func() bool { _, done := completed.Load("runs"); return done })
+	requests := &replayRequests{}
+	server := githubtest.Serve(t, githubtest.Spec{Record: requests.record, Handle: fake.mux.ServeHTTP})
+	pemText := replayCostPEM(t)
+	marking := githubapp.WithHTTPClient(&http.Client{Transport: callerMarking{base: server.Client().Transport}})
+	newClient := func() *githubapp.Client {
+		client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.replaycost", PEM: pemText}, server.URL, marking)
+		if err != nil {
+			t.Fatalf("new GitHub client: %v", err)
+		}
+		return client
+	}
+	cancelClient, err := githubapp.NewCancelClient(&auth.AppConfig{ID: replayCancelAppID, ClientID: "Iv1.replaycostcancel", PEM: pemText}, server.URL, marking)
+	if err != nil {
+		t.Fatalf("new cancel client: %v", err)
+	}
+	worker := &cancel.Worker{DB: pool, GitHub: cancelClient, Entries: cancelTestEntries, Log: slog.New(slog.DiscardHandler)}
+	cancelPass := func(what string) {
+		t.Helper()
+		passing, stop := context.WithTimeout(ctx, time.Minute)
+		defer stop()
+		worker.Pass(passing)
+		if passing.Err() != nil {
+			t.Logf("the merge-group cancel's pass %s outlasted its minute; its requests so far are counted", what)
+		}
+	}
+
+	natsURL := testnats.URL(t)
+	publisher := intakeTestClient(t)
+	intakesClock := fakeIntakeClock()
+	tuning := tuningFor(t)
+	tuning.clock = intakesClock
+	leases := deliveryTestIntakeLeases(t, pool)
+	hold := func(what string, github *githubapp.Client) (stop func()) {
+		t.Helper()
+		runCtx, cancelRun := context.WithCancel(ctx)
+		stopIntakes, err := startIntakes(runCtx, tuning, IntakeDeps{
+			Connect:     func(name string) (*bus.Client, error) { return bus.Connect([]string{natsURL}, bus.WithName(name)) },
+			Pool:        pool,
+			Leases:      leases,
+			GitHub:      github,
+			Broker:      events.NewBroker(),
+			Attributor:  NewAttributor(),
+			WindowRepos: []string{deliveryRepo},
+			WindowCI:    windowLegacyRead(func() (cistore.State, bool, error) { return cistore.State{}, false, nil }),
+			Cancels:     cancelTestEntries,
+		})
+		if err != nil {
+			cancelRun()
+			t.Fatalf("start the intakes %s: %v", what, err)
+		}
+		stopped := false
+		stop = func() {
+			if stopped {
+				return
+			}
+			stopped = true
+			cancelRun()
+			testwait.Returns(t, "the intakes' stop to return once ctx ended", stopIntakes)
+		}
+		t.Cleanup(stop)
+		for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
+			waitFor(t, func() bool {
+				info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+				return err == nil && info.PushBound
+			}, func() string { return fmt.Sprintf("%s: %s is not push-bound", what, durable) })
+		}
+		return stop
+	}
+	publish := func(envelope contracts.Envelope) {
+		t.Helper()
+		if err := publisher.Publish(envelope); err != nil {
+			t.Fatalf("publish %s: %v", envelope.SourceEventID, err)
+		}
+	}
+	sentinel := func(guid string) {
+		t.Helper()
+		publish(replayEnvelope(guid, "notifications.github.acme.widgets.job.sentinel.completed",
+			replayPayload(t, map[string]string{"kind": "job", "repo": deliveryRepo, "run_id": "sentinel"})))
+	}
+	// settle waits until the delivery durable acknowledged every message and the job intake
+	// handled each job message up to its sentinels (one key, handled in order), then fires every
+	// jobs read the job intake scheduled.
+	settle := func(what string, sentinels int) {
+		t.Helper()
+		awaitAcknowledged(t, publisher)
+		waitFor(t, func() bool { return sentinelsLogged(logs) >= sentinels }, func() string {
+			return fmt.Sprintf("%s: the job intake logged %d sentinels, want %d", what, sentinelsLogged(logs), sentinels)
+		})
+		intakesClock.Advance(jobMaxWait)
+	}
+
+	stopFirst := hold("before the take-over", newClient())
+	before := requests.mark()
+	merged := map[string]string{
+		"kind": "pr", "action": "closed", "merged": "true", "repo": deliveryRepo, "number": strconv.Itoa(replayMergedPR),
+		"title": "a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
+		"head_repo": deliveryRepo, "head_ref": "topic/widget", "base_ref": "main",
+		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
+		"updated_at": "2026-12-28T02:00:00Z", "merged_at": "2026-12-28T02:00:00Z",
+	}
+	queued := map[string]string{
+		"kind": "pr", "action": "enqueued", "repo": deliveryRepo, "number": strconv.Itoa(replayQueuedPR),
+		"title": "a queued widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/43",
+		"head_repo": deliveryRepo, "head_ref": "topic/queued", "base_ref": "main", "head_sha": fmt.Sprintf("%040x", 4343),
+		"state": "open", "draft": "false", "body_truncated": "true", "updated_at": "2026-12-28T03:00:00Z",
+	}
+	workflow := func(path string, run int64) string {
+		return replayPayload(t, map[string]string{"kind": "workflow", "action": "in_progress", "repo": deliveryRepo,
+			"path": path, "run_id": strconv.FormatInt(run, 10)})
+	}
+	destroyed := mergeGroupFields(deliveryRepo, "destroyed", "h2")
+	destroyed["reason"] = "dequeued"
+	jobTopic := func(run int64) string { return fmt.Sprintf("notifications.github.acme.widgets.job.%d.completed", run) }
+	for _, envelope := range []contracts.Envelope{
+		replayEnvelope("replay-merged", contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), replayPayload(t, merged)),
+		replayEnvelope("replay-queued", contracts.GithubResourceSubject("acme", "widgets", "pr", "43"), replayPayload(t, queued)),
+		replayEnvelope("replay-deploy", contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "in_progress"),
+			workflow(settings.DeployWorkflowPath, replayDeployRun)),
+		replayEnvelope("replay-checks", contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.PRChecksWorkflowPath), "in_progress"),
+			workflow(settings.PRChecksWorkflowPath, replayChecksRun)),
+		replayEnvelope("replay-deploy-final", contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "in_progress"),
+			workflow(settings.DeployWorkflowPath, replayFinal)),
+		replayEnvelope("replay-ci-results", ciResultsSubject(contracts.CIResultsPushPath, "completed"),
+			ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")),
+		*mergeGroupEnvelope(t, "replay-asked", mergeGroupFields(deliveryRepo, "checks_requested", "h1")),
+		*mergeGroupEnvelope(t, "replay-destroyed", destroyed),
+		replayEnvelope("replay-job-untracked", jobTopic(replayUntracked), jobPayload(deliveryRepo, replayUntracked)),
+		replayEnvelope("replay-job-running", jobTopic(replayRunning), jobPayload(deliveryRepo, replayRunning)),
+		replayEnvelope("replay-job-final", jobTopic(replayFinal), jobPayload(deliveryRepo, replayFinal)),
+	} {
+		publish(envelope)
+	}
+	sentinel("replay-sentinel-before")
+	settle("before the take-over", 1)
+	for range 2 {
+		now := time.Now()
+		claimed, ok, err := cancel.Claim(ctx, pool, "replay-cost-test", now, now.Add(time.Minute), now.Add(time.Minute))
+		if err != nil || !ok {
+			t.Fatalf("claim a merge group event to decide it: %t, %v", ok, err)
+		}
+		outcome := cancel.OutcomeHandedOff
+		if claimed.Action == cancel.ChecksRequested {
+			outcome = cancel.OutcomeFailed
+		}
+		if err := cancel.Decide(ctx, pool, claimed.ID, claimed.Owner, now, outcome); err != nil {
+			t.Fatalf("decide merge group event %d %s: %v", claimed.ID, outcome, err)
+		}
+	}
+	original := requests.between(before, requests.mark())
+	for _, call := range []struct{ what, method, path string }{
+		{"the merged pull request", http.MethodGet, "/repos/acme/widgets/pulls/42"},
+		{"the merge queue's timeline", http.MethodPost, "/graphql"},
+		{"the deploy run", http.MethodGet, "/repos/acme/widgets/actions/runs/600"},
+		{"the pull-request checks run", http.MethodGet, "/repos/acme/widgets/actions/runs/601"},
+		{"the CI-results run", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", ciResultsRunID)},
+		{"the running run's jobs", http.MethodGet, "/repos/acme/widgets/actions/runs/501/jobs"},
+	} {
+		if !replayAsked(original, call.method, call.path) {
+			t.Fatalf("control: the deliveries before the take-over never asked for %s (%s %s), so the count cannot see that kind: %v",
+				call.what, call.method, call.path, original)
+		}
+	}
+	if replayAsked(original, http.MethodGet, "/repos/acme/widgets/actions/runs/600/jobs") {
+		t.Fatalf("control: the deploy run's jobs were read while GitHub answered it in progress: %v", original)
+	}
+
+	stopFirst()
+	completed.Store("runs", true)
+	if err := UpsertRun(ctx, pool, changeTestRun(replayUntracked, DeliveryRunKindDeploy, started, started)); err != nil {
+		t.Fatalf("track run %d: %v", replayUntracked, err)
+	}
+	if _, err := pool.Exec(ctx, `delete from applied_deliveries where delivery_id in ('replay-job-final', 'replay-deploy-final')`); err != nil {
+		t.Fatalf("forget the receipts of the final run's deliveries: %v", err)
+	}
+	stream, err := publisher.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	first := stream.State.FirstSeq
+	for _, config := range []func(*intakeTuning) natsgo.ConsumerConfig{deliveryConsumerConfig, jobConsumerConfig} {
+		held := startingAt(config(tuning), first)
+		if err := publisher.JS().DeleteConsumer(bus.Stream, held.Durable); err != nil {
+			t.Fatalf("delete %s: %v", held.Durable, err)
+		}
+		if _, err := publisher.JS().AddConsumer(bus.Stream, &held); err != nil {
+			t.Fatalf("create %s again at the first message %d: %v", held.Durable, first, err)
+		}
+	}
+
+	replayStart := requests.mark()
+	stopReplay := hold("after the take-over", newClient())
+	sentinel("replay-sentinel-after")
+	settle("after the take-over", 3)
+	cancelPass("after the replay")
+	replayed := requests.between(replayStart, requests.mark())
+	last := streamLastSeq(t, publisher)
+	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
+		if err != nil || info.AckFloor.Stream < last {
+			t.Fatalf("control: %s did not replay through the stream's last message %d: %+v, %v", durable, last, info, err)
+		}
+	}
+	if len(replayed) != 0 {
+		var lines []string
+		for _, r := range replayed {
+			lines = append(lines, r.String())
+		}
+		t.Errorf("the take-over's replay made %d GitHub requests, want none, since every delivery it replayed was handled: by caller / credential %v, against the original deliveries' %v:\n%s",
+			len(replayed), byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
+	}
+
+	freshStart := requests.mark()
+	publish(*mergeGroupEnvelope(t, "replay-fresh", mergeGroupFields(deliveryRepo, "checks_requested", "h9")))
+	awaitAcknowledged(t, publisher)
+	cancelPass("of a fresh merge group")
+	fresh := requests.between(freshStart, requests.mark())
+	if !slices.ContainsFunc(fresh, func(r replayRequest) bool { return r.caller == cancel.GitHubCaller }) {
+		t.Fatalf("control: the cancel's pass of a fresh merge group made no request the count names as %s's: %v", cancel.GitHubCaller, fresh)
+	}
+	stopReplay()
+}
