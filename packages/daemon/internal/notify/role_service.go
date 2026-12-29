@@ -89,7 +89,7 @@ func (c *RoleServiceClient) Publish(ctx context.Context, topic, message string, 
 		err = fmt.Errorf("it is about the publication %q", decided.PublicationID)
 	}
 	if err != nil {
-		return Published{}, unsettled(topic, AnswerUnreadable, fmt.Errorf("its answer cannot be read: %w", err))
+		return Published{}, fmt.Errorf("%w: %w", ErrNoHolder, err)
 	}
 	return sendOutcome(topic, decided)
 }
