@@ -120,7 +120,7 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 	if s.fenceMounted != nil {
 		s.fenceMounted(name)
 	}
-	if refuses := route.Caller.Kind.facts().fenceRefuses; refuses != nil {
+	if refuses := callerKindFactsOf(route.Caller.Kind).fenceRefuses; refuses != nil {
 		return s.refusingGate(route, refuses, handler)
 	}
 	judgedTransaction := func(outcome string, stale *legion.StaleEpochError) {
@@ -214,7 +214,7 @@ func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 
 func refusesFenceRaiser(_ *server, r *http.Request, actor model.Actor, _ bool) bool {
 	project, daemon := daemonSessionProject(actor)
-	return !daemon || project != r.PathValue(callerFenceRaiser.facts().path) ||
+	return !daemon || project != r.PathValue(callerKindFactsOf(callerFenceRaiser).path) ||
 		!actor.Credential.Holds(model.ScopeLegionStatus) || actor.Credential.Holds(model.ScopePerson)
 }
 
@@ -223,9 +223,9 @@ func (s *server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule 
 	if !ok {
 		return
 	}
-	project := r.PathValue(rule.Kind.facts().path)
-	s.judgedRaise(project, raiseOutcomeRefused, "caller", actor.ID, "code", rule.refusalCode().Name())
-	writeError(w, r, rule.refusalCode(), "only the Legion daemon of "+project+" raises its fence: a credential that proves the session "+
+	project := r.PathValue(callerKindFactsOf(rule.Kind).path)
+	s.judgedRaise(project, raiseOutcomeRefused, "caller", actor.ID, "code", callerRuleRefusalCode(rule).Name())
+	writeError(w, r, callerRuleRefusalCode(rule), "only the Legion daemon of "+project+" raises its fence: a credential that proves the session "+
 		legionDaemonSessionPrefix+project+", holds the "+model.ScopeLegionStatus+" scope and does not hold "+model.ScopePerson+
 		"; the fence stays as it stood")
 }
