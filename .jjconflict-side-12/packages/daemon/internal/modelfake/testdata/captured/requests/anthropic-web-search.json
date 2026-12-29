@@ -1,0 +1,1 @@
+{"model":"claude-sonnet-5-5","max_tokens":1024,"messages":[{"role":"user","content":"Search the web once: what is the latest stable release of the Go programming language? Answer in one sentence and cite the page."}],"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":1}]}

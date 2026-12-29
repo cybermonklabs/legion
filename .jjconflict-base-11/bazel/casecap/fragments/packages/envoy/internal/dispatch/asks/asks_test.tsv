@@ -1,0 +1,6 @@
+["TestAFollowMarksTheFollowerRowAnEarlierBuildWroteWithNoNode"]	300
+["TestAFollowTakesTheStoreLockOrder"]	300
+["TestAFollowWhoseStatementDisagreesWithItsPlanIsRefusedWithoutTheSession"]	300
+["TestAFollowersNodeAndItsBaseTuplesNameOneEvent"]	300
+["TestReadNodeAnswerDecodesTheColumnAndApplyToLaysItOverTheRow"]	300
+["TestReadRefusesEachValueOfTheNodeThatDoesNotParse"]	300
