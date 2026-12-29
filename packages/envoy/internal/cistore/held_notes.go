@@ -33,8 +33,11 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
-// note answers no error. It returns the strongest completed head decision, excluding pending-only
-// staging: a changed note, an applicable repeat, or no contribution.
+// note answers no error. A pending entry or a record that the leader lists and does not read stops no
+// other record from taking the note: the first such error is answered once the others hold it, so the
+// delivery comes again. The recordsOnLeader scan returns the healthy heads with an unread error;
+// any other scan error returns no heads and ends the note. It returns the strongest completed head
+// decision, excluding pending-only staging: a changed note, an applicable repeat, or no contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
 	if job.JobID == 0 || job.Attempt <= 1 {
 		return "", nil
@@ -60,17 +63,21 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 	heads := s.heldHeads(job.Owner, job.Repo, job.SHA)
 	var unread error
 	if len(heads) == 0 {
-		if err := s.notePending(ctx, job); err != nil {
-			return "", err
+		unread = s.notePending(ctx, job)
+		if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
+			return "", unread
 		}
 		listed, err := s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
 		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 			return "", err
 		}
-		heads, unread = listed, err
+		heads, unread = listed, cmp.Or(unread, err)
 	}
 	decision, err := s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
-	return decision, cmp.Or(err, unread)
+	if err == nil || errors.Is(err, bus.ErrUnreadableSubject) {
+		err = cmp.Or(unread, err)
+	}
+	return decision, err
 }
 
 // NoteDroppedRun writes the id of a check run the webhook route did not record by the verdict rule

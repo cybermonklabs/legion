@@ -240,15 +240,22 @@ func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
 			listed := newCopy()
 			requireList("the complete list", listed, "OTHER", "PRIV")
 			fullAt := listed.view.Load().readAt
+			reads := len(unread.Reads())
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, unreadKey), -1)
 			now = now.Add(privateProjectsRefresh)
 			listed.refresh(t.Context())
+			if got := len(unread.Reads()); got != reads {
+				t.Errorf("the 2-second shortcut read %d keys, want none", got-reads)
+			}
 			if got := listed.view.Load().readAt; !got.Equal(fullAt) {
 				t.Errorf("the unchanged-stream shortcut moved the full-list timestamp from %s to %s", fullAt, got)
 			}
 			now = now.Add(privateProjectsRefresh)
 			if projects, _, err := listed.read(testwait.Context(t), conn); !errors.Is(err, bus.ErrUnreadableSubject) || projects != nil {
 				t.Errorf("the unchanged stream's due full list = %v (%v), want ErrUnreadableSubject and no usable list", projects, err)
+			}
+			if got := len(unread.Reads()); got <= reads {
+				t.Error("the due full listing read no key")
 			}
 			for now.Sub(fullAt) <= privateProjectsStale {
 				listed.refresh(t.Context())
@@ -260,9 +267,6 @@ func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
 			}
 			listed.refresh(t.Context())
 			requireList("the unchanged stream past its last full list's stale bound", listed)
-			if listed.haveListed {
-				t.Error("a failed full listing still permits the shortcut")
-			}
 			hold := &privateHold{named: []string{"OWN"}, source: listed}
 			if _, err := hold.refuses("OTHER"); !errors.Is(err, errPrivateProjectsUnknown) {
 				t.Errorf("the stale list allowed another project: %v", err)

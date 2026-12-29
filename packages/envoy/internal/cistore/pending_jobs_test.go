@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -240,6 +242,162 @@ func TestAJobAttemptGoesPastAnUnreadRecordBeforeTheCopySeesItsRecords(t *testing
 	}
 	if secondNow := leaderStoredRecord(t, writer, second.key()); secondNow.revision != healthy.revision {
 		t.Fatal("redelivery wrote the healthy record again")
+	}
+}
+
+func TestAJobAttemptGoesPastAnUnreadPendingEntry(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	writer := openStore(t, conn)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	lagging := openStore(t, testnats.Connect(t, unread.URL()))
+	lagging.StopWatch()
+	h := head{"example-org", "example-repo", "69", fmt.Sprintf("%040x", 0x69)}
+	earlier := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6901, Attempt: 2}
+	if err := writer.notePending(testwait.Context(t), earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Record(testwait.Context(t), pendingRun(h, "b", 6902)); err != nil {
+		t.Fatal(err)
+	}
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
+	job := earlier
+	job.JobID = 6902
+	if decision, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, bus.ErrUnreadableSubject) || decision != DecisionTransition {
+		t.Errorf("the note beside an unread pending entry = %q (%v), want the record's transition and the unread error", decision, err)
+	}
+	if got := leaderStoredRecord(t, writer, h.key()).state.JobAttempts[6902]; got != 2 {
+		t.Errorf("the healthy record has the job in attempt %d, want 2", got)
+	}
+	unread.Heal()
+	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := writer.readPending(testwait.Context(t), h.owner, h.repo, h.sha)
+	if err != nil || pending.Jobs[6901] != 2 || pending.Jobs[6902] != 2 {
+		t.Errorf("the healed pending entry = %+v (%v), want both attempts", pending, err)
+	}
+}
+
+func TestADroppedRunWaitsForItsUnreadPendingAttemptBeforeCreatingARecord(t *testing.T) {
+	t.Parallel()
+	r, h := newMissedRig(t), missedHead(60)
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 7002, Attempt: 2}
+	noteBeforeRecord(t, r.store, h, job.JobID)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store := openStore(t, testnats.Connect(t, unread.URL()))
+	pendingSubject := testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha))
+	unread.Fail(bustest.LastRead, pendingSubject, -1)
+	writes := 0
+	store.casHook = func(string) { writes++ }
+	dropped := actionsRun(h, "tester", job.JobID, "7001", "2026-11-19T16:01:00Z", "2026-11-19T16:03:00Z")
+	if decision, err := store.NoteDroppedRun(testwait.Context(t), dropped); decision != "" || !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the dropped run beside its unread pending attempt = %q (%v), want no contribution and the unread error", decision, err)
+	}
+	if writes != 0 {
+		t.Errorf("the unread pending attempt allowed %d record-mutation attempts", writes)
+	}
+	if _, err := r.store.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("the unread pending attempt allowed a record: %v", err)
+	}
+	unread.Heal()
+	if _, err := store.NoteDroppedRun(testwait.Context(t), dropped); err != nil {
+		t.Fatal(err)
+	}
+	st := leaderStoredRecord(t, r.store, h.key()).state
+	if !slices.Equal(st.DroppedRuns[dropped.SuiteID], []checkRunID{checkRunID(job.JobID)}) || st.JobAttempts[checkRunID(job.JobID)] != 2 {
+		t.Fatalf("the healed record lost its dropped run or attempt: drops %v, attempts %v", st.DroppedRuns, st.JobAttempts)
+	}
+	r.attempt(h, dropped.SuiteID, 2, "2026-11-19T16:00:00Z")
+	run := actionsRun(h, "build", 7001, dropped.SuiteID, "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")
+	run.RunAttempt = 2
+	r.record(run, completedSuite(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z"))
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the healed attempt-2 suite published %d settlements, want 1", got)
+	}
+	if sum := r.settled(); sum.Number != h.number || sum.SHA != h.sha || len(sum.CheckRuns) != 1 || sum.CheckRuns[0].ID != run.CheckRunID {
+		t.Fatalf("the settlement = %+v, want this head and its build run alone", sum)
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("the unchanged suite published %d settlements, want 1", got)
+	}
+}
+
+func TestQueuedCreatesWaitForUnreadPendingAttempts(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	leader := openStore(t, conn)
+	h := missedHead(61)
+	noteBeforeRecord(t, leader, h, 7101)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store, kv := wrapStore(t, testnats.Connect(t, unread.URL()), 0)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
+	entered, release := kv.holdNextGet()
+	calls := newCalls(t, store, kv, h.key(), 3, checkCall(store, h, 7101))
+	calls.behind(entered, 3)
+	release()
+	for i, err := range calls.wait("queued creates beside unread pending attempts") {
+		if !errors.Is(err, bus.ErrUnreadableSubject) {
+			t.Errorf("queued create %d = %v, want the unread error", i, err)
+		}
+	}
+	if got := kv.writeCalls(); got != 0 {
+		t.Errorf("the queued creates attempted %d record mutations", got)
+	}
+	if _, err := leader.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("the refused batch created a record: %v", err)
+	}
+	unread.Heal()
+	for i := range 3 {
+		if err := checkCall(store, h, 7101)(i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := leaderStoredRecord(t, leader, h.key()).state
+	if len(st.Checks) != 3 || st.JobAttempts[7101] != 2 {
+		t.Fatalf("the healed batch lost checks or attempts: checks %v, attempts %v", st.Checks, st.JobAttempts)
+	}
+}
+
+func TestHeadEvidenceWaitsForUnreadPendingAttemptsOnlyOnCreation(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	leader := openStore(t, conn)
+	h := missedHead(62)
+	healthy := h
+	healthy.number = "123"
+	if _, err := leader.Record(testwait.Context(t), pendingRun(healthy, "build", 7201)); err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.notePending(testwait.Context(t), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 7202, Attempt: 2}); err != nil {
+		t.Fatal(err)
+	}
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	writer := dispatchWriter(t, testnats.Connect(t, unread.URL()))
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
+	status := h.status("ci/review", "success", "2026-12-01T00:05:00Z")
+	if changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(h), nil, []contracts.StatusObservation{status}); changed || !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("new evidence beside unread attempts = changed %v (%v), want no change and the unread error", changed, err)
+	}
+	if _, err := leader.kv().GetFromLeader(testwait.Context(t), h.key()); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("the refused evidence created a record: %v", err)
+	}
+	healthyStatus := healthy.status(status.Context, status.State, status.CreatedAt)
+	if changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(healthy), nil, []contracts.StatusObservation{healthyStatus}); !changed || err != nil {
+		t.Fatalf("existing sibling evidence = changed %v (%v), want the healthy write", changed, err)
+	}
+	if st := leaderStoredRecord(t, leader, healthy.key()).state; st.Statuses[status.Context].State != "success" || len(st.Checks) != 1 {
+		t.Fatalf("the healthy sibling lost evidence: %+v", st)
+	}
+	unread.Heal()
+	if changed, err := writer.RecordHeadEvidence(testwait.Context(t), evidenceHead(h), nil, []contracts.StatusObservation{status}); !changed || err != nil {
+		t.Fatal(changed, err)
+	}
+	if st := leaderStoredRecord(t, leader, h.key()).state; st.JobAttempts[7202] != 2 || st.Statuses[status.Context].State != "success" {
+		t.Fatalf("the healed evidence lost its pending attempt or status: %+v", st)
 	}
 }
 

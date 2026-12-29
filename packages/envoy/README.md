@@ -81,6 +81,13 @@ No new table or migration is required.
 The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
 The browser event is `github_repository.invalidated`.
 
+## CI record writes
+
+A webhook that would create a CI record returns `503` without creating it while the stream's leader lists but cannot read that commit's pending job attempts.
+After storage recovers, replay can create the record with those attempts; updates to existing records do not take this creation-time read.
+The check and the post-create application are not atomic.
+A new fault or note between them still follows the existing delivery or read recovery path; an ERROR saying that a record lacks pending attempts is evidence of failed application, not proof that recovery occurred.
+
 
 ## Development
 
@@ -663,7 +670,7 @@ A key's value is the revision and the state of the switch it stands for, a row o
   So an operator can add a project to the bucket by hand: a pass takes the key up once, and what a person decides after that counts.
 
 - A pass whose listing names an unread project value, deletion marker or completion marker returns the named read error without changing project keys, restoring projects or writing the completion marker.
-  It leaves privacy and the completion marker unchanged, and resumes normal comparison once the leader can read the metadata again.
+  It resumes normal comparison once the leader can read the metadata again.
 
 A pass that needs a full comparison reads the bucket's keys before it reads the database, and writes or deletes each key only over what it read, so two processes that write at once converge and a slow one undoes no newer key and puts back no deleted one (`envoybus.PrivateProjects.Sync`).
 It repairs a project only as the database stands under the project's lock, so two processes make one repair, and one that works from an old reading does not reverse a person who has made the project public since.

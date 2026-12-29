@@ -7,10 +7,11 @@ body: |-
   from the last complete full read, never a cache-only refresh.
   A webhook for several pull requests at one commit writes the healthy records past an unread one
   and returns the read error for retry, even beside a size refusal. Named records and pending job
-  entries check a missing read against the leader's list before creating anything. Settlement CAS,
-  verify-stop clearing and revision readback no longer take an unread
-  record for a missing one. A cached role-holder registration is judged for private-project access
-  even while its cached revision is zero.
+  entries check a missing read against the leader's list before creating anything. New CI records
+  also refuse listed but unread pending job attempts so replay can still apply them; existing
+  records continue accepting healthy updates. Settlement CAS, verify-stop clearing and revision
+  readback no longer take an unread record for a missing one. A cached role-holder registration
+  is judged for private-project access even while its cached revision is zero.
 time: 2026-12-29T10:45:00Z
 custom:
   Issue: INFRA-7328

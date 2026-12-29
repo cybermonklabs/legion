@@ -763,10 +763,7 @@ func TestStoredAtDistinguishesAnUnreadableKeyFromAnOldRevision(t *testing.T) {
 	if _, err := store.storedAt(h.key(), first.revision); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("storedAt over an unreadable listed key = %v, want ErrUnreadableSubject", err)
 	}
-	unread.Heal()
-	unread.FailWhere(func(read bustest.StoredRead) bool {
-		return read.Kind == bustest.SequenceRead && read.Seq == first.revision
-	})
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), 0)
 	if got, err := store.storedAt(h.key(), first.revision); err != nil || got.Number != h.number {
 		t.Fatalf("storedAt when the newest read recovers the asked revision = %+v (%v)", got, err)
 	}

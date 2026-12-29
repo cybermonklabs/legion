@@ -146,6 +146,9 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return pendingJobs{}, nil
 		}
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			return pendingJobs{}, err
+		}
 		if err != nil {
 			continue
 		}

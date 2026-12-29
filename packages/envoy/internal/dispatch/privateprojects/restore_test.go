@@ -927,6 +927,7 @@ func TestManyHeldProjectsShareOneWait(t *testing.T) {
 }
 
 func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"public deletion marker", "private value", "completion marker"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newPublicRig(t)
