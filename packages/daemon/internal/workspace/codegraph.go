@@ -65,7 +65,91 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "")
 }
 
+func WarmCodegraphIndexForRole(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
+	baseTool, store, err := codegraphBases()
+	if err != nil {
+		WarmCodegraphIndex(ctx, start, dir, launched)
+		return
+	}
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		collectCodegraphBasesOn(ctx, clock.Real(), start, baseTool, store)
+	}()
+	WarmCodegraphIndex(ctx, start, dir, launched)
+	<-collected
+}
+
+const codegraphCollectionInterval = 30 * time.Minute
+
+const (
+	CodegraphSharedConfigVariable = "CODEGRAPH_SHARED_CONFIG"
+	CodegraphBasesBucketsVariable = "CODEGRAPH_BASES_BUCKETS"
+)
+
+func collectCodegraphBasesOn(ctx context.Context, c clock.Clock, start procgroup.Starter, baseTool, store string) {
+	timer := c.NewTimer(codegraphCollectionInterval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C():
+			timer.Reset(codegraphCollectionInterval)
+			pass, cancel := c.WithTimeout(ctx, codegraphCollectionInterval)
+			for _, operation := range []string{"marks", "gc"} {
+				if pass.Err() != nil {
+					break
+				}
+				runCodegraphBases(pass, c, start, true, baseTool, store, operation, "--store", store)
+			}
+			cancel()
+		}
+	}
+}
+
+func codegraphBases() (tool, store string, err error) {
+	config := os.Getenv(CodegraphSharedConfigVariable)
+	var missing []string
+	if config == "" {
+		missing = append(missing, CodegraphSharedConfigVariable)
+	}
+	if os.Getenv(CodegraphBasesBucketsVariable) == "" {
+		missing = append(missing, CodegraphBasesBucketsVariable)
+	}
+	if len(missing) > 0 {
+		return "", "", fmt.Errorf("missing %s", strings.Join(missing, " and "))
+	}
+	if !filepath.IsAbs(config) || filepath.Base(config) != "shared.json" {
+		return "", "", fmt.Errorf("CODEGRAPH_SHARED_CONFIG must name an absolute shared.json path, got %q", config)
+	}
+	tool, err = exec.LookPath("codegraph-bases")
+	return tool, filepath.Dir(config), err
+}
+
+func runCodegraphBases(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, tool, dir string, args ...string) {
+	result, err := runCodegraph(ctx, c, start, podGuard, tool, dir, args...)
+	if result.stderr != "" {
+		fmt.Fprint(os.Stderr, result.stderr)
+	}
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		fmt.Fprintf(os.Stderr, "[legion] codegraph-bases %s in %s did not complete: %v\n", args[0], dir, err)
+	} else if result.exitCode != 0 {
+		fmt.Fprintf(os.Stderr, "[legion] codegraph-bases %s in %s failed (exit %d, signal %s)\n",
+			args[0], dir, result.exitCode, result.signal)
+	}
+}
+
 func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer string) {
+	baseTool, store, retireErr := codegraphBases()
+	if retireErr != nil {
+		fmt.Fprintf(os.Stderr, "[legion] CodeGraph retirement is unavailable for %s: %v\n", dir, retireErr)
+	}
+	retire := func() {
+		if retireErr == nil && ctx.Err() == nil {
+			runCodegraphBases(ctx, c, start, podGuard, baseTool, dir, "retire-index", "--checkout", dir, "--store", store)
+		}
+	}
 	codegraphPath, err := exec.LookPath("codegraph")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up skipped for %s: %s\n", dir, err)
@@ -138,15 +222,47 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		case lockLive:
 			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s skipped: a build in progress holds the index lock\n", dir)
 		}
+		if current {
+			retire()
+		}
 		return
 	}
-	subcommand := "init"
+	build := []string{"init"}
 	if step == codegraphStepIndex {
 		if !firstRepair(dir, repairer) {
 			return
 		}
-		subcommand = "index"
+		build[0] = "index"
 	}
+	var shared struct {
+		Mode string `json:"mode"`
+	}
+	if json.Unmarshal([]byte(status.stdout), &shared) == nil && shared.Mode == "shared" {
+		if retireErr != nil {
+			return
+		}
+		prepared, err := runCodegraph(ctx, c, start, podGuard, baseTool, dir, "prepare", "--checkout", dir, "--store", store)
+		if prepared.stderr != "" {
+			fmt.Fprint(os.Stderr, prepared.stderr)
+		}
+		if err := errors.Join(err, ctx.Err()); err != nil {
+			fmt.Fprintf(os.Stderr, "[legion] CodeGraph prepare for %s did not complete: %v\n", dir, err)
+			return
+		}
+		if prepared.exitCode != 0 {
+			fmt.Fprintf(os.Stderr, "[legion] CodeGraph prepare for %s failed (exit %d, signal %s)\n", dir, prepared.exitCode, prepared.signal)
+			return
+		}
+		var selection struct {
+			Generation string `json:"generation"`
+		}
+		if err := json.Unmarshal([]byte(prepared.stdout), &selection); err != nil || selection.Generation == "" {
+			fmt.Fprintf(os.Stderr, "[legion] CodeGraph prepare for %s returned no readable generation\n", dir)
+			return
+		}
+		build = []string{"init", "--base", selection.Generation}
+	}
+	subcommand := build[0]
 	buildStarted := time.Now()
 	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits}
 	if podGuard {
@@ -155,7 +271,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			return
 		}
 	}
-	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, subcommand)
+	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, build...)
 	built := time.Since(buildStarted)
 	if podGuard && err == nil && ctx.Err() == nil && result.cappedAt == 0 && !result.timedOut && (result.signal != "" || result.exitCode != 0) {
 		_ = c.Sleep(ctx, codegraphStopSettle)
@@ -210,6 +326,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	}
 	removeRecord()
 	fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s built the index: codegraph %s took %s, done %s after launch\n", dir, subcommand, built.Round(time.Millisecond), time.Since(launched).Round(time.Millisecond))
+	retire()
 }
 
 func firstRepair(dir, repairer string) bool {
@@ -481,6 +598,12 @@ func codegraphEnvironment(podGuard bool) []string {
 	}
 	if tmpdir, ok := os.LookupEnv("TMPDIR"); ok {
 		env = append(env, "TMPDIR="+tmpdir)
+	}
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "CODEGRAPH_") && name != "CODEGRAPH_NO_WAL_DEFER" && (name != "CODEGRAPH_PARSE_WORKERS" || !podGuard) {
+			env = append(env, entry)
+		}
 	}
 	return env
 }

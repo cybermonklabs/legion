@@ -1135,8 +1135,23 @@ func (r *Runtime) operatorOverlays() []string {
 
 const settingsOverlays = "PI_CONFIG_FILES"
 
+func (r *Runtime) codegraphEnv(env []corev1.EnvVar) []corev1.EnvVar {
+	if r.pod.Env[workspace.CodegraphBasesBucketsVariable] == "" {
+		return env
+	}
+	return composeEntry(env, workspace.CodegraphSharedConfigVariable, func(config string) string {
+		if config != "" {
+			return config
+		}
+		return launcher.VolumeRoot + "/scratch/data/codegraph-shared/shared.json"
+	})
+}
+
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 	env := r.operatorEnv()
+	if _, issue := l.kind.(issuePod); issue {
+		env = r.codegraphEnv(env)
+	}
 	spec := l.spec
 	if l.runsCodex() {
 		env = slices.DeleteFunc(env, func(entry corev1.EnvVar) bool { return entry.Name == settingsOverlays })
@@ -1245,11 +1260,14 @@ func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 	if len(l.taskBranches) > 0 {
 		tasks = []corev1.EnvVar{{Name: workspace.TaskBranchesEnv, Value: strings.Join(l.taskBranches, "\n")}}
 	}
+	codegraph := slices.DeleteFunc(r.codegraphEnv(r.operatorEnv()), func(entry corev1.EnvVar) bool {
+		return !strings.HasPrefix(entry.Name, "CODEGRAPH_")
+	})
 	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
-	}, cache, tasks, xdgEnvironment(), r.gitOriginEnvironment())
+	}, cache, tasks, xdgEnvironment(), r.gitOriginEnvironment(), codegraph)
 }
 
 func (r *Runtime) ProvisionBound() time.Duration {

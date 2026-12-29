@@ -130,12 +130,12 @@ func checkoutRegistrations(dir, engine string) (map[string]bool, error) {
 	return retained, nil
 }
 
-// GC collects unused bases and staging, then retries pending checkout retirements.
+// GC retries pending checkout retirements and collects unused bases and staging.
 func (c Consumer) GC(ctx context.Context, engineHash string) error {
 	if !ValidEngineHash(engineHash) {
 		return fmt.Errorf("invalid engine hash %q", engineHash)
 	}
-	return errors.Join(c.gcStore(ctx, engineHash), c.retryPendingRetirements(ctx))
+	return errors.Join(c.retryPendingRetirements(ctx), c.gcStore(ctx, engineHash))
 }
 
 func (c Consumer) gcStore(ctx context.Context, engineHash string) error {

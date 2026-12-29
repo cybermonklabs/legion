@@ -22,6 +22,128 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestWarmCodegraphRetirementReportsMissingConfiguration(t *testing.T) {
+	for _, missing := range []string{"CODEGRAPH_SHARED_CONFIG", "CODEGRAPH_BASES_BUCKETS"} {
+		t.Run(missing, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			fakeCodegraphBundle(t, calls, "", `status) printf '%s\n' '{"initialized":false}' ;; init) : ;;`)
+			t.Setenv("CODEGRAPH_SHARED_CONFIG", filepath.Join(dir, "shared.json"))
+			t.Setenv("CODEGRAPH_BASES_BUCKETS", "region=example")
+			t.Setenv(missing, "")
+			retired := filepath.Join(dir, "retired")
+			base := filepath.Join(strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0], "codegraph-bases")
+			if err := os.WriteFile(base, []byte("#!/bin/sh\n: > "+strconv.Quote(retired)+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(base, "retire-index").CombinedOutput(); err != nil {
+				t.Fatalf("recorder control: %v: %s", err, out)
+			}
+			if err := os.Remove(retired); err != nil {
+				t.Fatalf("recorder control wrote nothing: %v", err)
+			}
+			t.Log("recorder observed the control retirement invocation")
+			captured := captureStderr(t)
+			WarmCodegraphIndexNow(t.Context(), procgroup.NoReaper, dir, "")
+			if log := captured(); !strings.Contains(log, "retirement") || !strings.Contains(log, missing) {
+				t.Errorf("missing %s produced no retirement diagnostic: %s", missing, log)
+			}
+			if _, err := os.Stat(retired); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("retirement was attempted without %s: marker stat: %v", missing, err)
+			}
+		})
+	}
+}
+
+func TestCodegraphCollectorRetriesOnHalfHourCadence(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "codegraph-bases")
+	script := `#!/bin/sh
+set -eu
+[ "$2" = --store ] && [ "$3" = "$PWD" ]
+printf '%s\n' "$1" >> commands
+`
+	if err := os.WriteFile(tool, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	readCalls := func() []string {
+		return stubCalls(t, filepath.Join(dir, "commands"))
+	}
+	control := exec.Command(tool, "gc", "--store", dir)
+	control.Dir = dir
+	if out, err := control.CombinedOutput(); err != nil || !slices.Equal(readCalls(), []string{"gc"}) {
+		t.Fatalf("collector command recorder failed its positive control: %v: %s", err, out)
+	}
+	t.Log("collector recorder observed its control gc")
+	if err := os.Remove(filepath.Join(dir, "commands")); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		collectCodegraphBasesOn(ctx, fake, procgroup.NoReaper, tool, dir)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "collector stops when its role ends", done)
+	}()
+	fake.AwaitArmed(t, "first collection", 1)
+	fake.Advance(29 * time.Minute)
+	if got := readCalls(); len(got) != 0 {
+		t.Fatalf("ran collection before 30 minutes: %q", got)
+	}
+	fake.Advance(time.Minute)
+	testwait.Eventually(t, "first marks and gc", func() bool {
+		return slices.Equal(readCalls(), []string{"marks", "gc"})
+	})
+	fake.Advance(30 * time.Minute)
+	testwait.Eventually(t, "second marks and gc", func() bool {
+		return slices.Equal(readCalls(), []string{"marks", "gc", "marks", "gc"})
+	})
+}
+
+func TestWarmCodegraphPreparesListedCheckoutBeforeRetirement(t *testing.T) {
+	dir := t.TempDir()
+	callLog := filepath.Join(dir, "calls")
+	config := filepath.Join(dir, "shared.json")
+	t.Setenv(CodegraphSharedConfigVariable, config)
+	t.Setenv(CodegraphBasesBucketsVariable, "us-west1=example-west,us-central1=example-central")
+	t.Setenv("CODEGRAPH_R8_TEST_SETTING", "forwarded")
+	fakeCodegraphBundle(t, callLog, "", `
+status) printf '%s\n' '{"initialized":false,"mode":"shared","state":"base-missing"}' ;;
+init)
+  [ "$2" = --base ] && [ "$3" = 12345678-abcd-4321-abcd-1234567890ab ] &&
+    [ "$CODEGRAPH_R8_TEST_SETTING" = forwarded ] && [ -s .codegraph/legion-warm.lock ] &&
+    touch build-complete
+  ;;
+`)
+	bin := strings.Split(os.Getenv("PATH"), string(os.PathListSeparator))[0]
+	script := `#!/bin/sh
+set -eu
+[ "$2" = --checkout ] && [ "$3" = "$PWD" ] && [ "$4" = --store ] && [ "$5" = "$PWD" ]
+[ "$CODEGRAPH_SHARED_CONFIG" = "$PWD/shared.json" ] && [ -n "$CODEGRAPH_BASES_BUCKETS" ]
+[ -s .codegraph/legion-warm.lock ]
+printf '%s\n' "$1" >> calls
+case "$1" in
+  prepare) printf '%s\n' '{"generation":"12345678-abcd-4321-abcd-1234567890ab"}' ;;
+  retire-index) [ -f build-complete ] && touch retired ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "codegraph-bases"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	WarmCodegraphIndex(t.Context(), procgroup.NoReaper, dir, time.Now())
+	if got := stubCalls(t, callLog); !slices.Equal(got, []string{"status", "prepare", "init", "retire-index"}) {
+		t.Fatalf("listed warm-up calls = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "retired")); err != nil {
+		t.Fatalf("listed warm-up did not record retirement after a completed shared init: %v", err)
+	}
+}
+
 func fakeCodegraphBundle(t *testing.T, callLog, version, cases string) {
 	t.Helper()
 	bundle := t.TempDir()

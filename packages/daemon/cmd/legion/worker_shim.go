@@ -190,7 +190,7 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		ResumedSession:    given.resumedSession,
 	}
 	if given.warmCodegraph {
-		cfg.WarmCodegraph = workspace.WarmCodegraphIndex
+		cfg.WarmCodegraph = workspace.WarmCodegraphIndexForRole
 	}
 	return cfg, nil
 }

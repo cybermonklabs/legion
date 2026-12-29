@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -342,4 +343,187 @@ func TestRetryPendingRetirementsDistinguishesAbsenceFromOpaquePaths(t *testing.T
 			assertLegacyIndex(t, index, state != "valid_receipt")
 		})
 	}
+}
+
+func TestRetirementWaitsOnDatabaseInodeUnderDistinctSidecarLocks(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	alias := t.TempDir()
+	targetDB := filepath.Join(index, legacyDatabase)
+	aliasDB := filepath.Join(alias, legacyDatabase)
+	if err := os.Link(targetDB, aliasDB); err != nil {
+		t.Fatal(err)
+	}
+	aliasLock, targetLock := filepath.Join(alias, legacyLock), filepath.Join(index, legacyLock)
+	lifecycleWrite(t, aliasLock, "")
+	for _, pair := range []struct {
+		first, second string
+		same          bool
+	}{{aliasDB, targetDB, true}, {aliasLock, targetLock, false}} {
+		first, firstErr := os.Stat(pair.first)
+		second, secondErr := os.Stat(pair.second)
+		if err := errors.Join(firstErr, secondErr); err != nil || os.SameFile(first, second) != pair.same {
+			t.Fatalf("inode control %s and %s, want same=%t: %v", pair.first, pair.second, pair.same, err)
+		}
+	}
+	readerSidecar := lifecycleFlock(t, aliasLock, unix.LOCK_SH)
+	probe := lifecycleFlock(t, targetLock, unix.LOCK_EX|unix.LOCK_NB)
+	lifecycleRelease(t, probe)
+	t.Log("both distinct sidecar locks were held at once")
+	readerDB := lifecycleFlock(t, aliasDB, unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, retirePendingFile(c, checkout), true)
+	lifecycleRelease(t, readerDB)
+	lifecycleRelease(t, readerSidecar)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, retirePendingFile(c, checkout), false)
+}
+
+func TestRetirementKeepsPendingWhenCheckoutCannotBeResolved(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	pending := retirePendingFile(c, checkout)
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := checkout + "-hidden"
+	if err := os.Rename(checkout, hidden); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(hidden, checkout) })
+	var log bytes.Buffer
+	c.Log = &log
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(pending)
+	if err != nil || !bytes.Equal(before, after) || !strings.Contains(log.String(), "UNKNOWN") {
+		t.Fatalf("unresolvable checkout: pending %q, read %v, log %q", after, err, log.String())
+	}
+	assertLegacyIndex(t, filepath.Join(hidden, filepath.Base(index)), true)
+	if err := os.Rename(hidden, checkout); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestRetirementKeepsPendingWhenLockedEnumerationLosesTheIndex(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	parked := t.TempDir()
+	t.Setenv("PARKED", parked)
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" = 3 ] && [ "$DRAIN" = 1 ]; then
+  for name in codegraph.db codegraph.db-wal codegraph.db-shm; do
+    mv "$LIFECYCLE_INDEX_PATH/$name" "$PARKED/$name"
+  done
+fi
+printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+	var log bytes.Buffer
+	c.Log = &log
+	t.Setenv("DRAIN", "1")
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	lifecycleExists(t, pending, true)
+	if output := log.String(); !strings.Contains(output, "UNKNOWN") || strings.Contains(output, "bytes unlinked") || strings.Contains(output, "freed") {
+		t.Fatalf("disappearing index reported %q", output)
+	}
+	t.Setenv("DRAIN", "0")
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, pending, true)
+	for _, name := range []string{legacyDatabase, legacyDatabase + "-wal", legacyDatabase + "-shm"} {
+		if err := os.Rename(filepath.Join(parked, name), filepath.Join(index, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+	if output := log.String(); !strings.Contains(output, "18 bytes unlinked (logical file sizes") {
+		t.Fatalf("completed unlink reported %q", output)
+	}
+}
+
+func TestRetirementKeepsPendingWhenCollectionIsCanceledDuringVerification(t *testing.T) {
+	c, checkout, index, _ := retireFixture(t)
+	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+	if err := c.RetireIndex(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	pending := retirePendingFile(c, checkout)
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regular := c.CodeGraph
+	c.CodeGraph = lifecycleCLI(t, `
+if [ "$#" = 3 ]; then
+  touch verifying
+  exec sleep 60
+fi
+printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- c.retryPendingRetirements(ctx) }()
+	verifyMarker := filepath.Join(checkout, "verifying")
+	deadline := time.After(10 * time.Second)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(verifyMarker); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-finished:
+			t.Fatalf("collector ended before starting locked verification: %v", err)
+		case <-deadline:
+			t.Fatal("collector did not start locked verification")
+		case <-ticker.C:
+		}
+	}
+	cancel()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("collector returned %v after cancellation", err)
+		}
+	case <-deadline:
+		t.Fatal("collector did not stop after cancellation")
+	}
+	after, err := os.ReadFile(pending)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("pending record changed after cancellation: %q, %v", after, err)
+	}
+	assertLegacyIndex(t, index, true)
+	c.CodeGraph = regular
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
 }
