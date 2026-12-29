@@ -149,12 +149,12 @@ else:
     owed = json.load(open(out + '.owed')); now, last = sql("select count(*), max(event_seq) from public.search_text_versions")[0]; now, target = int(now), part(ROWS); extra = target - now; cut = max(r['as_of'] for r in rows); spans, at = [], 0
     if extra <= 0: print(f'PADDED before: {now} rows of {target}'); sys.exit(0)
     for g, o in owed.items():
-        at = int(g) * 7919 % extra
+        at = int(g) * 7919 % extra; given = collections.Counter()  # the texts of a branch hold its words and no other's
         for i, (b, w) in enumerate(zip(o['words'], o['refused'])):
             n = o['reached'] // len(o['words']) + (i < o['reached'] % len(o['words'])); good = min(n, o['whole']); o['whole'] -= good
             for m, t in ((good, b), (n - good, w)):
-                if m > 0: spans.append((at % extra, min(m, extra), t)); at += m
-        more = {x: max(0, a - b - o['reached']) for x, (a, b) in o['lists'].items()}; pair = {x for p in o['pairs'] for x in p}
+                if m > 0: spans.append((at % extra, min(m, extra), t)); at += m; given.update({x: min(m, extra) for x in o['lists'] if x in t.split()})
+        more = {x: max(0, a - b - given[x]) for x, (a, b) in o['lists'].items()}; pair = {x for p in o['pairs'] for x in p}
         for x in [x for x in more if x in pair] + [x for x in more if x not in pair]:
             if more[x] > 0: spans.append((at % extra, min(more[x], extra), x)); at += more[x]
     index = [i[0] for i in sql(gin) if 'search_text_versions' in i[0]]

@@ -71,7 +71,7 @@ asked() { local side=$1 name=$2; serve $side $side 18204 $R || return 1; rm -f $
 exactly() { asked exact exact-$1 && cp $O/$T-exact-$1.jsonl $O/$N-f$F-exact-$1.jsonl; }  # the reference belongs to the fixture and not to a head
 marked() { q $1 -c 'create schema if not exists corpus' -c 'create table if not exists corpus.thread_was (id uuid primary key, issue_key text)' -c 'create table if not exists corpus.touched (tab text, id text, primary key (tab, id))' > /dev/null && q $1 -c "\\copy corpus.touched from '$2'" > /dev/null; }
 at_db() { python3 -c 'import os,sys,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/"+sys.argv[1])))' $1; }
-do_det() { [ $N = Rs ] || return 1; local d=z_kept_R2; q postgres -c "drop database if exists $d with (force)" > /dev/null 2>&1; run R2-build base TestTesterBuildS ZZ_SCALE=$SCALE Z_DB=$d Z_PLACES=$O/places-R2.json > /dev/null || { tail -5 $O/R2-build.log; return 1; }
+do_det() { [ $N = Rs ] || return 1; local d=z_kept_R2; q postgres -c "drop database if exists $d with (force)" > /dev/null 2>&1; B=$M tree detb $M || return 1; run R2-build detb TestTesterBuildS ZZ_SCALE=$SCALE Z_DB=$d Z_PLACES=$O/places-R2.json > /dev/null || { tail -5 $O/R2-build.log; return 1; }
   psql "$(dsn)" -XAtq -F $'\t' -v ON_ERROR_STOP=1 -f $L/touched.sql > $O/touched-det.tsv && psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-det-1.txt && marked $d $O/touched-det.tsv && psql "$(at_db $d)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-det-2.txt || return 1
   python3 $L/sametables.py <(grep ' built ' $O/tables-det-1.txt) <(grep ' built ' $O/tables-det-2.txt) 2>&1 | say $T-det; q postgres -c "drop database if exists $d with (force)" > /dev/null; true; }  # two builds of one seed, hours apart: a column that differs holds the clock
 do_equal() { marked z_kept_$N $L/old-touched.tsv && psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-$N-built.txt || return 1
@@ -81,6 +81,7 @@ answers() { local c; serve exact ${1:-exact} 18204 || return 1; rm -f $O/$T-equa
 alike() { python3 $L/replay.py oracle $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl 2>&1 | sed "s/as main made exact/with $3 as without/" | say $T-$2; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl; }
 fill() { REACH_SCALE=$REACH python3 $L/plant4.py fill "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-fill; return ${PIPESTATUS[0]}; }
 do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [[ $F =~ ^[1-9]$ ]] || { echo "PROVES NOTHING: a fixture has a number of one digit, since the planted words hold it and the longest question leaves no room for two"; return 1; }
+  [ $N != Rs ] && [ ! -e $L/COUNTS-OK ] || { serve main base 18201 Z_NO_QUERIES=1 || return 1; python3 $L/countsame.py "$(dsn)" 18201 $L/counts.sql 2>&1 | say $T-counts; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1; }
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
     [ $N != Rs ] || { psql "$(dsn)" -XAtq -v ON_ERROR_STOP=1 -f $L/unfill.sql 2>&1 | say $T-fixture; [ ${PIPESTATUS[0]} = 0 ] || return 1; }
     serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
@@ -168,5 +169,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$3} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in why equal load vectors truth five usage eight one same matrix lanes slow hand base det lists prev shares newref prewalk walk trials prio; do stage $s; done
+for s in why equal prio load vectors truth five usage eight one same matrix lanes slow hand base det lists prev shares newref prewalk walk trials; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
