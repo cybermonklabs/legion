@@ -27,6 +27,17 @@ func queriesNaming(r *pacedRig, p PullRequest) int {
 	return n
 }
 
+// runResolving is the rig's runUntil with Dispatch's topic discovery after each pass, as
+// Reader.Run runs ResolveTopics beside Pass.
+func (r *pacedRig) runResolving(at time.Duration, each func()) {
+	r.runUntil(at, func() {
+		r.reader.ResolveTopics(r.t.Context())
+		if each != nil {
+			each()
+		}
+	})
+}
+
 func holdRecords(t *testing.T, b Bucket, held ...Record) {
 	t.Helper()
 	for _, rec := range held {
@@ -100,21 +111,21 @@ func TestAListenerStartReadsEachSubscribedRecordOnce(t *testing.T) {
 			if err := listener.RefreshSubscribed(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			r.runUntil(ScanInterval, nil)
+			r.runResolving(ScanInterval, nil)
 			if tc.coldScan {
 				if err := listener.Scan(); err != nil {
 					t.Fatal(err)
 				}
-				r.runUntil(2*ScanInterval, nil)
+				r.runResolving(2*ScanInterval, nil)
 			}
 			listener.Subscribers = namespaceSubscribers{subject: canonical, session: tc.session}
 			for range 2 {
 				if err := listener.Scan(); err != nil {
 					t.Fatal(err)
 				}
-				r.runUntil(r.at()+ScanInterval, nil)
+				r.runResolving(r.at()+ScanInterval, nil)
 			}
-			r.runUntil(r.at()+2*time.Minute, nil)
+			r.runResolving(r.at()+2*time.Minute, nil)
 			if reads := queriesNaming(r, canonical); reads != tc.reads || lookups != tc.lookups {
 				t.Errorf("a listener start and its next two scans read %s/%s#%s %d times and resolved its topic %d times, want %d and %d",
 					canonical.Owner, canonical.Repo, canonical.Number, reads, lookups, tc.reads, tc.lookups)
@@ -144,7 +155,7 @@ func TestAStartRefreshKeepsAReadInFlight(t *testing.T) {
 		}
 		return r.all(asked, Mergeable), nil
 	}
-	r.runUntil(2*time.Minute, nil)
+	r.runResolving(2*time.Minute, nil)
 	if !refreshed {
 		t.Fatal("control: the reader sent no query, so no refresh ran while a read was in flight")
 	}
@@ -162,8 +173,8 @@ func TestAFirstScanAfterAColdStartKeepsAReadInFlight(t *testing.T) {
 	p := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
 	r := newPacedRig(t)
 	holdRecords(t, r.bucket, Record{PullRequest: p, Base: "main", Owed: true, OwedSeq: 1, Observed: []string{"s1"}, InterestUntil: ms(r.now.Add(3 * ScanInterval))})
-	listener, _, _ := newTestListener(coldSubscribers{})
-	listener.Bucket, listener.Now = r.bucket, func() time.Time { return r.now }
+	listener, _, _ := newTestListener(nil)
+	listener.Bucket, listener.Now, listener.Subscribers = r.bucket, func() time.Time { return r.now }, coldSubscribers{}
 	if err := listener.RefreshSubscribed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +189,7 @@ func TestAFirstScanAfterAColdStartKeepsAReadInFlight(t *testing.T) {
 		}
 		return r.all(asked, Mergeable), nil
 	}
-	r.runUntil(2*time.Minute, nil)
+	r.runResolving(2*time.Minute, nil)
 	if !scanned {
 		t.Fatal("control: the reader sent no query, so no scan ran while a read was in flight")
 	}
@@ -204,11 +215,11 @@ func TestARetriedStartRefreshReadsEachRecordOnce(t *testing.T) {
 		t.Fatal("control: the bucket refused no write, so the refresh did not fail part-way")
 	}
 	r.bucket.lost = false
-	r.runUntil(time.Minute, nil)
+	r.runResolving(time.Minute, nil)
 	if err := listener.RefreshSubscribed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	r.runUntil(3*time.Minute, nil)
+	r.runResolving(3*time.Minute, nil)
 	for _, p := range pulls {
 		if reads := queriesNaming(r, p); reads != 1 {
 			t.Errorf("a start refresh retried after a partial failure read %s/%s#%s %d times, want 1", p.Owner, p.Repo, p.Number, reads)
@@ -240,9 +251,9 @@ func TestAStartRefreshLeavesASharedTopicToDiscovery(t *testing.T) {
 	if err := listener.RefreshSubscribed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	r.runUntil(ScanInterval, nil)
+	r.runResolving(ScanInterval, nil)
 	scans, next := 0, r.at()
-	r.runUntil(r.at()+3*time.Minute, func() {
+	r.runResolving(r.at()+3*time.Minute, func() {
 		if r.at() >= next {
 			scans++
 			next = r.at() + ScanInterval
@@ -282,17 +293,17 @@ func TestASessionThatReturnsAfterItsTopicExpiredIsReadAgain(t *testing.T) {
 	if err := listener.RefreshSubscribed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	r.runUntil(ScanInterval, nil)
+	r.runResolving(ScanInterval, nil)
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	r.runUntil(r.at()+2*time.Minute, nil)
+	r.runResolving(r.at()+2*time.Minute, nil)
 	if reads := queriesNaming(r, canonical); reads != 1 {
 		t.Fatalf("control: the start read %s/%s#%s %d times, want 1", canonical.Owner, canonical.Repo, canonical.Number, reads)
 	}
 	listener.Subscribers = staticSubscribers{}
 	for range 4 {
-		r.runUntil(r.at()+ScanInterval, nil)
+		r.runResolving(r.at()+ScanInterval, nil)
 		if err := listener.Scan(); err != nil {
 			t.Fatal(err)
 		}
@@ -304,7 +315,7 @@ func TestASessionThatReturnsAfterItsTopicExpiredIsReadAgain(t *testing.T) {
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	r.runUntil(r.at()+2*time.Minute, nil)
+	r.runResolving(r.at()+2*time.Minute, nil)
 	if reads := queriesNaming(r, canonical); reads != 2 {
 		t.Errorf("a session that returned after its topic record expired left %s/%s#%s read %d times in all, want 2: one at the start and one on its return",
 			canonical.Owner, canonical.Repo, canonical.Number, reads)
@@ -414,7 +425,7 @@ func startedListener(t *testing.T, r *pacedRig, canonical PullRequest, lookups *
 	scansUntil := func(at time.Duration) {
 		t.Helper()
 		for r.at() < at {
-			r.runUntil(r.at()+ScanInterval, nil)
+			r.runResolving(r.at()+ScanInterval, nil)
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
@@ -471,7 +482,7 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 				live.sessions = []string{"s1"}
 			}
 			listener.Subscribers = live
-			r.runUntil(r.at()+ScanInterval, nil)
+			r.runResolving(r.at()+ScanInterval, nil)
 			if tc.refused {
 				hooked.refuse[Key(canonical)] = 1
 				if err := listener.Scan(); err == nil {
@@ -488,7 +499,7 @@ func TestDiscoveryCannotHideASessionThatJoinedOrReturned(t *testing.T) {
 					hooked.wrote = nil
 					for before, passes := lookups, 0; lookups == before && passes < 10; passes++ {
 						r.now = r.now.Add(PassInterval)
-						r.reader.Pass(t.Context())
+						r.reader.ResolveTopics(t.Context())
 					}
 				}
 				if err := listener.Scan(); err != nil {
@@ -567,7 +578,7 @@ func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
 			if err := listener.RefreshSubscribed(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			r.runUntil(ScanInterval, nil)
+			r.runResolving(ScanInterval, nil)
 			if reads := queriesNaming(r, canonical); reads != 1 || r.record(canonical).Owed {
 				t.Fatalf("the start read %s/%s#%s %d times before its first scan and left it owed=%t, want 1 read and the record settled",
 					canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
@@ -580,9 +591,9 @@ func TestAReadOwedAtTheStartListingCoversTheStart(t *testing.T) {
 				if err := listener.Scan(); err != nil {
 					t.Fatal(err)
 				}
-				r.runUntil(r.at()+ScanInterval, nil)
+				r.runResolving(r.at()+ScanInterval, nil)
 			}
-			r.runUntil(r.at()+2*time.Minute, nil)
+			r.runResolving(r.at()+2*time.Minute, nil)
 			wantLookups := 1
 			if tc.pending {
 				wantLookups = 2
@@ -609,14 +620,14 @@ func TestANATSReconnectOwesNoRead(t *testing.T) {
 	owed := r.record(canonical).OwedSeq
 	hooked.down = true
 	for range 6 {
-		r.runUntil(r.at()+ScanInterval, nil)
+		r.runResolving(r.at()+ScanInterval, nil)
 		if err := listener.Scan(); err == nil {
 			t.Fatal("control: a scan during the outage succeeded")
 		}
 	}
 	hooked.down = false
 	hooked.refuse[Key(canonical)] = 1
-	r.runUntil(r.at()+ScanInterval, nil)
+	r.runResolving(r.at()+ScanInterval, nil)
 	if err := listener.Scan(); err == nil {
 		t.Fatal("control: the bucket refused no write after the reconnect, so the scan did not fail")
 	}
@@ -672,7 +683,7 @@ func TestAStartFindsARepositoryAnOlderDiscoveryMissed(t *testing.T) {
 				}
 				return old, nil
 			})
-			r.runUntil(ScanInterval, nil)
+			r.runResolving(ScanInterval, nil)
 			if lookups == 0 {
 				t.Fatal("control: the old discovery did not run, so the listener did not start during it")
 			}
@@ -680,7 +691,7 @@ func TestAStartFindsARepositoryAnOlderDiscoveryMissed(t *testing.T) {
 				if err := listener.Scan(); err != nil {
 					t.Fatal(err)
 				}
-				r.runUntil(r.at()+ScanInterval, nil)
+				r.runResolving(r.at()+ScanInterval, nil)
 			}
 			if k, a := queriesNaming(r, known), queriesNaming(r, added); k != 1 || a != 1 || lookups != 2 {
 				t.Errorf("a start during an old discovery read acme/site.io#1 %d times and acme/site_io#1 %d times, and resolved their topic %d times, want 1, 1 and 2", k, a, lookups)
@@ -710,7 +721,7 @@ func TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain(t *testing.T) {
 	if err := listener.RefreshSubscribed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	r.runUntil(4*ScanInterval, nil)
+	r.runResolving(4*ScanInterval, nil)
 	if reads := queriesNaming(r, canonical); reads != 1 || r.record(canonical).Owed {
 		t.Fatalf("control: the start read %s/%s#%s %d times before the first scan and left it owed=%t, want 1 read and the record settled",
 			canonical.Owner, canonical.Repo, canonical.Number, reads, r.record(canonical).Owed)
@@ -719,7 +730,7 @@ func TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain(t *testing.T) {
 		if err := listener.Scan(); err != nil {
 			t.Fatal(err)
 		}
-		r.runUntil(r.at()+ScanInterval, nil)
+		r.runResolving(r.at()+ScanInterval, nil)
 	}
 	if reads := queriesNaming(r, canonical); reads != 2 {
 		t.Errorf("a first scan delayed past the lease after a start with no topic record left %s/%s#%s read %d times in all, want 2: the start read and the delayed scan's read",

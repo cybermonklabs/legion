@@ -43,7 +43,7 @@ type readTally struct {
 // add counts the reads of q when q went to GitHub, after it logs the counts so far when
 // readCountWindow has passed since the window began. A query that was not sent neither logs a line
 // nor opens a window.
-func (c *readTally) add(log *slog.Logger, q query) {
+func (c *readTally) add(log *slog.Logger, q *query) {
 	if !q.read.Sent {
 		return
 	}
@@ -60,7 +60,7 @@ func (c *readTally) add(log *slog.Logger, q query) {
 	}
 }
 
-func answerClass(p PullRequest, q query) readClass {
+func answerClass(p PullRequest, q *query) readClass {
 	answer, ok := q.read.Answers[p]
 	switch {
 	case q.result != answered || !ok || answer.Err != nil:
