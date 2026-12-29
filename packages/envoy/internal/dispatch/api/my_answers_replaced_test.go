@@ -36,7 +36,7 @@ func replacedMyAnswers(t *testing.T, served *server, login, query string) displa
 		project: "coalesce(i.project_key, ar.project_key)", issue: "coalesce(a.issue_key, ar.issue_key)",
 		actRecorded: "coalesce(m.act, 'null'::jsonb) <> 'null'::jsonb", tokenName: "m.act->>'token_name'", at: "m.at",
 	})
-	rows, err := served.deps.Store.Pool.Query(r.Context(), `
+	rows, err := served.deps.System.Pool.Query(r.Context(), `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
