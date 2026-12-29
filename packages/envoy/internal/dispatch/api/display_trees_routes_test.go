@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type treeForm int
@@ -143,6 +144,7 @@ var storedTextRegistry = []storedTextField{
 	{model.ReplyBlock{}, "Text", treeSibling, replyBlockMode, "the block a reply answers, on every read that carries a reply", nil},
 	{broadcast{}, "Body", treeSibling, bodyMode, "the broadcast list and one broadcast", nil},
 	{model.Ask{}, "Question", treeSibling, nil, "every ask read", nil},
+	{workflowstore.WorkflowAsk{}, "Question", treeSibling, nil, "the workflow snapshot's asks", nil},
 	{model.AskOption{}, "Label", treeSibling, nil, "every ask read", nil},
 	{model.AskOption{}, "Description", treeSibling, nil, "every ask read", nil},
 	{model.AskAnswer{}, "Text", treeSibling, nil, "every read that answers an ask's answer", nil},
@@ -549,6 +551,8 @@ type storedTextRead struct {
 	why    string
 }
 
+const workflowStoredTextRead = "GET /api/v2/issues/{key}/workflow"
+
 const (
 	relatedRead         = "POST /api/v1/projects/{key}/related"
 	relatedSearchesRead = "POST /api/v2/projects/{key}/related-searches"
@@ -805,6 +809,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 			if strings.HasSuffix(route.Pattern, "/reference-targets") {
 				readPlainTargetNames(t, name+" "+at, carried, namedPlain)
 			}
+			if name == workflowStoredTextRead {
+				requireWorkflowTreeVariant(t, bare, carried, paths)
+			}
 			for _, path := range paths {
 				texts := readStoredTexts(t, carried, path)
 				if len(texts) > 0 {
@@ -871,6 +878,49 @@ func readPlainTargetNames(t *testing.T, read string, response *httptest.Response
 		if target.NameTree != nil {
 			t.Errorf("%s gives the target %s a name_tree, and %s", read, target.Ref, why)
 		}
+	}
+}
+
+func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRecorder, paths []storedTextPath) {
+	t.Helper()
+	for _, response := range []*httptest.ResponseRecorder{bare, carried} {
+		var varies bool
+		for _, line := range response.Header().Values("Vary") {
+			for _, field := range strings.Split(line, ",") {
+				varies = varies || strings.EqualFold(strings.TrimSpace(field), displayTreesHeader)
+			}
+		}
+		if !varies {
+			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), displayTreesHeader)
+		}
+	}
+	plain := decodeBody[map[string]any](t, bare)
+	shaped := decodeBody[map[string]any](t, carried)
+	for _, path := range paths {
+		member := path.treeMember()
+		steps := append(slices.Clone(path.steps[:len(path.steps)-1]), member)
+		eachPlace(plain, steps, 0, nil, nil, func(_, _ map[string]any, _ any) {
+			t.Errorf("workflow answers %s without the header", strings.Join(steps, "."))
+		})
+		eachPlace(shaped, steps, 0, nil, nil, func(_, holder map[string]any, value any) {
+			field := path.steps[len(path.steps)-1]
+			switch path.entry.form {
+			case treeSiblingList:
+				labels, _ := holder[field].([]any)
+				trees, _ := value.([]any)
+				if len(labels) == 0 || len(trees) != len(labels) {
+					t.Errorf("workflow answers %s with %d trees for %d visible labels", strings.Join(steps, "."), len(trees), len(labels))
+				}
+			case treeSibling:
+				if memberString(holder, field) == "" {
+					t.Errorf("workflow answers %s with no visible text", strings.Join(steps, "."))
+				}
+			}
+			delete(holder, member)
+		})
+	}
+	if !reflect.DeepEqual(plain, shaped) {
+		t.Errorf("the workflow header changes more than the display trees: %v", memberDifferences("", plain, shaped, nil))
 	}
 }
 
@@ -1309,10 +1359,10 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
 	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"plan.recorded", "priority.updated", "project.created", "project.updated",
+		"plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
-		report.Event:
+		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":
 	default:
 		t.Errorf("the seed's event type %q has no independent tree expectation; add its text fields", kind)
 	}

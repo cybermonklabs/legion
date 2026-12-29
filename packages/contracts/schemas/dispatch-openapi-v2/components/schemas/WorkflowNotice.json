@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "message",
+        "comment",
+        "thread",
+        "wait_answer"
+      ],
+      "type": "string"
+    },
+    "original_session": {
+      "type": "string"
+    },
+    "owed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "recipient": {
+      "type": "string"
+    },
+    "sequence": {
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "source_event_id": {
+      "type": "integer"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "pending",
+        "queued",
+        "sent",
+        "unread"
+      ],
+      "type": "string"
+    },
+    "thread_version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "recipient",
+    "source_id",
+    "owed_at",
+    "state"
+  ],
+  "type": "object"
+}
