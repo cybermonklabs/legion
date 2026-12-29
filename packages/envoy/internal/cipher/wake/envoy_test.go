@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -208,4 +209,14 @@ func TestABrokerThatNamesNeitherPathOwesNoWake(t *testing.T) {
 	if owed := owedIn(t, w.Pool); len(owed) != 0 {
 		t.Fatalf("a broker with no lane and no listener recorded %+v", owed)
 	}
+}
+
+func TestTheWakeClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
+	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
+		client := NewHTTPClient()
+		return client, func(ctx context.Context) error {
+			_, _ = (&Envoy{URL: baseURL, Account: staticAccount("token"), HTTP: client}).send(ctx, owedWake{SessionID: "ses_waiting", RequestID: "request", State: "approved"})
+			return nil
+		}
+	})
 }
