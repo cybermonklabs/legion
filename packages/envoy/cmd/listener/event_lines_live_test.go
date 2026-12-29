@@ -305,13 +305,16 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
-		var got []map[string]any
-		for _, caller := range []string{"Client.ConsumerInfoWithTime", "refusalReads.AddConsumer", "durableInfo"} {
-			got = append(got, linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller})...)
+		// The start reads the missing durable to refuse a wrong one and again to bind it, and the create
+		// reads it once more. Only the health's reads before the bind have no fixed number.
+		want := map[string]int{"Client.ConsumerInfoWithTime": 2, "refusalReads.AddConsumer": 1, "durableInfo": answers - 3}
+		got := map[string]int{}
+		for caller := range want {
+			got[caller] = len(linesOf(errorsGot, "envoy.jetstream_api_error", map[string]any{"family": "CONSUMER.INFO", "code": float64(10014), "caller": caller}))
 		}
-		if len(got) != answers {
-			t.Errorf("the listener's reads of its missing durable wrote %d lines, want one for each of its %d answers of no such consumer (the answers went to %v): %v",
-				len(got), answers, clients, errorsGot)
+		if !maps.Equal(got, want) {
+			t.Errorf("the listener's reads of its missing durable wrote these lines by caller: %v, want %v, one for each of its %d answers of no such consumer (the answers went to %v): %v",
+				got, want, answers, clients, errorsGot)
 		}
 		for _, line := range errorsGot {
 			if line["family"] == "DIRECT.GET" {
