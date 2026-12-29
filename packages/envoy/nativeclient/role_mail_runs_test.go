@@ -146,7 +146,7 @@ func (l *runsClient) Give(_ context.Context, item nativeclient.Item, answer func
 		case rolemailruns.NotNow:
 			return int(answer(nativeclient.NotNow))
 		case rolemailruns.Never:
-			return int(answer(nativeclient.Never("the host refuses it")))
+			return int(answer(nativeclient.Never))
 		}
 		return int(answer(nativeclient.Handled))
 	}

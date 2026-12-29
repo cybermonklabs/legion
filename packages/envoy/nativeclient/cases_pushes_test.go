@@ -51,8 +51,7 @@ func (c pushCall) start(t testing.TB, disturb func(n int) *treatment) *rig {
 	}
 	r.host.answers = func(g *given) *nativeclient.Answer {
 		if g.Text == "refused" {
-			never := nativeclient.Never("unwanted")
-			return &never
+			return &nativeclient.Never
 		}
 		return &nativeclient.Handled
 	}
@@ -400,7 +399,7 @@ func TestCase_P5(t *testing.T) {
 				}
 				var least, most time.Duration
 				for i := 1; i < len(sent); i++ {
-					standard := min(5*time.Second<<min(i-1, 6), 5*time.Minute)
+					standard := min(5*time.Second<<min(i-1, 6), 24*time.Second)
 					wait := sent[i].At.Sub(sent[i-1].At)
 					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4)
 					share := (wait - standard) * 1000 / standard

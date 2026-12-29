@@ -54,6 +54,7 @@ type RoleStatus struct {
 
 type stillness struct {
 	service bool
+	paused  bool
 	key     string
 	at      time.Time
 	host    bool
@@ -124,7 +125,7 @@ func (h *holder) watch(now time.Time) {
 		still = true
 	}
 	if still != h.still.service && !noRights {
-		h.still.service, h.still.key, h.still.at = still, key, now
+		h.still.service, h.still.paused, h.still.key, h.still.at = still, still && paused, key, now
 		switch {
 		case !still:
 			h.log().Info("the role is answered again")
@@ -137,6 +138,10 @@ func (h *holder) watch(now time.Time) {
 		if still {
 			h.row.say(Word{Kind: WordStill, Role: h.role, Since: since})
 		}
+	}
+	if since := h.unheard[h.still.key]; h.still.paused && !paused && over(since) {
+		h.still.paused = false
+		h.log().Error("the role stands still", "waits_for", waitsFor, "since", since)
 	}
 	asked := h.row.oldest()
 	if still := over(asked); still != h.still.host {
@@ -155,7 +160,7 @@ func (h *holder) watch(now time.Time) {
 }
 
 func (h *holder) lacksAConnection() bool {
-	return h.link == nil && (h.wanted && !h.forbidden || h.releasing != 0)
+	return h.link == nil && (h.wanted && !h.forbidden || h.releasing)
 }
 
 func (h *holder) waitsForAConnection() time.Time {
@@ -175,7 +180,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Epoch, s.HeldSince = 0, time.Time{}
 	}
 	switch {
-	case h.link == nil && h.offline.IsZero() && (h.wanted || h.releasing != 0):
+	case h.link == nil && h.offline.IsZero() && (h.wanted || h.releasing):
 		s.Reason = ReasonNoRights
 	case h.forbidden && !h.held:
 		s.Reason = ReasonNotAllowed

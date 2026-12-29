@@ -30,7 +30,7 @@ func TestAReleaseWaitsForAnAnswerThatIsNotTakenIn(t *testing.T) {
 	h.row.flow()
 	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
-	h.release(7, now.Add(time.Minute))
+	h.release(now.Add(time.Minute))
 	h.takeAnswers(now)
 	h.row.answer(started, given, Handled)
 	if c := h.nextAsk(now); c != nil {
@@ -79,13 +79,13 @@ func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
 	h.held, h.owes, h.epoch = true, true, 7
-	h.release(7, now)
+	h.release(now)
 	old := h.nextAsk(now)
 	h.asking = old
 	h.giveUp(8, now)
 	old.react(verdict{do: settled})
-	if h.releasing != 8 || !h.held || h.epoch != 8 {
-		t.Errorf("after the answer for epoch 7 the release of epoch %d is owed, and the role is held %t under epoch %d, want both for 8", h.releasing, h.held, h.epoch)
+	if !h.releasing || !h.held || h.epoch != 8 {
+		t.Errorf("after the answer for epoch 7 a release is owed %t, and the role is held %t under epoch %d, want both for 8", h.releasing, h.held, h.epoch)
 	}
 }
 
@@ -96,7 +96,7 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	h.row.flow()
 	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
-	h.release(7, now.Add(-time.Minute))
+	h.release(now.Add(-time.Minute))
 	h.row.answer(started, given, Handled)
 	h.connected(&link{}, false)
 	if c := h.nextAsk(time.Now()); c != nil {
@@ -129,7 +129,7 @@ func TestAnAnswerThatIsNotTakenInGoesBeforeAReleaseThatIsOut(t *testing.T) {
 	h.row.flow()
 	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
 	_, started, given, _ := h.row.next()
-	h.release(7, now.Add(-time.Minute))
+	h.release(now.Add(-time.Minute))
 	h.asking = h.nextAsk(now)
 	if h.asking == nil || h.asking.verb != native.RoleCallVerbRelease {
 		t.Fatalf("the call after the bound is %+v, want the release", h.asking)
@@ -227,5 +227,39 @@ func TestAPageThatTheRowDoesNotTakeEndsNoTime(t *testing.T) {
 	h.row.readToTheEnd()
 	if !h.row.oldest().IsZero() {
 		t.Error("the time of a message that is gone stays")
+	}
+}
+
+func TestALookAtALeaseThatWasHandedBack(t *testing.T) {
+	t.Parallel()
+	for _, seen := range []uint64{7, 8} {
+		t.Run(fmt.Sprintf("it names the epoch %d", seen), func(t *testing.T) {
+			t.Parallel()
+			h := loneHolder()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
+			h.decided(&call{verb: native.RoleCallVerbRead, why: beside}, verdict{do: claimSoftly, epoch: seen})
+			if h.hasLease() == (seen == 8) {
+				t.Errorf("the session holds the epoch 8 %t after the look", h.hasLease())
+			}
+			h.released(native.RoleReleaseModeRelease)
+			if h.releasing == (seen == 8) {
+				t.Errorf("a release of the epoch 8 is owed %t", h.releasing)
+			}
+		})
+	}
+}
+
+func TestANewerEpochEndsTheReleaseOfTheOneBefore(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.wanted, h.held, h.owes, h.epoch = true, true, true, 7
+	h.release(now)
+	h.hold(9, now)
+	if h.releasing || !h.hasLease() || h.epoch != 9 {
+		t.Errorf("a release is owed %t, and the session holds the epoch %d %t, want a whole hold of 9", h.releasing, h.epoch, h.hasLease())
+	}
+	h.decided(&call{verb: native.RoleCallVerbClaim, why: renewal}, verdict{do: hold, epoch: 8})
+	if !h.hasLease() || h.epoch != 9 {
+		t.Errorf("after an older claim is answered the session holds the epoch %d %t, want 9", h.epoch, h.hasLease())
 	}
 }

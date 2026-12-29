@@ -19,8 +19,8 @@ import (
 
 // Times are the periods and limits of a session. A zero field has its value of DefaultTimes.
 //
-// Repeat is the wait before a call without an answer goes again, and doubles up to RepeatMost. PauseLeast is
-// the shortest wait after an answer that names one. ClaimMost is the longest wait between two claims of the
+// Repeat is the wait before a call without an answer goes again. It doubles, and RepeatMost is the longest one,
+// the random part of up to a quarter included. PauseLeast is the shortest wait after an answer that names one. ClaimMost is the longest wait between two claims of the
 // session's own accord, and ClaimQuiet how long after the last one the next goes at once. ClaimLate is how long
 // a claim can still be on its way, and a heartbeat's time. ReadAnew is how old the last read from the first
 // message is when a push brings the next one. LossWithin is when the host hears at the latest that a role is
@@ -54,7 +54,7 @@ type Times struct {
 // DefaultTimes are the times that the shared rules of role mail name.
 func DefaultTimes() Times {
 	return Times{
-		Repeat: 5 * time.Second, RepeatMost: 5 * time.Minute, PauseLeast: time.Second,
+		Repeat: 5 * time.Second, RepeatMost: 30 * time.Second, PauseLeast: time.Second,
 		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 12 * time.Minute, ReadAnew: time.Minute,
 		LossWithin: 5 * time.Second, Still: 2 * time.Minute,
 		Heartbeat: 90 * time.Second, HeartbeatAnswer: 10 * time.Second, HeartbeatMost: 30 * time.Second,
@@ -121,6 +121,9 @@ type Session struct {
 	changes     int
 	link        *link
 	ending      bool
+	rolesUntil  time.Time
+	endsBy      time.Time
+	back        chan struct{}
 	finished    map[*holder]bool
 	allDone     chan struct{}
 	shown       bool
@@ -152,7 +155,7 @@ func Start(cfg Config) (*Session, error) {
 	}
 	s := &Session{
 		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), said: make(chan struct{}, 1),
-		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}),
+		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}), back: make(chan struct{}, 1),
 		repairs: map[string]bool{},
 	}
 	if s.clock == nil {
@@ -241,8 +244,11 @@ var (
 // Release gives a role up, so that another session can take it. It returns at once. The role goes once the
 // host has answered the items of it that it has and the service has taken the receipts, and after Times.End
 // at the latest. The receipts that go out at once over a new connection have Times.Repeat there, also beyond that
-// end. The host gets no further item and hears nothing more of the hold that it gives up, except what is on its way
-// to Give or Tell at that moment: it answers such an item, and ignores a WordHeld, WordPending or WordLost of a role
+// end. Where the lease was gone and a claim of the session can have won a new one, the release waits until a read
+// names it, up to Times.Heartbeat later.
+//
+// The host gets no further item and hears nothing more of the hold that it gives up, except what is on its way to
+// Give or Tell at that moment: it answers such an item, and ignores a WordHeld, WordPending or WordLost of a role
 // that it has given up.
 func (s *Session) Release(role Role) { s.giveUp(role, native.RoleReleaseModeRelease) }
 
@@ -442,9 +448,26 @@ func (s *Session) up(l *link, changed bool) {
 	for _, h := range s.roles {
 		holders = append(holders, h)
 	}
+	now := s.clock.Now()
+	late := s.ending && !now.Before(s.rolesUntil)
+	if late {
+		s.rolesUntil = now.Add(s.endsBy.Sub(now) / 2)
+	}
+	until := s.rolesUntil
 	s.mu.Unlock()
 	for _, h := range holders {
-		h.post(func() { h.connected(l, changed) })
+		h.post(func() {
+			if late {
+				h.endsLater(until)
+			}
+			h.connected(l, changed)
+		})
+	}
+	if late {
+		select {
+		case s.back <- struct{}{}:
+		default:
+		}
 	}
 	l.work.Go(func() { s.tick(ctx) })
 }
@@ -488,11 +511,18 @@ func (s *Session) roleEnded(h *holder) {
 }
 
 // End ends the session in order. It starts no item any more, waits for the host's answers to those that
-// it has and for their receipts, says goodbye, and releases no role: a later session of the agent takes
-// them over at once. It ends within Times.End and Times.Farewell together, or by the deadline of ctx where
-// that is sooner. The goodbye keeps a share of that time, since without it the agent's next session waits
-// until this one no longer counts as live. It ends in Close, so no method of the host may call it, and one
-// that does not return holds it up beyond every bound.
+// it has and for their receipts, and says goodbye. It releases a role only where the host has given it up:
+// a later session of the agent takes the others over at once.
+//
+// A claim that went out and has no answer can still win. So where something is owed, or the host has given the
+// role up, it asks the service who has the role until such a claim is settled, and gives up what one wins. An
+// end can take its whole bound for that.
+//
+// It ends within Times.End and Times.Farewell together, or by the deadline of ctx where that is sooner. The
+// goodbye keeps a share of that time, since without it the agent's next session waits until this one no longer
+// counts as live. If the connection comes back only in that share, the receipts and the releases get half of it.
+// It ends in Close, so no method of the host may call it, and one that does not return holds it up beyond every
+// bound.
 //
 // A second End waits for the first one, or cuts it off by its own ctx.
 func (s *Session) End(ctx context.Context) {
@@ -502,9 +532,12 @@ func (s *Session) End(ctx context.Context) {
 		farewell = min(farewell, left/2)
 		wait = min(wait, left-farewell)
 	}
+	until := s.clock.Now().Add(wait)
 	s.mu.Lock()
 	first := !s.ending
-	s.ending = true
+	if first {
+		s.ending, s.rolesUntil, s.endsBy = true, until, until.Add(farewell)
+	}
 	none := len(s.roles) == 0
 	s.mu.Unlock()
 	defer s.Close()
@@ -516,12 +549,34 @@ func (s *Session) End(ctx context.Context) {
 		return
 	}
 	for _, h := range s.holders() {
-		h.post(h.finish)
+		h.post(func() { h.finish(until) })
 	}
 	if !none {
 		s.within(ctx, wait, s.allDone)
+		s.waitForAConnection(ctx)
 	}
-	s.farewell(ctx, farewell)
+	s.farewell(ctx, min(farewell, s.endsBy.Sub(s.clock.Now())))
+}
+
+func (s *Session) waitForAConnection(ctx context.Context) {
+	s.mu.Lock()
+	down := s.link == nil
+	s.mu.Unlock()
+	select {
+	case <-s.allDone:
+		return
+	default:
+	}
+	if !down {
+		return
+	}
+	s.within(ctx, s.endsBy.Sub(s.clock.Now()), s.back)
+	s.mu.Lock()
+	left := s.rolesUntil.Sub(s.clock.Now())
+	s.mu.Unlock()
+	if left > 0 {
+		s.within(ctx, left, s.allDone)
+	}
 }
 
 func (s *Session) within(ctx context.Context, d time.Duration, done <-chan struct{}) {
