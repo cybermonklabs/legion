@@ -181,11 +181,18 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 	_, key := payload.Published(row.ID)
 	if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 		return r.writeSettlement(ctx, tree.root.Key, row.ID, func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key); err != nil {
+			first, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key)
+			if err != nil {
 				return err
 			}
-			_, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID)
-			return err
+			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil {
+				return err
+			}
+			told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+			if err != nil || !first || !told {
+				return err
+			}
+			return r.returnUnread(ctx, tx, tree.root.Key, key, payload, true, false)
 		})
 	}
 	return r.noReaderNoticeAnswered(ctx, row, payload, reholdMark(key, payload.Resends), outcome)
