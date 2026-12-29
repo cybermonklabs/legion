@@ -95,6 +95,24 @@ No line is merged, sampled or limited, so two equal requests give two, and one r
 It has no `verb`, `answer` or `maker`, so no filter on writes takes it for one.
 Its texts are cut as those of a `write` line.
 
+These show in no such line:
+
+- `STREAM.MSG.GET`, because Envoy's listeners read a store in that way that nothing makes.
+
+- An answer with no subject that is no stream write.
+  nats-server gives it to its own assignment or move of a consumer, for which no client asked.
+  It gives the same answer with a subject too, and then the line's client is the one that last created or updated the consumer, and the hub can hold the stream.
+
+- A request that the client's grant refuses, which the hub logs and does not pass on.
+
+- A direct get, a consumer's pull and a publish on a subject that no stream holds, which leave no audit event.
+
+- A search for a stream by its subject (`STREAM.NAMES`) and a cluster's `CONSUMER.LIST`, which are answered with an empty list.
+
+- A cluster's `STREAM.SNAPSHOT` and any `CONSUMER.RESET`, which get no answer where the stream is missing.
+
+- An event that no line shows for the reasons below.
+
 ### `heartbeat`
 
 One for each clock minute, from the first that the reader reads whole, also for a minute without a connection.
