@@ -162,6 +162,25 @@ func TestNewIssueRankGoesAfterItsProjectsLastIssue(t *testing.T) {
 	}
 }
 
+// A child of XX-1 moved above its parent leaves the parent the last of the two; a new child stands
+// after the parent, not after that child.
+func TestNewIssueRankGoesAfterItsParentWhenAChildStandsAboveIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedBoard(t, database, [3]any{"XX-1", "M", 1}, [3]any{"XX-2", "A", 2}, [3]any{"XX-3", "T", 3})
+	if _, err := database.Pool.Exec(ctx, `update issues set parent_key = 'XX-1' where key = 'XX-2'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewIssueRank(ctx, database.Pool, "XX", "XX-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !("M" < got && got < "T") {
+		t.Fatalf("a new child of XX-1 ranks %q, want after its parent's rank M and before XX-3's T", got)
+	}
+}
+
 const (
 	keyRank = "0000000000000000001"
 	rowTen  = keyRank + "0"

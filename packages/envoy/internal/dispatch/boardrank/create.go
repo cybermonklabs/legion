@@ -27,9 +27,9 @@ func NewIssueRank(ctx context.Context, q Queryer, project, parent string) (strin
 			union
 			select i.key, i.project_key, i.status, i.rank from issues i join under u on i.parent_key = u.key
 		), anchor (rank) as materialized (
-			select coalesce((
+			select greatest(p.rank, (
 				select max(u.rank) from under u where u.project_key = $2 and u.status <> 'done'
-			), p.rank)
+			))
 			from issues p
 			where p.key = $1 and p.project_key = $2
 		)
