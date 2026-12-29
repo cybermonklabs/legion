@@ -342,8 +342,8 @@ export async function overviewFixture(path = ":memory:") {
     model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
   // The Timeline prepares the agent time of each issue tree, and stamps it with the generation
   // it belongs to, so the issue rows read the hours of DEMO-1 and DEMO-3 in one query.
-  const publish = async () => {
-    await model.refresh(sources, fixtureCut, AbortSignal.timeout(30_000), steps);
+  const publish = async (observedAt = fixtureCut.observedAt) => {
+    await model.refresh(sources, { ...fixtureCut, observedAt }, AbortSignal.timeout(30_000), steps);
     stampTargets(model.db, generation(), null);
   };
   await publish();
@@ -376,11 +376,11 @@ export async function overviewFixture(path = ":memory:") {
     get,
     generation,
     /** Publishes another generation; a failing step keeps its last good preparation. */
-    async republish(fail: { overview?: boolean; pulls?: boolean } = {}) {
+    async republish(fail: { overview?: boolean; pulls?: boolean } = {}, observedAt?: number) {
       failing.overview = fail.overview ?? false;
       failing.pulls = fail.pulls ?? false;
       try {
-        await publish();
+        await publish(observedAt);
       } finally {
         failing.overview = false;
         failing.pulls = false;
