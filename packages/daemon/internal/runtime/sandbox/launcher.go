@@ -126,6 +126,9 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		}
 		switch value := frame.(type) {
 		case shimwire.LauncherState:
+			if err := value.Validate(); err != nil {
+				return
+			}
 			s.mu.Lock()
 			s.state = value
 			select {

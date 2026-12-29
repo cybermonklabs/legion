@@ -35,14 +35,14 @@ func decideRig(t *testing.T) (plan, *supervisor, *workflowRuntime, *store.Store,
 func TestDecideAgentRunsTurnsTheUnwiredAnswerIntoTheChecks(t *testing.T) {
 	t.Parallel()
 	p, sup, w, st, token := decideRig(t)
-	unwired := p.agentRuns.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-0", Generation: 1, Session: "ses-1"})
+	unwired := p.agentRuns.StartTask(t.Context(), token, "pod-1", shimwire.LauncherStartTask{ID: "ask-0", Generation: 1, Session: "ses-1"})
 	if unwired.State != shimwire.StartTaskWait || !strings.Contains(unwired.Reason, "does not decide") {
 		t.Fatalf("control: before the boot wires them the answer = %+v, want wait with the unwired reason", unwired)
 	}
 	if err := decideAgentRuns(t.Context(), p, sup, w, st); err != nil {
 		t.Fatalf("wire the agent runs at the boot: %v", err)
 	}
-	wired := p.agentRuns.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-1", Generation: 1, Session: "ses-1"})
+	wired := p.agentRuns.StartTask(t.Context(), token, "pod-1", shimwire.LauncherStartTask{ID: "ask-1", Generation: 1, Session: "ses-1"})
 	if wired.State == shimwire.StartTaskWait && strings.Contains(wired.Reason, "does not decide") {
 		t.Fatalf("after the boot the answer = %+v, want the checks to run, not the unwired reason", wired)
 	}
@@ -105,7 +105,7 @@ func TestABootedDaemonAnswersMayIStartWithItsChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer := runs.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-boot", Generation: 1, Session: "ses-boot"})
+	answer := runs.StartTask(t.Context(), token, "pod-1", shimwire.LauncherStartTask{ID: "ask-boot", Generation: 1, Session: "ses-boot"})
 	if answer.Reason == startTaskUnwired {
 		t.Fatalf("the booted daemon answers %+v, want its checks: nobody gave the runs what they decide with", answer)
 	}

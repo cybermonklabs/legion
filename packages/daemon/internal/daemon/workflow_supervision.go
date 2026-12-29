@@ -47,6 +47,9 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if w.agentRuns != nil && (supervise.ClaimOver(&c) || w.agentProgramRole != nil && !w.agentProgramRole(c.Role)) {
+		w.agentRuns.Forgot(c.Token)
+	}
 	if w.taskClaimObservation(c, state) {
 		return
 	}

@@ -162,7 +162,7 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 	}
 }
 
-func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
+func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
 	t.mu.RLock()
 	runs, launches := t.runs, t.launches
 	claimOf, hold, authority := t.claimOf, t.hold, t.authority
@@ -177,7 +177,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shim
 	ctx, done := context.WithTimeout(ctx, startTaskBudget)
 	defer done()
 	run, ordered := runs.AgentRun(token)
-	if !ordered || run.Generation != ask.Generation {
+	if !ordered || run.Generation != ask.Generation || run.PodUID != podUID {
 		return none
 	}
 	rows, err := launches.TaskProcessLaunches(ctx, token, ask.Generation)
@@ -274,12 +274,16 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
 	return shimwire.LauncherStartTaskAnswer{}, false
 }
 
-func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
+func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	recorder, now, log, shorten := t.recorder, t.now, t.log, t.shorten
+	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
 	t.mu.RUnlock()
-	if recorder == nil || now == nil {
+	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
+	}
+	run, ordered := runs.AgentRun(token)
+	if !ordered || run.PodUID != podUID {
+		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
 	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
 	if err != nil {
@@ -328,6 +332,9 @@ func (t *taskwayRuns) Ordered(ctx context.Context, token claim.Token, podUID str
 
 // Forgot drops a claim that no longer runs this way, so that its connection is its own again.
 func (t *taskwayRuns) Forgot(token claim.Token) {
+	t.telling.Lock()
+	defer t.telling.Unlock()
+	t.forget(token)
 	agents, runs, _ := t.held()
 	if runs != nil {
 		runs.Forget(token)

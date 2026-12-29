@@ -43,7 +43,7 @@ func serveAgentLogin(t *testing.T, hello shimwire.LauncherHello, state shimwire.
 
 func agentLoginState(generation uint64, agent *shimwire.LauncherAgent) shimwire.LauncherState {
 	return shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: generation, PID: 42, Agent: agent,
-		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: "thumb", PodToken: "pod-token"}}}
+		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: strings.Repeat("a", 43), PodToken: "header.payload.signature"}}}
 }
 
 func TestTheDaemonAsksTheLauncherOfTheRunToWriteTheAgentsEnrollment(t *testing.T) {
@@ -223,11 +223,11 @@ func (r *tellingAgentRuns) Ordered(context.Context, claim.Token, string, uint64,
 	return nil
 }
 
-func (a *tellingAgentRuns) StartTask(context.Context, claim.Token, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
+func (a *tellingAgentRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
 	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait}
 }
 
-func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, shimwire.LauncherTurnEnded) error {
+func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
 	return nil
 }
 
@@ -296,6 +296,48 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 			}
 			if last := told[len(told)-1]; last.Agent == nil || last.Agent.Turn != "turn-1" {
 				t.Fatalf("the last state told %+v, want the open turn of the agent", last)
+			}
+		})
+	}
+}
+
+func TestALauncherStateWithAnInvalidLoginIsRefusedBeforeItReachesTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []bool{true, false} {
+		name := "the malformed login is refused"
+		if !invalid {
+			name = "a valid login still reaches the claim"
+		}
+		t.Run(name, func(t *testing.T) {
+			runs := &tellingAgentRuns{}
+			d := testLaunchers()
+			d.agentRuns = runs
+			session := d.accept(workerToken, testTree, time.Time{},
+				shimwire.LauncherHello{PodUID: loginPod, LauncherID: "launcher", AgentPrograms: []string{"claude-code"}})
+			server, peer := net.Pipe()
+			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			}()
+			state := agentLoginState(7, nil)
+			if invalid {
+				state.Child.AgentSecrets.Thumbprint = "malformed"
+			}
+			if err := shimwire.NewWriter(peer).WriteFrame(state); err != nil {
+				t.Fatal(err)
+			}
+			_ = peer.Close()
+			testwait.Receive(t, "the launcher reader to finish", served)
+			ready := false
+			select {
+			case <-session.ready:
+				ready = true
+			default:
+			}
+			if got := len(runs.told()); invalid && (ready || got != 0) || !invalid && (!ready || got != 1) {
+				t.Fatalf("invalid %t: ready %t, states %d; want only the valid login accepted", invalid, ready, got)
 			}
 		})
 	}

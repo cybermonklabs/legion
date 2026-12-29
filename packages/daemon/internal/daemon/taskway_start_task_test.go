@@ -109,7 +109,7 @@ func newStartTaskRigWith(t *testing.T, claimOf supervise.Claim, found bool, laun
 
 func (r *startTaskRig) ask(t *testing.T, generation uint64, session string) shimwire.LauncherStartTaskAnswer {
 	t.Helper()
-	return r.runs.StartTask(context.Background(), r.token, shimwire.LauncherStartTask{ID: "ask-1", Generation: generation, Session: session})
+	return r.runs.StartTask(context.Background(), r.token, "pod-8", shimwire.LauncherStartTask{ID: "ask-1", Generation: generation, Session: session})
 }
 
 func workingClaim() supervise.Claim {
@@ -268,7 +268,7 @@ func TestThePauseIsLookedAtAgainAfterDispatchAnswers(t *testing.T) {
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, recorder, time.Now, quietLogger())
 	runs.decide(startTaskLaunches{rows: []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}},
 		claimOf, givesWork, &startTaskAuthority{eligible: true})
-	answer := runs.StartTask(context.Background(), token, shimwire.LauncherStartTask{ID: "ask-2", Generation: startTaskGeneration, Session: startTaskSession})
+	answer := runs.StartTask(context.Background(), token, "pod-8", shimwire.LauncherStartTask{ID: "ask-2", Generation: startTaskGeneration, Session: startTaskSession})
 	if answer.State != shimwire.StartTaskWait {
 		t.Fatalf("a pause that began while Dispatch answered = %+v, want wait", answer)
 	}
@@ -284,7 +284,7 @@ func TestADaemonThatDecidesNothingYetAnswersWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs := newTaskwayRuns()
-	answer := runs.StartTask(context.Background(), token, shimwire.LauncherStartTask{ID: "ask-3", Generation: 1, Session: "ses-1"})
+	answer := runs.StartTask(context.Background(), token, "pod-1", shimwire.LauncherStartTask{ID: "ask-3", Generation: 1, Session: "ses-1"})
 	if answer.State != shimwire.StartTaskWait || answer.Reason == "" {
 		t.Fatalf("the answer of a daemon that decides nothing = %+v, want wait with a reason", answer)
 	}
@@ -403,5 +403,24 @@ func TestALaunchWhoseTextDispatchHasNotSavedYetWaits(t *testing.T) {
 	}
 	if answer.Launch != nil {
 		t.Fatalf("the wait names a launch: %+v", answer.Launch)
+	}
+}
+
+func TestAStartTaskFromAnEarlierPodCannotStartTheCurrentPodsTask(t *testing.T) {
+	t.Parallel()
+	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := &startTaskAuthority{eligible: true}
+	rig := newStartTaskRig(t, workingClaim(), true,
+		startTaskLaunches{rows: []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}}, authority)
+	answer := rig.runs.StartTask(t.Context(), rig.token, "earlier-pod",
+		shimwire.LauncherStartTask{ID: "stale", Generation: startTaskGeneration, Session: startTaskSession})
+	if answer.State != shimwire.StartTaskNone || authority.asked != 0 {
+		t.Fatalf("the earlier pod got %+v and asked Dispatch %d times, want none without a read", answer, authority.asked)
+	}
+	if current := rig.ask(t, startTaskGeneration, startTaskSession); current.State != shimwire.StartTaskMayStart {
+		t.Fatalf("the current pod got %+v, want may-start", current)
 	}
 }

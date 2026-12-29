@@ -31,8 +31,8 @@ var (
 // launcher's connection, so it must not wait for anything.
 type AgentRuns interface {
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
-	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
-	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
+	StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
+	TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error
 	SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (status int, body string, err error)
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
 }
@@ -61,7 +61,7 @@ func (s *launcherSession) startTask(ctx context.Context, ask shimwire.LauncherSt
 	deciding, cancel := context.WithTimeout(ctx, startTaskAnswerBound)
 	defer cancel()
 	decided := make(chan shimwire.LauncherStartTaskAnswer, 1)
-	go func() { decided <- s.owner.agentRuns.StartTask(deciding, s.token, ask) }()
+	go func() { decided <- s.owner.agentRuns.StartTask(deciding, s.token, s.podUID, ask) }()
 	select {
 	case answer := <-decided:
 		answer.ID = ask.ID
@@ -90,7 +90,7 @@ func (s *launcherSession) saveTurnEnd(ctx context.Context, ended shimwire.Launch
 	}
 	saving, cancel := context.WithTimeout(ctx, turnEndedSaveBound)
 	defer cancel()
-	return s.owner.agentRuns.TurnEnded(saving, s.token, ended)
+	return s.owner.agentRuns.TurnEnded(saving, s.token, s.podUID, ended)
 }
 
 func (s *launcherSession) savedReport(ctx context.Context, saved shimwire.LauncherSavedReport) {

@@ -179,13 +179,13 @@ func TestADaemonThatDecidesNothingYetHoldsNoEndAndStartsNoTask(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	runs := newTaskwayRuns()
-	answer := runs.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-1", Generation: 7, Session: "ses-1"})
+	answer := runs.StartTask(t.Context(), token, "pod-7", shimwire.LauncherStartTask{ID: "ask-1", Generation: 7, Session: "ses-1"})
 	if answer.State != shimwire.StartTaskWait || answer.Reason == "" {
 		t.Fatalf("StartTask = %+v, want a wait with a reason while nothing is wired", answer)
 	}
 	ended := shimwire.LauncherTurnEnded{ID: "end-1", Generation: 7, Session: "ses-1",
 		End: shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: "completed", At: time.Now().UTC()}}
-	if err := runs.TurnEnded(t.Context(), token, ended); err == nil {
+	if err := runs.TurnEnded(t.Context(), token, "pod-7", ended); err == nil {
 		t.Fatal("TurnEnded answered without an error while nothing saves ends: the launcher would drop an end nobody kept")
 	}
 }
@@ -317,4 +317,33 @@ func (recordsRuns) SaveTurnEnd(context.Context, claim.Token, shimwire.LauncherTu
 
 func (keptTaskwayRuns) SaveTurnEnd(context.Context, claim.Token, shimwire.LauncherTurnEnded, time.Time) (bool, error) {
 	return true, nil
+}
+
+func TestAClaimThatEndsOrLeavesTheNewWayIsForgottenAtItsDurableState(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	registry := taskway.NewRegistry()
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
+		recordsRuns{}, time.Now, quietLogger())
+	w := &workflowRuntime{agentRuns: runs, agentProgramRole: func(role claim.Role) bool { return role == claim.RoleImplementer }}
+	for _, tc := range []struct {
+		name string
+		role claim.Role
+		over bool
+		kept bool
+	}{
+		{name: "the claim ended", role: claim.RoleImplementer, over: true},
+		{name: "the claim left this way", role: claim.RoleReviewer},
+		{name: "a live claim is kept", role: claim.RoleImplementer, kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-7"})
+			c := supervise.Claim{Token: token, Role: tc.role, State: supervise.StateQueued, Over: tc.over}
+			w.claimDurableState(c, c.State)
+			if _, held := registry.AgentRun(token); held != tc.kept {
+				t.Fatalf("the registry keeps the claim %t, want %t", held, tc.kept)
+			}
+		})
+	}
 }
