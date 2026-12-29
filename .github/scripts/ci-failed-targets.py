@@ -624,6 +624,18 @@ def revision(text):
     return text
 
 
+def saved_phase(path, args):
+    try:
+        saved = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    same = dict(version=1, producer=args.producer, run_id=args.run_id, head_sha=args.head_sha,
+                base_sha=args.base_sha, command=args.command)
+    if args.command is None or not isinstance(saved, dict) or any(saved.get(key) != value for key, value in same.items()):
+        return {}
+    return saved
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bep', type=Path)
@@ -635,11 +647,15 @@ def main():
     parser.add_argument('--stopped-at', type=int, metavar='BYTES',
                         help='size of the event file when the command was stopped; without it no event of a stopped command counts')
     parser.add_argument('--earlier', type=Path, help='record of the build before these tests, whose other failures this record also names')
+    parser.add_argument('--later', type=Path, help='record of a test command after these tests, whose failures this record also names')
     parser.add_argument('--head-sha', required=True, type=revision)
     parser.add_argument('--base-sha', type=revision)
     parser.add_argument('--producer', required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--xml-index', type=Path, help='JSON object mapping BEP XML URIs to paths relative to this index')
+    parser.add_argument('--saved', type=Path,
+                        help='record this job wrote earlier for this command, whose failed targets and first error of this phase '
+                             'this record keeps if it cannot read the whole event file')
     args = parser.parse_args()
     if args.termination == 'exited' and (args.command is None or args.exit_code is None or not 0 <= args.exit_code < 124 or args.exit_code == 8):
         parser.error('exited requires the Bazel command and its non-interrupted exit code')
@@ -656,12 +672,30 @@ def main():
               for label, config, kind, status in sorted(evidence.failures)]
     error = evidence.first_error()
     first_error = error and dict(phase=phase, text=error)
+    saved = saved_phase(args.saved, args) if args.saved else {}
+    termination, exit_code = args.termination, args.exit_code
+    saved_exit, saved_end = saved.get('exit_code'), saved.get('termination')
+    if (evidence.state != 'complete' and saved.get('phase') == phase and type(saved_exit) is int
+            and 0 <= saved_exit <= 255 and saved_end in ('exited', 'timed_out', 'interrupted')):
+        termination, exit_code = saved_end, saved_exit
+    if saved and evidence.state != 'complete':
+        rows = saved.get('failed_targets')
+        rows = [row for row in rows if isinstance(row, dict) and row.get('phase') == phase] if isinstance(rows, list) else []
+        saved_error = saved.get('first_error')
+        saved_error = saved_error if isinstance(saved_error, dict) and saved_error.get('phase') == phase else None
+        named = {(row['label'], row['configuration'], row['kind']) for row in failed}
+        failed += [row for row in rows if (row.get('label'), row.get('configuration'), row.get('kind')) not in named]
+        first_error = saved_error or first_error
     if args.earlier:
         earlier = json.loads(args.earlier.read_text(encoding='utf-8'))
         # Bazel gives one target different configurations in a build and in a test.
         named = {(row['label'], row['kind']) for row in failed}
         failed[:0] = [row for row in earlier['failed_targets'] if (row['label'], row['kind']) not in named]
         first_error = earlier['first_error'] or first_error
+    if args.later:
+        later = json.loads(args.later.read_text(encoding='utf-8'))
+        failed += later['failed_targets']
+        first_error = first_error or later['first_error']
     record = {
         'version': 1,
         'producer': args.producer,
@@ -669,8 +703,9 @@ def main():
         'head_sha': args.head_sha,
         'base_sha': args.base_sha,
         'command': args.command,
-        'termination': args.termination,
-        'exit_code': args.exit_code,
+        'phase': phase,
+        'termination': termination,
+        'exit_code': exit_code,
         'event_file': evidence.state,
         'events_read': evidence.read,
         'tests_judged': tests,

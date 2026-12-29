@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -165,4 +166,14 @@ func TestNotifySendsNothingWithoutTheAccountToken(t *testing.T) {
 	if len(records) == 0 {
 		t.Fatal("expected a warning naming the unread account token, got none")
 	}
+}
+
+func TestTheWakeClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
+	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
+		client := NewHTTPClient()
+		return client, func(ctx context.Context) error {
+			Envoy{URL: baseURL, Account: staticAccount("token"), HTTP: client}.Notify(ctx, "ses_waiting", "request", "approved")
+			return nil
+		}
+	})
 }

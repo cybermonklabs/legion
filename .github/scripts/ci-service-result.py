@@ -16,17 +16,30 @@ CHECK_NAME = 'legion-build-service'
 SHA = re.compile(r'[a-f0-9]{40}')
 DIGEST = re.compile(r'[a-f0-9]{64}')
 LABEL = re.compile(r'//[A-Za-z0-9_./-]*:[A-Za-z0-9_./+-]+')
+MODULE_PATH = re.compile(r'[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*')
 RECEIPT_FIELDS = ('repository_id', 'run_id', 'run_attempt', 'job_id', 'pull_request',
-                  'base_ref', 'source_sha', 'tested_sha', 'base_sha', 'mode', 'ref')
+                  'base_ref', 'source_sha', 'tested_sha', 'base_sha', 'mode', 'ref', 'recipe_sha')
 PATTERNS = '--target_pattern_file=<affected-targets>'
+SMALL_TEST_FLAGS = {PATTERNS, '--config=ci', '--build_tests_only',
+                    '--test_tag_filters=-manual', '--test_size_filters=small'}
+SINGLE_RUN_FLAGS = {'--flaky_test_attempts=1', '--runs_per_test=1'}
 PHASE_FLAGS = {
     'build': {PATTERNS, '--config=ci', '--build_tag_filters=-manual'},
-    'test': {PATTERNS, '--config=ci', '--build_tests_only', '--test_tag_filters=-manual',
-             '--test_size_filters=small'},
+    'test_build': SMALL_TEST_FLAGS,
+    'test': SMALL_TEST_FLAGS,
+    'workspace_guard': {'//bazel/go:check_go_work_sum', '--config=ci', '--build_tests_only',
+                        '--test_tag_filters=-manual', '--test_timeout=60,300,900,4200'},
 }
 JOB_TIMEOUT_MINUTES = {'pr': 100, 'staging': 100, 'main-cache': 100, 'exact-target': 45}
 REPORT_UPLOAD_RESERVE = timedelta(minutes=3)
 EXACT_FIELDS = ('evidence', 'labels_sha256', 'request_id')
+MAIN_CACHE_FIELDS = ('push_before', 'select_all')
+REQUIRED_WORKFLOW_ID = 397779729
+REQUIRED_JOB_FIELDS = ('workflow_id', 'job', 'started_at')
+
+
+def required_package_ci(binding):
+    return binding.get('mode') == 'pr' and binding.get('workflow_id') == REQUIRED_WORKFLOW_ID
 
 
 def verify_parents(commit, tested, source):
@@ -48,29 +61,247 @@ def select_receipt(checks, app_id, source, attempt):
     return matches[0] if matches else None
 
 
-def verify_phase(receipt, phase, digest, allowed):
-    record = receipt.get(phase)
+def verified_failure_labels(record):
+    labels = record.get('failed_targets', [])
+    if not isinstance(labels, list) or len(labels) > 50 or any(
+        not isinstance(label, str) or len(label) > 240 or not LABEL.fullmatch(label) for label in labels
+    ):
+        raise ValueError('build service receipt has invalid failure labels')
+    return labels
+
+
+def verify_phase(receipt, phase, digest, allowed, *, require_pass=True):
+    record = receipt.get('workspace_guard_phase' if phase == 'workspace_guard' else phase)
     if not isinstance(record, dict):
         raise ValueError(f'build service receipt lacks a {phase} record')
     code = record.get('exit_code')
     command = record.get('command')
     if type(code) is not int or code not in allowed:
         raise ValueError(f'build service {phase} exit code did not pass')
-    if (not isinstance(command, list) or command[:2] != ['bazel', phase]
+    verb = 'build' if phase in ('build', 'test_build') else 'test'
+    if (not isinstance(command, list) or command[:2] != ['bazel', verb]
             or any(not isinstance(arg, str) for arg in command)):
         raise ValueError(f'build service receipt lacks the {phase} command')
-    if record.get('selection_sha256') != digest or PATTERNS not in command:
+    if record.get('selection_sha256') != digest or (phase != 'workspace_guard' and PATTERNS not in command):
         raise ValueError(f'build service {phase} did not use the recorded selection')
-    if len(command[2:]) != len(PHASE_FLAGS[phase]) or set(command[2:]) != PHASE_FLAGS[phase]:
+    expected = PHASE_FLAGS[phase]
+    flags = set(command[2:])
+    if phase in ('test', 'workspace_guard') and flags & SINGLE_RUN_FLAGS:
+        expected = expected | SINGLE_RUN_FLAGS
+    if len(command[2:]) != len(expected) or flags != expected:
         raise ValueError(f'build service receipt has unexpected {phase} flags')
+    result = {key: record[key] for key in ('exit_code', 'selection_sha256', 'command')}
+    labels = verified_failure_labels(record)
+    stopped = code == 8 or code >= 124
+    if 'stopped_bep_bytes' in record:
+        cutoff = record['stopped_bep_bytes']
+        if not stopped or type(cutoff) is not int or cutoff < 0:
+            raise ValueError(f'build service receipt has an invalid {phase} event cutoff')
+        result['stopped_bep_bytes'] = cutoff
+    if stopped and labels and not result.get('stopped_bep_bytes'):
+        raise ValueError(f'build service receipt has {phase} failure labels without its event cutoff')
+    if labels:
+        if require_pass:
+            raise ValueError(f'build service receipt has failures in {phase}')
+        result['failed_targets'] = labels
+    return result
+
+
+def eligible_phase_exits(phase, selection):
+    if (phase == 'test' and selection.get('scope') != 'required'
+            and type(selection.get('small_tests')) is int and selection['small_tests'] == 0):
+        return {0, 4}
+    return {0}
+
+
+def receipt_phases(receipt):
+    if required_package_ci(receipt):
+        if (receipt.get('workspace_guard_required', False) is not False
+                or {'test_build', 'build', 'workspace_guard_phase'} & receipt.keys()):
+            raise ValueError('build service receipt has an unexpected required-package phase')
+        return ('test',)
+    is_pr = receipt['mode'] == 'pr'
+    guard = receipt.get('workspace_guard_required', None if is_pr else False)
+    if type(guard) is not bool or (not is_pr and guard):
+        raise ValueError('build service receipt lacks the expected workspace_guard requirement')
+    if not guard and 'workspace_guard_phase' in receipt:
+        raise ValueError('build service receipt has an unexpected workspace_guard phase')
+    if not is_pr:
+        return ('build', 'test')
+    return ('test_build', 'test', 'workspace_guard', 'build') if guard else ('test_build', 'test', 'build')
+
+
+def reported_failure_details(receipt):
+    details = {}
+    if receipt.get('archive_unavailable') is True:
+        details['archive_unavailable'] = True
+    else:
+        proof = {key: receipt.get(key) for key in ('evidence_sha256', 'worker_record_sha256')}
+        if all(isinstance(value, str) and DIGEST.fullmatch(value) for value in proof.values()):
+            details.update(proof)
+    reported = receipt.get('reported_failure')
+    if reported is None:
+        return details
+    if not isinstance(reported, dict):
+        raise ValueError('build service receipt has an invalid worker-reported failure')
+    phase, code, reason = (reported.get(key) for key in ('first_failed_phase', 'exit_code', 'stop_reason'))
+    labels = verified_failure_labels(reported)
+    if phase == 'module_vet':
+        vet = reported.get('module_vet')
+        if (not required_package_ci(receipt) or labels or reason is not None
+                or {'selection', 'build', 'test_build', 'test', 'workspace_guard_phase'} & receipt.keys()
+                or not isinstance(vet, dict) or vet.keys() != {'module', 'stage', 'exit'}):
+            raise ValueError('build service receipt has an invalid module vet failure')
+        module, stage, status = (vet[key] for key in ('module', 'stage', 'exit'))
+        if (not isinstance(module, str) or len(module) > 240 or not MODULE_PATH.fullmatch(module)
+                or (module != '.' and any(part in ('.', '..') for part in module.split('/')))
+                or stage not in ('list', 'vet') or type(code) is not int or type(status) is not int
+                or code != status or not 0 < status <= 255):
+            raise ValueError('build service receipt has an invalid module vet failure')
+        details['reported_failure'] = {'first_failed_phase': phase, 'exit_code': code, 'module_vet': vet}
+        return details
+    if 'module_vet' in reported:
+        raise ValueError('build service receipt has an unexpected module vet failure')
+    phases = PHASE_FLAGS if receipt['mode'] == 'pr' else ('build', 'test')
+    if (type(code) is not int or not 0 <= code <= 255 or (code == 0 and not labels)
+            or (phase is not None and (not isinstance(phase, str) or phase not in phases))
+            or (labels and phase is None)
+            or (reason is not None and (reason != 'build-test-deadline' or code != 124 or phase is not None))):
+        raise ValueError('build service receipt has an invalid worker-reported failure')
+    details['reported_failure'] = {'exit_code': code}
+    if phase is not None:
+        details['reported_failure']['first_failed_phase'] = phase
+    if labels:
+        details['reported_failure']['failed_targets'] = labels
+    if reason is not None:
+        details['reported_failure']['stop_reason'] = reason
+    return details
+
+
+def failure_details(receipt):
+    if receipt.get('archive_unavailable') is True or 'reported_failure' in receipt:
+        return reported_failure_details(receipt)
+    if 'first_failed_phase' not in receipt:
+        if (receipt['mode'] not in ('staging', 'main-cache', 'exact-target')
+                or {'build', 'test_build', 'test', 'workspace_guard_phase'}.intersection(receipt)):
+            return {}
+        labels = verified_failure_labels(receipt)
+        return {'failed_targets': labels} if labels else {}
+    phase = receipt.get('first_failed_phase')
+    phases = receipt_phases(receipt)
+    selection = receipt.get('selection')
+    if phase not in phases or not isinstance(selection, dict):
+        return {}
+    digest = selection.get('sha256')
+    if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+        return {}
+    for earlier in phases[:phases.index(phase)]:
+        verify_phase(receipt, earlier, digest, eligible_phase_exits(earlier, selection))
+    failed_exits = set(range(1, 256)) - eligible_phase_exits(phase, selection)
+    failure = verify_phase(receipt, phase, digest, failed_exits, require_pass=False)
+    labels = failure.get('failed_targets', [])
+    if failure['exit_code'] not in (1, 3, 4) and not labels:
+        return {}
+    if receipt.get('failed_targets', []) != labels:
+        raise ValueError('build service failure labels do not belong to its first failed phase')
+    evidence = receipt.get('evidence_sha256')
+    record = receipt.get('worker_record_sha256')
+    if not all(isinstance(value, str) and DIGEST.fullmatch(value) for value in (evidence, record)):
+        return {}
+    result = {
+        'first_failed_phase': phase,
+        'first_failed_command': failure['command'],
+        'first_failed_exit_code': failure['exit_code'],
+        'failed_targets': labels,
+        'evidence_sha256': evidence,
+        'worker_record_sha256': record,
+    }
+    for name in phases:
+        key = 'workspace_guard_phase' if name == 'workspace_guard' else name
+        if key in receipt:
+            try:
+                result[key] = verify_phase(receipt, name, digest, range(256), require_pass=False)
+            except ValueError:
+                pass
+    return result
+
+
+def deadline_details(receipt):
+    timeout, preparation = receipt.get('timeout_seconds'), receipt.get('prepare_budget_seconds')
+    if (receipt['mode'] == 'exact-target' or type(timeout) is not int or timeout != 3600
+            or type(preparation) is not int or preparation != 3590 or receipt.get('stop_reason') != 'build-test-deadline'
+            or {'archive_unavailable', 'reported_failure', 'first_failed_phase', 'failed_targets'} & receipt.keys()):
+        raise ValueError('build service receipt does not establish the build and test deadline')
+    details = {key: receipt[key] for key in ('timeout_seconds', 'prepare_budget_seconds', 'stop_reason')}
+    for key in ('evidence_sha256', 'worker_record_sha256'):
+        digest = receipt.get(key)
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            raise ValueError('build service deadline lacks verified archive evidence')
+        details[key] = digest
+    phases = receipt_phases(receipt)
+    keys = {name: 'workspace_guard_phase' if name == 'workspace_guard' else name for name in PHASE_FLAGS}
+    if any(key in receipt for name, key in keys.items() if name not in phases):
+        raise ValueError('build service deadline has an unexpected phase')
+    selection = receipt.get('selection')
+    ended = False
+    for name in phases:
+        key = keys[name]
+        if key not in receipt:
+            ended = True
+            continue
+        if ended or not isinstance(selection, dict):
+            raise ValueError('build service deadline has a gap in the executed phases')
+        if (required_package_ci(receipt)
+                and (selection.get('scope') != 'required' or type(selection.get('patterns')) is not int
+                     or type(selection.get('small_tests')) is not int or selection['patterns'] <= 0
+                     or selection['patterns'] != selection['small_tests'])):
+            raise ValueError('build service deadline lacks the explicit required package selection')
+        digest = selection.get('sha256')
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            raise ValueError('build service deadline lacks verified target selection')
+        passed = eligible_phase_exits(name, selection)
+        details[key] = verify_phase(receipt, name, digest, passed | {8} | set(range(124, 256)))
+        ended = details[key]['exit_code'] not in passed
+    return details
 
 
 def verify_binding(receipt, binding):
-    fields = (*RECEIPT_FIELDS, *EXACT_FIELDS) if binding['mode'] == 'exact-target' else RECEIPT_FIELDS
+    fields = RECEIPT_FIELDS
+    if binding['mode'] == 'exact-target':
+        fields += EXACT_FIELDS
+    elif binding['mode'] == 'main-cache':
+        fields += MAIN_CACHE_FIELDS
+    elif required_package_ci(binding):
+        fields += REQUIRED_JOB_FIELDS
     for field in fields:
-        expected = binding[field]
-        if type(receipt.get(field)) is not type(expected) or receipt[field] != expected:
+        expected, actual = binding[field], receipt.get(field)
+        if field == 'started_at':
+            try:
+                matches = github_start_identity(actual) == github_start_identity(expected)
+            except ValueError:
+                matches = False
+        else:
+            matches = type(actual) is type(expected) and actual == expected
+        if not matches:
             raise ValueError(f'build service receipt has the wrong {field}')
+
+
+def verified_pr_runtime(runtime, docker_required):
+    if not isinstance(runtime, dict):
+        raise ValueError('build service receipt lacks observed runtime controls')
+    digest = runtime.get('sandbox_options_sha256')
+    namespace_exit = runtime.get('user_namespace_exit')
+    if (runtime.get('bazel_sandbox') != 'linux-sandbox' or not isinstance(digest, str)
+            or not DIGEST.fullmatch(digest) or type(namespace_exit) is not int or namespace_exit != 0):
+        raise ValueError('build service runtime did not verify Linux sandbox and namespaces')
+    result = {'bazel_sandbox': 'linux-sandbox', 'sandbox_options_sha256': digest, 'user_namespace_exit': namespace_exit}
+    if docker_required:
+        docker = runtime.get('docker')
+        observations = ('start', 'isolation', 'stop')
+        if not isinstance(docker, dict) or any(docker.get(key) != 'passed' for key in observations):
+            raise ValueError('build service runtime did not verify isolated Docker for the selected tests')
+        result['docker'] = {key: docker[key] for key in observations}
+    return result
 
 
 def verify_verdict(check, binding):
@@ -83,14 +314,19 @@ def verify_verdict(check, binding):
     if not isinstance(receipt, dict):
         raise ValueError('build service returned no result object')
     verify_binding(receipt, binding)
+    if 'archive_unavailable' in receipt or 'reported_failure' in receipt:
+        raise ValueError('build service marked a receipt with an unavailable archive as passing')
+    if {'timeout_seconds', 'prepare_budget_seconds', 'stop_reason'} & receipt.keys():
+        raise ValueError('build service marked a deadline receipt as passing')
     evidence = receipt.get('evidence_sha256')
     if not isinstance(evidence, str) or not DIGEST.fullmatch(evidence):
         raise ValueError('build service receipt lacks a private evidence digest')
     worker_record = receipt.get('worker_record_sha256')
     if not isinstance(worker_record, str) or not DIGEST.fullmatch(worker_record):
         raise ValueError('build service receipt lacks a verified supervisor record digest')
-    if receipt.get('failed_targets'):
-        raise ValueError('build service marked a result with failed targets as passing')
+    failed_targets = receipt.get('failed_targets', [])
+    if not isinstance(failed_targets, list) or failed_targets or 'first_failed_phase' in receipt:
+        raise ValueError('build service marked a result with failed targets or a failed phase as passing')
     if binding['mode'] == 'exact-target':
         if receipt.get('exact_targets_verified') is not True:
             raise ValueError('build service did not verify exact-target test coverage')
@@ -104,18 +340,54 @@ def verify_verdict(check, binding):
     if (type(patterns) is not int or patterns < 0 or type(small_tests) is not int or small_tests < 0
             or not isinstance(digest, str) or not DIGEST.fullmatch(digest)):
         raise ValueError('build service receipt has an invalid selection record')
-    verify_phase(receipt, 'build', digest, {0})
-    verify_phase(receipt, 'test', digest, {0, 4} if small_tests == 0 else {0})
+    if required_package_ci(binding):
+        receipt_phases(receipt)
+        empty = patterns == 0
+        if (selection.get('scope') != 'required' or patterns != small_tests
+                or receipt.get('observed_labels_sha256') != digest
+                or (empty and (digest != hashlib.sha256(b'').hexdigest() or 'test' in receipt))):
+            raise ValueError('build service receipt lacks exact required-package coverage')
+        docker_tests = selection.get('docker_tests')
+        if type(docker_tests) is not int or not 0 <= docker_tests <= small_tests:
+            raise ValueError('build service receipt lacks a valid configured Docker test count')
+        phases = {} if empty else {'test': verify_phase(receipt, 'test', digest, {0})}
+        return {
+            **{field: receipt[field] for field in (*RECEIPT_FIELDS, *REQUIRED_JOB_FIELDS)},
+            'evidence_sha256': evidence, 'worker_record_sha256': worker_record,
+            'selection': {'patterns': patterns, 'small_tests': small_tests, 'sha256': digest,
+                          'scope': 'required', 'docker_tests': docker_tests},
+            'observed_labels_sha256': digest,
+            'runtime': verified_pr_runtime(receipt.get('runtime'), docker_tests > 0),
+            **phases,
+        }
+    phases = receipt_phases(receipt)
+    verified_phases = {
+        ('workspace_guard_phase' if phase == 'workspace_guard' else phase):
+        verify_phase(receipt, phase, digest, eligible_phase_exits(phase, selection))
+        for phase in phases
+    }
     for field in ('inventory', 'slow_cases', 'workspace_guard'):
         if receipt.get(field) is not True:
             raise ValueError(f'build service did not pass {field}')
+    selected = {'patterns': patterns, 'small_tests': small_tests, 'sha256': digest}
+    runtime = {}
+    if binding['mode'] == 'pr':
+        docker_tests = selection.get('docker_tests')
+        guard = int(receipt['workspace_guard_required'])
+        if type(docker_tests) is not int or not 0 <= docker_tests <= small_tests + guard:
+            raise ValueError('build service receipt lacks a valid configured Docker test count')
+        selected['docker_tests'] = docker_tests
+        runtime['runtime'] = verified_pr_runtime(receipt.get('runtime'), docker_tests > 0)
     return {
         **{field: receipt[field] for field in RECEIPT_FIELDS},
         'evidence_sha256': evidence,
         'worker_record_sha256': worker_record,
-        'selection': {'patterns': patterns, 'small_tests': small_tests, 'sha256': digest},
-        **{phase: {key: receipt[phase][key] for key in ('exit_code', 'selection_sha256', 'command')}
-           for phase in ('build', 'test')},
+        'selection': selected,
+        **({field: receipt[field] for field in MAIN_CACHE_FIELDS} if binding['mode'] == 'main-cache' else {}),
+        **verified_phases,
+        **runtime,
+        **({'workspace_guard_required': receipt['workspace_guard_required']}
+           if 'workspace_guard_required' in receipt else {}),
         **{field: True for field in ('inventory', 'slow_cases', 'workspace_guard')},
     }
 
@@ -156,14 +428,21 @@ def github_request(exact_request=None):
         'ref': ref, 'pull_request': 0, 'base_ref': event['repository']['default_branch'],
         'source_sha': tested, 'tested_sha': tested,
     }
+    if request['run_id'] <= 0 or request['run_attempt'] <= 0:
+        raise ValueError('GitHub did not provide a real run and attempt')
     if event_name == 'push' and event['ref'] == ref and event['after'] == tested:
         if job == 'ci' and re.fullmatch(r'refs/heads/automation/merge-bot/[^/]+/[0-9]+', ref):
-            return {**request, 'mode': 'staging'}
+            return {**request, 'mode': 'staging', 'base_sha': protected_comparison_base(tested)}
         if job == 'main-cache-service' and ref == 'refs/heads/' + request['base_ref']:
             before = event.get('before')
             if not isinstance(before, str) or not SHA.fullmatch(before) or before == '0' * 40:
                 raise ValueError('GitHub did not provide a previous protected main commit')
-            return {**request, 'mode': 'main-cache', 'push_before': before}
+            base = protected_comparison_base(tested)
+            select_all = os.environ.get('LEGION_SELECT_ALL')
+            if select_all is None or (select_all and base != before):
+                raise ValueError('the protected main-cache comparison lacks its selection decision')
+            return {**request, 'mode': 'main-cache', 'base_sha': base, 'push_before': before,
+                    'select_all': bool(select_all)}
     if event_name == 'workflow_dispatch' and job == 'exact-target-service' and ref == 'refs/heads/' + request['base_ref']:
         return exact_target_request(request, event['inputs'], exact_request)
     if event_name != 'pull_request' or job != 'ci':
@@ -172,12 +451,23 @@ def github_request(exact_request=None):
     number = pr['number']
     if (ref != f'refs/pull/{number}/merge'
             or pr['head']['repo']['id'] != repo or pr['base']['repo']['id'] != repo
-            or pr['base']['ref'] != request['base_ref'] or pr['draft']):
+            or not pr['base']['ref'] or pr['draft']):
         raise ValueError('build service requires an internal GitHub pull request test merge')
     source = pr['head']['sha']
     if not SHA.fullmatch(source) or tested == source:
         raise ValueError('GitHub did not provide distinct test merge and source commits')
-    return {**request, 'pull_request': number, 'source_sha': source, 'mode': 'pr'}
+    recipe = os.environ.get('LEGION_PROTECTED_RECIPE_SHA', '')
+    if not SHA.fullmatch(recipe) or recipe == '0' * 40:
+        raise ValueError('the workflow did not record its pinned protected CI recipe')
+    return {**request, 'pull_request': number, 'base_ref': pr['base']['ref'], 'source_sha': source,
+            'mode': 'pr', 'recipe_sha': recipe}
+
+
+def protected_comparison_base(tested):
+    base = os.environ.get('LEGION_BASE_SHA', '')
+    if not SHA.fullmatch(base) or base in (tested, '0' * 40):
+        raise ValueError('the workflow did not record its protected comparison base')
+    return base
 
 
 def exact_target_request(request, inputs, path):
@@ -192,12 +482,18 @@ def exact_target_request(request, inputs, path):
             or exact['request_id'] != (inputs.get('request_id') or '')
             or exact['evidence'] != inputs['evidence'] or exact['evidence'] not in ('target-exit', 'go-cases')):
         raise ValueError('the prepared exact-target request differs from the GitHub event')
+    provenance = json.loads(path.with_name('cache.json').read_text())
+    if (not isinstance(provenance, dict) or provenance.get('tested_sha') != exact['tested_sha']
+            or provenance.get('repository_commit') is not True or provenance.get('shared_cache') is not False):
+        raise ValueError('the exact-target request lacks its protected repository provenance')
     return {**request, 'mode': 'exact-target', 'tested_sha': exact['tested_sha'], 'base_sha': base,
             'labels': labels, 'labels_sha256': hashlib.sha256(('\n'.join(labels) + '\n').encode()).hexdigest(),
             'request_id': exact['request_id'], 'evidence': exact['evidence']}
 
 
 def verified_job(jobs, request):
+    if any(type(request.get(field)) is not int or request[field] <= 0 for field in ('run_id', 'run_attempt')):
+        raise ValueError('GitHub did not provide a real run and attempt for the active ci job')
     matches = [job for job in jobs if (
         job.get('name') == request['job']
         and job.get('run_id') == request['run_id']
@@ -217,6 +513,14 @@ def github_time(stamp):
     if timestamp.utcoffset() != timedelta(0):
         raise ValueError('GitHub returned a timestamp outside UTC')
     return timestamp
+
+
+def github_start_identity(stamp):
+    github_time(stamp)
+    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(?:Z|\+00:00)', stamp)
+    if match is None:
+        raise ValueError('GitHub did not provide an exact UTC start')
+    return match[1], (match[2] or '').rstrip('0')
 
 
 def reporter_cutoff(job, mode, now):
@@ -241,6 +545,18 @@ def wait_for_receipt(binding):
         raise ValueError('build service publisher App ID must be configured')
     repo_api = 'repos/' + os.environ['GITHUB_REPOSITORY']
     run, attempt = binding['run_id'], binding['run_attempt']
+    if binding['mode'] == 'pr':
+        original, _ = fetch(f'{repo_api}/actions/runs/{run}/attempts/{attempt}')
+        if (original.get('id') != run or original.get('run_attempt') != attempt
+                or original.get('workflow_id') != REQUIRED_WORKFLOW_ID
+                or original.get('path') != '.github/workflows/ci.yaml'
+                or original.get('event') != 'pull_request' or original.get('status') != 'in_progress'
+                or original.get('referenced_workflows')
+                or original.get('head_sha') not in (binding['source_sha'], binding['tested_sha'])
+                or (original.get('repository') or {}).get('id') != binding['repository_id']
+                or (original.get('head_repository') or {}).get('id') != binding['repository_id']):
+            raise ValueError('GitHub did not verify the canonical required CI workflow attempt')
+        binding['workflow_id'] = REQUIRED_WORKFLOW_ID
     jobs, _ = fetch(f'{repo_api}/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100')
     if jobs['total_count'] != len(jobs['jobs']):
         raise ValueError('GitHub did not return all jobs of this attempt')
@@ -248,6 +564,8 @@ def wait_for_receipt(binding):
     binding['job_id'] = job['id']
     now = datetime.now(timezone.utc)
     started, cutoff = reporter_cutoff(job, binding['mode'], now)
+    if required_package_ci(binding):
+        binding['started_at'] = job['started_at']
     deadline = time.monotonic() + (cutoff - now).total_seconds()
     tested, source = binding['tested_sha'], binding['source_sha']
     if binding['mode'] == 'pr':
@@ -256,6 +574,26 @@ def wait_for_receipt(binding):
             raise ValueError('The CI job has reached its build service reporting deadline')
         merge, _ = fetch(f'{repo_api}/git/commits/{tested}', timeout=min(15, remaining))
         binding['base_sha'] = verify_parents(merge, tested, source)
+    recipe = binding.get('recipe_sha') or os.environ.get('LEGION_PROTECTED_RECIPE_SHA', '')
+    if not SHA.fullmatch(recipe) or recipe == '0' * 40:
+        raise ValueError('The reporter needs an exact protected CI recipe pin')
+    workflow = {'pr': 'ci.yaml', 'staging': 'ci.yaml', 'main-cache': 'main-cache.yaml',
+                'exact-target': 'test-target.yaml'}[binding['mode']]
+    workflow_head = tested if binding['mode'] == 'pr' else source
+    workflows = []
+    for revision in (recipe, workflow_head):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError('The CI job has reached its build service reporting deadline')
+        query = urlencode({'ref': revision})
+        blob, _ = fetch(f'{repo_api}/contents/.github/workflows/{workflow}?{query}', timeout=min(15, remaining))
+        sha = blob.get('sha') if isinstance(blob, dict) and blob.get('type') == 'file' else None
+        if not isinstance(sha, str) or not SHA.fullmatch(sha):
+            raise ValueError('GitHub did not identify the CI workflow file at the expected revision')
+        workflows.append(sha)
+    if workflows[0] != workflows[1]:
+        raise ValueError('The tested workflow differs from the protected CI recipe')
+    binding['recipe_sha'] = recipe
     external_id = f"legion-ci:{run}:{attempt}:{binding['mode']}"
     query = urlencode({'check_name': CHECK_NAME, 'app_id': app, 'filter': 'all', 'per_page': 100})
     path = f'{repo_api}/commits/{source}/check-runs?{query}'
@@ -272,27 +610,9 @@ def wait_for_receipt(binding):
                 if time.monotonic() >= deadline:
                     break
                 receipt_completed_in_time(check, started, cutoff)
-                if binding['mode'] in ('staging', 'main-cache'):
-                    bind_comparison_base(check, binding, repo_api, deadline)
                 return check
         time.sleep(max(0, min(30, deadline - time.monotonic())))
     raise ValueError('No terminal build service receipt arrived before the reporter deadline')
-
-
-def bind_comparison_base(check, binding, repo_api, deadline):
-    receipt = json.loads(check['output']['text'])
-    base = receipt.get('base_sha')
-    if not isinstance(base, str) or not SHA.fullmatch(base) or base == binding['tested_sha'] or base == '0' * 40:
-        raise ValueError('the build service returned an invalid comparison base')
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise ValueError('The CI job has reached its build service reporting deadline')
-    tested = binding['tested_sha']
-    comparison, _ = fetch(f'{repo_api}/compare/{base}...{tested}?per_page=1', timeout=min(15, remaining))
-    if (time.monotonic() >= deadline or comparison.get('status') != 'ahead'
-            or (comparison.get('merge_base_commit') or {}).get('sha') != base):
-        raise ValueError('the build service comparison base is outside the tested history')
-    binding['base_sha'] = base
 
 
 def main():
@@ -314,6 +634,16 @@ def main():
         if type(check_id) is not int or check_id <= 0:
             raise ValueError('GitHub returned no service Check Run ID')
         output['check_id'] = check_id
+        original = json.loads((check.get('output') or {}).get('text') or '{}')
+        original = original.get('original_attempt') if isinstance(original, dict) else None
+        coordinates = ('run_id', 'run_attempt', 'job_id')
+        if isinstance(original, dict) and all(type(original.get(key)) is int and original[key] > 0 for key in coordinates):
+            output['original_attempt'] = {key: original[key] for key in coordinates}
+            if required_package_ci(output):
+                original_start = original.get('started_at')
+                if github_time(original_start) > github_time(output['started_at']):
+                    raise ValueError('the original required CI job started after this reporting attempt')
+                output['original_attempt']['started_at'] = original_start
         receipt = verify_verdict(check, output)
         output.update(outcome='verified_pass', conclusion='success')
         output.update(receipt)
@@ -326,11 +656,10 @@ def main():
             if not isinstance(details, dict):
                 raise ValueError('build service returned no result object')
             verify_binding(details, output)
-            labels = details.get('failed_targets')
-            if isinstance(labels, list) and len(labels) <= 50 and all(
-                isinstance(label, str) and len(label) <= 240 and LABEL.fullmatch(label) for label in labels
-            ):
-                output['failed_targets'] = labels
+            if check.get('conclusion') == 'failure':
+                output.update(failure_details(details))
+            elif check.get('conclusion') == 'timed_out':
+                output.update(deadline_details(details))
         except (TypeError, ValueError):
             pass
         raise

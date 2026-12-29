@@ -32,12 +32,28 @@ job() {
   printf 'name: %s\njobs:\n  %s:\n    timeout-minutes: %s\n    steps:\n%s\n' "$1" "$1" "$2" "$3"
 }
 
+inactive_request_steps() {
+  local name
+  for name in "Check out the protected required CI request writer" \
+    "Record the exact build service request" "Publish the build service request"; do
+    printf '      - name: %s\n        if: >-\n          %s\n' "$name" "${request_enabled:-false}"
+    cat <<'YAML'
+          && github.event_name == 'pull_request'
+          && inputs.selection == ''
+          && github.workflow_ref == format('{0}/.github/workflows/ci.yaml@{1}', github.repository, github.ref)
+          && github.event.pull_request.head.repo.id == github.event.repository.id
+          && github.event.pull_request.base.repo.id == github.event.repository.id
+          && vars.LEGION_BUILD_SERVICE_RECIPE_SHA != ''
+YAML
+  done
+}
+
 # pair <name> <ci steps> <main-cache steps> [<select steps>]: writes the pair under its own root, and
 # prints it. select's steps are its own ones and the checkout where none are given.
 pair() {
   local root="$work/$1"
   mkdir -p "$root/.github/workflows"
-  job ci 100 "$2" > "$root/.github/workflows/ci.yaml"
+  job ci 100 "$(steps "$2" "$(inactive_request_steps)")" > "$root/.github/workflows/ci.yaml"
   {
     job select 30 "${4:-$select_steps}"
     printf '\n'
@@ -223,7 +239,7 @@ echo "case: an artifact named for its part passes, and any other name is refused
 upload_step='      - uses: actions/upload-artifact@0
         with:
           name: bazel-bep'
-ci_uploading=$ci_steps$'\n'$upload_step
+ci_uploading=$ci_steps$'\n'$upload_step'${{ env.LEGION_REPORT_SUFFIX }}'
 run_check "$(pair part-artifact "$ci_uploading" "$cache_steps"$'\n'"$upload_step"'-${{ matrix.part }}')"
 check "exits 0" "$(is "$status" 0)"
 for name in '' '-rest' '-${{ matrix.part }}-2'; do
@@ -231,36 +247,9 @@ for name in '' '-rest' '-${{ matrix.part }}-2'; do
   check "bazel-bep$name fails" "$(is "$status" 1)"
 done
 
-echo "case: removing a route guard or conditioning the background wait fails"
-hosted_ci=$(sed "/^      - /a\\        if: steps.ci-route.outputs.service == 'false'" <<< "$ci_steps")
-hosted_ci=${hosted_ci/'- name: Build and test'/$'- name: Build and test\n        id: hosted-verdict'}
-service_ci='      - id: ci-route
-        run: echo route
-      - name: Check out the build service reporter
-        if: steps.ci-route.outputs.service == "true"'
-service_ci=$(steps "${service_ci/\"true\"/\'true\'}" \
-  "      - name: Record the exact build service request
-        if: steps.ci-route.outputs.service == 'true'" \
-  "      - name: Publish the build service request
-        if: steps.ci-route.outputs.service == 'true'" \
-  "      - name: Await the build service verdict
-        id: service-verdict
-        if: steps.ci-route.outputs.service == 'true'" \
-  "      - name: Publish the build service result
-        if: always() && steps.ci-route.outputs.service == 'true'")
-wait_step='      - wait: free-disk'
-verdict_step='      - id: require-verdict
-        run: echo verdict'
-with_route=$(steps "$service_ci" "$hosted_ci" "$wait_step" "$verdict_step")
-cache_with_wait=$(steps "$cache_steps" "$wait_step")
-run_check "$(pair with-route "$with_route" "$cache_with_wait")"
-check "both routes are guarded" "$(is "$status" 0)"
-unguarded=$(sed '/^        id: hosted-verdict$/{n;d;}' <<< "$with_route")
-run_check "$(pair unguarded "$unguarded" "$cache_with_wait")"
-check "the hosted build must be guarded" "$(is "$status" 1)"
-check "names the exposed build step" "$(contains "$out" 'Build and test needs the hosted CI route guard')"
-conditional_wait=$(sed "/^      - wait: free-disk$/a\\        if: steps.ci-route.outputs.service == 'false'" <<< "$with_route")
-run_check "$(pair conditional-wait "$conditional_wait" "$cache_with_wait")"
-check "the wait step must be unconditional" "$(is "$status" 1)"
+echo "case: enabling the standalone required request fails"
+run_check "$(request_enabled=true pair enabled-request "$ci_steps" "$cache_steps")"
+check "fails" "$(is "$status" 1)"
+check "names the inactive request condition" "$(contains "$out" 'must keep the inactive required request condition')"
 
 summary "check-ci-workflow-steps.sh"

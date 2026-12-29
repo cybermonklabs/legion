@@ -69,6 +69,7 @@ go_library(
         "reconcile_ci_results.go",
         "repository_branches.go",
         "service_ci.go",
+        "service_ci_intake.go",
         "settings_cache.go",
         "store.go",
         "stored_attribution.go",

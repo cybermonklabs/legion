@@ -41,8 +41,6 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 5
-    outputs:
-      repository_commit: ${{ steps.provenance.outputs.repository_commit }}
     env:
       TESTED_SHA: ${{ inputs.tested_sha }}
     steps:
@@ -77,14 +75,9 @@ jobs:
             --request-id="$REQUEST_ID" --evidence="$EVIDENCE" --output "$BEP_DIR"
 
       - name: Verify repository provenance of the tested commit
-        id: provenance
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" cache --output "$BEP_DIR"
-          repository_commit=$(jq -r '.repository_commit | if type == "boolean" then . else error("missing repository provenance") end' "$BEP_DIR/cache.json")
-          printf 'repository_commit=%s\n' "$repository_commit" >> "$GITHUB_OUTPUT"
+        run: python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" cache --output "$BEP_DIR"
 
       - name: Upload the request and the decision
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -98,10 +91,6 @@ jobs:
 
   without-cache:
     needs: trust
-    if: >-
-      vars.LEGION_BUILD_SERVICE_EXACT_TARGET != 'true'
-      || github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
-      || needs.trust.outputs.repository_commit != 'true'
     uses: ./.github/workflows/test-target-run.yaml
     with:
       tested_sha: ${{ inputs.tested_sha }}
@@ -109,61 +98,3 @@ jobs:
       labels: ${{ inputs.labels }}
       request_id: ${{ inputs.request_id }}
       evidence: ${{ inputs.evidence }}
-
-  exact-target-service:
-    needs: trust
-    if: >-
-      vars.LEGION_BUILD_SERVICE_EXACT_TARGET == 'true'
-      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-      && needs.trust.outputs.repository_commit == 'true'
-    runs-on: ubuntu-24.04
-    cache-mode: read
-    permissions:
-      actions: read
-      checks: read
-      contents: read
-    timeout-minutes: 45
-    steps:
-      - name: Check out the protected build service reporter
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: /.github/scripts/ci-service-result.py
-          sparse-checkout-cone-mode: false
-
-      - name: Download the request bound to the trust decision
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: test-target-trust-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/test-target-trust
-
-      - name: Record the exact build service request
-        run: |
-          python3 -I .github/scripts/ci-service-result.py request "$RUNNER_TEMP/ci-service-request/request.json" \
-            --exact-request "$RUNNER_TEMP/test-target-trust/request.json"
-
-      - name: Publish the build service request
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-service-request-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-service-request/request.json
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Await the build service verdict
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LEGION_BUILD_SERVICE_APP_ID: ${{ vars.LEGION_BUILD_SERVICE_APP_ID }}
-        run: |
-          python3 -I .github/scripts/ci-service-result.py wait "$RUNNER_TEMP/service-result.json" \
-            --exact-request "$RUNNER_TEMP/test-target-trust/request.json"
-
-      - name: Publish the authenticated exact-target result reference
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-target-service-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/service-result.json
-          retention-days: 14
-          if-no-files-found: error

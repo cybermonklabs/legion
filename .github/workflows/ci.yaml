@@ -1,8 +1,11 @@
-# Build affected targets and run affected small tests on each pull request and on each merge bot
-# staging push. main-cache.yaml tests pushes to main.
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      selection:
+        required: true
+        type: string
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
@@ -11,16 +14,14 @@ on:
     branches: ['automation/merge-bot/**']
 
 permissions:
-  actions: read
   contents: read
-  checks: read
 
 # A ready pull request's new head cancels an older first attempt. Reruns use a separate group so an
 # old rerun cannot replace a pending run for the current head: GitHub replaces a waiting run even when
 # cancellation of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -35,6 +36,8 @@ jobs:
     cache-mode: read
     timeout-minutes: 100
     env:
+      LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
+      LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
       # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
       # it downloads for no reader, beside the repository unpacked from it.
@@ -43,26 +46,11 @@ jobs:
       run:
         working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}
     steps:
-      - name: Choose the CI execution route
-        id: ci-route
-        working-directory: .
-        env:
-          USE_SERVICE: >-
-            ${{ (vars.LEGION_BUILD_SERVICE_PR == 'true'
-            && github.event_name == 'pull_request'
-            && github.event.pull_request.head.repo.id == github.event.repository.id
-            && github.event.pull_request.base.repo.id == github.event.repository.id
-            && github.event.pull_request.base.ref == github.event.repository.default_branch)
-            || (vars.LEGION_BUILD_SERVICE_STAGING == 'true' && github.event_name == 'push'
-            && startsWith(github.ref, 'refs/heads/automation/merge-bot/')) }}
-        run: printf 'service=%s\n' "$USE_SERVICE" >> "$GITHUB_OUTPUT"
-
       - name: Free disk space
         id: free-disk
         background: true
         working-directory: .
         run: |
-          if [[ '${{ steps.ci-route.outputs.service }}' == true ]]; then exit 0; fi
           df -h /
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
@@ -92,52 +80,7 @@ jobs:
           fi
           df -h /
 
-      - name: Check out the build service reporter
-        if: &service steps.ci-route.outputs.service == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
-          path: service-reporter
-          fetch-depth: 1
-          filter: blob:none
-          sparse-checkout: /.github/scripts/ci-service-result.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      - name: Record the exact build service request
-        if: *service
-        working-directory: .
-        run: python3 -I service-reporter/.github/scripts/ci-service-result.py request "$RUNNER_TEMP/ci-service-request/request.json"
-
-      - name: Publish the build service request
-        if: *service
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-service-request-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-service-request/request.json
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Await the build service verdict
-        id: service-verdict
-        if: *service
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LEGION_BUILD_SERVICE_APP_ID: ${{ vars.LEGION_BUILD_SERVICE_APP_ID }}
-        run: python3 -I service-reporter/.github/scripts/ci-service-result.py wait "$RUNNER_TEMP/bazel-bep/service-result.json"
-
-      - name: Publish the build service result
-        if: always() && steps.ci-route.outputs.service == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-service-result-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bazel-bep/service-result.json
-          retention-days: 14
-          if-no-files-found: error
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: &hosted steps.ci-route.outputs.service == 'false'
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
           # The full worktree needs the head's blobs before it can run CI.
@@ -145,7 +88,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the pull request merge commit
-        if: &hosted-pr steps.ci-route.outputs.service == 'false' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
@@ -154,7 +97,6 @@ jobs:
           persist-credentials: false
 
       - name: Find the comparison base
-        if: *hosted
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -226,7 +168,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Verify CI helper paths
-        if: *hosted-pr
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/$GITHUB_BASE_REF"
@@ -256,7 +198,7 @@ jobs:
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
           for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
             bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
-            .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+            .github/scripts/ci-required.py .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
             head_mode=${head_entry%% *}
@@ -278,7 +220,6 @@ jobs:
           done
 
       - uses: ./.github/actions/setup-bazel
-        if: *hosted
         with:
           bazel-diff: 'true'
           host-go: 'true'
@@ -286,7 +227,7 @@ jobs:
           restore-repository-cache: 'false'
 
       - name: Use the pull request build toolchain
-        if: *hosted-pr
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
@@ -335,7 +276,6 @@ jobs:
           fi
 
       - name: Stage the base files used by sandboxed tests
-        if: *hosted
         run: |
           set -euo pipefail
           snapshots="$RUNNER_TEMP/change-base"
@@ -350,10 +290,13 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
-        if: *hosted
         timeout-minutes: 6
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            echo 'Full selection checks the test inventory.'
+            exit 0
+          fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             exec bash bazel/check-inventory.sh
@@ -399,9 +342,13 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
-        if: *hosted
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            exit 0
+          fi
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -462,8 +409,7 @@ jobs:
 
       - name: Install the proposed Go release for the build
         if: >-
-          steps.ci-route.outputs.service == 'false'
-          && github.event_name == 'pull_request'
+          github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -472,8 +418,7 @@ jobs:
 
       - name: Export the Go release used by the build
         if: >-
-          steps.ci-route.outputs.service == 'false'
-          && github.event_name == 'pull_request'
+          github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
         run: |
           set -euo pipefail
@@ -482,11 +427,9 @@ jobs:
           printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Locate Bazel test reports
-        if: *hosted
         run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
 
       - name: Start isolated test Docker
-        if: *hosted
         id: test-docker
         run: |
           set -euo pipefail
@@ -504,28 +447,69 @@ jobs:
       - wait: free-disk
 
       - name: Report free space before build
-        if: *hosted
         run: df -h /
 
+      - name: Check out the protected required CI request writer
+        if: &inactive-required-service >-
+          false
+          && github.event_name == 'pull_request'
+          && inputs.selection == ''
+          && github.workflow_ref == format('{0}/.github/workflows/ci.yaml@{1}', github.repository, github.ref)
+          && github.event.pull_request.head.repo.id == github.event.repository.id
+          && github.event.pull_request.base.repo.id == github.event.repository.id
+          && vars.LEGION_BUILD_SERVICE_RECIPE_SHA != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ vars.LEGION_BUILD_SERVICE_RECIPE_SHA }}
+          path: service-reporter
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: /.github/scripts/ci-service-result.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Record the exact build service request
+        if: *inactive-required-service
+        working-directory: .
+        run: |
+          LEGION_PROTECTED_RECIPE_SHA="$(git -C service-reporter rev-parse HEAD)" \
+            python3 -I service-reporter/.github/scripts/ci-service-result.py request "$RUNNER_TEMP/ci-service-request/request.json"
+
+      - name: Publish the build service request
+        if: *inactive-required-service
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-service-request-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-service-request/request.json
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Build and test
-        id: hosted-verdict
-        if: *hosted
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+          test_options_text=$(<.github/scripts/ci-test-options)
+          if [[ $(printf '%s\n' "$test_options_text" | sha256sum) != '242887f0c2db3ca1e92c8b4fd054cbe76a0d41208545da15d838eba9f3e9f9ba  -' ]]; then
+            echo '::error::The tested tree has different Bazel test options.'
+            exit 1
+          fi
+          mapfile -t test_options <<< "$test_options_text"
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
             PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
-            bazel() { ci_bazel_run "$@"; }
           else
             mkdir -p "$BEP_DIR"
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
-            bazel() { command "${BAZEL:-bazel}" "$@"; }
+            ci_bazel_run() { command "${BAZEL:-bazel}" "$@"; }
           fi
-          # A remote cache lookup holds a job slot without reserving local execution resources.
+          bazel() {
+            if [[ $1 == test ]]; then set -- "$@" "${test_options[@]}"; fi
+            ci_bazel_run "$@";
+          }
           bazel_flags=(--config=ci --remote_download_minimal
+            --package_path=%workspace%
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
@@ -541,8 +525,16 @@ jobs:
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
           if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+            if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+              echo '::error::Package selection did not complete for the tested commit.'
+              exit 1
+            fi
             echo '::warning::No complete selection of affected targets for this head; test every target.'
             printf '//...\n' > "$selected"
+          fi
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} && ! -s $selected ]]; then
+            echo "No targets in the $LEGION_PACKAGE_TESTS package selection for these changes."
+            exit 0
           fi
           patterns="--target_pattern_file=$selected"
           sandbox_line=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc" || true)
@@ -559,8 +551,12 @@ jobs:
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
           phases=(build test)
+          test_sizes=small
           keep_going=1
-          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            phases=(test)
+            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
+          elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
             # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
@@ -569,6 +565,7 @@ jobs:
             fi
           fi
           result=0
+          ci_bazel_guard_exit_code=''
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
@@ -593,18 +590,19 @@ jobs:
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
-                --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+                --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
-              if [[ $status == 4 ]]; then status=0; fi
-              # Saved now, because a build that fills the disk leaves a later step no room to write it.
-              recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-              if [[ ${phases[-1]} == build && -f "$recorder" ]]; then
-                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
-                  echo '::warning::The record of the tests could not be saved before the build.'
-              fi
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} ]]; then status=0; fi
+            fi
+            # Saved now, because a build that fills the disk leaves a later step no room to write it.
+            recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+            if [[ $phase == @(test|guard) && ${phases[-1]} == build && -f "$recorder" ]]; then
+              CI_CAPTURED_GUARD_EXIT_CODE=$ci_bazel_guard_exit_code \
+                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" ||
+                echo '::warning::The record of the tests could not be saved before the build.'
             fi
             if [[ $result == 0 ]]; then result=$status; fi
             # The tests need what the build made. The build does not need the tests.
@@ -612,16 +610,105 @@ jobs:
             # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
             case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
           done
+          if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            python3 -I - "$selected" "$BEP_DIR/bep.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          def require(ok, reason):
+              if not ok:
+                  sys.exit(f'::error::{reason}')
+
+          def key(identity):
+              return json.dumps(identity, sort_keys=True)
+
+          def test_children(kind, identity, event, children):
+              label = identity['label']
+              if kind == 'targetConfigured':
+                  require(event['configured'].get('testSize') and len(children) == 1 and 'targetCompleted' in children[0],
+                          f'{label}: expected one configured test')
+                  config = children[0]['targetCompleted'].get('configuration', {}).get('id')
+                  require(isinstance(config, str) and config, f'{label}: missing configuration')
+                  announced.add(key({'configuration': {'id': config}}))
+                  return [{'targetCompleted': {'label': label, 'configuration': {'id': config}}}]
+              if kind == 'targetCompleted':
+                  count = sum('testResult' in child for child in children)
+                  require(event['completed'].get('success') is True and count, f'{label}: no successful test build')
+                  shards[label] = count
+                  return [{'testSummary': identity}] + [
+                      {'testResult': dict(identity, run=1, shard=shard, attempt=1)} for shard in range(1, count + 1)]
+              if kind == 'testResult':
+                  status = event['testResult'].get('status')
+                  require(status == 'PASSED', f'{label}: shard {identity["shard"]} reported {status}')
+              else:
+                  summary = event['testSummary']
+                  status = summary.get('overallStatus')
+                  require(status == 'PASSED' and not summary.get('failed'), f'{label}: non-passing summary ({status})')
+                  counts = [summary.get(name) for name in ('runCount', 'attemptCount', 'totalRunCount')]
+                  count = summary.get('shardCount', 0)
+                  require(all(type(value) is int for value in [count, *counts]) and count >= 0
+                          and counts == [1, 1, shards[label]] and (count or 1) == shards[label],
+                          f'{label}: expected one pass per shard, got runs, attempts, total {counts} for {count} shards')
+              return []
+
+          payloads = {'targetConfigured': 'configured', 'targetCompleted': 'completed',
+                      'testResult': 'testResult', 'testSummary': 'testSummary'}
+          labels = Path(sys.argv[1]).read_text().splitlines()
+          pending = {key({'targetConfigured': {'label': label}}) for label in labels}
+          require(pending and len(pending) == len(labels), 'Empty or duplicate package selection.')
+          announced = set()
+          seen = set()
+          shards = {}
+          started = finished = last = False
+          with open(sys.argv[2]) as events:
+              for line in events:
+                  event = json.loads(line)
+                  (kind, identity), = event['id'].items()
+                  require(not last and 'aborted' not in event, 'Aborted or concatenated Bazel test event file.')
+                  last = event.get('lastMessage') is True
+                  if kind == 'started':
+                      require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
+                      started = True
+                  require(started, 'Missing Bazel test start.')
+                  if kind == 'buildFinished':
+                      exit_code = event['finished']['exitCode']
+                      require(not finished and event['finished'].get('overallSuccess') is True
+                              and exit_code.get('name') == 'SUCCESS' and exit_code.get('code', 0) == 0,
+                              'Expected one successful Bazel finish.')
+                      finished = True
+                  current = key(event['id'])
+                  if kind == 'configuration':
+                      require('configuration' in event and current not in seen, 'Invalid or duplicate configuration.')
+                  seen.add(current)
+                  announced.update(map(key, event.get('children', [])))
+                  children = [child for child in event.get('children', [])
+                              if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
+                  if kind not in payloads:
+                      require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
+                      continue
+
+                  require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')
+                  pending.remove(current)
+                  require(event.keys() & payloads.values() == {payloads[kind]}, f'Wrong payload for {current}')
+                  expected = sorted(map(key, test_children(kind, identity, event, children)))
+                  require(sorted(map(key, children)) == expected, f'{identity["label"]}: wrong children of {kind}')
+                  pending.update(expected)
+          require(finished and last, 'Incomplete Bazel test event file.')
+          require(not pending, f'Missing test events: {sorted(pending)}')
+          require(announced <= seen, f'Missing announced events: {sorted(announced - seen)}')
+          PY
+          fi
           exit "$result"
 
       - name: Release report disk reserve
-        if: &hosted-cleanup always() && steps.ci-route.outputs.service == 'false'
+        if: always()
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
           # Bazel can outlive the step above, and the clean-up below can make it report false failures.
           # So the record of a stopped command counts only the events that are in its file now.
-          for events in test-build bep build; do
+          for events in test-build bep go-work-sum-bep build; do
             stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
           done
           df -B1 /
@@ -629,7 +716,6 @@ jobs:
       - name: Stop isolated test Docker
         if: >-
           always()
-          && steps.ci-route.outputs.service == 'false'
           && (steps.test-docker.outcome == 'success'
           || steps.test-docker.outcome == 'failure'
           || steps.test-docker.outcome == 'cancelled')
@@ -642,7 +728,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: *hosted-cleanup
+        if: always()
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -744,7 +830,7 @@ jobs:
           PY
 
       - name: Check for slow test cases
-        if: *hosted-cleanup
+        if: always()
         timeout-minutes: 2
         run: |
           set -euo pipefail
@@ -763,7 +849,7 @@ jobs:
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
-        if: *hosted-cleanup
+        if: always()
         run: |
           set -euo pipefail
           [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
@@ -776,38 +862,23 @@ jobs:
           fi
 
       - name: Record failed targets and how Bazel ended
-        if: *hosted-cleanup
+        if: always()
         continue-on-error: true
         timeout-minutes: 2
         env:
           CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+            CI_CAPTURED_GUARD_EXIT_CODE='' \
+              bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}"
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: *hosted-cleanup
+        if: always()
         with:
-          name: bazel-bep
-          path: |
-            ${{ runner.temp }}/bazel-bep/
-            !${{ runner.temp }}/bazel-bep/build-exec.binpb.zst
-            !${{ runner.temp }}/bazel-bep/test-exec.binpb.zst
+          name: bazel-bep${{ env.LEGION_REPORT_SUFFIX }}
+          path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
-
-      - name: Require the selected CI route to have passed
-        id: require-verdict
-        working-directory: .
-        env:
-          USE_SERVICE: ${{ steps.ci-route.outputs.service }}
-          SERVICE_RESULT: ${{ steps.service-verdict.outcome }}
-          HOSTED_RESULT: ${{ steps.hosted-verdict.outcome }}
-        run: |
-          case "$USE_SERVICE:$SERVICE_RESULT:$HOSTED_RESULT" in
-            true:success:skipped|false:skipped:success) ;;
-            *) echo "::error::Expected one successful CI result from the selected route."; exit 1 ;;
-          esac

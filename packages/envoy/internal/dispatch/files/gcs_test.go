@@ -457,6 +457,55 @@ func TestGCSRefusesAnObjectPastTheSizeLimit(t *testing.T) {
 	}
 }
 
+func TestGCSReadsOnlyTheOriginalArchiveGeneration(t *testing.T) {
+	t.Parallel()
+	const original = "original archive bytes"
+	const generation = 7194806458233718
+	sha := files.SHA256([]byte(original))
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/storage/v1/b/"+testBucket+"/o/checks/native/sha256/"+sha || r.URL.Query().Get("alt") != "media" {
+			t.Errorf("unexpected archive request: %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Query().Get("generation") {
+		case "7194806458233718", "":
+			_, _ = io.WriteString(w, original)
+		default:
+			http.Error(w, "No such object: deleted generation", http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	store, err := files.NewGCS(t.Context(), testBucket, option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	readArchive, err := store.ArchiveReader("checks/native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read, err := store.ArchiveReader("checks/../native"); err == nil || read != nil {
+		t.Fatal("an invalid archive prefix was accepted")
+	}
+	if got, err := readArchive(t.Context(), sha, generation, 1024); err != nil || string(got) != original {
+		t.Fatalf("read original generation: %q, %v", got, err)
+	}
+	if got, err := readArchive(t.Context(), sha, generation-1, 1024); !errors.Is(err, files.ErrNotFound) || got != nil {
+		t.Fatalf("missing original must fail even when the current generation has identical bytes: %q, %v", got, err)
+	}
+	if got, err := readArchive(t.Context(), sha, 0, 1024); err == nil || got != nil {
+		t.Fatalf("missing generation returned %q, %v", got, err)
+	}
+	if got, err := readArchive(t.Context(), "../"+sha, generation, 1024); err == nil || got != nil {
+		t.Fatalf("invalid object digest returned %q, %v", got, err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("got %d storage requests, want only the two exact generation reads", got)
+	}
+}
+
 func TestGCSRefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)

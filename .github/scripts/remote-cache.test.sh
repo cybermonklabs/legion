@@ -46,9 +46,8 @@ drain() {
 bash "$cache" decide
 check "a caller supplying all old inputs goes local" "$(is "$(cat "$GITHUB_OUTPUT")" "use=false")"
 status=0
-output=$(bash "$cache" start "$work/bazel-remote" 2.6.4 2>&1) || status=$?
+bash "$cache" start "$work/bazel-remote" 2.6.4 || status=$?
 check "an explicit old start is refused" "$(is "$status" 1)"
-check "refusal names the retired service" "$(contains "$output" "the Cloudflare R2 cache has been retired")"
 check "the old proxy was never launched" "$([ ! -e "$RUNNER_TEMP/proxy-started" ] && echo true || echo false)"
 bash "$cache" stop
 

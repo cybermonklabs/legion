@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -107,12 +108,32 @@ func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 // OpenTimeout; the body is read at the caller's pace and bounded by ctx alone, and closing it ends
 // the request. The body is verified as it is read (VerifyingReader).
 func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
-	return s.get(ctx, sha, MaxObjectSize)
+	return s.get(ctx, s.bucket.Object(Key(sha)), sha, MaxObjectSize)
 }
 
 // ReadWithin verifies and reads a private object within the caller's archive size bound.
 func (s *GCS) ReadWithin(ctx context.Context, sha string, limit int64) ([]byte, error) {
-	object, err := s.get(ctx, sha, limit)
+	return s.readWithin(ctx, s.bucket.Object(Key(sha)), sha, limit)
+}
+
+var archivePrefix = regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`)
+
+// ArchiveReader reads generation-pinned, content-addressed objects in the configured archive prefix.
+func (s *GCS) ArchiveReader(prefix string) (func(context.Context, string, int64, int64) ([]byte, error), error) {
+	if !archivePrefix.MatchString(prefix) {
+		return nil, errors.New("archive reader requires a relative object prefix")
+	}
+	return func(ctx context.Context, sha string, generation, limit int64) ([]byte, error) {
+		if generation <= 0 || len(sha) != 64 || strings.Trim(sha, "0123456789abcdef") != "" {
+			return nil, errors.New("archive read requires a SHA-256 digest and a positive object generation")
+		}
+		key := prefix + "/sha256/" + sha
+		return s.readWithin(ctx, s.bucket.Object(key).Generation(generation), sha, limit)
+	}, nil
+}
+
+func (s *GCS) readWithin(ctx context.Context, handle *storage.ObjectHandle, sha string, limit int64) ([]byte, error) {
+	object, err := s.get(ctx, handle, sha, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +141,11 @@ func (s *GCS) ReadWithin(ctx context.Context, sha string, limit int64) ([]byte, 
 	return io.ReadAll(object.Body)
 }
 
-func (s *GCS) get(ctx context.Context, sha string, limit int64) (*Object, error) {
+func (s *GCS) get(ctx context.Context, handle *storage.ObjectHandle, sha string, limit int64) (*Object, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(OpenTimeout, cancel)
 	// VerifyingReader checks the SHA-256 from the key; the SDK need not also check CRC32C.
-	reader, err := s.bucket.Object(Key(sha)).NewReader(ctx, storage.WithDisableReaderChecksum())
+	reader, err := handle.NewReader(ctx, storage.WithDisableReaderChecksum())
 	timer.Stop()
 	if err != nil {
 		cancel()

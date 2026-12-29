@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep the retired setup entry points safe for older callers using this helper.
+# Refuse proxy startup and retain diagnostics and cleanup for an existing proxy.
 set -euo pipefail
 
 usage() {
