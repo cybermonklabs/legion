@@ -166,7 +166,7 @@ func (b *copyBranchMap) image(m copyVersionMaps, branch string) (string, error) 
 	return image, nil
 }
 
-func readPublicBranches(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) (map[string]bool, error) {
+func readPublicBranches(ctx context.Context, pool *store.Pool, tables []copyIDTable, privateProjects []string) (map[string]bool, error) {
 	public := map[string]bool{}
 	for _, t := range tables {
 		columns := copyBranchColumns[t.name]
@@ -181,7 +181,7 @@ func readPublicBranches(ctx context.Context, tx pgx.Tx, tables []copyIDTable, pr
 		if t.holds {
 			where, args = t.public, []any{privateProjects}
 		}
-		rows, err := tx.Query(ctx, fmt.Sprintf(`select distinct v from %s t cross join lateral unnest(array[%s]) as b(v) where v <> '' and %s`,
+		rows, err := pool.Query(ctx, fmt.Sprintf(`select distinct v from %s t cross join lateral unnest(array[%s]) as b(v) where v <> '' and %s`,
 			quoteIdent(t.name), strings.Join(values, ", "), where), args...)
 		if err != nil {
 			return nil, fmt.Errorf("read the branches public rows of %s name: %w", t.name, err)

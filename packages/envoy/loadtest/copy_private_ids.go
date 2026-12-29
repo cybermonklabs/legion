@@ -224,13 +224,45 @@ func (t copyIDTable) text() string {
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
 }
 
-func (t copyIDTable) privateTexts() string {
-	return fmt.Sprintf("select distinct %s from %s t where %s", t.text(), quoteIdent(t.name), t.private)
+func (t copyIDTable) countWords() string {
+	return fmt.Sprintf("select w.word, count(*) from %s t cross join lateral regexp_split_to_table(%s, '[^[:alnum:]]+') w(word) where w.word = any($1::text[])",
+		quoteIdent(t.name), t.text())
 }
 
-func (t copyIDTable) wordsAmong(words, where string) string {
-	return fmt.Sprintf("select distinct w.word from %s t cross join lateral regexp_split_to_table(%s, '[^[:alnum:]]+') w(word) where w.word = any(%s::text[]) and %s",
-		quoteIdent(t.name), t.text(), words, where)
+func countedWords(ctx context.Context, tx pgx.Tx, query string, args ...any) (map[string]int64, error) {
+	rows, err := tx.Query(ctx, query+" group by 1", args...)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int64{}
+	var word string
+	var count int64
+	_, err = pgx.ForEachRow(rows, []any{&word, &count}, func() error {
+		counts[word] = count
+		return nil
+	})
+	return counts, err
+}
+
+// publicWords answers which of the words a public row of the table holds: those the whole table
+// holds more often than its private rows do. Asking each row whether it is public would run the
+// private rule's lookups on every row, and no plan with a correlated subquery uses parallel workers.
+func (t copyIDTable) publicWords(ctx context.Context, tx pgx.Tx, words, privateProjects []string) ([]string, error) {
+	all, err := countedWords(ctx, tx, t.countWords(), words)
+	if err != nil {
+		return nil, err
+	}
+	private, err := countedWords(ctx, tx, t.countWords()+" and "+strings.ReplaceAll(t.private, "$1", "$2"), words, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	var public []string
+	for word, count := range all {
+		if count > private[word] {
+			public = append(public, word)
+		}
+	}
+	return public, nil
 }
 
 func (t copyIDTable) rewritten() string {
@@ -242,23 +274,13 @@ func (t copyIDTable) rewritten() string {
 }
 
 // allowScanWorkers lets each later statement of tx read a table with every parallel worker the
-// server has: at ten times production's data one backend takes hours for each whole read of
-// graph_tuples. A cursor, and a statement that names a temporary table, never gets such a plan.
+// server has. A statement that names a temporary table never gets such a plan.
 func allowScanWorkers(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select set_config('max_parallel_workers_per_gather', current_setting('max_parallel_workers'), true),
 		set_config('parallel_setup_cost', '0', true), set_config('parallel_tuple_cost', '0', true), set_config('min_parallel_table_scan_size', '0', true)`); err != nil {
 		return fmt.Errorf("allow parallel reads: %w", err)
 	}
 	return nil
-}
-
-func withScanWorkers(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := allowScanWorkers(ctx, tx); err != nil {
-			return err
-		}
-		return read(tx)
-	})
 }
 
 func copyEventIDText(alias string) string {
@@ -390,31 +412,26 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 
 	words := map[string]bool{}
-	if err := withScanWorkers(ctx, pool, func(tx pgx.Tx) error {
-		for _, t := range tables {
-			if !t.holds {
-				continue
-			}
-			rows, err := tx.Query(ctx, t.privateTexts(), privateProjects)
-			if err != nil {
-				return fmt.Errorf("read the private words of %s: %w", t.name, err)
-			}
-			var value string
-			if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
-				eachWord(value, func(word string) {
-					x.taken[strings.ToLower(word)] = true
-					if !x.keptWord(word) {
-						words[word] = true
-					}
-				})
-				return nil
-			}); err != nil {
-				return fmt.Errorf("read the private words of %s: %w", t.name, err)
-			}
+	for _, t := range tables {
+		if !t.holds {
+			continue
 		}
-		return nil
-	}); err != nil {
-		return nil, err
+		rows, err := pool.Query(ctx, fmt.Sprintf("select distinct %s from %s t where %s", t.text(), quoteIdent(t.name), t.private), privateProjects)
+		if err != nil {
+			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
+		}
+		var value string
+		if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
+			eachWord(value, func(word string) {
+				x.taken[strings.ToLower(word)] = true
+				if !x.keptWord(word) {
+					words[word] = true
+				}
+			})
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
+		}
 	}
 	documents, err := privateVersionDocuments(ctx, pool, privateProjects)
 	if err != nil {
@@ -435,11 +452,8 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for word := range x.keep {
 		x.taken[strings.ToLower(word)] = true
 	}
-	var publicBranches map[string]bool
-	if err := withScanWorkers(ctx, pool, func(tx pgx.Tx) (err error) {
-		publicBranches, err = readPublicBranches(ctx, tx, tables, privateProjects)
-		return err
-	}); err != nil {
+	publicBranches, err := readPublicBranches(ctx, pool, tables, privateProjects)
+	if err != nil {
 		return nil, err
 	}
 
@@ -461,11 +475,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		if !t.holds {
 			continue
 		}
-		rows, err := tx.Query(ctx, t.wordsAmong("$2", t.public), privateProjects, slices.Sorted(maps.Keys(words)))
-		if err != nil {
-			return nil, fmt.Errorf("find the public words of %s: %w", t.name, err)
-		}
-		public, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		public, err := t.publicWords(ctx, tx, slices.Sorted(maps.Keys(words)), privateProjects)
 		if err != nil {
 			return nil, fmt.Errorf("find the public words of %s: %w", t.name, err)
 		}
@@ -666,20 +676,16 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 		}
 		sorted := slices.Sorted(maps.Keys(images))
 		held := map[string]bool{}
-		sources := []string{"select key from projects where key = any($1::text[])"}
+		sources := []string{"select key, count(*) from projects where key = any($1::text[])"}
 		for _, t := range tables {
-			sources = append(sources, t.wordsAmong("$1", "true"))
+			sources = append(sources, t.countWords())
 		}
 		for _, source := range sources {
-			rows, err := tx.Query(ctx, source, sorted)
+			found, err := countedWords(ctx, tx, source, sorted)
 			if err != nil {
 				return err
 			}
-			found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				return err
-			}
-			for _, image := range found {
+			for image := range found {
 				held[image] = true
 			}
 		}

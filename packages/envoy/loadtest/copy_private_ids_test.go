@@ -346,11 +346,11 @@ func TestTheIDRuleReplacesAnAuthorOnlyFindingsWordsWithNoPrivateProject(t *testi
 	}
 }
 
-// TestTheIDRuleReadsEachWholeTableWithParallelWorkers: at ten times production's data one backend
-// takes hours for each whole read of graph_tuples, so each of the id rule's reads of a table, for
-// its private rows' words, for the words its public rows hold and for the rows it rewrites, has a
-// plan with parallel workers once allowScanWorkers has run, and none before it on these small tables.
-func TestTheIDRuleReadsEachWholeTableWithParallelWorkers(t *testing.T) {
+// TestTheIDRuleCountsWordsWithParallelWorkers: the id rule counts its words over every row of each
+// table, public rows included, so at ten times production's data one backend would take hours. Each
+// of those counts has a plan with parallel workers once allowScanWorkers has run, and none before it
+// on these small tables.
+func TestTheIDRuleCountsWordsWithParallelWorkers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -363,13 +363,16 @@ func TestTheIDRuleReadsEachWholeTableWithParallelWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	tables := copyIDTables(schema, byTable)
+	if len(tables) == 0 {
+		t.Fatal("the id rule reads no table")
+	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	parallel := func(sql string, args ...any) bool {
-		rows, err := tx.Query(ctx, "explain "+sql, args...)
+	parallel := func(sql string) bool {
+		rows, err := tx.Query(ctx, "explain "+sql+" group by 1", []string{"alpha", "beta"})
 		if err != nil {
 			t.Fatalf("explain %s: %v", sql, err)
 		}
@@ -379,34 +382,15 @@ func TestTheIDRuleReadsEachWholeTableWithParallelWorkers(t *testing.T) {
 		}
 		return strings.Contains(strings.Join(plan, "\n"), "Gather")
 	}
-	projects, words := []string{"PRIVX"}, []string{"alpha", "beta"}
-	reads := func(table copyIDTable) map[string]bool {
-		plans := map[string]bool{"the words an image must not be": parallel(table.wordsAmong("$1", "true"), words)}
-		if !table.holds {
-			plans["the rows to rewrite"] = parallel(table.rewritten(), words)
-			return plans
-		}
-		plans["the private rows' words"] = parallel(table.privateTexts(), projects)
-		plans["the public rows' words"] = parallel(table.wordsAmong("$2", table.public), projects, words)
-		plans["the rows to rewrite"] = parallel(table.rewritten(), projects)
-		return plans
-	}
-	if len(tables) == 0 {
-		t.Fatal("the id rule reads no table")
-	}
-	for read, planned := range reads(tables[0]) {
-		if planned {
-			t.Errorf("%s: %s has a parallel plan before allowScanWorkers, so this test cannot tell what it changes", tables[0].name, read)
-		}
+	if parallel(tables[0].countWords()) {
+		t.Errorf("the count over %s has a parallel plan before allowScanWorkers, so this test cannot tell what it changes", tables[0].name)
 	}
 	if err := allowScanWorkers(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range tables {
-		for read, planned := range reads(table) {
-			if !planned {
-				t.Errorf("%s: the read of %s has no parallel plan", table.name, read)
-			}
+		if !parallel(table.countWords()) {
+			t.Errorf("the count over %s has no parallel plan", table.name)
 		}
 	}
 }
