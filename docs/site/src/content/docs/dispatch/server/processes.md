@@ -19,9 +19,12 @@ Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the depl
 A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
 A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
 `legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
-Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): cybermonklabs/legion#13801 (`993265ea`) makes a create take its project's rank lock before its project-owner locks.
+Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the first one that holds both repairs of cybermonklabs/legion#13801 (`993265ea`), each qualified: the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order), and the one that makes a write find each issue it names, a task's team issue and the issue a fold names among them, before it locks that issue.
+cybermonklabs/legion#13801 makes a create take its project's rank lock before its project-owner locks.
 Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
 PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+cybermonklabs/legion#13801 also makes a task write (a take, a close, an open or an import) take the owner locks of the issue it names and of its team issue before it finds that those issues exist, which breaks the rule that a release whose create takes no owner lock on its new issue relies on.
+A release that holds only one of the two repairs is still excluded.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
