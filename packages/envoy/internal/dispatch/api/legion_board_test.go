@@ -165,7 +165,7 @@ func TestTheLegionBoardPutsEachIssueInOneColumn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	seedLegionBoard(t, database, "INFRA", now)
 
@@ -277,7 +277,7 @@ func TestTheMergingColumnHoldsMergingAndAwaitingMerge(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	for index, phase := range []string{legion.PhaseRetro, legion.PhaseMerging, legion.PhaseAwaitingMerge} {
 		key := seedLegionIssue(t, database, "INFRA", index+1, "An issue in "+phase, string(rune('a'+index)), nil, "")
@@ -312,7 +312,7 @@ func TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn(t *testing.T)
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	for index, phase := range []string{legion.PhaseMerging, "verifying"} {
 		key := seedLegionIssue(t, database, "INFRA", index+1, "An issue in "+phase, string(rune('a'+index)), nil, "")
@@ -352,7 +352,7 @@ func TestAnIssueAtAStepIsOnTheStepColumn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	key := seedLegionIssue(t, database, "INFRA", 1, "An issue at a step of the checker", "a", nil, "")
 	seedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"step"`, now.Add(-time.Hour))
@@ -384,7 +384,7 @@ func TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine(t *testing.
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	seedLegionIssue(t, database, "INFRA", 1, "Second by rank", "b", nil, "")
 	seedLegionIssue(t, database, "INFRA", 2, "First by rank", "a", nil, "")
@@ -488,7 +488,7 @@ func TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure(t *testin
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	seedLegionIssue(t, database, "INFRA", 1, "Nothing has been read of it", "a", nil, "")
 	seedLegionRead(t, database, "INFRA", now, "the Legion daemon could not be read: dial tcp: connection refused")
@@ -913,7 +913,7 @@ func TestTheLegionBoardOfAProjectWithNoDaemonIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA", "LINUX")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LINUX/legion/board", nil, "alice")
 	if response.Code != http.StatusNotFound {
@@ -938,7 +938,7 @@ func TestEachProjectsLegionBoardIsItsOwn(t *testing.T) {
 	seedLegionProjects(t, handler, "INFRA", "LINUX")
 	now := time.Now().UTC()
 	for _, project := range []string{"INFRA", "LINUX"} {
-		nameLegionDaemon(t, handler, project, "http://legion-"+project+".internal:13370")
+		nameLegionDaemon(t, handler, project, "http://legion-"+project+".invalid:13370")
 		seedLegionBoard(t, database, project, now)
 	}
 
@@ -1073,7 +1073,7 @@ func TestALegionCardSaysWhatItsSlotHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	ago := func(hours float64) time.Time { return now.Add(-time.Duration(hours * float64(time.Hour))) }
 	seed := func(number int, title, rank, parent, phase string, slot int) string {
@@ -1140,7 +1140,7 @@ func TestALegionCardReadsAWorkerInATurnFromItsInTurn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	ago := func(hours float64) time.Time { return now.Add(-time.Duration(hours * float64(time.Hour))) }
 	seed := func(number int, title, rank string, slot int, inTurn string) string {
@@ -1193,7 +1193,7 @@ func TestALegionCardSaysWhyItWaits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
-	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
+	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
 	ago := func(hours float64) time.Time { return now.Add(-time.Duration(hours * float64(time.Hour))) }
 	entered := ago(3)

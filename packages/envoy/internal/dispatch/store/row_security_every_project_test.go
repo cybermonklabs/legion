@@ -156,6 +156,7 @@ func exerciseEveryProjectTargets(t *testing.T, eachTarget bool) {
 	wantEveryProjectTargets(t, database, classes, "restamp retains copied marker", everyProjectCopy, 2, marked)
 	wantEveryProjectSnapshot(t, database, "restamp retains copied marker", 2, []string{"!EARLY", EveryProjectTarget}, true)
 	changeRow(t, database, "alter table every_project_copy disable trigger user; update every_project_copy set "+column+" = null where id = 2; alter table every_project_copy enable trigger user")
+	beginFillsOf(t, database, everyProjectAfter)
 	fill, err := classes.fillStatement(everyProjectCopy)
 	if err != nil {
 		t.Fatal(err)

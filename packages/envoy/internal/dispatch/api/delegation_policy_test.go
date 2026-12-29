@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var delegationOperationRows = map[string]bool{
@@ -47,7 +48,7 @@ func delegationInventoryRead(route apiRoute) bool {
 }
 
 func delegationInventoryNeedsScope(route apiRoute) bool {
-	if len(route.Caller.scopes()) != 0 {
+	if len(callerRuleScopes(route.Caller)) != 0 {
 		return true
 	}
 	for _, rule := range route.Authorities {
@@ -62,7 +63,11 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 	t.Helper()
 	path := readOnlyProbePath(route.Pattern)
 	body := routeProbePayload(route)
-	if delegationOperationRows[route.Method+" "+route.Pattern] || delegationComputationRows[route.Method+" "+route.Pattern] {
+	name := route.Method + " " + route.Pattern
+	if name == outsideTaskGrantsReadRow {
+		path = strings.Replace(path, "/projects/TEST", "/projects/"+scene.key, 1)
+	}
+	if delegationOperationRows[name] || delegationComputationRows[name] {
 		path = strings.ReplaceAll(path, "TEST-1", scene.issue)
 		path = strings.ReplaceAll(path, "/projects/TEST", "/projects/ACME")
 		path = strings.ReplaceAll(path, "/artifacts/00000000-0000-0000-0000-000000000001", "/artifacts/"+scene.document)
@@ -130,8 +135,9 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	for index, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
+			outsideRoster := name == outsideTaskGrantsReadRow
 			admitted := route.CallerIntrospection || delegationInventoryRead(route) || delegationComputationRows[name] || delegationOperationRows[name]
-			refusesTokens := false
+			var callerRefusal apicode.Code
 			key := fmt.Sprintf("delegation-inventory-%d", index)
 			beforeKeys := delegationKeyCount(t, rig.database, key)
 			ran := 0
@@ -142,10 +148,13 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			}
 			switch route.Caller.Kind {
 			case callerBrowser, callerBrowserSignIn:
-				refusesTokens = admitted
-			case callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
-				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore, callerReportSession:
 				if admitted {
+					callerRefusal = callerRuleRefusalCode(route.Caller)
+				}
+			case callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
+				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore, callerReportSession, callerWorkflowWaitSession,
+				callerReportDaemon, callerNamedSession:
+				if admitted && !outsideRoster {
 					probeRoute.Caller = callerRule{Kind: callerSignedIn}
 				}
 			case callerAdmin:
@@ -153,26 +162,29 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			case callerAdminApprove:
 				probeRoute.Caller = callerRule{Kind: callerPersonApprove}
 			}
+			if outsideRoster {
+				callerRefusal = apicode.RunReportForbidden
+			}
 			response := httptest.NewRecorder()
 			probe := delegationInventoryProbe(t, caller, route, scene, token, key)
-			if delegationOperationRows[name] || delegationComputationRows[name] {
+			if delegationOperationRows[name] || delegationComputationRows[name] || outsideRoster {
 				mux := http.NewServeMux()
 				mux.Handle(name, rig.served.routeHandler(probeRoute))
 				mux.ServeHTTP(response, probe)
 			} else {
 				rig.served.routeHandler(probeRoute).ServeHTTP(response, probe)
 			}
-			if !admitted || refusesTokens {
+			if !admitted || !callerRefusal.IsZero() {
 				if ran != 0 {
 					t.Fatalf("refused chain ran its handler %d times; want none", ran)
 				}
 				requireRefusal := func(what string, response *httptest.ResponseRecorder) {
 					t.Helper()
-					if !refusesTokens {
+					if callerRefusal.IsZero() {
 						requireDelegationRefusal(t, what, response)
 						return
 					}
-					code := route.Caller.refusalCode().Name()
+					code := callerRefusal.Name()
 					if why := notTheGatesRefusal(response, code, ""); why != "" {
 						t.Fatalf("%s %s, want its caller rule's 403 %s", what, why, code)
 					}
@@ -185,6 +197,12 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				requireRefusal("mounted "+name, mounted)
 				if delegationKeyCount(t, rig.database, key) != beforeKeys {
 					t.Fatal("mounted forbidden route claimed a key")
+				}
+				if outsideRoster {
+					const daemon = "outside-task-grants-daemon"
+					rig.broker.Says(daemon, liveDaemonTokenOf(caller.jkt, scene.key))
+					own := rig.serve(delegationInventoryProbe(t, caller, route, scene, daemon, key))
+					requireDelegationStatus(t, "mounted roster for its proven daemon", own, http.StatusOK)
 				}
 			} else {
 				wantScope := delegationInventoryNeedsScope(route)
@@ -227,7 +245,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 			t.Fatalf("faults = %q; want none", faults)
 		}
 		for _, route := range table {
-			if !route.policy().admitsDelegation(route.Method) {
+			if !admitsDelegation(route.policy(), route.Method) {
 				t.Fatalf("%s %s is refused to a delegated token; want it admitted", route.Method, route.Pattern)
 			}
 		}

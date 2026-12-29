@@ -26,3 +26,20 @@ test("a refused icon button keeps its name, says why, and shows why on hover", (
   expect(reason?.textContent).toBe("Only the owner assigns");
   expect(button.title).toBe("Only the owner assigns");
 });
+
+test("a refused icon button whose reason is on the page is described by that text and does not repeat it", () => {
+  render(
+    <>
+      <p id="reason">Only the owner assigns</p>
+      <IconButton
+        icon="assign"
+        label="Assign"
+        refused={{ id: "reason", words: "Only the owner assigns" }}
+      />
+    </>
+  );
+  const button = screen.getByRole("button", { name: "Assign" });
+  expect(screen.getAllByText("Only the owner assigns")).toHaveLength(1);
+  expect(button.getAttribute("aria-describedby")).toBe("reason");
+  expect(button.title).toBe("Only the owner assigns");
+});

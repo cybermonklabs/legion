@@ -118,7 +118,7 @@ export interface RowWrite<Variables> {
   readonly error: unknown;
   readonly isError: boolean;
   readonly isPending: boolean;
-  readonly method: WriteMethod | undefined;
+  readonly method?: WriteMethod | undefined;
   readonly submittedAt: number;
   readonly variables: Variables | undefined;
 }

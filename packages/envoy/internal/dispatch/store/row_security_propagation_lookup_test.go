@@ -115,7 +115,7 @@ func propagationLookupsIn(source, body string) ([]propagationLookup, error) {
 			if child == nil {
 				return nil, fmt.Errorf("the propagation of %s holds a lookup of no table: %s", source, found)
 			}
-			statement, _, _ := strings.Cut(strings.TrimSuffix(found, ";"), "\n  returning with (")
+			statement, _, _ := strings.Cut(strings.TrimSuffix(found, ";"), "\n  returning case when ")
 			lookup := propagationLookup{source: source, child: child[1], alias: child[2],
 				row: propagationRow.FindStringSubmatch(found)[1], sql: statement,
 				insert: index == 0, update: strings.HasPrefix(found, "update")}
@@ -371,8 +371,8 @@ func TestAPropagationMergesOnlyTheUpdatesThatNameTheSameRows(t *testing.T) {
 			if repeated := repeatedPropagationUpdates(lookups); len(repeated) != row.repeated {
 				t.Errorf("the check finds %q, want %d repeats", repeated, row.repeated)
 			}
-			if waits := strings.Contains(body, "'answers' = any(started)"); waits != (row.repeated != 0) {
-				t.Errorf("an update waits for the fill of the answers: %t, want %t", waits, row.repeated != 0)
+			if !strings.Contains(body, "'answers' = any(started)") {
+				t.Error("no update waits for the fill of the answers")
 			}
 		})
 	}

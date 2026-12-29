@@ -25,6 +25,7 @@ func propagationFixtureClasses() RowSecurityList {
 		"propagation_leaf": {Class: RowSecurityLink, EachTarget: true,
 			Parents: from{rowOf("propagation_link", "p.id = t.home_id")},
 			Targets: from{secondProjectOf(rowOf("propagation_link", "p.id = t.home_id"))}},
+		"propagation_home_leaf": {Class: RowSecurityOwned, Parents: from{rowOf("propagation_link", "p.id = t.home_id")}},
 		"propagation_target": {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 400,
 			Targets: from{rowOf("propagation_home", "p.id = t.home_id")}},
 		"propagation_target_leaf": {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true,
@@ -223,18 +224,69 @@ func TestALaterKeyReachesAChildTableWhoseFillHasNotStarted(t *testing.T) {
 	requirePropagationKeys(t, database, "propagation_child", `{"project_key":null, "owner":"person:carol"}`)
 }
 
-func TestATargetThatCompletesASourceReachesAChildTableWhoseFillHasNotStarted(t *testing.T) {
+func TestASourcesFirstSecondProjectsPassOverAChildTableWhoseFillHasNotStarted(t *testing.T) {
 	t.Parallel()
-	database, _ := openPropagationFixture(t)
-	changeRow(t, database, `insert into propagation_home (id, project_key) values (1, 'ALPHA');
-		insert into propagation_other (id) values (1);
-		insert into propagation_link (id, home_id, other_id) values (1, 1, 1);
-		insert into propagation_leaf (id, home_id) values (1, 1)`)
-	requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":null}`)
-	markPropagationFill(t, database, "propagation_link", "started")
-	changeRow(t, database, `update propagation_other set project_key = 'GAMMA'`)
-	requirePropagationKeys(t, database, "propagation_link", `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`)
-	requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`)
+	const waiting, reached = `{"project_key":"ALPHA", "target_project_keys":null}`, `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`
+	for _, state := range []string{"absent", "not started", "started", "done"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			database, classes := openPropagationFixture(t)
+			changeRow(t, database, `insert into propagation_home (id, project_key) values (1, 'ALPHA');
+				insert into propagation_other (id) values (1);
+				insert into propagation_link (id, home_id, other_id) values (1, 1, 1);
+				insert into propagation_leaf (id, home_id) values (1, 1)`)
+			markPropagationFill(t, database, "propagation_link", "started")
+			markPropagationFill(t, database, "propagation_leaf", state)
+			requirePropagationKeys(t, database, "propagation_leaf", waiting)
+			changeRow(t, database, `update propagation_other set project_key = 'GAMMA'`)
+			requirePropagationKeys(t, database, "propagation_link", reached)
+			want, keys := 0, waiting
+			if state == "started" || state == "done" {
+				want, keys = 1, reached
+			}
+			if writes := propagationWrites(t, database, "propagation_leaf"); writes != want {
+				t.Errorf("the source's first second projects wrote %d child rows, want %d", writes, want)
+			}
+			requirePropagationKeys(t, database, "propagation_leaf", keys)
+			fillPropagationTable(t, database, classes, "propagation_leaf")
+			requirePropagationKeys(t, database, "propagation_leaf", reached)
+			changeRow(t, database, `delete from key_fills; update propagation_other set project_key = 'BETA'`)
+			requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":["BETA"]}`)
+		})
+	}
+}
+
+// TestASourceThatMovesAsItGetsItsFirstSecondProjectsReachesTheRowsThatReadOnlyItsHome: such a row has its keys already, so
+// no fill would look at it again.
+func TestASourceThatMovesAsItGetsItsFirstSecondProjectsReachesTheRowsThatReadOnlyItsHome(t *testing.T) {
+	t.Parallel()
+	const nobody = `{"project_key":null, "owner":null, "parties":null}`
+	for _, move := range []struct {
+		name                        string
+		home                        int
+		update                      string
+		ofTheFormerID, ofTheOtherID string
+	}{
+		{"to another project", 1, `update propagation_link set home_id = 2, other_id = 2`, `{"project_key":"BETA", "owner":null, "parties":null}`, nobody},
+		{"to another owner", 3, `update propagation_link set home_id = 4, other_id = 2`, `{"project_key":null, "owner":"person:dave", "parties":["person:dave"]}`, nobody},
+		{"to more persons of one owner", 3, `update propagation_link set home_id = 5, other_id = 2`, `{"project_key":null, "owner":"person:carol", "parties":["person:carol","person:dave"]}`, nobody},
+		{"to another id", 1, `update propagation_link set id = 2, other_id = 2`, nobody, `{"project_key":"ALPHA", "owner":null, "parties":null}`},
+	} {
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			database, _ := openPropagationFixture(t)
+			changeRow(t, database, `insert into propagation_home (id, project_key, owner, parties) values (1, 'ALPHA', null, null), (2, 'BETA', null, null),
+				(3, null, 'person:carol', '{person:carol}'), (4, null, 'person:dave', '{person:dave}'), (5, null, 'person:carol', '{person:carol,person:dave}');
+				insert into propagation_other (id, project_key) values (1, null), (2, 'GAMMA')`)
+			changeRow(t, database, `insert into propagation_link (id, home_id, other_id) values (1, $1, 1)`, move.home)
+			changeRow(t, database, `insert into propagation_home_leaf (id, home_id) values (1, 1), (2, 2)`)
+			requirePropagationKeys(t, database, "propagation_link", `{"target_project_keys":null}`)
+			changeRow(t, database, move.update)
+			requirePropagationKeys(t, database, "propagation_link", `{"target_project_keys":["GAMMA"]}`)
+			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from propagation_home_leaf t where id = 1`), move.ofTheFormerID)
+			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from propagation_home_leaf t where id = 2`), move.ofTheOtherID)
+		})
+	}
 }
 
 func TestASourcesFirstKeysReachTheRowsThatItsChangesNameOnceTheirFillHasBegun(t *testing.T) {
