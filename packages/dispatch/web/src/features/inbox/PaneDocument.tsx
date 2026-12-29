@@ -82,9 +82,9 @@ function askEnd(block: HTMLElement): Element | null {
 }
 
 function fitsUnder(column: HTMLElement, heading: HTMLElement | null, end: Element): boolean {
-  const start = column.getBoundingClientRect().top - column.scrollTop;
-  const top = heading === null ? 0 : foldAnchor(heading).getBoundingClientRect().top - start;
-  return end.getBoundingClientRect().bottom - start - top <= column.clientHeight;
+  const top = (heading === null ? column.firstElementChild : foldAnchor(heading)) ?? column;
+  const height = end.getBoundingClientRect().bottom - top.getBoundingClientRect().top;
+  return height <= column.clientHeight;
 }
 
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
