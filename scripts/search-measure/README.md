@@ -594,7 +594,7 @@ Omit it to seed with the tool commit.
 Before serving any build on a seeded database (including `round_trip.prepare_vectors`), the Job refuses a seed whose `schema_migrations` lacks a retired-fill creating migration that a build under test holds; omit `seed_commit` or use `head`, `main`, or a commit that holds those migrations.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
-Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
+Add `"round_trip": {}` to dump each of the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
 
