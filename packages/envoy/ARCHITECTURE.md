@@ -79,6 +79,11 @@ The three share one module, which pins their dependency versions, and one image;
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
 
+- A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
+  The queue knows no subject.
+  A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
+  Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.

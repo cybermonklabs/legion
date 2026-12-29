@@ -39,6 +39,7 @@ linters:
             - "**/internal/dispatch/store/internal/txrecord/**"
             - "**/internal/dispatch/store/internal/txsample/**"
             - "**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "**/internal/dispatch/platform/writequeue/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/access$", desc: "platform stands below access"}
@@ -937,6 +938,7 @@ linters:
             - "!**/internal/dispatch/store/internal/txrecord/**"
             - "!**/internal/dispatch/store/internal/txsample/**"
             - "!**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "!**/internal/dispatch/platform/writequeue/**"
             - "!**/internal/dispatch/access/**"
             - "!**/internal/dispatch/identity/**"
             - "!**/internal/dispatch/auth/**"
