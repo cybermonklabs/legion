@@ -117,6 +117,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		w.settle(t)
 		drainSearchItems(t, t.Context(), w.database)
 		comment, document := w.row(t, "comment", filteredNear, 4), w.row(t, "document", filteredNear, 4)
+		since := databaseClock(t, w.database)
 		asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/comments/"+comment.id,
 			map[string]any{"body": "Filtered remark " + comment.marker + ". Revised."}, "alice")
 		if response := issueDocumentUpload(t, w.handler, triage, document.name,
@@ -147,6 +148,29 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			}
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
 			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchCauseFilterBudget)
+			var indexed bool
+			if err := w.database.Pool.QueryRow(t.Context(), `select written_at < $3 and search @@ plainto_tsquery('english', $2)
+				from search_items where kind = $1 and id = $4`, kind, changed.marker, since, changed.id).Scan(&indexed); err != nil || !indexed {
+				t.Fatalf("the edited %s has no older indexed word match: %t, %v", kind, indexed, err)
+			}
+			running := w.prepare(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
+			running.parameters.text = changed.marker
+			running.parameters.since = &since
+			w.served.meaningVectorExactWindows = filteredAmpleRows
+			w.launch(t.Context(), running)
+			ran := testwait.Receive(t, "the search for the edited "+kind, running.answered)
+			w.served.detached.Wait()
+			w.served.meaningVectorExactWindows = 1
+			if ran.err != nil {
+				t.Fatal(ran.err)
+			}
+			if len(ran.answer.Results) != 1 || ran.answer.Results[0].ID != changed.id {
+				t.Fatalf("the search for the edited %s answers %+v, want %s alone", kind, ran.answer.Results, changed.id)
+			}
+			if ran.answer.Total != 1 || ran.answer.Reachable != 1 || ran.answer.TotalCapped {
+				t.Errorf("the search for the edited %s answers total %d, reachable %d, capped %t, want 1, 1, false",
+					kind, ran.answer.Total, ran.answer.Reachable, ran.answer.TotalCapped)
+			}
 		})
 	})
 	t.Run("a pass stopped at R proves no count", func(t *testing.T) {
