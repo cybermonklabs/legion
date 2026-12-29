@@ -1602,7 +1602,8 @@ impl<'a> Engine<'a> {
     pub fn what_changed<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<Vec<String>> {
         let _span = profile::Span::new(profile::Class::Look);
         // What it finds is found as a decision finds it, with the looks that the decisions then take: they ask no more
-        // for it, and nothing is looked at twice.
+        // for it, and nothing is looked at twice. What each note comes to is worked out again by the first decision: no
+        // count showed that keeping it here saves anything.
         let at = self.begin_looks()?;
         self.today.begin(at, self.ended(), &self.world, &self.store.facts);
         let newest = units.filter_map(|unit| Some((unit, self.store.records(unit).first()?.clone())));
@@ -1618,7 +1619,6 @@ impl<'a> Engine<'a> {
         let rests_on = |record: &Rc<Record>| record.notes.iter().flat_map(|list| list.iter()).any(is_another);
         let changed = newest.iter().filter(|(_, record)| rests_on(record));
         let changed: Vec<String> = changed.map(|(unit, _)| (*unit).to_owned()).collect();
-        self.keep_states(states, asked);
         found?;
         profile::note("units_changed", changed.len() as u64);
         Ok(changed)
