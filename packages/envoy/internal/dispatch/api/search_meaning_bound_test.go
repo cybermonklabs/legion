@@ -475,7 +475,7 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 }
 
 // Each small read around a search's own statement reports the server's end of it as that statement
-// does: 503 SEARCH_TIMEOUT, naming the bound in force on it, the role's. Two run before the
+// does: 503 SEARCH_TIMEOUT, naming the time that the whole search has. Two run before the
 // statement and touch no table, so functions of the test's own stand before Postgres's on the
 // server's search_path and end them as a statement timeout does: ts_debug, which the read of a
 // query with operators calls, and numnode, in the count of a query's words at a past time. The read
@@ -514,17 +514,17 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	safeHorizon(t, served)
 	cut := databaseCut(t, base)
 	fillTextVersionsPast(t, base, cut)
-	requireEnded := func(target string) {
+	requireEnded := func(ctx context.Context, target string) {
 		t.Helper()
 		path, query, _ := strings.Cut(target, "?")
-		requireSearchTimedOut(t, searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, query)), store.RoleStatementTimeout, issue.Key)
+		requireSearchTimedOut(t, searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, query)), served.searchSpan(ctx), issue.Key)
 	}
 	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(path + phrase)
-		requireEnded(withAsOf(t, path+plain, cut))
+		requireEnded(t.Context(), path+phrase)
+		requireEnded(asof.WithCut(t.Context(), cut), withAsOf(t, path+plain, cut))
 		served.beforeSearchAskStates = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
-		requireEnded(path + plain)
+		requireEnded(t.Context(), path+plain)
 		served.beforeSearchAskStates = nil
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
@@ -541,7 +541,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		create view public.search_text_versions_fill as
 			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(withAsOf(t, path+plain, cut))
+		requireEnded(asof.WithCut(t.Context(), cut), withAsOf(t, path+plain, cut))
 	}
 }
 
