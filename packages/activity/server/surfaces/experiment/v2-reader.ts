@@ -13,7 +13,7 @@ import type { Experiment, ExperimentList } from "./contract";
 import { readExperiment, readExperimentList, readMissingCallGaps, readWorkGaps } from "./read";
 import { hourMs } from "./storage";
 import type { CallFacts, ItemFacts, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
-import { type Known, partNames, windowText } from "./v2-item";
+import { exactMs, type Known, partNames, windowText } from "./v2-item";
 import { type ExperimentRead, withExperimentSelection } from "./window";
 
 /*
@@ -104,12 +104,27 @@ const readerParts: Partial<Record<(typeof partNames)[number], keyof TimeParts>> 
   unknown: "unknown",
 };
 
+/**
+ * The reader's milliseconds as its whole nanoseconds. A read trimmed to the nanosecond keeps
+ * integer nanoseconds and divides them by 1e6 into a float; this takes that integer back. A read
+ * in whole milliseconds gives whole milliseconds, and so does every reader total it rounds.
+ */
+const nsOf = (ms: number) => BigInt(Math.round(ms * 1_000_000));
+
+type PartsNs = Record<keyof TimeParts, bigint>;
+const partsNs = (parts: TimeParts | null, toNs: (value: number) => bigint): PartsNs | null =>
+  parts === null
+    ? null
+    : (Object.fromEntries(
+        Object.entries(parts).map(([part, value]) => [part, toNs(value)])
+      ) as PartsNs);
+
 /** The reader's seven parts as the 20 of the answer; a part the reader does not give is null. */
-function splitOf(parts: TimeParts | null, reason: string | null): SplitFacts {
+function splitOf(parts: PartsNs | null, reason: string | null): SplitFacts {
   const split = { parts: {}, parts_unknown: [], parts_may_include: [] } as unknown as SplitFacts;
   for (const part of partNames) {
     const own = readerParts[part];
-    const ms = parts !== null && own !== undefined ? Math.round(parts[own]) : null;
+    const ms = parts !== null && own !== undefined ? exactMs(parts[own]) : null;
     (split.parts as Record<string, number | null>)[part] = ms;
     if (ms === null)
       split.parts_unknown.push({
@@ -132,16 +147,16 @@ type ToolRow = { class: string; ms: number; starts: number };
 
 function toolList(rows: readonly ToolRow[] | null, reason: string | null): ToolFacts {
   if (rows === null) return { tools: [], tools_unknown: reason, tools_work_unknown: null };
-  const byClass = new Map<string, { ms: number; starts: number }>();
+  const byClass = new Map<string, { ns: bigint; starts: number }>();
   for (const row of rows) {
-    const sum = byClass.get(row.class) ?? { ms: 0, starts: 0 };
-    sum.ms += row.ms;
+    const sum = byClass.get(row.class) ?? { ns: 0n, starts: 0 };
+    sum.ns += nsOf(row.ms);
     sum.starts += row.starts;
     byClass.set(row.class, sum);
   }
   const tools = [...byClass]
-    .map(([name, { ms, starts }]) => ({ class: name, ms: Math.round(ms), work_ms: null, starts }))
-    .sort((a, b) => b.ms - a.ms || (a.class < b.class ? -1 : 1));
+    .sort(([a, x], [b, y]) => (y.ns > x.ns ? 1 : y.ns < x.ns ? -1 : a < b ? -1 : 1))
+    .map(([name, { ns, starts }]) => ({ class: name, ms: exactMs(ns), work_ms: null, starts }));
   return {
     tools,
     tools_unknown: null,
@@ -361,18 +376,22 @@ function readSessions(
         openNs += overlapNs(BigInt(lo) * nsPerMs, BigInt(hi) * nsPerMs, window.fromNs, window.toNs);
       }
     const gaps = workGaps.get(key);
-    const workRows = work.get(key) ?? [];
-    const parts = workCurrent && gaps === undefined ? workTimeParts(workRows) : null;
+    // Each work row in whole nanoseconds, so that the parts and states add without a float.
+    const workRows = (work.get(key) ?? []).map((row) => ({ ...row, ns: nsOf(row.ms) }));
+    const parts =
+      workCurrent && gaps === undefined
+        ? partsNs(workTimeParts(workRows.map((row) => ({ ...row, ms: Number(row.ns) }))), BigInt)
+        : null;
     const listed = readerTops.get(key);
     const partsReason = !workCurrent
       ? "work sums are unavailable for this read model generation"
       : gaps !== undefined
         ? (listed?.workMsReason ?? readerList.format([...gaps].map((gap) => sessionGapText[gap])))
         : "no work of this session is recorded";
-    const states: Record<string, number> = {};
+    const statesNs = new Map<string, bigint>();
     if (parts !== null)
-      for (const { state, ms } of workRows) states[state] = (states[state] ?? 0) + ms;
-    for (const [state, ms] of Object.entries(states)) states[state] = Math.round(ms);
+      for (const { state, ns } of workRows) statesNs.set(state, (statesNs.get(state) ?? 0n) + ns);
+    const states = Object.fromEntries([...statesNs].map(([state, ns]) => [state, exactMs(ns)]));
     const cost = costs.get(key);
     const gap = callGaps.get(key);
     const causes = [
@@ -400,7 +419,7 @@ function readSessions(
       ended_at: first.spanTo === null ? null : iso(first.spanTo),
       hours: spanned ? { rows: [...hourRows], reason: null } : { rows: null, reason: noSpanReason },
       open_ms: spanned
-        ? { value: Number(openNs / nsPerMs), reason: null }
+        ? { value: exactMs(openNs), reason: null }
         : { value: null, reason: noSpanReason },
       ...splitOf(parts, partsReason),
       states,
@@ -507,13 +526,16 @@ export function readItemFromExperimentReader(
               const callsOf = own.map(({ calls }) => calls);
               return {
                 role: role.role,
+                // The reader counts each role's ties as known; a tie it cannot confirm would come
+                // with its reason here, and the role keeps its row either way.
                 sessions: role.sessions,
-                ...splitOf(role.parts, role.workMsReason ?? null),
+                sessions_unknown: null,
+                ...splitOf(partsNs(role.parts, nsOf), role.workMsReason ?? null),
                 states:
                   role.states === null
                     ? {}
                     : Object.fromEntries(
-                        Object.entries(role.states).map(([state, ms]) => [state, Math.round(ms)])
+                        Object.entries(role.states).map(([state, ms]) => [state, exactMs(nsOf(ms))])
                       ),
                 ...toolList(
                   callsReason === null ? own.flatMap(({ tools }) => tools) : null,
@@ -537,7 +559,7 @@ export function readItemFromExperimentReader(
                 sessions,
                 roles,
                 total: {
-                  ...splitOf(item.total.parts, item.total.workMsReason ?? null),
+                  ...splitOf(partsNs(item.total.parts, nsOf), item.total.workMsReason ?? null),
                   ...toolList(
                     item.tools.state === "costed"
                       ? item.tools.classes.map((row) => ({ ...row, starts: row.calls }))
@@ -547,7 +569,7 @@ export function readItemFromExperimentReader(
                   open_ms:
                     openUnknown ??
                     known(
-                      opens.reduce((sum, open) => sum + (open.value ?? 0), 0),
+                      exactMs(opens.reduce((sum, open) => sum + nsOf(open.value ?? 0), 0n)),
                       null
                     ),
                   unmeasured: item.total.unmeasured ?? 0,

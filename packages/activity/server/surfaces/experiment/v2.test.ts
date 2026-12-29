@@ -456,7 +456,9 @@ test("the label item counts the hour rows that the exact window intersects, to t
   // 19:00 to 23:00: five hours, the last one by one nanosecond.
   expect(served.body.sessions.map(({ hours }: { hours: number }) => hours)).toEqual([5, 5, 5, 5]);
   expect(served.body.total.hours).toBe(20);
-  expect(served.body.sessions[0].open_ms).toBe(13_860_000);
+  // 19:09 to 23:00 and one nanosecond, sent to the nanosecond.
+  expect(served.body.sessions[0].open_ms).toBe(13_860_000.000001);
+  expect(served.body.total.open_ms).toBe(55_440_000.000004);
 });
 
 test("the label item counts model calls and tool starts from the saved calls of the window", async () => {

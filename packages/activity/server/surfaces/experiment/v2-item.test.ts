@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { exactWindow } from "../../v2-query";
-import { type ItemFacts, itemAnswer, type SessionFacts, type SplitFacts } from "./v2-item";
+import { exactMs, type ItemFacts, itemAnswer, type SessionFacts, type SplitFacts } from "./v2-item";
 
 const hour = 3_600_000;
 const window = exactWindow().decode(
@@ -90,6 +90,7 @@ function facts(sessions: SessionFacts[], change: Partial<ItemFacts> = {}): ItemF
       roles: roles.map((role) => ({
         role,
         sessions: sessions.filter((row) => row.role === role).length,
+        sessions_unknown: null,
         ...split(),
         states: { model: 1 },
         ...tools,
@@ -172,6 +173,39 @@ test("a read with no session gives null counts with a reason, never 0, and no ro
     unmeasured: null,
   });
   expect(answer.roles).toEqual([]);
+});
+
+test("a role whose count depends on an uncertain session keeps its row, with a null count and the reason", () => {
+  const read = facts([
+    session("s1", "prover", 10, [nineteen]),
+    session("s2", "reviewer", 5, [nineteen]),
+  ]);
+  const uncertain = {
+    reason: "tie_uncertain",
+    detail: "box-1/s3 is tied to ACME-1, and the tie is not confirmed.",
+  };
+  if ("roles" in read.read)
+    read.read.roles = read.read.roles.map((role) =>
+      role.role === "reviewer" ? { ...role, sessions: null, sessions_unknown: uncertain } : role
+    );
+  const answer = parsed(itemAnswer(read, window, []));
+  expect(
+    answer.roles.map(({ role, sessions, sessions_unknown }) => [role, sessions, sessions_unknown])
+  ).toEqual([
+    ["prover", 1, null],
+    ["reviewer", null, uncertain],
+  ]);
+  // The total counts the same uncertain session, so it is not known either.
+  expect([answer.total.sessions, answer.total.sessions_unknown]).toEqual([null, uncertain.detail]);
+});
+
+test("a duration is the exact decimal of its nanoseconds, in milliseconds", () => {
+  expect(exactMs(1n)).toBe(0.000001);
+  expect(exactMs(999_999n)).toBe(0.999999);
+  expect(exactMs(1_000_000n)).toBe(1);
+  expect(exactMs(13_860_000_000_001n)).toBe(13_860_000.000001);
+  expect(JSON.stringify(exactMs(13_860_000_000_001n))).toBe("13860000.000001");
+  expect(JSON.stringify(exactMs(345_600_000_000_000n))).toBe("345600000");
 });
 
 test("hours counts the published rows that intersect the window, per session, role and total", () => {

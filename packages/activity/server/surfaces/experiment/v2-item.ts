@@ -16,6 +16,18 @@ export const windowText = (window: ExactWindow) => ({
   to: formatExperimentTime(window.toNs),
 });
 
+const nsPerMs = 1_000_000n;
+
+/**
+ * A duration as the answer sends it, in milliseconds made from a whole number of nanoseconds (API
+ * design, "Duration numbers"): the decimal is formed from the integer, never by a float division,
+ * so 1 ns is 0.000001 and a whole millisecond stays an integer.
+ */
+export function exactMs(ns: bigint): number {
+  const fraction = (ns % nsPerMs).toString().padStart(6, "0").replace(/0+$/, "");
+  return Number(fraction === "" ? `${ns / nsPerMs}` : `${ns / nsPerMs}.${fraction}`);
+}
+
 /**
  * A dollar amount as the routes send it: rounded to 6 decimal places, half away from zero (API
  * design, "The item's answer"). The amount is read in decimal, so a binary fraction just under a
@@ -120,9 +132,14 @@ export interface SessionFacts extends SplitFacts, ToolFacts {
   usd: Known;
 }
 
+/** Why a role's session count is not known: a code, and the text a person reads. */
+export type CodedReason = { reason: string; detail: string };
+
 export interface RoleFacts extends SplitFacts, ToolFacts {
   role: string;
-  sessions: number;
+  /** Null while the count depends on a session whose tie is uncertain; the role keeps its row. */
+  sessions: number | null;
+  sessions_unknown: CodedReason | null;
   states: Record<string, number>;
   calls: CallFacts;
   usd: Known;
@@ -224,16 +241,26 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
     };
   const { open_ms, unmeasured, ...split } = read.total;
   const sessions = new Set(rows.map((row) => `${row.host}\u0000${row.session_id}`)).size;
+  // A role's uncertain session is one of the total's sessions too, so the total is not known.
+  const uncertain = read.roles.find(({ sessions_unknown }) => sessions_unknown !== null);
   return {
-    ...(sessions === 0
+    ...(uncertain?.sessions_unknown
       ? {
           sessions: null,
-          sessions_unknown: noTie,
+          sessions_unknown: uncertain.sessions_unknown.detail,
           hours: null,
-          hours_unknown: noTie,
+          hours_unknown: uncertain.sessions_unknown.detail,
           unmeasured: null,
         }
-      : { sessions, sessions_unknown: null, ...summedHours(rows), unmeasured }),
+      : sessions === 0
+        ? {
+            sessions: null,
+            sessions_unknown: noTie,
+            hours: null,
+            hours_unknown: noTie,
+            unmeasured: null,
+          }
+        : { sessions, sessions_unknown: null, ...summedHours(rows), unmeasured }),
     open_ms: open_ms.value,
     open_ms_unknown: open_ms.reason,
     ...split,
@@ -250,7 +277,7 @@ export function itemAnswer(
   const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
   const total = totalOf(read, rows);
   const roles: RoleRow[] =
-    "reason" in read || total.sessions === null
+    "reason" in read || total.sessions_unknown === noTie
       ? []
       : read.roles.map(({ calls, usd, ...role }) => {
           const own = rows.filter((row) => row.role === role.role);
