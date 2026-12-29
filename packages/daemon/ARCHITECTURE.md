@@ -66,6 +66,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters, and the rank projects that the daemon selected last (`intake.DispatchSource`).
   Those are compared for equality alone, since a creation time comes from the clock of whichever server led.
   A failed attempt to change the rank projects moves no source by itself; it only refuses the reads that it overlaps.
+  A read takes the count of attempts before the count of the changes that took effect (`fenceDispatch`): the other way round, it could pair an old selection with a fence that holds.
   A target and a position of two sources release nothing, and neither does a position read before the hold it would release, or before the hold's present target.
   Where the held work's target is not of the consumers that run, the hold poll reads one new target for all of it, which can include events stored since.
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
