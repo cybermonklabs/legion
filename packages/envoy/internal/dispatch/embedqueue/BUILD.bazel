@@ -142,6 +142,25 @@ go_test_part(
     ],
 )
 
+# embedqueue_test compiles with testhooks, so only this target runs the package, and what it
+# imports, as the production build compiles them.
+# keep
+go_test_part(
+    name = "embedqueue_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheCountsLoopRecountsAtLeastEveryElevenMinutes"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+    package_test_files = False,
+)
+
 # keep
 go_test_by_hand(
     name = "embedqueue_measurements",
