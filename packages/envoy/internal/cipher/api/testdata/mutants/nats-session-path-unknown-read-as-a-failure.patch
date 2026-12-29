@@ -1,0 +1,14 @@
+# nats-session-path-unknown-read-as-a-failure: the read of a session whose stored word is unknown answers 503, as a store that cannot be read.
+# package: ./internal/cipher/api/
+# must fail: TestTheStoredPathOfASessionAnswersEachChangeWithItsOwnTimes/a_path_and_a_change_of_words_not_known
+--- a/packages/envoy/internal/cipher/api/handlers_session_path.go
++++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
+@@ -319,7 +319,7 @@
+ 		return
+ 	}
+ 	state, err := paths.Store.Read(r.Context(), session)
+-	if err != nil {
++	if err != nil || state.Path == sessionpath.StoredUnknown {
+ 		refusePathUnread(w, "read the session's path", err, "session", session)
+ 		return
+ 	}

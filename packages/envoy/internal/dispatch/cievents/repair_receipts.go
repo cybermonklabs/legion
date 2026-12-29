@@ -433,6 +433,18 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 	return matched, nil, nil
 }
 
+type receiptDatabaseError struct {
+	cause error
+}
+
+func (e *receiptDatabaseError) Error() string {
+	return e.cause.Error()
+}
+
+func (e *receiptDatabaseError) Unwrap() error {
+	return e.cause
+}
+
 // readExpiredReceipt reads d's object once under a claim of its key (claimExpiredReceipt) and
 // publishes the answer with the claim's generation, unless the copy stream still holds d's copy.
 // The request's deadline is the claim's end, so a read paused past it sends nothing. What the answer
@@ -444,8 +456,10 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 // counts toward CIRepairUnprovedReads (recordUnproved) before it is published; a 404, 410, 422 or a
 // body past the hub's payload (the reader's or the hub's) ends reads of d's version (endReceipt) and
 // then releases it; any other answer, and a lost publish, keep it until its lease ends, after which
-// a pass reads again (counted in Rereads once that read is sent).
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
+// a pass reads again (counted in Rereads once that read is sent). It returns whether a request went
+// out, and a failed write of the claim, its release, its end or its unproved count as a
+// receiptDatabaseError.
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (bool, error) {
 	o := d.object
 	var claim receiptClaim
 	// A status receipt that names its status's version reads the REST status list first, which
@@ -474,7 +488,9 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	// A read whose first request the pass's budget refused counts as no read. Once a request went
 	// out, GitHub may have counted it, so only the claim's lease ends the claim.
 	if claim.gen != 0 && !sent {
-		err = errors.Join(err, s.releaseClaim(ctx, d, claim.gen))
+		if releaseErr := s.releaseClaim(ctx, d, claim.gen); releaseErr != nil {
+			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
+		}
 	} else if sent && claim.takenOver {
 		reason := "lease"
 		if claim.stored {
@@ -483,13 +499,13 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		s.Rereads.Inc([2]string{"reason", reason})
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+		return sent, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 	}
 	if !sent {
-		return nil
+		return false, nil
 	}
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
-		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
+		return sent, fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	boundary := int64(answer.Boundary)
 	a := &answer.Answers[0]
@@ -498,14 +514,17 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if ok {
 		matches, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
 		if !matches {
-			return errors.Join(fmt.Errorf("unreadable: GitHub answer does not contain the receipted object"),
-				s.recordUnproved(ctx, d, claim.gen, boundary))
+			unread := fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+			if unprovedErr := s.recordUnproved(ctx, d, claim.gen, boundary); unprovedErr != nil {
+				unread = errors.Join(unread, &receiptDatabaseError{cause: unprovedErr})
+			}
+			return sent, unread
 		}
 		insufficient = o.Kind == contracts.GithubStatusKind && !answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
 	}
 	if ok && insufficient {
 		if err := s.recordUnproved(ctx, d, claim.gen, boundary); err != nil {
-			return err
+			return sent, &receiptDatabaseError{cause: err}
 		}
 	}
 	if s.stopBeforePublish != nil && s.stopBeforePublish() {
@@ -520,10 +539,10 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	bodiless, err := s.Publisher.PublishReadBodiless(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue,
 		Need: receiptNeed, ClaimGeneration: claim.gen})
 	if s.stopAfterStore != nil && s.stopAfterStore() {
-		return err
+		return sent, err
 	}
 	if err != nil {
-		return err
+		return sent, err
 	}
 	end := terminalAnswer(a)
 	if ok && len(bodiless) == 1 && bodiless[0] {
@@ -531,16 +550,21 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	}
 	switch {
 	case ok && insufficient:
-		return nil
+		return sent, nil
 	case ok:
-		return s.keepStoredAnswer(ctx, d, claim.gen)
+		if err := s.keepStoredAnswer(ctx, d, claim.gen); err != nil {
+			return sent, &receiptDatabaseError{cause: err}
+		}
+		return sent, nil
 	case end != "":
 		if err := s.endReceipt(ctx, d, boundary, end); err != nil {
-			return err
+			return sent, &receiptDatabaseError{cause: err}
 		}
-		err = s.releaseClaim(ctx, d, claim.gen)
+		if releaseErr := s.releaseClaim(ctx, d, claim.gen); releaseErr != nil {
+			err = &receiptDatabaseError{cause: releaseErr}
+		}
 	}
-	return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+	return sent, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 }
 
 func terminalAnswer(a *lanerepair.Answer) string {
@@ -589,7 +613,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	o := d.object
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return receiptClaim{}, false, err
+		return receiptClaim{}, false, &receiptDatabaseError{cause: err}
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	locked := false
@@ -597,7 +621,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 		if err := store.ExecLockWait(ctx, tx, `insert into ci_receipt_repairs (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key)
 			values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`,
 			k.stream, k.epoch, k.repo, k.kind, k.id, k.context, k.attempt, k.head); err != nil {
-			return receiptClaim{}, false, err
+			return receiptClaim{}, false, &receiptDatabaseError{cause: err}
 		}
 		var gen int64
 		err := tx.QueryRow(ctx, `select claim_gen from ci_receipt_repairs
@@ -607,14 +631,14 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 			continue
 		}
 		if err != nil {
-			return receiptClaim{}, false, err
+			return receiptClaim{}, false, &receiptDatabaseError{cause: err}
 		}
 		locked = true
 		break
 	}
 	if !locked {
-		return receiptClaim{}, false, fmt.Errorf("CI receipt repair: the claim row of %s %d of %s was deleted three times before its lock",
-			o.Kind, o.ID, o.Repo)
+		return receiptClaim{}, false, &receiptDatabaseError{cause: fmt.Errorf(
+			"CI receipt repair: the claim row of %s %d of %s was deleted three times before its lock", o.Kind, o.ID, o.Repo)}
 	}
 	var c receiptClaim
 	var left int64
@@ -647,13 +671,13 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 		return receiptClaim{}, false, nil
 	}
 	if err != nil {
-		return receiptClaim{}, false, err
+		return receiptClaim{}, false, &receiptDatabaseError{cause: err}
 	}
 	if s.beforeClaimCommit != nil {
 		s.beforeClaimCommit()
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return receiptClaim{}, false, err
+		return receiptClaim{}, false, &receiptDatabaseError{cause: err}
 	}
 	c.until = start.Add(time.Duration(left) * time.Microsecond)
 	return c, true, nil

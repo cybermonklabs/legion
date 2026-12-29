@@ -684,7 +684,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 		t.Fatalf("take the key over: %v", err)
 	}
 	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
-		requestKeyClaim{login: "alice", key: "slow", attempt: 1})
+		readSeededRequestKeyClaim(t, database, "alice", "slow", 1))
 	target := "session:s1"
 	delivery := "btw"
 	_, _, err := directServer(deps).createStoredMessage(slow, "", nil,
@@ -714,7 +714,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	id := commitKeyedMessage(t, database, "failed-after-commit", "Status?", "btw", 0, nil)
 	commitKeyedDelivery(t, database, id, "btw")
-	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaim{login: "alice", key: "failed-after-commit", attempt: 1})
+	directServer(deps).releaseRequestKey(context.Background(), readSeededRequestKeyClaim(t, database, "alice", "failed-after-commit", 1))
 	if rows := countRequestKeys(t, database); rows != 1 {
 		t.Fatalf("the release left %d key rows, want the one keeping its recovery point", rows)
 	}
@@ -740,7 +740,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 		request: jsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Status?", "delivery": "btw"}, map[string]string{"session_id": "s1"}),
 	})
-	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaim{login: "alice", key: "failed-before-commit", attempt: 1})
+	directServer(deps).releaseRequestKey(context.Background(), readSeededRequestKeyClaim(t, database, "alice", "failed-before-commit", 1))
 	if rows := countRequestKeys(t, database); rows != 1 {
 		t.Fatalf("after releasing a key that committed nothing there are %d key rows, want only the first", rows)
 	}

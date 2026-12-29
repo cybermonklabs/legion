@@ -1,0 +1,14 @@
+# nats-session-path-client-file-drops-problem: a token file's problem is not handed on.
+# package: ./internal/cipherclient/
+# must fail: TestATokenFileHandsOnThePathAndItsProblem
+--- a/packages/envoy/internal/cipherclient/tokenfile.go
++++ b/packages/envoy/internal/cipherclient/tokenfile.go
+@@ -80,7 +80,7 @@
+ 	if !now().Before(file.Expiry) {
+ 		return nil, fmt.Errorf("token file %s holds an expired token", f.name)
+ 	}
+-	return &Token{AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry, Path: file.Path, PathProblem: file.PathProblem}, nil
++	return &Token{AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry, Path: file.Path}, nil
+ }
+ 
+ func validFileAccessToken(token string) bool {
