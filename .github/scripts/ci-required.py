@@ -25,6 +25,17 @@ NATIVE_VETS = {
 
 DEMOTION_EXCEPTIONS = set()
 
+DISPATCH = 'packages/envoy/internal/dispatch'
+FENCE = DISPATCH + '/legion/fencemodel'
+OUTBOX = DISPATCH + '/outbox'
+FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
+    'legion', 'api', 'api/apicode', 'store', 'processes',
+))}
+PUBLISH_ORDER = {
+    'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
+    'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
+}
+
 KNOWN_FAILURES = {
     '//packages/claude-envoy:bun_test',
     '//packages/claude-envoy:bun_test_codex_working_copy',
@@ -83,7 +94,7 @@ def tree_files(commit):
     return definitions, paths
 
 
-def owners(base, head):
+def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
     if git('rev-parse', 'HEAD').strip() != head:
@@ -110,7 +121,23 @@ def owners(base, head):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    return packages & before.keys(), packages & after.keys(), modules, native, paths
+    return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after
+
+
+def owners(base, head):
+    return changed_inputs(base, head)[:5]
+
+
+def model_targets(changed, definitions):
+    targets = {}
+    if changed & FENCE_INPUTS:
+        targets[FENCE] = {'formal_model_dispatch_fence'}
+    if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
+        targets[OUTBOX] = PUBLISH_ORDER
+    for package in targets.keys() & definitions.keys():
+        if definitions[package] not in ('100644', '100755'):
+            sys.exit(f'No regular BUILD file for model package {package!r}')
+    return {f'//{package}:{target}' for package in targets.keys() & definitions.keys() for target in targets[package]}
 
 
 def vet_status_pipe():
@@ -161,7 +188,9 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, extra_test=None):
+def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
+    changed = packages
+    packages = packages | {label[2:].partition(':')[0] for label in models}
     patterns = [f'//{package}:*' for package in sorted(packages)]
     if extra_test is not None:
         patterns.append(extra_test)
@@ -194,7 +223,9 @@ def query_labels(packages, mode, *, cwd=None, extra_test=None):
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if not any('manual' in attr.get('stringListValue', []) for attr in tags):
+            if (package in changed or label in models or label == extra_test) and not any(
+                'manual' in attr.get('stringListValue', []) for attr in tags
+            ):
                 labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
@@ -203,11 +234,11 @@ def query_labels(packages, mode, *, cwd=None, extra_test=None):
     return labels
 
 
-def base_tests(base, packages):
+def base_tests(base, packages, models):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace) - KNOWN_FAILURES
+    return query_labels(packages, 'required', cwd=workspace, models=models) - KNOWN_FAILURES
 
 
 def check_demotions(missing, packages):
@@ -234,14 +265,18 @@ def workspace_changed(base, head):
 
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
-    before, packages, modules, native, paths = owners(base, head)
-    previous = base_tests(base, before) if mode == 'required' else set()
+    before, packages, modules, native, paths, old_tree, new_tree = changed_inputs(base, head)
+    models, previous = set(), set()
+    if mode == 'required':
+        changed = before | packages
+        models = model_targets(changed, new_tree)
+        previous = base_tests(base, before, model_targets(changed, old_tree))
     guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
-    labels = query_labels(packages, mode, extra_test=guard)
+    labels = query_labels(packages, mode, models=models, extra_test=guard)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
-        check_demotions(previous - labels, packages)
+        check_demotions(previous - labels, new_tree.keys())
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels & KNOWN_FAILURES):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)

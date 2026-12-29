@@ -113,8 +113,28 @@ class MainCacheJobsTest(unittest.TestCase):
     def test_a_part_that_did_not_pass_leaves_the_run_unsuccessful(self):
         for name, job in JOBS.items():
             with self.subTest(job=name):
-                self.assertFalse({"if", "continue-on-error"} & job.keys())
+                self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("if", JOBS["select"])
         self.assertEqual(JOBS["main-cache"]["needs"], "select")
+        self.assertFalse(JOBS["main-cache"]["strategy"]["fail-fast"])
+
+    def test_an_inventory_failure_stays_red_but_the_published_parts_still_run(self):
+        select = JOBS["select"]
+        steps = {step.get("id"): step for step in select["steps"]}
+        self.assertEqual(steps["inventory"]["name"], "Check test inventory against the comparison base")
+        self.assertNotIn("continue-on-error", steps["inventory"])
+        self.assertEqual(steps["affected"]["name"], "Select affected targets with bazel-diff")
+        self.assertEqual(steps["affected"]["if"],
+                         "success() || (!cancelled() && github.event_name == 'push' && "
+                         "github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')")
+        self.assertEqual(steps["parts"]["if"], "${{ !cancelled() && steps.affected.outcome == 'success' }}")
+        self.assertEqual(steps["publish"]["if"], "${{ !cancelled() && steps.parts.outcome == 'success' }}")
+        self.assertEqual(steps["publish"]["with"]["if-no-files-found"], "error")
+        self.assertEqual(select["outputs"]["after_inventory_failure"],
+                         "${{ steps.inventory.outcome == 'failure' && steps.publish.outcome == 'success' }}")
+        self.assertEqual(JOBS["main-cache"]["if"],
+                         "success() || (!cancelled() && needs.select.result == 'failure' && "
+                         "needs.select.outputs.after_inventory_failure == 'true')")
 
 
 def failed_test(label, status="FAILED"):

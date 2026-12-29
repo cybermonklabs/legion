@@ -133,6 +133,26 @@ func buildAndTestScript(file, text string) (string, error) {
 	return scripts[0], nil
 }
 
+func appendsOnlyFailFastFlags(call *syntax.CallExpr) bool {
+	if len(call.Args) != 0 || len(call.Assigns) != 1 {
+		return false
+	}
+	assign := call.Assigns[0]
+	if assign.Name == nil || assign.Name.Value != "bazel_flags" ||
+		!assign.Append || assign.Index != nil || assign.Array == nil {
+		return false
+	}
+	for _, elem := range assign.Array.Elems {
+		if elem.Index != nil || elem.Value == nil {
+			return false
+		}
+		if flag := elem.Value.Lit(); flag != "--nokeep_going" && flag != "--notest_keep_going" {
+			return false
+		}
+	}
+	return true
+}
+
 // workflowInvocations finds the commands in the actual step, including commands inside conditionals.
 // Expand the step's shared flag array and target pattern in the positions where the command uses them.
 func workflowInvocations(script string) ([]workflowInvocation, error) {
@@ -187,6 +207,10 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 				err = fmt.Errorf("cannot account for use of %s at %s", n.Value, n.Pos())
 			}
 		case *syntax.CallExpr:
+			// These flags affect execution. A Bash declaration can shadow the array instead.
+			if appendsOnlyFailFastFlags(n) {
+				return false
+			}
 			args := n.Args
 			if len(args) > 0 && shellWord(args[0]) == "command" {
 				args = args[1:]
@@ -602,6 +626,7 @@ func TestUnaccountedSharedBuildFlagsAreReported(t *testing.T) {
 	}{
 		{":", start, false},
 		{`unset 'bazel_flags[4]'`, start, true},
+		{`bazel_flags+=(--action_env=FIXTURE=1)`, start, true},
 		{"bazel_bin=bazel", strings.Replace(start, "bazel build", `"$bazel_bin" build --action_env=FIXTURE=1`, 1), true},
 	} {
 		changed := strings.Replace(text, start, "( "+example.setup+"; "+example.invocation, 1)
@@ -610,6 +635,12 @@ func TestUnaccountedSharedBuildFlagsAreReported(t *testing.T) {
 		if found := analysisDifferences(files, workflow); (len(found) > 0) != example.wantError {
 			t.Errorf("prebuild with %q gave %v", example.setup, found)
 		}
+	}
+	changed := strings.Replace(text, start, `fixture() { local -a bazel_flags+=(--nokeep_going); `+start, 1)
+	files[workflow] = strings.Replace(changed, end,
+		`--build_event_json_file="$BEP_DIR/test-build.json"; }; fixture || status=$?`, 1)
+	if found := analysisDifferences(files, workflow); len(found) == 0 {
+		t.Error("the comparison did not report a local array that shadows the shared build flags")
 	}
 }
 
