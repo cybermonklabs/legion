@@ -839,8 +839,8 @@ Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_
 ### The alone and embedder targets
 
 All five targets use Bazel's PostgreSQL and the browser each profile launches: Chromium, Firefox or WebKit.
-`e2e/name-files.sh` uses unprivileged user namespaces to bind declared files over `/etc/hosts` and `/etc/resolv.conf`.
-Bazel runs these targets on the job runner rather than a remote executor. If a bind fails, the script stops before launching Playwright.
+They run as ordinary sandboxed tests and make no namespace of their own, so they need no unprivileged user namespace, and Bazel may run them on a remote executor.
+They read the machine's `/etc/hosts` and `/etc/resolv.conf`, as the other browser targets do.
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
 The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.

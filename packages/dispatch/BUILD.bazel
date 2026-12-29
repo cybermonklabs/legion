@@ -1109,9 +1109,6 @@ filegroup(
 ]
 
 _SEALED_BROWSER_SCRIPTS = [
-    "e2e/name-files.hosts",
-    "e2e/name-files.resolv.conf",
-    "e2e/name-files.sh",
     "e2e/sealed-browser-run.sh",
 ]
 
@@ -1142,7 +1139,6 @@ bun_script_test(
     tags = [
         "cpu:4",
         "e2e-project:chromium-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1172,7 +1168,6 @@ bun_script_test(
     tags = [
         "cpu:2",
         "e2e-project:chromium-bus",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1200,7 +1195,6 @@ bun_script_test(
         "browser",
         "cpu:3",
         "e2e-project:firefox-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = [
@@ -1233,7 +1227,6 @@ bun_script_test(
         "browser",
         "cpu:4",
         "e2e-project:webkit-alone",
-        "requires-userns",
         "x86_64",
     ],
     tools = [
@@ -1302,7 +1295,6 @@ bun_script_test(
     overlay = ":e2e_embedder_closure",
     tags = [
         "cpu:2",
-        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS + ["tar"],
