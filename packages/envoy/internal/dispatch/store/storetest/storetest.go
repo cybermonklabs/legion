@@ -614,6 +614,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
+	caseProbeLabel(t)
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
@@ -629,6 +630,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
+	caseProbe(t, name, database)
 	return withTestDeadline(t, database)
 }
 

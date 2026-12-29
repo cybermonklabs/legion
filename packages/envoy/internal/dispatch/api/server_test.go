@@ -112,7 +112,9 @@ func runTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	stopCaseProfile := startCaseProfile()
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+	stopCaseProfile()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
