@@ -22,8 +22,9 @@ type Lane struct {
 }
 
 // OpenLane connects to the hub at urls as the service whose platform token stands in tokenFile, the
-// file that setting names, read again at each login. It returns before the connection stands, since
-// the broker's own auth service can be the one that admits it.
+// file that setting names, read again at each login. It tries once, for up to the connection's timeout,
+// and returns also where the connection does not stand yet, since the broker's own auth service can be
+// the one that admits it. So a caller starts that service first.
 func OpenLane(urls []string, tokenFile, setting string) (*Lane, error) {
 	token := natscred.ServiceFile(tokenFile, setting)
 	if _, err := token.Read(); err != nil {

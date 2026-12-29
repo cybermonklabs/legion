@@ -204,6 +204,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - The broker's wakes (`internal/cipher/wake`): the sweep that expires a request, or denies it on a broker that signs nobody in, writes a row of `session_wakes` in the same transaction (`requests.Machine.endPending`, `Wakes.Record`), and the last sweep of each tick sends the rows that are due (`Wakes.SendOwed`).
   A row holds the nonce of the wake's `Nats-Msg-Id`, its event id and its dedupe key, each random, and its path, `lane`.
   With `BROKER_ENVOY_WAKE_LANE=brokerwake` the path is the lane: `Lane.send` publishes on `notifications.envoy.brokerwake.<session id>` as `brokerwake.<nonce>` with the stream named in `Nats-Expected-Stream`, and waits for the stream's acknowledgement on an inbox under `_INBOX_envoy._broker_wake`.
+  The broker opens the lane's connection after its NATS auth service has started: that service can be the one that admits the connection, and the first try waits up to 5 seconds on a hub that does not answer.
   The envelope's topic stays the session's agent subject, as on the other path.
   With the setting empty the path is the listener's send route, `Envoy.send`, keyed by the nonce, and each send logs the stored event's id and the session.
   An answer that names no event is a failed send, whatever its status.

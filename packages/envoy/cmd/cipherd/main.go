@@ -489,10 +489,6 @@ func main() {
 		fatal(err)
 	}
 
-	wakes, err := openWakes(cfg, st)
-	fatal(err)
-	defer wakes.Close()
-	reqMachine.Wakes = wakes
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore)
 	if page != nil {
 		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
@@ -635,6 +631,10 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	wakes, err := openWakes(cfg, st)
+	fatal(err)
+	defer wakes.Close()
+	reqMachine.Wakes = wakes
 	replica.serving = serving
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
