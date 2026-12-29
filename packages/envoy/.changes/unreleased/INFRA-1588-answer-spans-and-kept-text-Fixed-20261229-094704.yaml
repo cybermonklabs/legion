@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An answer in the Ctrl-K bar now holds the items to the time the question names. It knows today, yesterday, this month, last month, this year, last year, a named day, a span of two named days ("1 to 14 November", "November 1-14"), and a day with "before" or "since". When the question names a time that Dispatch cannot hold the items to, the answer says which time it covers, and it no longer says that Dispatch holds nothing about that time.
+  A listing of answered asks now holds the answered and the resolved asks, and leaves out an ask that was retracted. It gives no total for them, because the server counts no such list.
+  A title keeps the word "closed" when the items are closed issues.
+  An answer now says what a table or a chart leaves out when the block holds fewer rows than the reads make, and it says which issues it did not read when the question names more issues than it reads.
+  Text in angle brackets, such as `--project <key>` or `<b>`, now stays in the answer as words instead of being taken out with the HTML. An address in it that no item and none of the words give is still taken out.
+time: 2026-12-29T09:47:04Z
+custom:
+  Issue: INFRA-1588
