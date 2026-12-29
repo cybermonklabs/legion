@@ -5,6 +5,7 @@ const PAGE_COLOURS: Readonly<Record<string, string>> = {
   accent: "page-ink",
   bg: "page-paper",
   border: "page-line",
+  "border-choice": "page-quiet",
   "border-strong": "page-hair",
   danger: "page-failed",
   "empty-state": "page-quiet",
