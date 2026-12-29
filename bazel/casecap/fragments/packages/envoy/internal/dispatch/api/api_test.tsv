@@ -4533,8 +4533,6 @@
 ["TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing"]	300
 ["TestV2RoleHolderSessionSetRefusesABadClaim"]	300
 ["TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing"]	300
-["TestV2RouteTour"]	300
-["TestV2RouteTourRefusalsAreListedOnTheirOperations"]	300
 ["TestV2StepTasksMatchV1AndPage"]	300
 ["TestV2StepWriteOfWhatTheRecordHoldsWritesNothing"]	300
 ["TestV2UploadReplacingADocumentChecksTheBaseItNames"]	300

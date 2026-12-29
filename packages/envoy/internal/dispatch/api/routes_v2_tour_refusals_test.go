@@ -246,17 +246,19 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// TestV2RouteTourRefusalsAreListedOnTheirOperations sends refused requests along the route tour
-// and holds each answer to its operation's x-refusal-codes and declared responses. Each step's
-// subtest sends its refusals on one setup. The refusals tourRefusals lists for a route run beside
-// the subtest of its first step, as subtests of their own: each refusal whose Change only rewrites
-// the request is sent on that step's setup, and each that names OwnSetup, a Change that writes a row
-// or tells a stub an answer, on a setup of its own. If the first step's subtest stops before its
-// refusals, each is sent after the walk on a setup of its own.
+// TestV2RouteTourRefusalsAreListedOnTheirOperationsPart1 to Part4 send refused requests along the
+// steps of one part of the route tour each (tourPartOf) and hold each answer to its operation's
+// x-refusal-codes and declared responses. Each step's subtest sends its refusals on one setup. The
+// refusals tourRefusals lists for a route run in the route's part beside the subtest of its first
+// step, as subtests of their own: each refusal whose Change only rewrites the request is sent on
+// that step's setup, and each that names OwnSetup, a Change that writes a row or tells a stub an
+// answer, on a setup of its own. If the first step's subtest stops before its refusals, each is sent
+// after the walk on a setup of its own.
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
+	part := tourPartOf(t)
 	tour := newRouteTour(t).walking(table)
 	contract := newTourContract(t)
-	steps := tourSteps()
+	steps := tourPartSteps(part)
 	first := map[string]tourStep{}
 	refused := map[string]bool{}
 	walk, walked := t, tour
@@ -293,6 +295,9 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRout
 		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
+		if tourPart(name) != part {
+			continue
+		}
 		step, stepped := first[name]
 		switch {
 		case !stepped:

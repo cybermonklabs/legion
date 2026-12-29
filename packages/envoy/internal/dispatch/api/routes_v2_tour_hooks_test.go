@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -75,8 +76,82 @@ func tourSteps() []tourStep {
 	return steps
 }
 
-// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
-// and holds each step to what every route answers alike:
+var tourParts = [][]string{{"issues"}, {"artifacts", "projects"}, {"asks", "comments", "me"}}
+
+func tourSegment(route string) string {
+	_, path, _ := strings.Cut(route, " /api/v2/")
+	segment, _, _ := strings.Cut(path, "/")
+	return segment
+}
+
+func tourPart(route string) int {
+	for part, segments := range tourParts {
+		if slices.Contains(segments, tourSegment(route)) {
+			return part
+		}
+	}
+	return len(tourParts)
+}
+
+func tourPartSteps(part int) []tourStep {
+	return slices.DeleteFunc(tourSteps(), func(step tourStep) bool { return tourPart(step.route()) != part })
+}
+
+func tourPartOf(t *testing.T) int {
+	t.Helper()
+	name := t.Name()
+	at := strings.LastIndex(name, "Part")
+	if at < 0 {
+		t.Fatalf("%s names no part of the route tour: want a name ending Part1 to Part%d", name, len(tourParts)+1)
+	}
+	number, err := strconv.Atoi(name[at+len("Part"):])
+	if err != nil || number < 1 || number > len(tourParts)+1 {
+		t.Fatalf("%s names no part of the route tour: want a name ending Part1 to Part%d", name, len(tourParts)+1)
+	}
+	requireTourParts(t)
+	return number - 1
+}
+
+func requireTourParts(t *testing.T) {
+	t.Helper()
+	steps := tourSteps()
+	called := map[string]bool{}
+	want := map[string]int{}
+	for _, step := range steps {
+		called[tourSegment(step.route())] = true
+		want[step.name()]++
+	}
+	named := map[string]bool{}
+	for part, segments := range tourParts {
+		for _, segment := range segments {
+			if named[segment] || !called[segment] {
+				t.Errorf("part %d of the route tour names /api/v2/%s, which another part names or no step calls", part+1, segment)
+			}
+			named[segment] = true
+		}
+	}
+	held := map[string]int{}
+	for part := range len(tourParts) + 1 {
+		partSteps := tourPartSteps(part)
+		if len(partSteps) == 0 {
+			t.Errorf("part %d of the route tour holds no step", part+1)
+		}
+		for _, step := range partSteps {
+			held[step.name()]++
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if held[name] != want[name] {
+			t.Errorf("the parts of the route tour hold %s %d times, want %d", name, held[name], want[name])
+		}
+	}
+}
+
+// TestV2RouteTourPart1 to TestV2RouteTourPart4 walk every /api/v2 route the rules of /api/v2 bind,
+// one step at least each: each part walks the steps whose route's first segment under /api/v2 its
+// tourParts row names, and the last part every other step. Each part first holds that the parts
+// together hold each step once (requireTourParts). A part holds each of its steps to what every
+// route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
@@ -89,7 +164,7 @@ func tourSteps() []tourStep {
 //     exist, is answered 404 with that object's code (decision 11, R7).
 //   - refused-writer-on-a-key-of-no-issue: each step of a Legion daemon's write, sent by its own
 //     writer naming an issue key no issue has, is answered the rule's 403, and every /api/v2 such
-//     write is sent.
+//     write of the part is sent.
 //   - unauthenticated: each step of a route that is not public, sent with no credential, is
 //     answered 401 with the identity layer's code.
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
@@ -120,7 +195,9 @@ func tourSteps() []tourStep {
 // request would warm, replays counts the whole event log, and undeclared-members sends its writes,
 // so a write made beside them on a shared tour would read as the step's own.
 func v2RouteTour(t *testing.T, table []apiRoute) {
-	walk := newTourGroupWalk(table, "contract", "unauthenticated", "missing-objects", "unknown-keys")
+	part := tourPartOf(t)
+	steps := tourPartSteps(part)
+	walk := newTourGroupWalk(table, steps, "contract", "unauthenticated", "missing-objects", "unknown-keys")
 	group := func(name string, body func(t *testing.T)) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -133,7 +210,6 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 
 	group("conditional-reads", func(t *testing.T) {
 		tour := newRouteTour(t).walking(table)
-		steps := tourSteps()
 		held := 0
 		for _, step := range steps {
 			if step.Method != http.MethodGet || step.Status != http.StatusOK {
@@ -165,7 +241,6 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 
 	group("undeclared-members", func(t *testing.T) {
 		tour := newRouteTour(t).walking(table)
-		steps := tourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
 				continue
@@ -206,7 +281,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 	group("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		tour := newRouteTour(t).walking(table)
 		sent := map[string]bool{}
-		for _, step := range tourSteps() {
+		for _, step := range steps {
 			for _, missing := range step.Missing {
 				route := tour.stepRoute(t, step)
 				if !judgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
@@ -228,7 +303,8 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 		}
 		var daemonWrites []string
 		for _, route := range readOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && judgesItsWriterByBody(route.Caller.Kind) && PatternNames(route.Pattern, "key") {
+			if strings.HasPrefix(route.Pattern, "/api/v2/") && judgesItsWriterByBody(route.Caller.Kind) && PatternNames(route.Pattern, "key") &&
+				tourPart(route.Method+" "+route.Pattern) == part {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
@@ -241,7 +317,6 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 
 	group("replays", func(t *testing.T) {
 		tour := newRouteTour(t).walking(table)
-		steps := tourSteps()
 		for _, step := range steps {
 			route := tour.stepRoute(t, step)
 			if !keyedMethod(route) {
@@ -277,9 +352,11 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 		}
 	})
 
-	group("command-sign-in-replays", func(t *testing.T) {
-		testCommandSignInReplays(t)
-	})
+	if tourPart(http.MethodPost+" /api/v2/going-runs/{id}/plan-review") == part {
+		group("command-sign-in-replays", func(t *testing.T) {
+			testCommandSignInReplays(t)
+		})
+	}
 }
 
 type tourGroupWalk struct {
@@ -306,12 +383,12 @@ type tourCheck struct {
 	hold        func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest)
 }
 
-func newTourGroupWalk(table []apiRoute, names ...string) *tourGroupWalk {
+func newTourGroupWalk(table []apiRoute, steps []tourStep, names ...string) *tourGroupWalk {
 	return &tourGroupWalk{
 		table:   table,
 		names:   names,
 		order:   names[1:],
-		steps:   tourSteps(),
+		steps:   steps,
 		live:    map[string]*tourGroup{},
 		claimed: map[[2]string]bool{},
 		checked: map[[2]string]int{},

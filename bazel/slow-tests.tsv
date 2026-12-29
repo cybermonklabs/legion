@@ -52,8 +52,6 @@
 //packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerHoldsAHiddenViewerOnEveryRow	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTour	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	no repair named yet
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet
