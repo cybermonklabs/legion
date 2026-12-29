@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
@@ -134,12 +135,14 @@ func (c *RunnerConsumer) Register(kind string, handler RunnerEventHandler) error
 // without limit (MaxDeliver -1), so a failed apply is retried until ReadOne parks it.
 func (c *RunnerConsumer) Bind(ctx context.Context) error {
 	info, err := c.js.ConsumerInfo(bus.Stream, bus.DispatchMergeBotRunnerDurable, natsgo.Context(ctx))
+	eventline.APIError("RunnerConsumer.Bind", "CONSUMER.INFO", err)
 	if errors.Is(err, natsgo.ErrConsumerNotFound) {
 		config := natsgo.ConsumerConfig{
 			Durable: bus.DispatchMergeBotRunnerDurable, FilterSubjects: slices.Clone(c.filters),
 			AckPolicy: natsgo.AckExplicitPolicy, AckWait: c.ackWait, MaxAckPending: 1, MaxDeliver: -1,
 		}
 		info, err = c.js.AddConsumer(bus.Stream, &config, natsgo.Context(ctx))
+		eventline.APIError("RunnerConsumer.Bind", "CONSUMER.CREATE", err)
 	} else if err == nil {
 		if info.Config.DeliverSubject != "" || info.Config.AckPolicy != natsgo.AckExplicitPolicy {
 			return errors.New("runner durable is not an explicitly acknowledged pull consumer")
@@ -152,16 +155,19 @@ func (c *RunnerConsumer) Bind(ctx context.Context) error {
 			config.MaxAckPending = 1
 			config.MaxDeliver = -1
 			info, err = c.js.UpdateConsumer(bus.Stream, &config, natsgo.Context(ctx))
+			eventline.APIError("RunnerConsumer.Bind", "CONSUMER.CREATE", err)
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("bind runner durable: %w", err)
 	}
 	sub, err := c.js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(bus.Stream, bus.DispatchMergeBotRunnerDurable), natsgo.Context(ctx))
+	eventline.APIError("RunnerConsumer.Bind", "CONSUMER.INFO", err)
 	if err != nil {
 		return fmt.Errorf("subscribe to runner durable: %w", err)
 	}
 	stream, err := c.js.StreamInfo(bus.Stream, natsgo.Context(ctx))
+	eventline.APIError("RunnerConsumer.Bind", "STREAM.INFO", err)
 	if err != nil {
 		_ = sub.Unsubscribe()
 		return fmt.Errorf("read the runner durable's stream identity: %w", err)
@@ -229,12 +235,13 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	}
 	msg := messages[0]
 	stream, err := c.js.StreamInfo(bus.Stream, natsgo.Context(ctx))
+	eventline.APIError("RunnerConsumer.ReadOne", "STREAM.INFO", err)
 	if err != nil {
-		_ = msg.Nak()
+		nakRunnerEvent(msg)
 		return errors.Join(errStream, fmt.Errorf("read its identity: %w", err))
 	}
 	if id := stream.Config.Metadata[bus.StreamIDMetadataKey]; id != streamID {
-		_ = msg.Nak()
+		nakRunnerEvent(msg)
 		return errors.Join(errStream, fmt.Errorf("has the identity %q, not the bound %q", id, streamID))
 	}
 	if err := c.Apply(ctx, msg); err != nil {
@@ -243,7 +250,16 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
+	metadata, _ := msg.Metadata()
+	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckAck).Write()
 	return nil
+}
+
+func nakRunnerEvent(msg *natsgo.Msg) {
+	if msg.Nak() == nil {
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
+	}
 }
 
 func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, applyErr error) error {
@@ -268,10 +284,13 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 		if err := c.nakWithDelay(msg, applyRetryDelay); err != nil {
 			return applyError{errors.Join(applyErr, fmt.Errorf("return the event to the durable: %w", err))}
 		}
+		eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
 		return applyError{applyErr}
 	}
 	if err := c.store.ParkRunnerEvent(ctx, streamID, sequence, msg.Subject, msg.Data, applyErr.Error(), metadata.NumDelivered); err != nil {
-		_ = c.nakWithDelay(msg, applyRetryDelay)
+		if c.nakWithDelay(msg, applyRetryDelay) == nil {
+			eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckNak).Write()
+		}
 		return applyError{errors.Join(applyErr, fmt.Errorf("park the event: %w", err))}
 	}
 	c.parked.Inc()
@@ -280,6 +299,7 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
+	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, msg.Subject, metadata, eventline.AckGiveUp).Write()
 	return nil
 }
 
