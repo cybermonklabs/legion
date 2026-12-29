@@ -50,6 +50,7 @@ const session = "verification-results-e2e";
 const repo = "acme/verification-live";
 const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
+const installations = { [repo]: 256, [hiddenRepo]: 257, [sweepRepo]: 258 };
 
 const heldCommits = {
   comparedHeadA: "a1".repeat(20),
@@ -166,10 +167,15 @@ async function publishPullRequest(
   payload: Record<string, string>,
   eventID?: string
 ): Promise<string> {
+  const named = payload.repo ?? repo;
   return publishPullRequestEnvelope(
     nats,
-    payload.repo ?? repo,
-    payload,
+    named,
+    {
+      pull_repository_id: String(installations[named]),
+      pull_request_id: String(payload.number),
+      ...payload,
+    },
     "verification-results-pr",
     eventID
   );
@@ -367,17 +373,24 @@ async function seedRepositories(
         commits: Object.values(heldCommits),
         commit_pulls: githubCommitPulls,
         contents: "read",
+        database_id: installations[repo],
         default_branch: "main",
-        installation_id: 256,
+        installation_id: installations[repo],
         pull_requests: "read",
         pulls: githubPulls,
       },
-      [hiddenRepo]: { contents: "read", installation_id: 257, installation_missing: true },
+      [hiddenRepo]: {
+        contents: "read",
+        database_id: installations[hiddenRepo],
+        installation_id: installations[hiddenRepo],
+        installation_missing: true,
+      },
       [sweepRepo]: {
         actions: "read",
         contents: "read",
+        database_id: installations[sweepRepo],
         default_branch: "main",
-        installation_id: 258,
+        installation_id: installations[sweepRepo],
         pull_requests: "read",
         pulls: sweepGithubPulls,
         workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],

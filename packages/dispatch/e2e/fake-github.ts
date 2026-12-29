@@ -125,19 +125,24 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
 }
 
 function pullResponse(fullName: string, number: number, pull: FakePull) {
+  const named = (name: string) => ({
+    full_name: name,
+    id: databaseIdOf(name, repos.get(name) ?? {}),
+  });
   return {
     base: {
       ref: pull.base_ref ?? "main",
-      repo: { archived: false, full_name: pull.base_repo ?? fullName },
+      repo: { archived: false, ...named(pull.base_repo ?? fullName) },
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
       ref: pull.head_ref ?? `branch-${number}`,
-      repo: { full_name: pull.head_repo ?? fullName },
+      repo: named(pull.head_repo ?? fullName),
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
+    id: number,
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -205,7 +210,7 @@ interface FakeRepo {
   readonly parent?: string;
 }
 
-function databaseIdOf(fullName: string, repo: FakeRepo): number {
+function databaseIdOf(fullName: string, repo: Pick<FakeRepo, "database_id">): number {
   if (repo.database_id !== undefined) return repo.database_id;
   const digest = createHash("sha256").update(fullName).digest();
   return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
