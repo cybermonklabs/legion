@@ -62,6 +62,7 @@ export interface FollowWitness {
 export interface FollowAction {
   type: "notify" | "restart";
   target: string;
+  retryOf?: string;
   send(mark: string, beforeWrite?: () => Promise<boolean>): Promise<string | undefined>;
 }
 

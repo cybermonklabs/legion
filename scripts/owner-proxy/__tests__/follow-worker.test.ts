@@ -115,6 +115,48 @@ test("a durable delivery receipt prevents another notification when the current 
   expect(records.findLast((record) => record.type === "followed")?.delivery).toBe(delivery);
 });
 
+test.each([true, false])(
+  "a stopped delivery retries only with a confirmed receipt from the earlier claim (%s)",
+  async (confirmed) => {
+    const sent: string[] = [];
+    const receipt = "dispatch://EXAMPLE-1/comment/previous";
+    const target = "session:asker";
+    const retry = {
+      type: "notify" as const,
+      target,
+      retryOf: receipt,
+      async send() {
+        sent.push(receipt);
+        return `${receipt}#delivery-attempt-2`;
+      },
+    };
+    const { runtime, records } = fixture([{ action: retry }, { action: retry }]);
+    const original = records[1];
+    if (!original) throw new Error("Fixture has no due entry");
+    records.splice(
+      1,
+      0,
+      {
+        ...original,
+        id: "prior-claim",
+        type: "follow_claim",
+        state: "sending",
+        action_type: "notify",
+        action_target: target,
+      },
+      {
+        ...original,
+        id: "prior-followed",
+        type: "followed",
+        claim_id: "prior-claim",
+        ...(confirmed && { action_receipt: receipt }),
+      }
+    );
+    await followWorker(runtime, "pending");
+    expect(sent).toEqual(confirmed ? [receipt] : []);
+  }
+);
+
 test("a new attempt of the same run found on the final inspection prevents a rerun", async () => {
   const sends: string[] = [];
   const stalled: FollowInspection = {

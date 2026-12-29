@@ -194,33 +194,6 @@ export function previousDelivery(
   }
 }
 
-export function actionMayHaveLeft(
-  records: readonly FollowRecord[],
-  pending: FollowDue,
-  type: string,
-  target: string
-) {
-  const cancelled = new Set(
-    records.flatMap((entry) =>
-      entry.type === "followed" && typeof entry.cancelled_claim === "string"
-        ? [entry.cancelled_claim]
-        : []
-    )
-  );
-  return records.some((entry) => {
-    if (
-      entry.type !== "follow_claim" ||
-      entry.state !== "sending" ||
-      cancelled.has(entry.id) ||
-      entry.action_type !== type ||
-      entry.action_target !== target
-    )
-      return false;
-    const prior = followDue(entry.follow);
-    return prior.decision.receipt === pending.decision.receipt && prior.step === pending.step;
-  });
-}
-
 export function followMarker(pending: FollowDue): string {
   const key = JSON.stringify([pending.decision.receipt, pending.step]);
   return `owner-proxy-follow-${new Bun.CryptoHasher("sha256").update(key).digest("hex")}`;

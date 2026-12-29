@@ -7,7 +7,7 @@ import {
   followFields,
   latestDecisionEntries,
 } from "./records.ts";
-import type { FollowDecision, FollowDue, FollowInspection } from "./types.ts";
+import type { FollowAction, FollowDecision, FollowDue, FollowInspection } from "./types.ts";
 
 export interface FollowSnapshot {
   records: readonly FollowRecord[];
@@ -73,4 +73,40 @@ export async function cancelSending(
     cancelled_claim: id,
   });
   return { state: "inactive" };
+}
+
+export function canSendFollowAction(
+  records: readonly FollowRecord[],
+  pending: FollowDue,
+  action: FollowAction
+) {
+  const cancelled = new Set(
+    records.flatMap((entry) =>
+      entry.type === "followed" && typeof entry.cancelled_claim === "string"
+        ? [entry.cancelled_claim]
+        : []
+    )
+  );
+  const sending = records.findLast((entry) => {
+    if (
+      entry.type !== "follow_claim" ||
+      entry.state !== "sending" ||
+      cancelled.has(entry.id) ||
+      entry.action_type !== action.type ||
+      entry.action_target !== action.target
+    )
+      return false;
+    const prior = followDue(entry.follow);
+    return prior.decision.receipt === pending.decision.receipt && prior.step === pending.step;
+  });
+  if (!action.retryOf) return sending === undefined;
+  return (
+    !!sending &&
+    records.some(
+      (entry) =>
+        entry.type === "followed" &&
+        entry.claim_id === sending.id &&
+        entry.action_receipt === action.retryOf
+    )
+  );
 }

@@ -214,6 +214,13 @@ function fixture(
       },
       post: async (path, body) => {
         operations.push(["post", path, body]);
+        if (path === `/api/v1/comments/${commentId}/deliveries`)
+          return {
+            comment_id: commentId,
+            target: "session:agent-asker",
+            attempt: 2,
+            state: "pending",
+          };
         return {
           ...comment,
           author: { kind: "session", id: "agent-proxy", proven: true },
@@ -470,6 +477,46 @@ test("an identity refusal stops a follow-through comment before any write", asyn
   if (!result.action) throw new Error("Expected an action");
   await expect(result.action.send(mark)).rejects.toThrow("belongs to the owner");
   expect(operations).toEqual([["identity", "agent-proxy"]]);
+});
+
+test("a proven unsent proxy comment offers redelivery of the same mention", async () => {
+  const failed = {
+    ...comment.deliveries[0],
+    delivery: "btw",
+    state: "failed",
+    stopped_at: after,
+  };
+  const reply = {
+    ...comment,
+    body: `Please post your next action on this answer.\n\n${askRef}\n\n[owner-proxy follow ${mark} for session:agent-asker]`,
+    deliveries: [failed],
+  };
+  const { inspect, operations } = fixture({ replies: [reply] });
+  const result = await inspect(question, mark, config);
+  const receipt = `${issueRef}/comment/${commentId}`;
+  expect(result.action).toMatchObject({
+    type: "notify",
+    target: "session:agent-asker",
+    retryOf: receipt,
+  });
+  expect(await result.action?.send(mark)).toBe(`${receipt}#delivery-attempt-2`);
+  expect(operations).toEqual([
+    ["identity", "agent-proxy"],
+    [
+      "post",
+      `/api/v1/comments/${commentId}/deliveries`,
+      {
+        actor: { kind: "session", id: "agent-proxy" },
+        target: "session:agent-asker",
+        delivery: "btw",
+      },
+    ],
+  ]);
+  const ambiguous = fixture({
+    replies: [{ ...reply, deliveries: [{ ...failed, first_tried_at: after }] }],
+  });
+  expect((await ambiguous.inspect(question, mark, config)).action).toBeUndefined();
+  expect(ambiguous.operations).toEqual([]);
 });
 
 test("a linked issue message from the cover counts when the exact asker accepted it", async () => {

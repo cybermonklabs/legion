@@ -1,13 +1,13 @@
 import {
   activeEntry,
   cancelSending,
+  canSendFollowAction,
   claimHead,
   type FollowRuntime,
   type FollowSnapshot,
   finishClaim,
 } from "./claims.ts";
 import {
-  actionMayHaveLeft,
   type FollowRecord,
   followDue,
   followFields,
@@ -111,7 +111,7 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
     !observed.delivered &&
     proposed &&
     (proposed.type !== "notify" || !recordedDelivery) &&
-    !actionMayHaveLeft(current.records, pending, proposed.type, proposed.target)
+    canSendFollowAction(current.records, pending, proposed)
   ) {
     observed = await runtime.inspect(pending, mark);
     if (observed.outOfScope) return { state: "inactive" };
@@ -123,7 +123,9 @@ export async function followWorker(runtime: FollowRuntime, id: string) {
       !observed.progress &&
       !observed.delivered &&
       action?.type === proposed.type &&
-      action.target === proposed.target
+      action.target === proposed.target &&
+      action.retryOf === proposed.retryOf &&
+      canSendFollowAction(current.records, pending, action)
     ) {
       const leaving = await runtime.append(
         {

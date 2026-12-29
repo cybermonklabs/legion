@@ -114,11 +114,13 @@ export function createDispatchInspector(
       return { delivered: delivery.delivered, ...(cause.reason === "unresolved" ? {} : { cause }) };
     }
     if (delivery.hold || !target) return { cause };
+    const retry = delivery.retry;
     return {
       cause,
       action: {
         type: "notify",
         target,
+        ...(retry && { retryOf: deliveryAttemptRef(retry.ref, retry.attempt) }),
         async send(sendMark, beforeWrite) {
           if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
           const session = notification.session();
@@ -126,6 +128,27 @@ export function createDispatchInspector(
             throw new Error("Dispatch follow-through requires a separate session recipient");
           await notification.checkIdentity(session);
           if (beforeWrite && !(await beforeWrite())) return;
+          if (retry) {
+            const written = row(
+              await notification.post(`/api/v1/comments/${retry.id}/deliveries`, {
+                actor: { kind: "session", id: session },
+                target,
+                delivery: retry.mode,
+              }),
+              "written delivery attempt"
+            );
+            if (
+              written.comment_id !== retry.id ||
+              written.target !== target ||
+              typeof written.attempt !== "number" ||
+              !Number.isSafeInteger(written.attempt) ||
+              written.attempt <= retry.attempt
+            )
+              throw new Error(
+                "Dispatch did not confirm a new attempt for this comment and recipient"
+              );
+            return deliveryAttemptRef(retry.ref, written.attempt);
+          }
           const written = row(
             await notification.post(`${scope.path}/comments`, {
               ask_id: scope.ask,
@@ -151,6 +174,10 @@ export function createDispatchInspector(
       },
     };
   };
+}
+
+function deliveryAttemptRef(ref: string, attempt: number): string {
+  return attempt === 1 ? ref : `${ref}#delivery-attempt-${attempt}`;
 }
 
 export const inspectDispatch = createDispatchInspector();

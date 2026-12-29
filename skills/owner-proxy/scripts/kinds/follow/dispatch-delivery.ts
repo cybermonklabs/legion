@@ -42,6 +42,7 @@ interface DeliveryObservation {
   delivered?: string;
   cause?: FollowCause;
   hold?: boolean;
+  retry?: { id: string; mode: string; ref: string; attempt: number };
 }
 
 export async function dispatchDelivery(
@@ -123,12 +124,19 @@ export async function dispatchDelivery(
   let uncertainty: DeliveryObservation = {};
   for (const { post, ref, kind } of candidates) {
     const ownMark = text(post.body)?.split(/\r?\n/).includes(marker);
-    const state = target.startsWith("session:") ? sessionDelivery(post, target, kind) : undefined;
+    const attempt = target.startsWith("session:") ? sessionDelivery(post, target, kind) : undefined;
+    const state = attempt?.state;
     if (state === "sent") return { delivered: ref };
-    if (state === "pending" || state === "queued" || (ownMark && state === undefined)) {
-      uncertainty = { cause: { reason: "message_not_delivered", evidence: ref }, hold: true };
-    } else if (state === "failed" && !uncertainty.hold) {
-      uncertainty = { cause: { reason: "message_not_delivered", evidence: ref } };
+    const cause = { reason: "message_not_delivered", evidence: ref } as const;
+    if (ownMark && attempt?.retryMode && typeof post.id === "string" && !uncertainty.hold) {
+      uncertainty = {
+        cause,
+        retry: { id: post.id, mode: attempt.retryMode, ref, attempt: attempt.number },
+      };
+    } else if (state === "pending" || state === "queued" || ownMark) {
+      uncertainty = { cause, hold: true };
+    } else if (state === "failed" && !uncertainty.hold && !uncertainty.retry) {
+      uncertainty = { cause };
     }
   }
   return uncertainty;
@@ -138,14 +146,19 @@ function sessionDelivery(
   post: DispatchRow,
   target: string,
   kind: "comment" | "message"
-): string | undefined {
+): { number: number; state: string; retryMode?: string } | undefined {
   const { deliveries } = post;
   if (deliveries === null) return undefined;
   if (!Array.isArray(deliveries)) throw new Error("Dispatch returned unreadable delivery attempts");
-  let latest: { attempt: number; state: string } | undefined;
+  let latest: { number: number; state: string; retryMode?: string } | undefined;
+  let uncertain = false;
   for (const value of deliveries) {
     const receipt = row(value, "delivery attempt");
-    if (receipt.session_id !== target.slice("session:".length)) continue;
+    if (
+      receipt.session_id !== target.slice("session:".length) &&
+      !(receipt.target === target && receipt.session_id == null)
+    )
+      continue;
     const { attempt, state } = receipt;
     if (
       receipt[`${kind}_id`] !== post.id ||
@@ -161,9 +174,24 @@ function sessionDelivery(
       (state === "sent" || (kind === "message" && receipt.accepted_at != null)) &&
       (post.edited_at == null || timeOf(post.edited_at) <= timeOf(receipt.created_at))
     )
-      return "sent";
-    if (!latest || attempt > latest.attempt)
-      latest = { attempt, state: state === "sent" ? "pending" : state };
+      return { number: attempt, state: "sent" };
+    const mode = text(receipt.delivery);
+    const unsent =
+      state === "failed" &&
+      receipt.first_tried_at == null &&
+      Number.isFinite(Date.parse(String(receipt.stopped_at)));
+    uncertain ||= !unsent;
+    const retryMode =
+      kind === "comment" &&
+      unsent &&
+      receipt.target === target &&
+      post.edited_at == null &&
+      mode &&
+      ["btw", "aside", "steer"].includes(mode)
+        ? mode
+        : undefined;
+    if (!latest || attempt > latest.number)
+      latest = { number: attempt, state: state === "sent" ? "pending" : state, retryMode };
   }
-  return latest?.state;
+  return latest && { ...latest, retryMode: uncertain ? undefined : latest.retryMode };
 }
