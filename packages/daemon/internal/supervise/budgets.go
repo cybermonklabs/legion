@@ -418,6 +418,7 @@ type TaskRetry struct {
 	Binding    string
 	Generation uint64
 	StoppedRow int64
+	Stopped    bool
 }
 
 func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
@@ -428,8 +429,7 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		return err
 	}
 	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
-		m.claim.StoppedStartRow != r.StoppedRow || (r.StoppedRow != 0 && !m.claim.StopHolds()) ||
-		!m.holdsRetriedTask(r) {
+		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped || !m.holdsRetriedTask(r) {
 		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
 			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
@@ -446,17 +446,38 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		m.claim.LeakCheckCause = ""
 	}
 	if r.Launch != nil {
-		m.log.Info("supervise: a retry a person or the controller asked lifts the stop of a claim holding its task launch",
+		m.log.Info("supervise: a retry a person or the controller asked starts a claim holding its task launch past the stop that ended it",
 			"launch", r.Launch.Launch, "attempt", r.Launch.Attempt, "task", r.Launch.Task, "issue", r.Launch.Issue,
 			"stoppedStartRow", m.claim.StoppedStartRow)
 	} else {
-		m.log.Info("supervise: a retry a person or the controller asked lifts the stop of a worker whose task reconcile holds its next launch",
+		m.log.Info("supervise: a retry a person or the controller asked starts a worker whose task reconcile holds its next launch past the stop that ended it",
 			"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
 	}
-	if err := m.liftStop(ctx); err != nil {
+	if err := m.startPastStop(ctx); err != nil {
 		return err
 	}
 	return m.persist(ctx)
+}
+
+func (m *Machine) startPastStop(ctx context.Context) error {
+	if !m.claim.StopHolds() {
+		return nil
+	}
+	mark := m.claim.StoppedStartRow
+	if mark < 0 || m.deps.StopRow == nil {
+		return m.liftStop(ctx)
+	}
+	row, err := m.deps.StopRow(ctx)
+	if err != nil {
+		return fmt.Errorf("retry the task launch of %s: take the outbox row its start stands at past the stop mark %d: %w", m.claim.Token, mark, err)
+	}
+	if row <= mark {
+		return m.liftStop(ctx)
+	}
+	m.log.Info("supervise: the retry starts the claim at an outbox row past its stop mark, which keeps refusing each start row queued before the stop",
+		"stoppedStartRow", mark, "lastStartRow", m.claim.LastStartRow, "startRow", row)
+	m.claim.LastStartRow = max(m.claim.LastStartRow, row)
+	return nil
 }
 
 func (m *Machine) holdsRetriedTask(r TaskRetry) bool {
