@@ -11,10 +11,11 @@ const (
 	dropUnopened
 	dropUnreadable
 	dropPendingLimit
+	dropTooLarge
 	dropReasons
 )
 
-var dropLabels = [dropReasons]string{"past_bounds", "hub_gave_up", "unopened", "not_a_request", "pending_limit"}
+var dropLabels = [dropReasons]string{"past_bounds", "hub_gave_up", "unopened", "not_a_request", "pending_limit", "too_large"}
 
 const pastBoundsDetail = "past both bounds of this replica"
 
@@ -35,7 +36,7 @@ func (d *drops) note(reason int, detail string) {
 
 func (s *Service) countDrops() {
 	d := s.answer.drops
-	if dropped, err := s.sub.Dropped(); err == nil && dropped > d.subDropped {
+	if dropped := s.hub.countDropped(); dropped > d.subDropped {
 		d.pending[dropPendingLimit].Add(int64(dropped - d.subDropped))
 		d.note(dropPendingLimit, "past the subscription's pending limits, dropped by nats.go on arrival")
 		d.subDropped = dropped
