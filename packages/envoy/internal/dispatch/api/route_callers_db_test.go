@@ -253,7 +253,7 @@ func (w *callerWorld) leavesTheCallerUnread(mount callerMount, asked *http.Reque
 			return "the document socket refuses the kind of token before it resolves one"
 		}
 	}
-	if mount.rule().Kind == callerNone {
+	if mount.rule().Kind == CallerNone {
 		return "a route that admits no credential reads no sign-in, shared token or service token"
 	}
 	return ""

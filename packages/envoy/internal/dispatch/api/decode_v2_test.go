@@ -285,7 +285,7 @@ func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 	}
 }
 
-// A list whose rows move between two reads (positionField.Moves) takes only offset 0, refused
+// A list whose rows move between two reads (PositionField.Moves) takes only offset 0, refused
 // above it naming its position, and its document states that maximum; the same list whose rows
 // stay takes any offset, and its document states none.
 func TestAListWhoseRowsMoveTakesOnlyTheOffsetItsDocumentStates(t *testing.T) {
@@ -293,7 +293,7 @@ func TestAListWhoseRowsMoveTakesOnlyTheOffsetItsDocumentStates(t *testing.T) {
 	for _, moves := range []bool{true, false} {
 		row := madeUpRow()
 		row.Query = widgetQuery{}
-		row.Position = positionField{Field: "seen_at,id", Type: PositionTimeAndID, Moves: moves}
+		row.Position = PositionField{Field: "seen_at,id", Type: PositionTimeAndID, Moves: moves}
 		route := madeUpV2Route(row)
 		parameters, err := v2QueryParameters(route)
 		if err != nil {

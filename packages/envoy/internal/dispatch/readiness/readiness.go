@@ -13,15 +13,16 @@ import (
 )
 
 const (
-	PassIssueLastEventFill  = "issue-last-event-fill"
-	PassVersionCountsFill   = "version-counts-fill"
-	PassAgentProjectionFill = "agent-projection-fill"
-	PassUserAgentUnreadFill = "user-agent-unread-fill"
-	PassPersonAnswersFill   = "person-answers-fill"
-	PassDecisionsPhase1     = "decisions-phase-1"
-	PassParentStatusRepair  = "parent-status-repair"
-	PassProjectOwners       = "project-owners"
-	PassDashboardAssets     = "dashboard-assets"
+	PassIssueLastEventFill    = "issue-last-event-fill"
+	PassVersionCountsFill     = "version-counts-fill"
+	PassAgentProjectionFill   = "agent-projection-fill"
+	PassUserAgentUnreadFill   = "user-agent-unread-fill"
+	PassPersonAnswersFill     = "person-answers-fill"
+	PassWorkflowStepOrderFill = "workflow-step-order-fill"
+	PassDecisionsPhase1       = "decisions-phase-1"
+	PassParentStatusRepair    = "parent-status-repair"
+	PassProjectOwners         = "project-owners"
+	PassDashboardAssets       = "dashboard-assets"
 )
 
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
@@ -136,6 +137,8 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassPersonAnswersFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassPersonAnswersFill, build.ReleaseBuild}},
+		{name: PassWorkflowStepOrderFill, table: "workflow_step_fill",
+			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},

@@ -334,6 +334,9 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
+		if e.version == apiV1 && openAPIIssueEligibility(openAPIStructOf(p.ParentSchema.ReflectType), p.Field) {
+			return jsonschema.ErrSkipProperty
+		}
 		return nil
 	}
 	if named, key := e.rawFieldKey(p); named {
@@ -376,6 +379,16 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 	}
 	return nil
+}
+
+func openAPIIssueEligibility(parent reflect.Type, field reflect.StructField) bool {
+	member, declared := reflect.TypeFor[model.IssueEligibility]().FieldByName(field.Name)
+	if !declared || member.Type != field.Type || member.Tag != field.Tag || parent == nil {
+		return false
+	}
+	issue := reflect.TypeFor[model.Issue]()
+	embedded, embeds := parent.FieldByName(issue.Name())
+	return parent == issue || embeds && embedded.Anonymous && embedded.Type == issue
 }
 
 func openAPIStatesItsSchema(goType reflect.Type) bool {
@@ -1138,7 +1151,7 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 	return parameters, nil
 }
 
-func openAPIQueryFieldSchema(field QueryField, bounds listBounds, position PositionField) map[string]any {
+func openAPIQueryFieldSchema(field QueryField, bounds ListBounds, position PositionField) map[string]any {
 	switch field.Kind {
 	case QueryLimit:
 		least, fallback, most := bounds.Limits()

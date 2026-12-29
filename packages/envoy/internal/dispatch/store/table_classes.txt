@@ -35,6 +35,8 @@ artifact_retirements owned content
 artifact_reviews owned content
 artifact_version_counts owned content
 artifact_version_forms owned content
+artifact_version_pass_owed server content
+artifact_version_pass_sweep server content
 artifact_versions owned content
 artifacts owned content
 ask_block_refs link repositories
@@ -196,6 +198,8 @@ handoffs project content
 issue_close_requests open issues
 issue_component_members project content
 issue_components project content
+issue_continuation_keys server issues
+issue_continuations server issues
 issue_external_links project content
 issue_facts link content
 issue_facts_computed server issues
@@ -204,6 +208,7 @@ issue_filings link content
 issue_folds project issues
 issue_last_event project issues
 issue_links link content
+issue_list_times project issues
 issue_resolved project repositories
 issue_role_holders project content
 issue_role_session_holders project content
@@ -414,6 +419,10 @@ workflow_run_launches project repositories
 workflow_run_report_acceptances open repositories
 workflow_run_report_refusals open repositories
 workflow_run_reports project repositories
+workflow_step_counts project repositories
+workflow_step_fill server repositories
+workflow_step_groups project repositories
+workflow_step_order project repositories
 workflow_task_attempt_inputs open repositories
 workflow_task_attempts open repositories
 workflow_task_carried_heads open repositories

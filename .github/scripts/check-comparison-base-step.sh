@@ -134,7 +134,13 @@ for name in FILES:
         print(f"::error::{name}: holds no YAML mapping, so this check read no workflow from it")
         sys.exit(UNREADABLE)
     read_steps[name] = 0
-    for job_name, job in (doc.get("jobs") or {}).items():
+    jobs = doc.get("jobs") or {}
+    for job_name, job in jobs.items():
+        if name == FILES[0] and job_name == 'package-part' and 'ci' in jobs:
+            if not job.get('steps') or job['steps'] is not jobs['ci'].get('steps'):
+                problems.append(f"{name}: package-part must use the same steps as ci")
+            else:
+                continue
         for step in job.get("steps") or ():
             if not isinstance(step, dict) or step.get("name") != STEP:
                 continue
