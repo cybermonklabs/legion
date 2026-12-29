@@ -349,8 +349,9 @@ func lineOwn(body []byte) []byte {
 // continues folds a line into gh's print of an answer where it is that print's next line in its
 // step and a plain line: one more error's message of gh api's print of a GraphQL answer's errors,
 // none of which is the answer's own, or more of the message gh printed with its status. other is a
-// line that cannot be one (an annotation, a line of a JSON body). It answers whether it folded the
-// line.
+// line that cannot be one (an annotation, a line of a JSON body). A folded line's URLs name no host
+// of the request: gh's message is GitHub's, and a URL after it is the script's (nonGitHubHost). It
+// answers whether it folded the line.
 func (s *scanner) continues(n int, body []byte, other bool) bool {
 	f := s.fold
 	if f == nil {
@@ -362,7 +363,7 @@ func (s *scanner) continues(n int, body []byte, other bool) bool {
 	}
 	s.foldLine = n
 	f.text += "\n" + string(body)
-	f.atoms |= atoms(body, nil)
+	f.atoms |= atoms(body, nil) &^ nonGitHubHost
 	if c := credentialOf(body); specificity(c) > specificity(f.credential) {
 		f.credential = c
 	}

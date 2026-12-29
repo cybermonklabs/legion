@@ -26,7 +26,10 @@ const (
 	tooMany
 	rateLimitedType
 	gitTransport
-	// nonGitHubHost is a print that names URLs, none of them GitHub's.
+	// nonGitHubHost is a print whose line shows evidence of an answer and names URLs, none of them
+	// GitHub's: the request's own URLs. A URL on a line that shows nothing else of an answer (a
+	// script's pointer to its own help) names no request (atoms), nor does a line folded into gh's
+	// print, which is more of GitHub's message (continues).
 	nonGitHubHost
 	// status200 and status422 are the statuses besides 403 and 429 that can be a refusal (refused): a
 	// query's 200 whose errors name a limit, a 422 with rate evidence.
@@ -70,7 +73,8 @@ var (
 // atoms answers the evidence text, one line past its time and any annotation, shows. GitHub's six
 // documented messages that are no rate limit's (permissionWordsRe, as githubrate's
 // permissionMessages names them) count only in own, the answer's own message as the line holds it
-// (the scanner's reading of the line's form): never an entry of a GraphQL answer's errors.
+// (the scanner's reading of the line's form): never an entry of a GraphQL answer's errors. The URLs
+// a line names are the request's own (nonGitHubHost) only where the line shows other evidence.
 func atoms(text, own []byte) evidence {
 	var e evidence
 	for _, shape := range statusShapes {
@@ -113,7 +117,7 @@ func atoms(text, own []byte) evidence {
 	if gitTransportRefusal(text) {
 		e |= gitTransport
 	}
-	if hosts := urlHost.FindAllSubmatch(text, -1); len(hosts) > 0 {
+	if hosts := urlHost.FindAllSubmatch(text, -1); e != 0 && len(hosts) > 0 {
 		github := false
 		for _, host := range hosts {
 			github = github || gitHubHost(string(host[1]))
@@ -219,8 +223,8 @@ func excluded(e evidence) bool {
 //     by integration", "Must have admin rights", ...) as the answer's own message, never an entry
 //     of a GraphQL answer's errors, is no refusal of a 403 (or of an answer whose status the log
 //     does not show) where no limit is named (words, RATE_LIMITED), whatever its headers (excluded);
-//  2. an answer its status does not make a refusal (refused), or URLs none of them GitHub's, is
-//     no refusal of GitHub's;
+//  2. an answer its status does not make a refusal (refused), or the request's own URLs, none of
+//     them GitHub's (nonGitHubHost), is no refusal of GitHub's;
 //  3. remaining 0 on a refusal is primary;
 //  4. Retry-After on a refusal is secondary;
 //  5. a secondary limit's words are secondary, the limit's sentence primary;
