@@ -264,7 +264,7 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and one Content-Security-Policy, which the browser enforces, and every file it serves carries `nosniff`.
 The policy allows Dispatch's own scripts alone: the files of the web app's build, below `/assets/`, `/push-label.js`, which push notifications load, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
 A worker starts from a file below `/assets/` or from `/sw.js`, the service worker of push notifications, and from no other.
-So a file that somebody uploads to Dispatch runs neither as a script nor as a worker, even from a copy that a browser stored.
+So at each address that a policy can name, a file that somebody uploads to Dispatch runs neither as a script nor as a worker, even from a copy that a browser stored.
 A form may lead only to Dispatch, also through a redirect, so Dispatch answers Connect GitHub in Settings with a page that goes on to GitHub.
 Images come from Dispatch's own origin and from `data:` addresses alone: the browser requests no image that Markdown names on another site, and shows it as a broken image.
 
@@ -273,7 +273,7 @@ Below `/assets/` it also lets WebAssembly compile (`'wasm-unsafe-eval'`), which 
 
 The policy names the build's files at the address that the browser asked, its `Host`, so a page works at an address that no setting names.
 A proxy in front of Dispatch must pass the browser's `Host` on unchanged: with another one, the browser refuses the page's own scripts, and the page stays empty.
-A policy can name no IP address but `127.0.0.1`, and no host name with an underscore or a final dot: opened at such an address, a page gets a policy with `'self'` in place of the build's files, under which an uploaded script that the browser stored in the past could still run.
+A policy can name no IP address but `127.0.0.1` and no host name with an underscore, and Firefox takes none with a final dot: opened at an address of these three kinds, a page gets a policy with `'self'` in place of the build's files, under which an uploaded script that the browser stored in the past could still run.
 
 A browser sends each thing that the policy refused to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
 
