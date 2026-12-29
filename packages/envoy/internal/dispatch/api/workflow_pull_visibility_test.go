@@ -84,9 +84,9 @@ func TestWorkflowPullVisibilityReaderBounds(t *testing.T) {
 	if strings.Contains(response.Body.String(), repository) {
 		t.Fatalf("daemon got merely linked pull: %s", response.Body)
 	}
-	missing := rig.requestFor(t, http.MethodGet, "/workflow", rig.daemon, nil)
-	missing.URL.Path = strings.Replace(missing.URL.Path, rig.issue.Key, "MISSING-999999", 1)
-	wantStatus(t, "unknown workflow issue", rig.serve(missing), http.StatusNotFound)
+	missing := rig
+	missing.issue.Key = legionProjectOf(rig.issue.Key) + "-999999"
+	wantStatus(t, "unknown workflow issue", missing.call(t, http.MethodGet, "/workflow", rig.daemon, nil), http.StatusNotFound)
 }
 
 func TestWorkflowPullVisibilityNoHiddenPullIsByteIdentical(t *testing.T) {
@@ -217,8 +217,10 @@ func TestWorkflowPullVisibilityOpeningPullUsesOnlyOwnDaemonUntilFirstPlan(t *tes
 		"project": legionProjectOf(rig.issue.Key), "title": "Imported work", "external": "https://github.com/acme/widgets/pull/73", "force": true,
 	}, "alice", uuid.NewString())
 	rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "import a pull that also names a hidden issue", created, http.StatusCreated)).Key
-	seedExec(t, rig.database, "attribute the opening pull to the hidden issue", `update pull_request_heads set issue_key = $3,
-		attribution_complete = true, merge_commit_sha = '' where repo = $1 and number = $2`, repository, number, hidden.issue.Key)
+	seedExec(t, rig.database, "attribute the opening pull to the hidden issue", `insert into pull_request_heads
+		(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
+		values ($1, $2, $4, 'deps/x', 'main', 'open', $3, true, now(), now())
+		on conflict (repo, number) do update set issue_key = excluded.issue_key, attribution_complete = true`, repository, number, hidden.issue.Key, taskWorkflowHead)
 	sourceHidden := false
 	rig.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
 		pulls := []workflowstore.PullReference{{Repository: repository, Number: number}}
