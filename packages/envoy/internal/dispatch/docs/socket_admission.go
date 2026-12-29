@@ -384,7 +384,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if err != nil {
 		return nil, 0, err
 	}
-	documentSince = pmdoc.DocumentSince(tree)
+	documentSince = pmdoc.LiveDocumentSince(tree)
 	if loaded == nil {
 		return func() {}, documentSince, nil
 	}

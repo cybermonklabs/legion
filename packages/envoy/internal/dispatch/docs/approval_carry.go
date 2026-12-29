@@ -97,7 +97,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if err != nil || !agrees {
 		return err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown, tree)
+	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
 	if err != nil {
 		return err
 	}
@@ -404,12 +404,12 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	})
 }
 
-func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string, tree *pmdoc.Node) (bool, error) {
+func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
 	stored, stamp, declared, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
 		return false, err
 	}
-	return stored != nil && holdsRendering(*stored, stamp, declared, markdown, tree), nil
+	return stored != nil && holdsRendering(*stored, stamp, declared, markdown), nil
 }
 
 func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {

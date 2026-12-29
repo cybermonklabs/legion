@@ -133,20 +133,36 @@ function drawnAttributes(picture: Element): Attrs {
   return { src: drawnAddress(drawn), ...(title ? { title } : {}) };
 }
 
-function pictureLink(picture: Element): LinkedImageData {
-  const own = picture.getAttribute("data-link");
-  const anchor = (drawnPicture(picture) ?? picture).parentElement;
-  const read =
-    own !== null
-      ? { link: own, linkTitle: picture.getAttribute("data-link-title") || null }
-      : anchor !== null && linksOnePicture(anchor)
-        ? {
-            link:
-              dispatchAddress(anchor, "data-dispatch-href") ?? anchor.getAttribute("href") ?? "",
-            linkTitle: anchor.getAttribute("title") || null,
-          }
-        : undefined;
-  return read?.link ? read : {};
+function sameAddress(one: string, other: string): boolean {
+  const resolved = (address: string) =>
+    URL.canParse(address, window.location.href)
+      ? new URL(address, window.location.href).href
+      : address;
+  return resolved(one) === resolved(other);
+}
+
+function anchorLink(anchor: Element, nativePath: NativeLinkPath | undefined): string {
+  const href = anchor.getAttribute("href") ?? "";
+  const reference = dispatchAddress(anchor, "data-dispatch-href");
+  const drawn = reference === undefined ? undefined : drawnAnchor(reference, null, nativePath);
+  return reference !== undefined && drawn !== undefined && sameAddress(drawn.href ?? "", href)
+    ? reference
+    : href;
+}
+
+// Pasted HTML can come from any page, so a picture gets the link its reader could follow: the
+// anchor's own. Its data-link counts only where it stands for a link the editor draws no anchor
+// for.
+function pictureLink(picture: Element, nativePath: NativeLinkPath | undefined): LinkedImageData {
+  const anchor = (drawnPicture(picture) ?? picture).parentElement?.closest("a[href]") ?? null;
+  if (anchor !== null) {
+    const link = linksOnePicture(anchor) ? anchorLink(anchor, nativePath) : "";
+    return link === "" ? {} : { link, linkTitle: anchor.getAttribute("title") || null };
+  }
+  const link = picture.getAttribute("data-link");
+  return link && drawnAnchor(link, null) === undefined
+    ? { link, linkTitle: picture.getAttribute("data-link-title") || null }
+    : {};
 }
 
 export type NativeLinkPath = (reference: string) => string | undefined;
@@ -156,6 +172,14 @@ export function linkedImageAnchor(
   nativePath?: NativeLinkPath
 ): Readonly<Record<string, string | null>> | undefined {
   const { link, linkTitle } = image.attrs;
+  return drawnAnchor(link, linkTitle, nativePath);
+}
+
+function drawnAnchor(
+  link: string | null,
+  linkTitle: string | null,
+  nativePath?: NativeLinkPath
+): Readonly<Record<string, string | null>> | undefined {
   if (!link) return undefined;
   const href = sanitizeLinkHref(link);
   const dispatch = dispatchHrefAttribute(link);
@@ -183,7 +207,7 @@ export function linkedImageNodeSpec(
         const attrs = rule.getAttrs === undefined ? {} : rule.getAttrs(picture);
         return attrs === false
           ? false
-          : { ...attrs, ...drawnAttributes(picture), ...pictureLink(picture) };
+          : { ...attrs, ...drawnAttributes(picture), ...pictureLink(picture, nativePath) };
       },
     })),
     toDOM: (node) => {

@@ -49,7 +49,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && !st.latest.holds(markdown, st.versioned)
+	versioning := contentChanged && !st.latest.holds(markdown)
 	if versioning && st.owner.Retired {
 		s.log().Warn("dispatch: settlement stores the updates of a retired document and writes no version of it",
 			"room", room, "latest_version", st.latest.Number)
@@ -213,7 +213,7 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 	var stated []graphstore.Uncaused
 	version := written
 	if version == nil {
-		if st.latest.Number == 0 || !st.latest.holds(markdown, st.versioned) {
+		if st.latest.Number == 0 || !st.latest.holds(markdown) {
 			return nil, false, nil
 		}
 		version = &st.latest.Version

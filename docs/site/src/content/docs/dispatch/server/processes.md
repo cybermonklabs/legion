@@ -195,6 +195,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - An image's `link` and `linkTitle` are read and created from version 24, with no version that only reads them, so every document editor is read-only while a process of 23 serves beside one of 24.
     A process of 23 stores a linked image's text without the link, and its edits leave both attributes in the live document, so the next process of 24 that reads or writes the document writes the link again.
     Where a process of 23 replaces the whole text, the link is lost.
+    A stored version declares the version its text needs, without the image's attributes, so a process of 23 reads it, such as the approved version that it compares an edit with.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.

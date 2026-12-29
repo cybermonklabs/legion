@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -452,7 +453,52 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // it installs the process-wide manifest of the release before linked images.
+func TestTheReleaseBeforeLinkedImagesEditsAnApprovedDocumentThatHoldsOne(t *testing.T) {
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedSettledDocument(t, service, artifactID, "[![x](i.png)](https://u.com)\n\n:::decision{#d1 replaced=\"false\"}\nThe census runs before the view.\n:::\n\nA line.\n")
+	var approved int
+	if err := service.store.Pool.QueryRow(context.Background(), `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&approved); err != nil {
+		t.Fatal(err)
+	}
+	approveStoredVersion(t, service.store, artifactID, approved, "alice")
+
+	useManifestBeforeLinkedImages(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	var written VersionResult
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "A line.", With: "Another line."}}, alice, nil); err != nil {
+			return err
+		}
+		var err error
+		written, err = service.SnapshotVersion(ctx, artifactID, alice)
+		return err
+	}); err != nil {
+		t.Fatalf("an edit beside a linked image of an approved document = %v, want it taken", err)
+	}
+	if stored := latestVersionMarkdown(t, service, artifactID); !written.Wrote || !strings.HasSuffix(stored, "\nAnother line.\n") {
+		t.Errorf("the edit wrote a version = %t, and the latest reads %q", written.Wrote, stored)
+	}
+}
+
 func newBeforeLinkedImagesServer(t *testing.T) (*Service, string, *httptest.Server) {
+	t.Helper()
+	useManifestBeforeLinkedImages(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	seeding := New(testServiceDeps(database))
+	seedServiceText(t, seeding, artifactID, "# First\n")
+	if err := seeding.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown the seeding document service: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	return service, artifactID, server
+}
+
+func useManifestBeforeLinkedImages(t *testing.T) {
 	t.Helper()
 	manifest, err := pmdoc.ManifestAsOfForTest(pmdoctest.BeforeLinkedImagesSchemaVersion)
 	if err != nil {
@@ -467,17 +513,6 @@ func newBeforeLinkedImagesServer(t *testing.T) (*Service, string, *httptest.Serv
 		t.Fatalf("the manifest as of the release before linked images reads %d and creates up to %d, want %d and %d",
 			version, creatable, pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)
 	}
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	seeding := New(testServiceDeps(database))
-	seedServiceText(t, seeding, artifactID, "# First\n")
-	if err := seeding.Shutdown(context.Background()); err != nil {
-		t.Fatalf("shutdown the seeding document service: %v", err)
-	}
-	service := newTestServiceOn(t, database)
-	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, server.Close)
-	return service, artifactID, server
 }
 
 // After a rollback no live process creates what a newer page creates, so the next re-check closes

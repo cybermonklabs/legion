@@ -37,7 +37,8 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 		if err != nil {
 			t.Fatalf("render: %v", err)
 		}
-		base, err := pmdoc.Render(pmdoc.WithoutImageLinks(tree))
+		unlinked, _ := pmdoc.WithoutImageLinks(tree)
+		base, err := pmdoc.Render(unlinked)
 		if err != nil {
 			t.Fatalf("render the base's form: %v", err)
 		}

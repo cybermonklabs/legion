@@ -222,8 +222,11 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 		{name: "a plain image", doc: plain, want: 1},
 		{name: "an image whose link and link title are the editor's empty strings", doc: none, want: 1},
 	} {
-		if got := DocumentSince(c.doc); got != c.want {
-			t.Errorf("DocumentSince(%s) = %d, want %d", c.name, got, c.want)
+		if got := LiveDocumentSince(c.doc); got != c.want {
+			t.Errorf("LiveDocumentSince(%s) = %d, want %d", c.name, got, c.want)
+		}
+		if got := DocumentSince(c.doc); got != 1 {
+			t.Errorf("DocumentSince(%s) = %d, want 1: a build that knows no image link reads the text", c.name, got)
 		}
 	}
 
@@ -242,8 +245,8 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 	if got := SchemaCreatable(); got != branches.Since {
 		t.Errorf("a build at version %d creates up to %d, want %d, the since of check's branches", raises-1, got, branches.Since)
 	}
-	if got := DocumentSince(linked); got != 1 {
-		t.Errorf("a build at version %d: DocumentSince(a linked image) = %d, want 1: it declares no image attribute", raises-1, got)
+	if got := LiveDocumentSince(linked); got != 1 {
+		t.Errorf("a build at version %d: LiveDocumentSince(a linked image) = %d, want 1: it declares no image attribute", raises-1, got)
 	}
 	restore()
 }

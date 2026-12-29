@@ -124,12 +124,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 	}
 	var rebuilt renderedTree
-	droppedLinks := 0
 	if markdown == nil {
 		rebuilt.tree = tree
 		rebuilt.markdown, rebuilt.offsets, err = renderTreeWithOffsets(tree)
 	} else {
-		rebuilt, droppedLinks, err = wholeDocumentRendering(tree)
+		rebuilt, err = wholeDocumentRendering(tree)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
@@ -171,7 +170,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	s.logDroppedImageLinks(artifactID, droppedLinks)
+	s.logDroppedImageLinks(artifactID, rebuilt.droppedLinks)
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
 	if closedStates != nil {
@@ -185,7 +184,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// kept for one release: roll-window-attributes
 		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
-	if markdown == nil || latest.holds(canonical, tree) {
+	if markdown == nil || latest.holds(canonical) {
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	capture, err := s.capturePendingAuthors(ctx, tx, artifactID, nil, &actor, everyCredit)

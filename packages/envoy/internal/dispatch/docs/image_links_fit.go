@@ -1,58 +1,46 @@
 package docs
 
 import (
+	"errors"
+
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-type renderingRefusal struct {
-	error
-	before, after rendering
-}
+type renderingRefusal struct{ error }
 
 func (r *renderingRefusal) Unwrap() error { return r.error }
 
-func (r rendering) withoutImageLinks(tree *pmdoc.Node) (rendering, int) {
-	if tree == nil {
-		return r, 0
+func fitWithoutImageLinks(refused error, before, after renderedTree) (previous, fitted renderedTree, err error) {
+	var tooLarge *renderingRefusal
+	if !errors.As(refused, &tooLarge) {
+		return before, after, refused
 	}
-	links := pmdoc.ImageLinksOf(tree)
-	return rendering{bytes: r.bytes - links.Bytes, measured: func() pmdoc.DocumentSize {
-		size := r.measured()
-		size.Elements -= links.Elements
-		return size
-	}}, links.Count
-}
-
-func (r *renderingRefusal) fitWithoutImageLinks(before, after *pmdoc.Node) (fitted renderedTree, links int, err error) {
-	unlinked, links := r.after.withoutImageLinks(after)
-	if links == 0 {
-		return renderedTree{}, 0, r
+	fitted.tree, fitted.droppedLinks = pmdoc.WithoutImageLinks(after.tree)
+	if fitted.droppedLinks == 0 {
+		return before, after, refused
 	}
-	previous, _ := r.before.withoutImageLinks(before)
-	if err := weigh(previous, unlinked); err != nil {
-		return renderedTree{}, 0, err
-	}
-	fitted.tree = pmdoc.WithoutImageLinks(after)
-	fitted.markdown, fitted.offsets, fitted.layout, err = renderTreeWithLayout(fitted.tree)
-	return fitted, links, err
-}
-
-func (op *liveOperation) dropImageLinks(refused *renderingRefusal, before, after renderedTree, opts liveWriteOptions) (previous, fitted renderedTree, links int, err error) {
-	if fitted, links, err = refused.fitWithoutImageLinks(before.tree, after.tree); err != nil {
-		return before, after, 0, err
+	if fitted.markdown, fitted.offsets, fitted.layout, err = renderTreeWithLayout(fitted.tree); err != nil {
+		return before, after, err
 	}
 	previous = before
 	if before.tree != nil {
-		previous.tree = pmdoc.WithoutImageLinks(before.tree)
+		previous.tree, _ = pmdoc.WithoutImageLinks(before.tree)
 		if previous.markdown, err = renderTree(previous.tree); err != nil {
-			return before, after, 0, err
+			return before, after, err
 		}
+	}
+	return previous, fitted, weighRendering(previous.markdown, fitted.markdown)
+}
+
+func (op *liveOperation) dropImageLinks(refused error, before, after renderedTree, answered *renderedTree) (previous, fitted renderedTree, err error) {
+	if previous, fitted, err = fitWithoutImageLinks(refused, before, after); err != nil {
+		return before, after, err
 	}
 	valid, err := pmdoc.ValidateDocument(fitted.tree, "Update")
 	if err != nil {
-		return before, after, 0, err
+		return before, after, err
 	}
 	fragment := op.fork.GetXmlFragment(fragmentName)
 	if _, err := op.change(func() error {
@@ -60,15 +48,13 @@ func (op *liveOperation) dropImageLinks(refused *renderingRefusal, before, after
 			return pmdoc.UpdateDocument(txn, fragment, valid, after.tree)
 		})
 	}); err != nil {
-		return before, after, 0, err
+		return before, after, err
 	}
-	if answered := opts.rendered; answered != nil && answered.tree != nil {
-		*answered = renderedTree{tree: pmdoc.WithoutImageLinks(answered.tree), markdown: fitted.markdown, offsets: fitted.offsets, layout: fitted.layout}
+	if answered != nil && answered.tree != nil {
+		tree, links := pmdoc.WithoutImageLinks(answered.tree)
+		*answered = renderedTree{tree: tree, markdown: fitted.markdown, offsets: fitted.offsets, layout: fitted.layout, droppedLinks: links}
 	}
-	if opts.refuse != nil {
-		opts.refuse.unlinked = true
-	}
-	return previous, fitted, links, nil
+	return previous, fitted, nil
 }
 
 func (s *Service) logDroppedImageLinks(room string, links int) {

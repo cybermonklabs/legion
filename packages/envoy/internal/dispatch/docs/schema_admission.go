@@ -66,7 +66,7 @@ func readSchemaFleet(ctx context.Context, db store.Queryer) (schemaFleet, error)
 }
 
 // admits reports whether page may write a document whose elements need schema version
-// documentSince (pmdoc.DocumentSince) while fleet serves it: every process reads what the page
+// documentSince (pmdoc.LiveDocumentSince) while fleet serves it: every process reads what the page
 // creates (R_page <= min V), some process creates what the page creates (R_page <= max R), and
 // the page represents what every process creates and what the document holds (C_page >= max(max
 // R, D)). A page that cannot represent an element drops it from its copy and writes the result

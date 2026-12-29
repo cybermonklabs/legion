@@ -789,7 +789,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut, nil) {
+	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

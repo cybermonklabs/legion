@@ -1,7 +1,6 @@
 // Package schemapage holds what a page of this build presents when it opens a document socket,
 // for the dialers of Dispatch's tests and load drivers in more than one package. It is apart from
-// docstest because docstest imports no pmdoc: pmdoc's own tests import docstest, and Go refuses
-// that import cycle in a test.
+// docstest because the load drivers are commands, and docstest imports testing.
 package schemapage
 
 import (

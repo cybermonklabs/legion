@@ -893,7 +893,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		markdown, blocks = stored, nil
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown, nil):
+	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
 		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
 			"artifact", document.id, "version", version)
 		return false, false, nil

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { createAskMark } from "../src/dispatch-marks.js";
@@ -243,6 +244,23 @@ const drawnShot = (address: string) =>
   `<span data-dispatch-picture="${address}" data-picture-title="t">${SHOT_IMG}</span>`;
 const BADGE_IMG = '<img alt="badge" src="https://p.example/b.png" title="t"';
 
+async function pasteIntoDispatch(html: string): Promise<ImageReading[]> {
+  let pasted: ImageReading[] = [];
+  await withMarksEditor(
+    "",
+    ({ view }) => {
+      (window as unknown as HappyWindow).happyDOM.setURL("https://dispatch.example/issues/CORE-1");
+      withHTMLElementGlobal(() => pasteHtml(view, html));
+      pasted = images(view.state.doc);
+    },
+    {
+      nativeLinkPath: (reference) =>
+        reference === "dispatch://CORE-2" ? "/issues/CORE-2" : undefined,
+    }
+  );
+  return pasted;
+}
+
 test.each([
   {
     attrs: { src: "https://p.example/b.png", alt: "badge", link: "https://u.com", linkTitle: "lt" },
@@ -277,14 +295,43 @@ test.each([
 ])(
   "an HTML paste of $name, as a comment draws it, keeps its address, its title and its link",
   async ({ attrs, html }) => {
-    await withMarksEditor("", ({ view }) => {
-      withHTMLElementGlobal(() => pasteHtml(view, html));
-      expect(images(view.state.doc)).toEqual([
-        { attrs: { link: null, linkTitle: null, title: "t", ...attrs }, marks: [] },
-      ]);
-    });
+    expect(await pasteIntoDispatch(html)).toEqual([
+      { attrs: { link: null, linkTitle: null, title: "t", ...attrs }, marks: [] },
+    ]);
   }
 );
+
+test.each([
+  {
+    html: `<a href="https://good.example" title="lt">${BADGE_IMG} data-link="https://evil.example" data-link-title="et"></a>`,
+    link: "https://good.example",
+    linkTitle: "lt",
+    name: "an address on the picture inside another link",
+  },
+  {
+    html: `<a href="https://good.example">${BADGE_IMG} data-link="javascript:alert(1)"></a>`,
+    link: "https://good.example",
+    name: "an address that cannot be followed inside another link",
+  },
+  {
+    html: `<a href="https://good.example">see ${BADGE_IMG} data-link="https://evil.example"></a>`,
+    name: "an address on a picture beside text in another link",
+  },
+  { html: `${BADGE_IMG} data-link="https://evil.example">`, name: "an address on a bare picture" },
+  { html: `${BADGE_IMG} data-link="dispatch://CORE-2">`, name: "a reference on a bare picture" },
+  {
+    html: `<a href="https://good.example" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG}></a>`,
+    link: "https://good.example",
+    name: "a reference that the link's address does not open",
+  },
+])("an HTML paste takes no link from $name", async ({ html, link = null, linkTitle = null }) => {
+  expect(await pasteIntoDispatch(html)).toEqual([
+    {
+      attrs: { src: "https://p.example/b.png", alt: "badge", title: "t", link, linkTitle },
+      marks: [],
+    },
+  ]);
+});
 
 test("an HTML paste takes no address but a dispatch:// one from an element drawn around a picture", async () => {
   const src = "https://dispatch.example/api/v1/issues/CORE-1/artifacts/shot";

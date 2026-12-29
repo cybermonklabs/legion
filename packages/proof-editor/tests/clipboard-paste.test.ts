@@ -229,8 +229,8 @@ for (const target of ["a caret in a table cell", "a selected table cell"] as con
       textLinked: false,
     },
     {
-      name: "a marked image with its own link inside a text link",
-      html: '<a href="https://text.example/page" title="text link"><strong><span data-proof="comment" data-id="comment-1" data-by="user:alice">before <img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"> after</span></strong></a>',
+      name: "a marked image with its own link between marked text links",
+      html: '<strong><span data-proof="comment" data-id="comment-1" data-by="user:alice"><a href="https://text.example/page" title="text link">before </a><a href="https://image.example/page" title="picture link"><img src="https://image.example/chart.png" alt="chart" title="picture" data-link="https://image.example/page" data-link-title="picture link"></a><a href="https://text.example/page" title="text link"> after</a></span></strong>',
       link: "https://image.example/page",
       linkTitle: "picture link",
       marks: ["proofComment", "strong"],

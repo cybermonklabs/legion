@@ -684,20 +684,33 @@ func bridgesMinutes(element Element) bool {
 	return active.Load().minutesAttribute(element) && !createsElement(element)
 }
 
-// DocumentSince returns D, the highest since among the declared elements doc holds: a client
-// whose schema version is D or more can represent all of doc. A node attribute the manifest gives
-// versions to counts where a node holds a value for it (eachElement), so a document of plain
-// images needs no version that reads an image's link. An element this build's manifest does not
-// declare counts for nothing, and a nil doc is 0. The walk stops at the first element whose since
-// is the manifest's highest (maxSince), since no later one can raise D.
+// DocumentSince returns the schema version a stored version of doc declares (AdmitDeclared): the
+// highest since among the declared elements a build must read to read doc's text. A node attribute
+// counts for nothing, since a build that does not declare one reads the node without it. An
+// element this build's manifest does not declare counts for nothing either, and a nil doc is 0.
 func DocumentSince(doc *Node) int {
+	return elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
+}
+
+// LiveDocumentSince returns D, the highest since among the declared elements doc holds, each
+// versioned attribute a node holds a value for among them: a client whose schema version is D or
+// more can represent all of doc in its copy of the live document. It is DocumentSince where no
+// node holds such an attribute.
+func LiveDocumentSince(doc *Node) int {
+	return elementsSince(doc, func(Element) bool { return true })
+}
+
+// elementsSince is the highest since among the declared elements of doc that counts. The walk
+// stops at the first element whose since is the manifest's highest (maxSince), since no later one
+// can raise it.
+func elementsSince(doc *Node, counts func(Element) bool) int {
 	if doc == nil {
 		return 0
 	}
 	manifest := active.Load()
 	highest := 0
 	manifest.eachElement([]*Node{doc}, func(element Element) bool {
-		if versions, declared := manifest.versions[element]; declared {
+		if versions, declared := manifest.versions[element]; declared && counts(element) {
 			highest = max(highest, versions.Since)
 		}
 		return highest < manifest.maxSince

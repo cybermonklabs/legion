@@ -573,6 +573,21 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 		}
 	}
 
+	t.Run("an approved document with a decision", func(t *testing.T) {
+		t.Parallel()
+		want := strings.Replace(document(linked), "The last line.\n", ":::decision{#d1 replaced=\"false\"}\nThe census runs first.\n:::\n\nThe last line.\n", 1)
+		_, artifactID := createDocument(t, current.process, project, "An approved picture", want)
+		requireReadings(t, artifactID, "the document's creation", want)
+		current.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+		last := "The last line."
+		for _, writer := range []documentSide{previous, current} {
+			line := "An edit on the " + writer.name + "."
+			editReadOn(t, writer, writer, artifactID, last, line)
+			want, last = strings.Replace(want, last, line, 1), line
+			requireReadings(t, artifactID, line, want)
+		}
+	})
+
 	t.Run("a link set and removed again", func(t *testing.T) {
 		t.Parallel()
 		issue, _ := createDocument(t, current.process, project, "A picture's link", "The picture stands in a file.\n")

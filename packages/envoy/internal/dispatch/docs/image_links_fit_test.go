@@ -129,6 +129,49 @@ func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
 	}
 }
 
+func TestAnUploadPastTheBoundByItsImageLinksIsWeighedAsTheTextItStores(t *testing.T) {
+	t.Parallel()
+	renderings := func(t *testing.T, line string) (linked, unlinked string) {
+		t.Helper()
+		tree, err := pmdoc.ParseForWrite(line, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if linked, err = pmdoc.Render(tree); err != nil {
+			t.Fatal(err)
+		}
+		without, _ := pmdoc.WithoutImageLinks(tree)
+		if unlinked, err = pmdoc.Render(without); err != nil {
+			t.Fatal(err)
+		}
+		return linked, unlinked
+	}
+	t.Run("a link whose title ends the HTML tag that the text before it opens", func(t *testing.T) {
+		t.Parallel()
+		const line = "\\<a b='&[![x](/i)](/`u \"'>\")\n"
+		_, unlinked := renderings(t, line)
+		filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(unlinked)-len("\n\n"))
+		if stored, err := SeedRendering(line + "\n" + filler + "\n"); err != nil || stored != unlinked+"\n"+filler+"\n" {
+			t.Errorf("a text that fits to the byte without its link is stored as %d bytes opening %.60q (%.200v), want %d opening %q", len(stored), stored, err, pmdoc.MaxDocumentBytes, unlinked)
+		}
+		if stored, err := SeedRendering(line + "\n" + filler + "a\n"); !errors.Is(err, ErrDocumentTooLarge) {
+			t.Errorf("a text one byte too large without its link is stored as %d bytes (%.200v), want ErrDocumentTooLarge", len(stored), err)
+		}
+	})
+	t.Run("a link without which the text before it is an address, and longer", func(t *testing.T) {
+		t.Parallel()
+		const line = "www.\\][![x](/i)](/u)\n"
+		linked, unlinked := renderings(t, line)
+		if len(unlinked) <= len(linked) {
+			t.Fatalf("%q is no longer than %q", unlinked, linked)
+		}
+		filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(linked)-len("\n"))
+		if stored, err := SeedRendering(line + "\n" + filler + "\n"); !errors.Is(err, ErrDocumentTooLarge) {
+			t.Errorf("a text too large with its link and larger without is stored as %d bytes (%.200v), want ErrDocumentTooLarge", len(stored), err)
+		}
+	})
+}
+
 func TestAWriteTooLargeWithAndWithoutItsImageLinksIsRefusedAsWithoutThem(t *testing.T) {
 	t.Parallel()
 	prose := strings.TrimSpace(strings.Repeat("word ", 220_000))

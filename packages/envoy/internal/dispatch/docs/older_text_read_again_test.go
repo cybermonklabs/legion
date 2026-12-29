@@ -27,7 +27,7 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 		{"a changed document of the renderer before", plain, 12, plain + "\nA line more.\n", true, false},
 		{"a change that keeps the length", plain, 12, changed, true, false},
 		{"the same document", plain, 12, plain, false, false},
-		{"a picture gets a link", plain, 12, linked, true, true},
+		{"a picture gets a link", plain, 12, linked, true, false},
 		{"a picture gets a link and the document a line", plain, 12, linked + "\nA line more.\n", true, false},
 		{"a changed document of an older renderer", plain, 11, changed, true, true},
 		{"a changed document of this renderer", plain, pmdoc.RendererVersion, changed, true, false},
