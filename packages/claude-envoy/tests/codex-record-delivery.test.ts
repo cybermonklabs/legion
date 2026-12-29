@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { existsSync, renameSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
@@ -23,6 +23,7 @@ import {
   NO_ANSWER,
   REFUSED,
   type RelayedFrame,
+  toolCallRow,
   toolResultRow,
   turnEnded,
   turnInterrupted,
@@ -424,6 +425,26 @@ test("a person's words that the hook gave Codex are not shown again after a kill
   journal.append(hookContextRow(context))
   await run.start(journal)
   expect(await run.relay(asked)).toBe("done")
+})
+
+test("two messages that one hook gave Codex are not shown again after a kill, though the hook's index is lost", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted, toolCallRow())
+  await run.start(journal)
+  const frames = {
+    first: run.person(FIRST_SEND, "Ship it."),
+    second: run.person(SECOND_SEND, "Tag it."),
+  }
+  for (const frame of Object.values(frames)) run.send(frame)
+  await run.until("both messages waiting for a hook", () => run.waiting() === 2)
+  const context = await run.postToolUse()
+  await run.kill()
+  rmSync(join(codexInboxDirectory(run.state, THREAD), "contexts"), { recursive: true })
+  journal.append(hookContextRow(context), turnEnded)
+  await run.start(journal)
+  expect(await run.fates(frames)).toEqual({ first: "done", second: "done" })
+  expect(run.queuedRuns()).toBe(0)
 })
 
 test.each([

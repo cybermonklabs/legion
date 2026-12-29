@@ -6,6 +6,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
@@ -658,44 +659,87 @@ test("a take that a later hook made during the look stays with that hook", async
   }
 })
 
-test("while a hook's index cannot be read, the second message of its output is neither shown nor lost", async () => {
-  const f = await fixture()
-  const identity: HandledIdentity = {
-    sessionId: THREAD,
-    source: "dispatch",
-    person: {
-      resource: "message",
-      id: "second",
-      target: `session:${THREAD}`,
-      mode: "steer",
-      attempt: 1,
-    },
-  }
-  const second = { ...person, content: "Tag it.", dispatchMessageId: "second", identity }
-  try {
-    await f.accept(identity)
-    f.rollout.append(turnStarted, toolCallRow())
-    await putInbox(f.inbox, person)
-    const name = await putInbox(f.inbox, second)
-    const context = contextOf((await runHook(f)).stdout)
-    expect(context).toBe(inboxContext([person, second]))
-    const [index = ""] = filesIn(f, "contexts")
-    const file = join(f.inbox, "contexts", index)
-    const kept = join(f.home, index)
-    renameSync(file, kept)
-    mkdirSync(file)
-    f.rollout.append(hookContextRow(context), turnEnded)
+const secondIdentity: HandledIdentity = {
+  sessionId: THREAD,
+  source: "dispatch",
+  person: {
+    resource: "message",
+    id: "second",
+    target: `session:${THREAD}`,
+    mode: "steer",
+    attempt: 1,
+  },
+}
+const second: CodexInboxItem = {
+  ...person,
+  content: "Tag it.",
+  dispatchMessageId: "second",
+  identity: secondIdentity,
+}
 
-    expect((await f.records.whereShown(identity, THREAD)).kind).toBe("unavailable")
-    const held = { thread: THREAD, item: second, takes: await hookTakes(f.inbox, name) }
-    const answer = f.takes().answer(THREAD, held)
-    rmSync(file, { recursive: true })
-    renameSync(kept, file)
-    expect(await answer).toBe("shown")
+async function bothInOneHook(f: Fixture) {
+  await f.accept(secondIdentity)
+  f.rollout.append(turnStarted, toolCallRow())
+  const held = [
+    { item: person, name: await putInbox(f.inbox, person) },
+    { item: second, name: await putInbox(f.inbox, second) },
+  ]
+  const context = contextOf((await runHook(f)).stdout)
+  expect(context).toBe(inboxContext([person, second]))
+  const [index = ""] = filesIn(f, "contexts")
+  const takes = f.takes()
+  return {
+    index: join(f.inbox, "contexts", index),
+    append: () => f.rollout.append(hookContextRow(context), turnEnded),
+    answers: () =>
+      Promise.all(
+        held.map(async ({ item, name }) =>
+          takes.answer(THREAD, { thread: THREAD, item, takes: await hookTakes(f.inbox, name) }),
+        ),
+      ),
+  }
+}
+
+test("while a hook's index cannot be read, the messages of its output are neither shown nor lost", async () => {
+  const f = await fixture()
+  try {
+    const both = await bothInOneHook(f)
+    const kept = join(f.home, "index.json")
+    renameSync(both.index, kept)
+    mkdirSync(both.index)
+    both.append()
+
+    expect((await f.records.whereShown(secondIdentity, THREAD)).kind).toBe("unavailable")
+    const answers = both.answers()
+    rmSync(both.index, { recursive: true })
+    renameSync(kept, both.index)
+    expect(await answers).toEqual(["shown", "shown"])
   } finally {
     await f.close()
   }
 })
+
+const lostIndexes: readonly (readonly [string, (index: string) => void])[] = [
+  ["is gone", (index) => rmSync(index)],
+  ["was cut off", (index) => truncateSync(index, 20)],
+  ["is empty", (index) => truncateSync(index, 0)],
+  ["names no messages", (index) => writeFileSync(index, "{}")],
+]
+
+test.each(lostIndexes)(
+  "where a hook's index %s, neither message of its output is given again",
+  async (_state, lose) => {
+    const f = await fixture()
+    try {
+      const both = await bothInOneHook(f)
+      lose(both.index)
+      both.append()
+      expect(await both.answers()).toEqual(["shown", "shown"])
+    } finally {
+      await f.close()
+    }
+  },
+)
 
 test("a hook that takes only a status line keeps no notes", async () => {
   const f = await fixture()

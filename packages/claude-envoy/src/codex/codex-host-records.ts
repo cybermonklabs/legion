@@ -316,6 +316,9 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     return header === INBOX_CONTEXT_HEADER ? blocks : []
   }
 
+  const printedLabels = (text: string): readonly DispatchItemLabel[] =>
+    contextBlocks(text).flatMap((block) => readDispatchItemLabel(block) ?? [])
+
   function hookIdentities(
     accepted: readonly HostRecordPayloads["acceptance-attempt"][],
     row: CodexRecordRow,
@@ -331,10 +334,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       return known.flatMap((each) => (each.attempt === shown ? [each.identity] : []))
     }
     const items = hookItems(row.text)
-    if (items === undefined) {
-      const label = contextBlocks(row.text).map(readDispatchItemLabel).find(Boolean)
-      return label === undefined ? [] : labelled(label)
-    }
+    if (items === undefined) return printedLabels(row.text).flatMap(labelled)
     return items.flatMap(({ identity, dispatchMessageId: messageId, dispatchAttempt: attempt }) => {
       if (identity !== undefined) return identity.sessionId === binding.sessionId ? [identity] : []
       return messageId === undefined ? [] : labelled({ messageId, attempt })
@@ -343,9 +343,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
 
   function hookLabels(text: string): readonly DispatchItemLabel[] {
     const items = hookItems(text)
-    if (items === undefined) {
-      return contextBlocks(text).flatMap((block) => readDispatchItemLabel(block) ?? [])
-    }
+    if (items === undefined) return printedLabels(text)
     return items.flatMap(({ dispatchMessageId, dispatchAttempt, identity }) => {
       const messageId = dispatchMessageId ?? identity?.person?.id
       return messageId === undefined

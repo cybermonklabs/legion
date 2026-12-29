@@ -283,7 +283,7 @@ test("a label that names a message this session never accepted shows nothing", a
   expect(await records.findRow(PERSON, attemptOf(1))).toEqual({ kind: "absent" })
 })
 
-test("the words of a message in a hook context name no other message, whether they quote its label or its card", async () => {
+test("a label that a message in a hook context quotes names its message only where the hook's own record is lost, and a quoted card never does", async () => {
   const { home, state, open } = homes()
   const records = open(THREAD)
   const quotedPost = { ...attemptOf(1), person: { ...attemptOf(1).person, id: "message-2" } }
@@ -304,7 +304,7 @@ test("the words of a message in a hook context name no other message, whether th
     quotedPost: (await records.findRow(PERSON, quotedPost as HandledIdentity)).kind,
     cards: found(await records.listLegacyRows()).filter(({ identity }) => identity.eventId),
   })
-  expect(await look()).toEqual({ own: "found", quotedPost: "absent", cards: [] })
+  expect(await look()).toEqual({ own: "found", quotedPost: "found", cards: [] })
 
   const inbox = codexInboxDirectory(state, THREAD)
   await putInbox(inbox, item)

@@ -41,6 +41,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The thread's records belong to one journal over all of its rollouts, so going back does not change it, while each row names the rollout that holds it.
   A hook's context labels a person's words with their message and attempt.
   Where the hook's own record of that context is lost, or names no identity because an earlier release put the message in the inbox, the label says which accepted attempt was shown.
+  Where that record is lost, each label at the start of a paragraph counts if the session accepted the attempt that it names: no message of a hook that gave Codex several shows again, and one whose exact label another message quotes counts as shown.
   A label without an attempt, which an earlier release wrote, stands for the latest attempt accepted before the row.
   The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
