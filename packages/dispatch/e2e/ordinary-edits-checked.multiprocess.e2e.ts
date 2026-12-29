@@ -1048,7 +1048,7 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
   }
 });
 
-const MARKER_MS = 30_000;
+const MARKER_MS = 5_000;
 
 async function receivesNothingOf(
   page: OnePage,
