@@ -134,6 +134,7 @@ internal/dispatch/api.(*server).writeUserIssueState
 internal/dispatch/api.(*statusChangeRun).finish
 =======
 internal/dispatch/api.putIssueRoleHoldersFrom[...]
+<<<<<<< 50fbadfcd98eac65401aab6a50f550613bcc37a4
 >>>>>>> e611e09cb95fd44c6b74ba2283dce2419a21ba52
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
@@ -148,11 +149,12 @@ internal/dispatch/delivery.applyWindowSourceTx
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.writeRepositoryBranch
 internal/dispatch/delivery.writeWindowFacts
+=======
+>>>>>>> 9203d2c2aee93cd579737d130a1492bd73487245
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
 internal/dispatch/docs.(*DecisionStep).restoreIssue
 internal/dispatch/docs.(*Service).CloseDeletedRoom
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
-internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).indexOwedDocument
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
@@ -164,24 +166,11 @@ internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
-internal/dispatch/graphcensus.markStaleBatch
 internal/dispatch/graphcensus.writeAskBatch
 internal/dispatch/graphcensus.writeAskFollowerBatch
-internal/dispatch/graphcensus.writeBlockBatch
-internal/dispatch/graphcensus.writeBlockRefBatch
-internal/dispatch/graphcensus.writeCommentBatch
-internal/dispatch/graphcensus.writeEndedPreventions
 internal/dispatch/graphcensus.writeObjectBatch
 internal/dispatch/graphcensus.writeScopeBatch
-internal/dispatch/mergebot/mergebotstore.(*Store).RecordGroup
-internal/dispatch/mergebot/mergebotstore.(*Store).transition
-internal/dispatch/mergewindow.publicationJournal.reserveCheckWrite
-internal/dispatch/mergewindow.storeStackLending
-internal/dispatch/privateprojects.(*Writer).repairOne
 internal/dispatch/refs.IndexOwedItemBlocks
 internal/dispatch/refs.ReindexOwed
 internal/dispatch/refs.ReindexScopeSource
 internal/dispatch/refs.markStaleExcerptsBatch
-internal/dispatch/refs.replaceInTx
-internal/dispatch/startup.(*Announcer).announce
-internal/dispatch/store/projectowners.EnsureProjectOwners

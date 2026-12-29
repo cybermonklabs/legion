@@ -424,6 +424,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+<<<<<<< 50fbadfcd98eac65401aab6a50f550613bcc37a4
 <<<<<<< 6996bd6b521c454be9be8e4e42c96f82d7ff4221
 <<<<<<< cfab6296b01fba58d61cac63cd98657740bcbe82
 		{"the edits of an issue's two documents, and its comments", func(t *testing.T, process *turnProcess) turnScene {
@@ -665,6 +666,19 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			}
 		}},
 >>>>>>> 4de266d3f822c05cfe1d20d13e6f2a9db2a87cfa
+=======
+		{"a repository's deploys", func(t *testing.T, handler http.Handler) turnScene {
+			created(t, "create the issue that names the repository", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "TEST", "title": "Deployed", "spec": "alpha\n", "repo": "acme/widgets", "force": true}, "alice"))
+			deploy := func(program string) turnRequest {
+				return turnRequest{name: "the deploy of " + program, method: http.MethodPost, target: "/api/v2/deploys", body: deployBody(program, afterMergeC2)}
+			}
+			return turnScene{
+				holds: deploy("holder"),
+				wait:  turnRequests(turnWriters, func(i int) turnRequest { return deploy(fmt.Sprintf("program-%d", i)) }),
+			}
+		}},
+>>>>>>> 9203d2c2aee93cd579737d130a1492bd73487245
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

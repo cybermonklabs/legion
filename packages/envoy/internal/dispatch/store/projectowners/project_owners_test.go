@@ -161,6 +161,34 @@ func TestAnInsertWithNoOwnerTakesTheDefaultAssignee(t *testing.T) {
 	}
 }
 
+func TestTheBootsFillWaitsForABusyProjectWithNoConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openBeforeProjectAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into people (email) values ($1)`, ownerFallback); err != nil {
+		t.Fatalf("seed people before %d: %v", projectAccessVersion, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee)
+		values ('STRAY', 'Its default never signed in', 'gone@example.com')`); err != nil {
+		t.Fatalf("seed a project before %d: %v", projectAccessVersion, err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate to head: %v", err)
+	}
+	busy := store.ProjectOwner("STRAY")
+	storetest.RequireWaitWithoutConnection(t, database, busy, "the fill of a project's owner", func(ctx context.Context) error {
+		return EnsureProjectOwners(ctx, database.Pool, ownerFallback, func(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
+			if err := store.LockOwner(ctx, tx, busy); err != nil {
+				return nil, err
+			}
+			return giveByUpdate(ctx, tx, key, owner)
+		})
+	})
+	if got := projectOwner(t, database, "STRAY"); got != ownerFallback {
+		t.Errorf("project STRAY owner = %q, want %q", got, ownerFallback)
+	}
+}
+
 func giveByUpdate(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
 	_, err := tx.Exec(ctx, `update projects set owner = $2 where key = $1 and owner is null`, key, owner)
 	return nil, err
