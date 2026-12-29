@@ -193,15 +193,17 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string) err
 			continue
 		}
 		if err == nil {
-			err = collectGenerations(filepath.Join(dir, "staging"), true)
+			err = collectGenerations(filepath.Join(dir, "staging"), stagingGenerations)
+			bases := filepath.Join(dir, "bases")
 			if engine == engineHash {
+				err = errors.Join(err, collectGenerations(bases, detachedGenerations))
 				cmd := c.command(ctx, "base", "gc", "--repo", repo)
 				cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_DIR="+filepath.Join(c.Root, engine), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
 				if output, cmdErr := cmd.CombinedOutput(); cmdErr != nil {
 					err = errors.Join(err, fmt.Errorf("codegraph base gc: %w: %s", cmdErr, output))
 				}
 			} else {
-				err = errors.Join(err, collectGenerations(filepath.Join(dir, "bases"), false))
+				err = errors.Join(err, collectGenerations(bases, retiredGenerations))
 				if err == nil {
 					err = removeEmptyRepo(dir)
 				}
@@ -216,7 +218,15 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string) err
 
 const deletingGenerationPrefix = ".deleting-"
 
-func collectGenerations(dir string, staging bool) error {
+type generationCollection int
+
+const (
+	stagingGenerations generationCollection = iota
+	retiredGenerations
+	detachedGenerations
+)
+
+func collectGenerations(dir string, collection generationCollection) error {
 	if ok, err := storeDirectory(dir); !ok || err != nil {
 		return err
 	}
@@ -232,11 +242,11 @@ func collectGenerations(dir string, staging bool) error {
 			}
 			continue
 		}
-		if !ValidGeneration(id) {
+		if collection == detachedGenerations || !ValidGeneration(id) {
 			continue
 		}
 		generation := filepath.Join(dir, id)
-		if err := collectGeneration(generation, staging); err != nil {
+		if err := collectGeneration(generation, collection == stagingGenerations); err != nil {
 			failures = append(failures, fmt.Errorf("collect %s: %w", generation, err))
 		}
 	}

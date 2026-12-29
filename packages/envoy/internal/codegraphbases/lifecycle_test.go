@@ -158,6 +158,27 @@ func TestStoreGCResumesInterruptedGenerationDeletion(t *testing.T) {
 	lifecycleExists(t, unrecognized, true)
 }
 
+func TestStoreGCResumesInterruptedBaseDeletionAfterEngineRollback(t *testing.T) {
+	root := t.TempDir()
+	engine := strings.Repeat("a", 64)
+	bases := filepath.Join(root, engine, lifecycleRepo, "bases")
+	detached := filepath.Join(bases, ".deleting-"+lifecycleGeneration)
+	live := filepath.Join(bases, lifecycleOtherGeneration)
+	unrecognized := filepath.Join(bases, ".deleting-unrecognized")
+	for _, dir := range []string{detached, live, unrecognized} {
+		lifecycleWrite(t, filepath.Join(dir, "codegraph.db"), "remaining bytes")
+	}
+	lifecycleWrite(t, filepath.Join(live, "lease"), "")
+
+	c := Consumer{Root: root, CodeGraph: lifecycleCLI(t, "exit 0\n")}
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, detached, false)
+	lifecycleExists(t, live, true)
+	lifecycleExists(t, unrecognized, true)
+}
+
 func TestStoreGCDetachesGenerationBeforeRemovingItsFiles(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("a privileged process can remove the protected fixture file")
