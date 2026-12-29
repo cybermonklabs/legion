@@ -341,10 +341,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		ownSignIn = holder
 	}
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
-			expires_at = case
-				when $4 and not exists (select 1 from oauth_actor_bindings actor
-					where actor.session = $1 and actor.ended_at is null and actor.holder is distinct from $2) then `+heldByConfiguration+`
-				when principal = $2 then greatest(expires_at, $3) else $3 end,
+			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end,
 			pane = $10 and not $4
 		where session = $1 and (principal = $2
 			or (not exists (select 1 from oauth_actor_bindings actor
