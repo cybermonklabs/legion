@@ -1,0 +1,1 @@
+alter table workflow_run_report_acceptances drop column original_reply;

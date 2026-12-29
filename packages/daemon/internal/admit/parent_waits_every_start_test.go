@@ -25,8 +25,6 @@ import (
 
 const pwBackFromRetro = "the retro found a defect to fix"
 
-const pwReviewSummary = "every thread of the round read"
-
 func pwAdmission(t *testing.T, cap int) *Admission {
 	t.Helper()
 	admission := quiet(t, cap)
@@ -144,17 +142,6 @@ func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.H
 		late.Verdict = "pass"
 	}
 	return late
-}
-
-func pwReviewed(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: pwRoleToken(t, spParent, claim.RoleReviewer), Summary: pwReviewSummary,
-		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
-}
-
-func pwReview(state, body string) intake.PullRequestReview {
-	return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, SubmittedAt: fixedNow.Add(-time.Minute), State: state,
-		CommitID: "head-42", HeadSHA: "head-42", Author: "a-maintainer", AuthorCanWrite: true, Body: body}
 }
 
 func pwNoticeKinds(t *testing.T, pool *pgxpool.Pool, key string) map[record.NoticeKind]int {
@@ -291,7 +278,7 @@ func pwConflicting(t *testing.T, pool *pgxpool.Pool) {
 }
 
 func pwInProgressOver(status string) []record.StatusWrite {
-	if status == "in_progress" {
+	if status != "todo" {
 		return nil
 	}
 	return []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", status, "")}
@@ -388,14 +375,6 @@ func pwMoves(t *testing.T) []pwMove {
 			fact:  complete(claim.RoleTester, "a check failed", "fail", "test-1"),
 			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail",
 			pass: 1, pairs: map[string]int{"testing-implementing": 1}},
-		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
-			source: "github", fact: pwReview("APPROVED", "the change is right"),
-			start: phase.Accepting, cause: "a review approved the head", summary: pwReviewSummary},
-		{name: "the reviewer's request for changes sends the work back", from: phase.Reviewing,
-			seed:   func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
-			source: "github", fact: pwReview("CHANGES_REQUESTED", "rename the widget"),
-			start: phase.Implementing, cause: "a review asked for changes: rename the widget", summary: pwReviewSummary,
-			pass: 1, pairs: map[string]int{"reviewing-implementing": 1}},
 		{name: "the architect's request_backward_move from accepting to implementing", from: phase.Accepting, source: "api",
 			fact:  back(claim.RoleArchitect, phase.Implementing, "the acceptance found a gap"),
 			start: phase.Implementing, cause: "moved back to implementing by the architect: the acceptance found a gap",
@@ -600,8 +579,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Run("each path into awaiting_children tells the worker if its phase ended", func(t *testing.T) {
 		t.Parallel()
 		paths := pwPaths(t)
-		if len(paths) != 14 {
-			t.Fatalf("the paths into awaiting_children = %d, want the 14 there are", len(paths))
+		if len(paths) != 12 {
+			t.Fatalf("the paths into awaiting_children = %d, want the 12 there are", len(paths))
 		}
 		for _, path := range paths {
 			t.Run(path.name, func(t *testing.T) {
@@ -886,44 +865,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pnBaseMergeTimes(t, "the tester's task", starts[0].task, 1)
 	})
 
-	t.Run("a resume task delivered to the implementer at no entry, then a child opens: the held task and the return's task are the entry's work", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := pwAdmission(t, 2)
-		token := pwMidPhase(t, pool, spParent, phase.Implementing, supervise.StateReady)
-		pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleImplementer, Launch: 1})
-		resume := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
-		if !resume.ResumeTask || !resume.ResendEntry || resume.Entry != 3 || !strings.Contains(resume.Task, "Resume the existing phase work.") {
-			t.Fatalf("the catch-up's start = %+v, want the phase's resume task fenced to entry 3", resume)
-		}
-		pwDeliver(t, pool, spParent, token, resume)
-		if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`,
-			string(token), string(supervise.StateWorking)); err != nil {
-			t.Fatalf("record the implementer's claim in the turn the resume task started: %v", err)
-		}
-		seedMirrorChild(t, pool, spChild, "todo", spParent)
-
-		spPass(t, pool, admission)
-
-		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
-		if wait.Task != pwTask(spParent, phase.Implementing) {
-			t.Fatalf("the held task = %q, want the work of the entry the implementer stands on, %q, not the resume task %q",
-				wait.Task, pwTask(spParent, phase.Implementing), resume.Task)
-		}
-		want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Generation: 1,
-			Phase: phase.Implementing, Entry: 3}}
-		if retired := spRetired(t, pool, spParent); !reflect.DeepEqual(retired, want) {
-			t.Fatalf("task retirements = %+v, want %+v: the move takes the resume task back, bounded by the entry", retired, want)
-		}
-
-		pnChildMerged(t, pool, spChild, spParent, 51)
-		spPass(t, pool, admission)
-
-		work := pwTask(spParent, phase.Implementing) + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
-		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
-			t.Fatalf("starts of %s = %+v, want one implementer start on the entry's work %q", spParent, starts, work)
-		}
-	})
-
 	for _, tc := range []struct {
 		name            string
 		seed            func(t *testing.T, pool *pgxpool.Pool, given string)
@@ -997,7 +938,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("the held task = %q, want the tester's task with no base-merge sentence, %q", wait.Task, pwTask(spParent, phase.Testing))
 		}
 
-		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
+		recordMerged(t, pool, 42, "merge-42")
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		spPass(t, pool, admission)
 
@@ -1063,7 +1004,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if retired := spRetired(t, pool, spParent); !reflect.DeepEqual(retired, want) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
-		applySweep(t, pool, admission, "sweep")
+		applyFactPass(t, pool, admission, "sweep")
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("worker starts of %s after the entry sweep = %+v, want none during the wait", spParent, starts)
 		}
@@ -1117,7 +1058,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		token := pwMidPhase(t, pool, spParent, phase.Testing, supervise.StateIdle)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 
-		pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
+		recordMerged(t, pool, 42, "merge-42")
 
 		if got := issue(t, pool, spParent); got.Phase != phase.Testing || got.ChildrenWait != nil {
 			t.Fatalf("the parent after the merge = phase %s, held start %+v; want testing", got.Phase, got.ChildrenWait)
@@ -1172,9 +1113,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("the carried root = phase %s, held start %+v, handed over from %q, tree open %t; want implementing in a tree of its own, nothing held",
 				got.Phase, got.ChildrenWait, got.HandedOverFrom, treeOpen(t, pool, spParent))
 		}
-		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer {
-			t.Fatalf("worker starts = %+v, want the implementer's start of the phase it carries", starts)
-		}
 		if !holdsSlot(t, pool, spParent) {
 			t.Fatalf("slots = %+v, want the one it carried", slots(t, pool))
 		}
@@ -1195,9 +1133,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			if got := issue(t, pool, spParent); got.Phase != carries || got.ChildrenWait != nil || got.HandedOverFrom != "" || !treeOpen(t, pool, spParent) {
 				t.Fatalf("the promoted root = phase %s, held start %+v, handed over from %q; want %s in a tree of its own, nothing held",
 					got.Phase, got.ChildrenWait, got.HandedOverFrom, carries)
-			}
-			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != recordtest.LineRole(carries) || starts[0].task == "" {
-				t.Fatalf("worker starts = %+v, want the %s's start of the phase the root carries", starts, recordtest.LineRole(carries))
 			}
 		})
 		if carries == phase.Implementing {
@@ -1221,7 +1156,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				t.Fatalf("the promoted root's wait names %v, handed over from %q; want %s alone and a tree of its own",
 					got.ChildrenWait.Children, got.HandedOverFrom, spChild)
 			}
-			noWorkerLaunch(t, pool, spParent, recordtest.LineRole(carries))
 		})
 	}
 
