@@ -28,7 +28,7 @@ var coverageComparisonTables = []string{
 
 var keptCoverageComparisonTables = []string{
 	"embedding_issue_sources", "search_coverage_counts", "search_coverage_deltas",
-	"search_coverage_filled", "search_coverage_issues",
+	"search_coverage_issues",
 }
 
 var upkeepCoverageComparisonTables = []string{
