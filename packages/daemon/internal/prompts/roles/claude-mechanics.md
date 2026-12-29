@@ -5,5 +5,5 @@
 - Use `Skill` with `<plugin>:<name>`. Use `legion` for Legion skills. Use `claude-envoy` for Dispatch, Envoy and `thermonuclear-code-quality`. Use `superpowers` or `compound-engineering` for their skills. If you cannot invoke a required skill with `Skill`, use `Read` on its `SKILL.md`.
 - Read applicable `AGENTS.md` guides yourself if Claude Code does not import them.
 - Use `Agent` for `task`. For a fresh reader that needs to load skills, select `general-purpose`. For other fresh readers, select `legion:fresh-reader`. For other tasks, select `legion:<agent>` if the task names an agent, or `general-purpose` if it does not.
-- Use the workspace named in your brief. Prepare it with the brief's command rather than `EnterWorktree`.
+- Use the workspace named in your brief for delivery. Prepare it with the brief's command rather than `EnterWorktree`. For recovery, follow “Recovery push” under “In an issue's pod”.
 - Treat messages starting with `envoy:` as Envoy messages.
