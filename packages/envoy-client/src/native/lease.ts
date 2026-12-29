@@ -368,12 +368,18 @@ export function kept(lease: Lease, now: number): LeaseChange | undefined {
   });
 }
 
+function isKnownLost({ standing, leaving }: Lease): boolean {
+  return leaving !== undefined && standing === "lost";
+}
+
 export function claimAgain(lease: Lease, now: number, random: () => number): LeaseChange {
+  if (isKnownLost(lease)) return change(lease);
   if (lease.leaving !== undefined) return holdOver(lease, now);
   return change(reclaimed(lease, now, random));
 }
 
 export function superseded(before: Lease, now: number): LeaseChange {
+  if (isKnownLost(before)) return change(before);
   const { open } = before;
   const isSoft = open?.verb === "claim" && open.mode === "soft";
   const isAsked = isSoft && outWish(before) !== undefined;
