@@ -20,22 +20,6 @@ DISPATCH_CI_ARCHIVES = {
             "linux-arm64": "7a329adeb60fe16e1e691cbd1892a8a3ea60352747a1759df2849510ab2a97e8",
         },
     ),
-    "dispatch_first_rollout_release_source": struct(
-        commit = "edb69e0d7588ec037847182e74a04a343a0664c9",
-        variant = "without-pi-shared",
-        sha256 = {
-            "linux-amd64": "a8eedc6f4aaaca466120b57d3e5b80d82ed36af09d2af029b546f9c0376fe918",
-            "linux-arm64": "768ce3f373a1f781e49d8c65d44f72ccf8b0b3a1be96c16bed3d664d450398c8",
-        },
-    ),
-    "dispatch_include_parent_release_source": struct(
-        commit = "62dcd0c3176ca25911611e2bb32d07d3f7bd01de",
-        variant = "without-pi-shared",
-        sha256 = {
-            "linux-amd64": "9b6f7fe22d40ed919a5f8b6d8b65d5ad08028f7139de647da927474f03d365c5",
-            "linux-arm64": "43569b0d722f4672b626de4a0fe10f101cc8895270fad703404ce4152989166f",
-        },
-    ),
     "dispatch_issue_create_source": struct(
         commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
         variant = "without-pi-shared",
@@ -58,22 +42,6 @@ DISPATCH_CI_ARCHIVES = {
         sha256 = {
             "linux-amd64": "b0b23c3d2a0a0f2cce83da89a88cd3c894aec0dae1748c4eeaabcb4001121eb5",
             "linux-arm64": "95f988286d5590025584e945ea23faa6763e85bc6a8a8b1bdc98a61410ae5f34",
-        },
-    ),
-    "dispatch_rank_first_release_source": struct(
-        commit = "4cf2bd80d2bb68ead8850588867fa1cc707a0461",
-        variant = "without-pi-shared",
-        sha256 = {
-            "linux-amd64": "f8dca3e7ced603b73bd19301d2f76532d39e69cd0be7160cd4a018eef96bddc3",
-            "linux-arm64": "0cfc59688557eba5693e9589e4888d59537cd28bbf43bc69df90503873ab922f",
-        },
-    ),
-    "dispatch_retry_rollback_release_source": struct(
-        commit = "6cece6d2631cdcae657df24b08c873a9acc6e08d",
-        variant = "without-pi-shared",
-        sha256 = {
-            "linux-amd64": "17e0f6b0d7367d6f8048ea8a217c50b412c9639888fa14a4d38568f06725fd87",
-            "linux-arm64": "956c065adf30a987ad0a4b2550e919d1195637aa19f9badda27df296e8518f57",
         },
     ),
     "dispatch_rollback_floor_release_source": struct(
