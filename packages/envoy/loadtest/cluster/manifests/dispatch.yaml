@@ -115,10 +115,40 @@ spec:
           hostnames: [sqladmin.googleapis.com]
         # @end
       terminationGracePeriodSeconds: __GRACE_SECONDS__
-      # @sqlproxy
-      # Production's Auth Proxy sidecar (packages/envoy/infra/gcp/dispatch_kube.go's dispatchAppPod), its
-      # connection name composed from the instance the run made.
+      # @initcontainers
       initContainers:
+        # @end
+        # @stubembed
+        # The server's embedder is named by the host that made the copy's vectors, production's own for a dump, and
+        # its embed queue calls that host from its start. This check reads the pod's hosts file and no database,
+        # so it stands before the Auth Proxy.
+        - name: embedder-host
+          image: __ENVOY_IMAGE__
+          terminationMessagePolicy: FallbackToLogsOnError
+          command: [/bin/sh, -c]
+          args:
+            - |
+              said=$(getent hosts "$1" | cut -d' ' -f1 | sort -u)
+              [ "$said" = "$2" ] || {
+                echo "the embedder's host leads to '$said', not to the stand-in's $2, so Dispatch does not start" >&2
+                exit 1
+              }
+            - embedder-host
+            - "__STUB_EMBED_ALIAS__"
+            - "__STUB_EMBED_IP__"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 256Mi
+        # @end
+        # @sqlproxy
+        # Production's Auth Proxy sidecar (packages/envoy/infra/gcp/dispatch_kube.go's dispatchAppPod), its
+        # connection name composed from the instance the run made.
         - name: cloud-sql-proxy
           image: __SQL_PROXY_IMAGE__
           restartPolicy: Always
@@ -155,7 +185,7 @@ spec:
               cpu: "__SQL_PROXY_CPU__"
               memory: __SQL_PROXY_MEMORY__
               ephemeral-storage: 256Mi
-      # @end
+        # @end
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__

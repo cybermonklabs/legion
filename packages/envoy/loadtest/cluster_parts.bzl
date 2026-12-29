@@ -78,6 +78,7 @@ CLUSTER_TEST_PARTS = [
     "layout-json",
     "background",
     "background-vectors",
+    "embedder-host",
     "prewindow",
     "prewindow-failures",
     "prewindow-copies",
