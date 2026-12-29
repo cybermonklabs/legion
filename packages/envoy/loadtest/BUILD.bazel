@@ -2165,7 +2165,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
-    data = ["run.go"],  # keep
+    data = [
+        "run.go",
+        "testdata/run-minutes/warmup.json",
+    ],  # keep
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/metrics",
