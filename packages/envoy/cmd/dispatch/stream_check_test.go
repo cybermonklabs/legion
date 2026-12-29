@@ -147,7 +147,7 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
 	hold.Release()
 	outbox := p.loggedLineAt(t, logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox"))
-	if checked := p.loggedLineAt(t, logLine("dispatch: NATS did not answer at start")); outbox.After(checked) {
+	if checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start")); outbox.After(checked) {
 		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
 	}
 }
