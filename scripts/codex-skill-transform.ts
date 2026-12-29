@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { isMap, isPair, isScalar, Pair, parseDocument, Scalar, YAMLMap } from "yaml";
+import { isMap, isPair, isScalar, parseDocument, type Scalar, type YAMLMap } from "yaml";
 
 export const CODEX_EXPLICIT_SKILLS: Readonly<
   Record<string, { readonly displayName: string; readonly shortDescription: string }>
@@ -141,15 +141,7 @@ export function enforcePolicyYaml(content: string): string {
   }
 
   if (!policyPairNode || !isMap(policyPairNode.value)) {
-    if (!policyPairNode) {
-      const policyMap = new YAMLMap();
-      policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)) as never);
-      root.add(new Pair(new Scalar("policy"), policyMap) as never);
-    } else {
-      const policyMap = new YAMLMap();
-      policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)) as never);
-      policyPairNode.value = policyMap;
-    }
+    doc.set("policy", doc.createNode({ allow_implicit_invocation: false }));
     return doc.toString({ flowCollectionPadding: false });
   }
 
@@ -157,7 +149,7 @@ export function enforcePolicyYaml(content: string): string {
   let aiValueNode: Scalar | undefined;
   for (const child of policyMap.items) {
     if (isPair(child) && isScalar(child.key) && child.key.value === "allow_implicit_invocation") {
-      if (isScalar(child.value)) aiValueNode = child.value as Scalar;
+      if (isScalar(child.value)) aiValueNode = child.value;
     }
   }
 
@@ -166,7 +158,7 @@ export function enforcePolicyYaml(content: string): string {
     return `${content.slice(0, start)}false${content.slice(valueEnd)}`;
   }
 
-  policyMap.add(new Pair(new Scalar("allow_implicit_invocation"), new Scalar(false)) as never);
+  (policyMap as YAMLMap).set("allow_implicit_invocation", false);
   return doc.toString({ flowCollectionPadding: false });
 }
 
