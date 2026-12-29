@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
+import { STOP_NOT_SAVED } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -87,13 +88,13 @@ describe("a card whose hand-over is saved first", () => {
   );
 
   test.each([
-    ["the note saves", false, "withdrawn"],
-    ["the recovered card's picture loads", true, "stop-not-known"],
-    ["the recovered own input's picture loads", true, "stop-not-known"],
-    ["the never-handed card's picture loads", false, "withdrawn"],
+    ["the note saves", false, "withdrawn", 0],
+    ["the recovered card's picture loads", true, "stop-not-known", 1],
+    ["the recovered own input's picture loads", true, "stop-not-known", 1],
+    ["the never-handed card's picture loads", false, "withdrawn", 1],
   ] as const)(
-    "a Stop while %s records %s's fixed outcome %s, also after a restart",
-    (stage, handedBefore, expected) =>
+    "a Stop while %s keeps its fixed outcomes and Retry rule across a restart",
+    (stage, handedBefore, expected, retryCopies) =>
       inRow(async () => {
         const dispatch = oncePerMessage();
         let journal = new ConfirmedJournal();
@@ -104,6 +105,13 @@ describe("a card whose hand-over is saved first", () => {
         let pictureAsked: () => boolean = () => false;
         if (stage === "the note saves") {
           await settlement(host, host.relay(1, personMail()));
+          expect(host.typed.map(({ text }) => text)).toEqual([WORDS]);
+          expect(
+            completionsIn(journal.rows).some(
+              ({ identity, outcome }) =>
+                identity.person?.attempt === 1 && outcome.kind === "conversation"
+            )
+          ).toBe(true);
           await host.startTurn();
           journal.hold(isHandOver);
           raw = personMail({ attempt: 2, mode: "aside" });
@@ -167,11 +175,24 @@ describe("a card whose hand-over is saved first", () => {
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(back.shown(WORDS)).toEqual([]);
+        expect(back.typed).toEqual([]);
+        await until(
+          "the untold withdrawal to become a saved unknown outcome",
+          rowProbe(() => recorded(kept, attempt) === "stop-not-known")
+        );
+        expect(back.dispatch.replies).toEqual(
+          expected === "withdrawn"
+            ? [{
+                path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+                body: expect.objectContaining({ attempt, error: STOP_NOT_SAVED }),
+              }]
+            : []
+        );
         const next = back.relay(3, personMail({ attempt: attempt + 1 }), { delivered: 1 });
         await settlement(back, next);
         expect(back.settled(next)).toEqual(["done"]);
-        expect(back.typed.length + back.shown(WORDS).length).toBe(1);
-        expect(recorded(kept, attempt)).toBe(expected);
+        expect(back.typed.length + back.shown(WORDS).length).toBe(retryCopies);
+        expect(recorded(kept, attempt)).toBe("stop-not-known");
       })()
   );
 
