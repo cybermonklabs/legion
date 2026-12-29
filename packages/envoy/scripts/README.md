@@ -1373,7 +1373,7 @@ A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of 
 script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
 `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/sessionlist`,
 `internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/ciphertoken`,
-`internal/cipherclient`, `natscred`, `internal/bus`, `scripts/testdata/revocation-probe`,
+`internal/cipherclient`, `internal/login/people`, `internal/login/people/rights`, `natscred`, `internal/bus`, `scripts/testdata/revocation-probe`,
 `infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
