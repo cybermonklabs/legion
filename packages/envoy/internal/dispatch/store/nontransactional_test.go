@@ -1544,7 +1544,6 @@ func TestANonTransactionalStepGivesItsConnectionBackWithTheSessionANewConnection
 // released connection.
 func TestANonTransactionalStepFreesTheKeyBeforeItsConnectionGoesBackToThePool(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store, got := handoffAfterTheBuild(t)
 	if got.locks != 0 {
 		t.Errorf("the session the pool gave out after the build holds %d advisory locks; want none: the build's step gave its connection back before it freed the migration key", got.locks)
@@ -1556,13 +1555,15 @@ func TestANonTransactionalStepFreesTheKeyBeforeItsConnectionGoesBackToThePool(t 
 	if len(late) > 0 {
 		t.Errorf("queries ran on a connection after the pool took it back: %q; want none: a step used its connection after it gave it back", late)
 	}
-	pooled, err := store.Pool.Acquire(ctx)
+	pooled, err := store.Pool.Acquire(testwait.ReadingContext(t))
 	if err != nil {
 		t.Fatalf("control: acquire the pool's connection: %v", err)
 	}
 	released := pooled.Conn()
 	pooled.Release()
-	_, _ = released.Exec(ctx, "select 1", pgx.QueryExecModeSimpleProtocol)
+	// pgx traces a query before it sends anything, so the watch records this one even if the pool
+	// retired the connection meanwhile; its error is no part of the control.
+	_, _ = released.Exec(testwait.ReadingContext(t), "select 1", pgx.QueryExecModeSimpleProtocol)
 	if after := got.releases.lateQueries(); len(after) == len(late) {
 		t.Fatalf("control: a query on a connection the test had released is not among %q: the watch proves nothing", after)
 	}
@@ -1715,6 +1716,7 @@ func TestANonTransactionalStepWhoseResetFailsClosesItsConnection(t *testing.T) {
 		err  error
 	}
 	builds := make(chan built, 1)
+	var held atomic.Pointer[pgx.Tx] // the lock the hook took, for the teardown to end
 	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
 		var b built
 		defer func() { builds <- b }()
@@ -1727,22 +1729,35 @@ func TestANonTransactionalStepWhoseResetFailsClosesItsConnection(t *testing.T) {
 		}
 		b.lock, b.err = blocker.Begin(ctx)
 		if b.err == nil {
+			held.Store(&b.lock)
 			_, b.err = b.lock.Exec(ctx, "lock table things in access share mode")
 		}
 		arm()
 		return b.err
 	}
 	running, stop := context.WithCancel(ctx)
-	t.Cleanup(stop)
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.migrate(running, thingsKindBuild) }()
+	finished := make(chan struct{})
+	// Teardown, registered before migrate starts, so it runs on every exit, a failure's included,
+	// and in this order (cleanups run last registered first): end the lock the build's step waits
+	// for, DISCARD ALL and then the backend's exit waiting for it, and then stop migrate and wait
+	// for it to return, before the test's connections and the pool close.
+	t.Cleanup(func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "migrate to return once the test stopped it", finished)
+	})
+	t.Cleanup(func() {
+		if lock := held.Load(); lock != nil {
+			end, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
+			defer cancel()
+			_ = (*lock).Rollback(end)
+		}
+	})
+	go func() {
+		defer close(finished)
+		migrated <- store.migrate(running, thingsKindBuild)
+	}()
 	build := testwait.Receive(t, "the build's statement to return", builds)
-	if build.lock != nil {
-		// Until DISCARD ALL has stopped waiting, the build's backend, and once the step closes it,
-		// its exit, wait for this lock: a failure below must not leave it held while the test's
-		// connections close, nor leave a backend that holds up the database's DROP DATABASE.
-		t.Cleanup(func() { _ = build.lock.Rollback(context.Background()) })
-	}
 	if build.err != nil {
 		t.Fatalf("hold the lock of the build's temporary table: %v", build.err)
 	}
@@ -1777,7 +1792,7 @@ func TestANonTransactionalStepWhoseResetFailsClosesItsConnection(t *testing.T) {
 		active, _, _, _ := discardState()
 		return struct{}{}, !active
 	})
-	if err := build.lock.Rollback(ctx); err != nil {
+	if err := build.lock.Rollback(testwait.ReadingContext(t)); err != nil {
 		t.Fatalf("end the lock on the build's temporary table: %v", err)
 	}
 	if err := testwait.Receive(t, "migrate to return", migrated); err != nil {
