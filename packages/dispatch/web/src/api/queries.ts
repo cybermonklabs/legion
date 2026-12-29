@@ -365,7 +365,8 @@ export const dismissedThreadsQuery = () =>
         ...(pageParam === undefined ? {} : { cursor: pageParam }),
       }),
     initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last: MyRepliesResponse) => last.next_cursor,
+    getNextPageParam: (last: MyRepliesResponse, all: MyRepliesResponse[]) =>
+      all[0]?.next_cursor ?? last.next_cursor,
   });
 
 export const myRepliesOwnerQuery = (
