@@ -1134,7 +1134,7 @@ func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startB
 func (m *Machine) StartTaskProcessForWait(ctx context.Context, id, binding string, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(context.WithValue(ctx, taskWaitStartKey{}, id), binding, matches, confirm, prepare)
+	return nil
 }
 
 func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, matches func(Claim) bool,
