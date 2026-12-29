@@ -1105,75 +1105,92 @@ def test_a_removal_that_python_announces_is_left_out_and_others_are_not(
     ]
 
 
-@uses("stat", "opendir")
-def test_a_look_at_a_file_that_os_scandir_listed_is_a_read(library: str, tmp_path: pathlib.Path):
+# What the library tells to Python's hooks of the looks by entries of os.scandir, once it learned how these look.
+ENTRIES = """
+    lib.watch_learn.argtypes = [ctypes.c_int]
+    lib.watch_learn(1)
+    for look in (os.DirEntry.stat, lambda e: e.stat(follow_symlinks=False), os.DirEntry.is_dir, os.DirEntry.is_file):
+        for place in ("/proc/self", os.open("/proc/self", os.O_RDONLY)):
+            look(next(e for e in os.scandir(place) if e.name == "exe"))
+    print(lib.watch_learn(0) > 0)
+    def hear(event, args):
+        if event == "incremental_watch.entry":
+            print(os.fsdecode(args[0]), "at" if args[1] == -100 else "from", args[2] >> 12)
+    sys.addaudithook(hear)
+    """
+FILE, DIRECTORY = "8", "4"
+
+
+@uses("stat", "lstat", "fstatat", "opendir", "watch_learn")
+def test_a_look_by_an_entry_of_os_scandir_is_told_to_python(library: str, tmp_path: pathlib.Path):
     (tmp_path / "d/sub").mkdir(parents=True)
     (tmp_path / "d/a.txt").write_text("a")
-    (tmp_path / "other.txt").write_text("b")
-    stage = """
-        import glob
-        print([e.stat().st_size for e in os.scandir(sys.argv[3])])
-        glob.glob("d/*"), list(os.walk("d")), os.path.exists("other.txt")
-        """
-    (notes, _), _ = host(library, tmp_path, stage.replace("sys.argv[3]", '"d"'))
-    assert [n for n in notes if n[0] == "r"] == [("r", str(tmp_path / "d/a.txt"))]
-    (notes, _), _ = host(
-        library,
-        tmp_path,
-        stage.replace("sys.argv[3]", '"nothing"').replace(
-            "print(", "print(os.makedirs('nothing'), "
-        ),
-    )
-    assert [n for n in notes if n[0] == "r"] == []
+    (tmp_path / "d/gone.txt").write_text("a")
+    (tmp_path / "d/link").symlink_to("a.txt")
+    look = """
+    entries = {e.name: e for e in os.scandir("d")}
+    os.remove("d/gone.txt")
+    for name in ("a.txt", "link", "sub"):
+        entries[name].stat()
+    entries["link"].stat(follow_symlinks=False)
+    try:
+        entries["gone.txt"].stat()
+    except FileNotFoundError:
+        pass
+    here = os.open("d", os.O_RDONLY)
+    [e.stat() for e in os.scandir(here) if e.name == "a.txt"]
+    """
+    (notes, _), said = host(library, tmp_path, ENTRIES + look)
+    at = [
+        f"d/a.txt at {FILE}",
+        f"d/link at {FILE}",
+        f"d/sub at {DIRECTORY}",
+        "d/link at 10",
+        "d/gone.txt at 0",
+    ]
+    assert said.splitlines() == ["True", *at, f"a.txt from {FILE}"]
+    assert [n for n in notes if n[0] in "rsl"] == []
 
 
-@pytest.mark.parametrize("count", [100, 1100])
-@uses("stat", "opendir")
-def test_a_look_through_os_scandir_is_a_read_in_each_of_many_directories(
-    count: int, library: str, tmp_path: pathlib.Path
+@uses("stat", "lstat", "opendir", "watch_learn")
+def test_another_look_in_a_directory_that_os_scandir_listed_is_not_told(
+    library: str, tmp_path: pathlib.Path
 ):
-    """More directories than the set of listed ones holds (1100): each look counts."""
-    for i in range(count):
-        (tmp_path / f"d{i}").mkdir()
-        (tmp_path / f"d{i}/f").write_text("f")
-    stage = f"""
-        entries = [e for i in range({count}) for e in os.scandir(f"d{{i}}")]
-        [e.stat() for e in entries]
-        """
-    (notes, _), _ = host(library, tmp_path, stage)
-    read = {text for kind, text in notes if kind == "r"}
-    assert [i for i in range(count) if str(tmp_path / f"d{i}/f") not in read] == []
-
-
-@uses("stat", "opendir")
-def test_an_entry_of_os_scandir_that_a_later_stage_looks_at_is_a_read_there(library: str, tmp_path: pathlib.Path):
+    """As when Python imports a module from there: it asks for the time of the source."""
     (tmp_path / "d").mkdir()
-    (tmp_path / "d/kept.txt").write_text("kept")
-    stage = f"""
-        entries = list(os.scandir("d"))
-        lib.watch_end()
-        assert lib.watch_begin({os.fsencode(tmp_path / "later.notes")!r}) == 0
-        [e.stat() for e in entries]
-        """
-    host(library, tmp_path, stage)
-    assert ("r", str(tmp_path / "d/kept.txt")) in read(tmp_path / "later.notes")[0]
+    (tmp_path / "d/plugin.py").write_text("")
+    look = """
+    import glob
+    list(os.scandir("d")), list(os.walk("d")), glob.glob("d/*")
+    os.stat("d/plugin.py"), os.lstat("d/plugin.py"), os.path.exists("d/plugin.py")
+    here = os.open("d", os.O_RDONLY)
+    os.stat("plugin.py", dir_fd=here)
+    sys.path.insert(0, "d")
+    import plugin
+    """
+    (notes, _), said = host(library, tmp_path, ENTRIES + look)
+    assert said == "True\n" and [n for n in notes if n[0] in "rsl"] == []
 
 
-@uses("lstat", "opendir", "watch_own_listing")
-def test_what_the_watch_lists_itself_leaves_a_look_a_look(library: str, tmp_path: pathlib.Path):
+@uses("openat", "fdopendir", "mkdirat", "renameat", "linkat", "symlinkat", "unlinkat")
+def test_what_python_announced_from_an_open_directory_is_left_out(
+    library: str, tmp_path: pathlib.Path
+):
     (tmp_path / "d").mkdir()
-    (tmp_path / "d/there").write_text("there")
-    stage = """
-        lib.watch_own_listing.argtypes = [ctypes.c_int]
-        lib.watch_own_listing(1)
-        list(os.scandir("d"))
-        lib.watch_own_listing(0)
-        os.lstat("d/there")
-        """
-    (notes, _), _ = host(library, tmp_path, stage)
-    assert ("r", str(tmp_path / "d/there")) not in notes
-    (notes, _), _ = host(library, tmp_path, stage.replace("lib.watch_own_listing(1)", "pass"))
-    assert ("r", str(tmp_path / "d/there")) in notes
+    (tmp_path / "d/a.txt").write_text("a")
+    look = """
+    here = os.open("d", os.O_RDONLY)
+    os.close(os.open("a.txt", os.O_RDONLY, dir_fd=here))
+    os.listdir(here), list(os.scandir(here))
+    os.mkdir("new", dir_fd=here)
+    os.rmdir("new", dir_fd=here)
+    os.link("a.txt", "b.txt", src_dir_fd=here, dst_dir_fd=here)
+    os.rename("b.txt", "c.txt", src_dir_fd=here, dst_dir_fd=here)
+    os.symlink("a.txt", "link", dir_fd=here)
+    os.remove("c.txt", dir_fd=here)
+    """
+    (notes, _), _ = host(library, tmp_path, look)
+    assert [n for n in notes if str(tmp_path) in n[1]] == []
 
 
 @uses("mkdir", "opendir", "watch_own_listing")

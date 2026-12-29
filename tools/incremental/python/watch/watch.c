@@ -52,9 +52,9 @@
 // path (it was removed), the note is lost. A note is written after the call, but X, C, v and n before it. What the caller
 // gave is read only where the call did not fail with EFAULT, or by a copy that the kernel makes (process_vm_readv), so
 // that a pointer that can't be read fails as it would without this library. In the process that called watch_begin (and
-// its forks), a call from the interpreter itself, the main program or libpython, with no directory descriptor is left
-// out where Python's own hooks hear it: a look always, an open, listing, mkdir, rename, link or removal where Python
-// announced it by an audit event just before, in the same thread (see `left_out`).
+// its forks), a call from the interpreter itself, the main program or libpython, is left out where Python's own hooks hear
+// it: a look always, an open, listing, mkdir, rename, link or removal where Python announced it by an audit event just
+// before, in the same thread (see `left_out`).
 //
 // A program that is started is looked at, by opening its file, unless what was found is kept already. A file that the
 // process has open is not opened: closing any descriptor of a file lets go of the locks (fcntl) that the process holds on
@@ -384,6 +384,11 @@ static struct {
     void *(*failed)(void);
     void (*clear)(void);
 } python;
+static struct {
+    int (*tell)(const char *, const char *, ...);
+    int (*lock)(void);
+    void (*unlock)(int);
+} audit;
 
 // Who asks for a listing, by the file of its code: LISTS for the import system, LISTS | PACKAGES for importlib.metadata.
 static unsigned asker(const char *file, size_t size) {
@@ -456,6 +461,9 @@ static void hook_python(int always) {
                                     dlsym(RTLD_DEFAULT, "PyErr_Clear")};
         if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear)
             python = found;
+        __typeof__(audit) tells = {dlsym(RTLD_DEFAULT, "PySys_Audit"), dlsym(RTLD_DEFAULT, "PyGILState_Ensure"),
+                                   dlsym(RTLD_DEFAULT, "PyGILState_Release")};
+        if (python.clear && tells.tell && tells.lock && tells.unlock) audit = tells;
         hooked = add && add(hear_python, NULL) == 0;
     }
     if (interpreters < 0 && (always || hooked == 1)) {
@@ -480,54 +488,29 @@ static int left_out(unsigned what, int dir, const void *from) {
         announced = had & ~(LISTS | PACKAGES);
         return dir != AT_FDCWD ? 0 : had & PACKAGES ? 2 : 1;
     }
-    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
-    if (had & what) announced = had & ~what;
-    return dir == AT_FDCWD && (had & what);
+    if (what == LOOKS || hooked != 1) return 1;
+    announced = had & ~what;
+    return !!(had & what);
 }
 
-// os.scandir gives DirEntry.stat, which Python does not announce: a look from the interpreter at a path in a directory that
-// it listed so is an r, since what it found counts. The directories, as their paths were given, by a hash. The entries can
-// live on into a later stage, so a directory stays there for the life of the process; past what the set holds, each look
-// counts. The watch's own listings (watch_own_listing) are not kept.
-#define SCANNED 1024
-#define PROBES 16
-static _Atomic uint64_t scanned[SCANNED];
-static _Atomic unsigned scans;
-static _Atomic int scanned_too_many;
+// os.scandir gives DirEntry.stat, which Python does not announce, and what it finds counts. The library knows such a look
+// by its place in Python's code, which it learned between watch_learn(1) and watch_learn(0), and tells it to Python's hooks
+// by an audit event of its own: "incremental_watch.entry" with the path, the directory descriptor or AT_FDCWD, and the
+// mode, or 0 where nothing was there.
+#define PLACES 16
+static uintptr_t entries[PLACES];
+static _Atomic int entry_count;
+static __thread int learning __attribute__((tls_model("initial-exec")));
 static __thread int own_listing __attribute__((tls_model("initial-exec")));
 static __thread unsigned announced_before __attribute__((tls_model("initial-exec")));
 
-static uint64_t directory_key(const char *path, size_t size) {
-    while (size && path[size - 1] == '/') size--;
-    return hash_of(0x9e3779b97f4a7c15u, path, size) | 1;
-}
-
-static void remember_scan(const char *path, const void *from) {
-    if (own_listing || !in_stage || hooked != 1 || !(announced & SCANS) || !path || !from_interpreter(from)) return;
-    uint64_t key = directory_key(path, strlen(path));
-    for (unsigned i = 0; i < PROBES; i++) {
-        uint64_t had = 0;
-        if (atomic_compare_exchange_strong(&scanned[(key + i) % SCANNED], &had, key)) {
-            atomic_fetch_add(&scans, 1);
-            return;
-        }
-        if (had == key) return;
-    }
-    atomic_store(&scanned_too_many, 1);
-}
-
-static int in_scanned(int dir, const char *path, const void *from) {
-    if (!atomic_load_explicit(&scans, memory_order_relaxed) && !atomic_load_explicit(&scanned_too_many, memory_order_relaxed))
-        return 0;
-    if (dir != AT_FDCWD || !path || !in_stage || !from_interpreter(from)) return 0;
-    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;
-    const char *slash = strrchr(path, '/');
-    if (!slash) return 0;
-    uint64_t key = directory_key(path, (size_t)(slash - path));
-    for (unsigned i = 0; i < PROBES; i++) {
-        uint64_t had = atomic_load_explicit(&scanned[(key + i) % SCANNED], memory_order_relaxed);
-        if (had == key) return 1;
-        if (!had) return 0;
+static int is_by_entry(const void *from) {
+    int count = atomic_load_explicit(&entry_count, memory_order_acquire);
+    for (int i = 0; i < count; i++)
+        if (entries[i] == (uintptr_t)from) return 1;
+    if (learning && count < PLACES && from_interpreter(from)) {
+        entries[count] = (uintptr_t)from;
+        atomic_store_explicit(&entry_count, count + 1, memory_order_release);
     }
     return 0;
 }
@@ -560,11 +543,15 @@ static long looked(long answer, int dir, const char *path, const void *from) {
     return answer;
 }
 
-// After a look of the stat family: an r where it found a file by a DirEntry.stat of os.scandir, else as `looked`.
+// After a look of the stat family: as `looked`, but in the process of a stage Python's hooks note one by DirEntry.stat.
 static long looked_stat(long answer, mode_t mode, int dir, const char *path, const void *from) {
     int error = errno;
-    if (answer || !S_ISREG(mode) || !in_scanned(dir, path, from)) return looked(answer, dir, path, from);
-    note_at('r', 0, dir, path, from);
+    if (!in_stage || !is_by_entry(from)) return looked(answer, dir, path, from);
+    if (listening() && (!answer || error == ENOENT || error == ENOTDIR)) {
+        int had = audit.lock();
+        if (audit.tell("incremental_watch.entry", "yiI", path, dir, (unsigned)mode)) python.clear();
+        audit.unlock(had);
+    }
     errno = error;
     return answer;
 }
@@ -603,7 +590,7 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
 // it failed, what that depended on, of both names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
     int error = errno;
-    if (left_out(RENAMES, nd, from) && od == AT_FDCWD) return answer;
+    if (left_out(RENAMES, nd, from)) return answer;
     if (answer == 0) {
         note_at('w', 0, nd, new, from);
         note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);
@@ -615,7 +602,7 @@ static long moved(long answer, int od, const char *old, int nd, const char *new,
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
     if (answer == 0) note_at('w', LINKS, nd, new, from);
-    else if (!(left_out(LINKS, nd, from) && od == AT_FDCWD))
+    else if (!left_out(LINKS, nd, from))
         failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
     return answer;
 }
@@ -697,7 +684,7 @@ static void note_names(const char *folder, size_t size) {
 // Whoever comes while another still reads them reads them too: the first to change them has noted them. What Python's hooks
 // hear is theirs.
 static void names_before(int dir, const char *path, int replaces, const void *from) {
-    if (!listening() || !path || (in_stage && dir == AT_FDCWD && interpreters > 0 && from_interpreter(from))) return;
+    if (!listening() || !path || (in_stage && interpreters > 0 && from_interpreter(from))) return;
     struct stat s;
     long there = K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);  // the kernel can read the path, or it is left alone
     if (there != -ENOENT && (there || !replaces)) return;
@@ -1665,9 +1652,6 @@ OUT FILE *freopen64(const char *p, const char *m, FILE *f) {
 OUT DIR *opendir(const char *p) {
     REAL(opendir, NULL);
     DIR *answer = real_(p);
-    int error = errno;
-    if (answer || error != EFAULT) remember_scan(p, FROM);
-    errno = error;
     took(answer ? 0 : -1, 'd', LISTS | SCANS, AT_FDCWD, p, FROM);
     return answer;
 }
@@ -2303,12 +2287,18 @@ OUT void watch_note(char kind, const char *text) {
 }
 
 /// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
-/// Python's audit hooks: a directory that it lists with os.scandir does not make a look there a read, and what Python had
-/// announced before is kept aside for the call that it announced.
+/// Python's audit hooks: what Python had announced before is kept aside for the call that it announced.
 OUT void watch_own_listing(int on) {
     if (on && !own_listing) announced_before = announced;
     if (!on && own_listing) announced = announced_before;
     own_listing = on;
+}
+
+/// Between watch_learn(1) and watch_learn(0), which a watch_begin comes before, this thread looks at paths by entries of
+/// os.scandir alone, in each way that Python has. How many places in Python's code are known then: 0 where none can be told.
+OUT int watch_learn(int on) {
+    learning = on && audit.tell;
+    return atomic_load(&entry_count);
 }
 
 /// Where the answers about programs and libraries are kept from one run to the next. 0, or errno.

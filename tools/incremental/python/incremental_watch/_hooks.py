@@ -16,6 +16,7 @@ import opcode
 import os
 import pathlib
 import posix
+import stat
 import sys
 import threading
 import types
@@ -51,7 +52,10 @@ _STARTS = {
     "os.forkpty",
     "pty.spawn",
 }
+# The look of an entry of `os.scandir`, which the library tells.
+_ENTRY = "incremental_watch.entry"
 _HEARD = _STARTS | {
+    _ENTRY,
     *("open", "os.listdir", "os.scandir", "os.mkdir", "os.rename", "os.link", "os.symlink"),
     *("os.remove", "os.rmdir", "import", "ctypes.dlopen", "socket.connect", "sys._getframe"),
 }
@@ -332,31 +336,33 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 else:
                     told.look_for(whole(path or "."), PACKAGES)
         elif event == "os.mkdir":
-            if given[2] == -1:
-                path = whole(given[0])
-                if there(path, follow=False) is None:
-                    told.make(path)
-                else:
-                    _fails(told, path)
+            path = _whole_from(given[2], given[0])
+            if there(path, follow=False) is None:
+                told.make(path)
+            else:
+                _fails(told, path)
         elif event in {"os.rename", "os.link"}:
-            if given[2] == given[3] == -1:
-                source = whole(given[0])
-                if there(source, follow=False) is None:
-                    _fails(told, source)
-                    return
-                told.write(whole(given[1]), anew=True)
-                if event == "os.rename":
-                    told.remove(source)
+            source = _whole_from(given[2], given[0])
+            if there(source, follow=False) is None:
+                _fails(told, source)
+                return
+            told.write(_whole_from(given[3], given[1]), anew=True)
+            if event == "os.rename":
+                told.remove(source)
         elif event in {"os.remove", "os.rmdir"}:
-            if given[1] == -1:
-                path = whole(given[0])
-                if there(path, follow=False) is None:
-                    _fails(told, path)
-                else:
-                    told.remove(path)
+            path = _whole_from(given[1], given[0])
+            if there(path, follow=False) is None:
+                _fails(told, path)
+            else:
+                told.remove(path)
         elif event == "os.symlink":
-            if given[2] == -1:
-                told.write(whole(given[1]), anew=True)
+            told.write(_whole_from(given[2], given[1]), anew=True)
+        elif event == _ENTRY:
+            if told.hears_all or not _asker().startswith(own):
+                path, folder, mode = given
+                path = _whole_from(folder, path)
+                (told.read if stat.S_ISREG(mode) else told.ask)(path)
+                told.found(path, SOMETHING if mode else NOTHING)
         elif event == "import" or event == "ctypes.dlopen":
             library = given[
                 event == "import"
@@ -484,8 +490,9 @@ def replaced() -> str | None:
 
 
 def _whole_from(folder: int | None, path: str | bytes) -> str:
-    """The path, where it can be one from an open directory."""
-    if folder is None:
+    """The path, where it can be one from an open directory. None is none, and so is a number below
+    zero, as Python and the library tell it."""
+    if folder is None or folder < 0:
         return whole(path)
     return whole(os.path.join(posix.readlink(f"/proc/self/fd/{folder}"), os.fsdecode(path)))
 
