@@ -19,6 +19,7 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Session mail's host side (`openSessionMailHost` in `src/host/session-mail-host.ts`): what the native library calls, over a session's durable host records.
+  "Session mail host" below has the rules that a plugin keeps.
   It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and a harness supplies only the mechanics that `SessionMailHarness` names.
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record.
   An append that got no answer is looked for in the store by its record id before it is tried again, since an older build applies each copy of a record and could so follow an ended topic again.
@@ -363,6 +364,53 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Each time a message is due for the host, also after it was put off, the library checks its payload's delivery mode against the capabilities of the last presence written.
   The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
+
+## Session mail host
+
+A plugin that opens `openSessionMailHost` keeps these rules, which the types do not show.
+
+- `identity` is saved with each line and message, so that the plugin's store finds it after a crash.
+
+- `subject` is the verified subject on which the message was published, a subagent's own address too.
+
+- `isDaemonInstruction` comes from the verified origin alone, never from the words, the sender or the source.
+
+- `show`: `effect` resolves once the message is durable in the conversation.
+  It rejects with `NeverShownError` where it never can be, and the host then refuses the message for good.
+
+- `note` stops no turn.
+
+- `takeBack`: `taken` is out of the harness's queue and unseen, `seen` is in the conversation, and `not-known` can still come.
+
+- `accept` asks Dispatch until it answers or `signal` is aborted.
+  An attempt that this session took before is `taken`, also where an earlier process or another copy asked for it.
+  `card` means that another take stands: the message shows, and nothing of it runs.
+
+- `carryOut` awaits `begin` right before a command starts.
+  Where `begin` rejects, nothing starts, and `effect` rejects with the same error.
+
+- `mayHaveSeen` also counts a step that has no saved end.
+
+- `wasRead` is true on Claude Code only for a row that a request carried.
+
+- `mailTimes` gives times at which a call went out, so that none is too late.
+
+- `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
+
+- `record` is `gone-beside-native-lines` if the record is missing although the conversation has a line that came by native.
+
+- `endedHere` names only the replaced sessions that this process ended itself: a process that is gone may have shown mail of any other.
+
+- No subagent may send before `firstList` resolves.
+
+- The plugin hands what `change` returns to the library.
+
+- The plugin calls `releaseRole` right before the library's `release`, and `claimRole` right before its `want` or `take`.
+  The library's notices do not name a claim, and the answer to a release can end a silence after the role was claimed again.
+  So after a new claim the end of a silence that was told is shown only once the role is held.
+
+- For each role the library tells `silent` and `answers` in turn, and never the same one twice.
+  It tells no new `silent` where a role is claimed again during the same silence.
 
 ## Decisions
 

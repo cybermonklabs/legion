@@ -31,42 +31,6 @@ The prompt lists the due asks and then the session's other open asks, each oldes
 It lists at most 20 asks in at most 8,000 characters, with the owner cut to 80 characters and the question to its first line of 120 (`sanitizeAskQuestionHead`, the rule of Oh My Pi's run-end self-check), and the header, the instructions and the overflow line are reserved first, so the line that does not fit ends the list and one `+N more` line counts the rest and names `dispatch open-asks`.
 Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the host passes for its session (`readStaleAskLedger` and `writeStaleAskLedger`, which makes that directory owner-only and writes through `writeAtomically`), while Oh My Pi keeps it in the session transcript (`STALE_ASKS_PROMPTED_ENTRY`, `packages/pi-envoy/src/stale-asks-stop.ts`): each ask id and the time a reminder last named it, stamped only for a due ask the prompt listed and pruned to the asks the snapshot holds, and a missing or malformed ledger reads as empty.
 
-## Session mail host
-
-`openSessionMailHost` in `src/host/session-mail-host.ts` adapts the native library to the shared delivery and record rules.
-It is not enabled or exported by the package yet.
-The plugin supplies `SessionMailHarness`, and routes the path controller's notices to the returned `tellPath` method on the same open host.
-The controller and library can report one outage; the host shows its silence once, and its recovery once each of them has reported the end.
-Its saved list, unanswered changes and owed notices survive a restart through host records.
-
-The plugin keeps these rules, which the types do not show:
-
-- `identity` is saved with each line and message, so that the plugin's store finds it after a crash.
-- `subject` is the verified subject on which the message was published, a subagent's own address too.
-- `isDaemonInstruction` comes from the verified origin alone, never from the words, the sender or the source.
-- `show`: `effect` resolves once the message is durable in the conversation.
-  It rejects with `NeverShownError` where it never can be, and the host then refuses the message for good.
-- `note` stops no turn.
-- `takeBack`: `taken` is out of the harness's queue and unseen, `seen` is in the conversation, and `not-known` can still come.
-- `accept` asks Dispatch until it answers or `signal` is aborted.
-  An attempt that this session took before is `taken`, also where an earlier process or another copy asked for it.
-  `card` means that another take stands: the message shows, and nothing of it runs.
-- `carryOut` awaits `begin` right before a command starts.
-  Where `begin` rejects, nothing starts, and `effect` rejects with the same error.
-- `mayHaveSeen` also counts a step that has no saved end.
-- `wasRead` is true on Claude Code only for a row that a request carried.
-- `mailTimes` gives times at which a call went out, so that none is too late.
-- `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
-- `record` is `gone-beside-native-lines` if the record is missing although the conversation has a line that came by native.
-- `endedHere` names only the replaced sessions that this process ended itself: a process that is gone may have shown mail of any other.
-- No subagent may send before `firstList` resolves.
-- The plugin hands what `change` returns to the library.
-- The plugin calls `releaseRole` right before the library's `release`, and `claimRole` right before its `want` or `take`.
-  The library's notices do not name a claim, and the answer to a release can end a silence after the role was claimed again.
-  So after a new claim the end of a silence that was told is shown only once the role is held.
-- For each role the library tells `silent` and `answers` in turn, and never the same one twice.
-  It tells no new `silent` where a role is claimed again during the same silence.
-
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload (which
