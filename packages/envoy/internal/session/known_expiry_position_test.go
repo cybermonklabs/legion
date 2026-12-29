@@ -72,6 +72,81 @@ func TestAnOpenSetClosesOnlyOnceItsSessionHasCaughtUp(t *testing.T) {
 	}
 }
 
+func TestEachProofOfOnePositionCounts(t *testing.T) {
+	t.Parallel()
+	before, since := ExpiryProof{From: 1, Through: 9, At: positionNow}, ExpiryProof{From: 8, Through: 20, At: positionNow}
+	for _, proofs := range [][]ExpiryProof{{before, since}, {since, before}} {
+		e := KnownExpiry{Open: openAfter(4, 60*time.Hour)}
+		e.ReconcileEach(positionRead(2, ExpiryProof{}), proofs)
+		if len(e.Open) != 1 || e.Open[0].Sequence != 20 || len(e.Lost) != 0 {
+			t.Fatalf("%+v: the set after 4 stands at %+v with the losses %+v, want it at 20: the proof from 1 carries it to the one from 8", proofs, e.Open, e.Lost)
+		}
+		e = KnownExpiry{Owed: []ExpiryCandidate{positionMail(5, 60*time.Hour)}}
+		read := positionRead(2, ExpiryProof{})
+		read.Unanswered = []ExpiryCandidate{positionMail(12, 60*time.Hour), positionMail(30, 60*time.Hour), positionMail(40, 60*time.Hour)}
+		read.Answered = func(sequence uint64) bool { return sequence == 30 }
+		e.ReconcileEach(read, proofs)
+		if len(e.Owed) != 1 || e.Owed[0].Sequence != 40 {
+			t.Fatalf("%+v: the session is owed %+v, want 40 alone: 5 and 12 are proven, and 30 is answered, though a relay lists it", proofs, e.Owed)
+		}
+	}
+}
+
+func TestNoProofPassesWhatTheLastRelayWaitsFor(t *testing.T) {
+	t.Parallel()
+	position := bus.SessionPosition{StreamID: positionStream, Created: positionNow.Add(-80 * time.Hour), Start: 1, Stream: 9, Consumer: 9, Floor: 7, FloorConsumer: 7, At: positionNow}
+	old := positionNow.Add(-47 * time.Hour)
+	relay := func(waiting ...ExpiryCandidate) *ExpiryProgress {
+		start := position
+		start.FloorConsumer = 0
+		p := StartExpiryProgress(start, time.Time{}, nil)
+		for delivery := range uint64(9) {
+			p.Take(positionMail(delivery+1, 60*time.Hour), delivery+1)
+			p.Answer(delivery + 1)
+		}
+		for _, message := range waiting {
+			p.Take(message, message.Sequence)
+		}
+		return p
+	}
+	for _, row := range []struct {
+		name          string
+		older, latest *ExpiryProgress
+		through       []uint64
+		caughtUp      bool
+	}{
+		{"nothing waits", relay(), relay(), []uint64{7, 9, 9}, true},
+		{"the last one waits for old mail that is gone", relay(), relay(positionMail(4, 60*time.Hour)), []uint64{3, 3, 3}, false},
+		{"the last one waits for mail that is stored ahead of this clock", relay(), relay(positionMail(4, -time.Hour)), []uint64{3, 3, 3}, true},
+		{"only the older one waits", relay(positionMail(4, 60*time.Hour)), relay(), []uint64{7, 3, 9}, false},
+	} {
+		proofs := ProveEach(position, []*ExpiryProgress{row.older, row.latest}, row.latest, 9, old)
+		for i, want := range row.through {
+			if proofs[i].Through != want {
+				t.Errorf("%s: the proofs alone, by the older relay and by the last one are %+v, want them through %v", row.name, proofs, row.through)
+				break
+			}
+		}
+		if caughtUp := proofs[1].CaughtUp && proofs[2].CaughtUp; caughtUp != row.caughtUp {
+			t.Errorf("%s: both relays' proofs say caught up: %t, want %t: %+v", row.name, caughtUp, row.caughtUp, proofs)
+		}
+	}
+}
+
+func TestProofsThatEndAtOnePlaceTakeTheLatestTimeOfIt(t *testing.T) {
+	t.Parallel()
+	alone := ExpiryProof{From: 1, Through: 9, At: positionNow}
+	relay := ExpiryProof{From: 1, Through: 9, At: positionNow, StoredAt: positionNow.Add(-time.Hour).UnixMilli()}
+	for _, proofs := range [][]ExpiryProof{{alone, relay}, {relay, alone}} {
+		e := KnownExpiry{Open: openAfter(4, 60*time.Hour)}
+		e.ReconcileEach(positionRead(2, ExpiryProof{}), proofs)
+		e.Reconcile(positionRead(2, ExpiryProof{From: 1, Through: 20, At: positionNow.Add(13 * time.Hour)}))
+		if len(e.Open) != 1 || e.Open[0].Sequence != 20 || len(e.Lost) != 0 {
+			t.Fatalf("%+v: 13 hours later the set stands at %+v with the losses %+v, want it at 20: nothing after 9 is as old as the message after 4 was", proofs, e.Open, e.Lost)
+		}
+	}
+}
+
 func TestTheMarginIsCountedOnTheConsumersClock(t *testing.T) {
 	t.Parallel()
 	e := KnownExpiry{Open: openAfter(4, positionAge-time.Second)}

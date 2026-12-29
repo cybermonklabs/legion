@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -78,9 +79,11 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+	records := slices.Collect(m.expiryRecordsLocked(sessionID, key.StreamID))
+	for _, record := range records {
 		record.expiry.progress.Answer(key.Sequence)
 	}
+	m.answeredLocked(sessionID, key, records...)
 }
 
 func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yield func(*relayRecord) bool) {
@@ -229,7 +232,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 		break
 	}
 	if look.answer != nil {
-		read.Proof, read.Relay = look.answer.Prove(relay, young, old), relay
+		read.Proof = look.answer.Prove(relay, young, old)
 	}
 	return read
 }
@@ -255,8 +258,12 @@ func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
 	}
 }
 
-func (record *relayRecord) expiryAnsweredLocked(key session.ExpiryKey) {
-	if record != nil && record.expiry.streamID == key.StreamID {
+func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey) {
+	if record == nil {
+		return
+	}
+	m.answeredLocked(record.sessionID, key, record)
+	if record.expiry.streamID == key.StreamID {
 		record.expiry.front.answered = true
 		if message, waited := record.expiry.progress.Answer(key.Sequence); waited {
 			record.expiry.answered = message

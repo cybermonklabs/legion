@@ -265,6 +265,13 @@ func (r *agingRig) hourPasses(t *testing.T) {
 	}
 }
 
+func (r *expiryRig) judgeStop(t *testing.T) {
+	t.Helper()
+	evidence := r.relays.watchStop(r.sessionID)
+	defer evidence.release()
+	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+}
+
 // newShiftedExpiryRig is a rig whose server tells the time that has passed, so that new mail is young after old mail.
 func newShiftedExpiryRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *randomTime) {
 	t.Helper()
@@ -297,7 +304,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			return err
 		}},
 		{"at a stop", false, func(t *testing.T, rig *expiryRig) error {
-			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
+			rig.judgeStop(t)
 			return nil
 		}},
 	} {
