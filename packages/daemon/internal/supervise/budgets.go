@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -411,60 +410,6 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", err
 	}
 	return forgot, nil
-}
-
-type TaskRetry struct {
-	Launch     *claim.TaskLaunch
-	Binding    string
-	Generation uint64
-	StoppedRow int64
-}
-
-func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
-	m.mu.Lock()
-	defer m.unlock()
-	m.section = "PrepareTaskRetry"
-	if err := m.rereadWait(); err != nil {
-		return err
-	}
-	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
-		m.claim.StoppedStartRow != r.StoppedRow || (r.StoppedRow != 0 && !m.claim.StopHolds()) ||
-		!m.holdsRetriedTask(r) {
-		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
-			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
-	}
-	if len(m.claim.LaunchFailureTimes) > 0 {
-		m.clearLaunchFailures()
-		m.endLaunchFailureHold()
-	}
-	if m.claim.State == StateFailed {
-		m.log.Info("supervise: a retry queues the failed task worker again with its budgets whole, so that its task's next launch starts it",
-			"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
-		m.claim.State = StateQueued
-		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
-		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
-		m.claim.LeakCheckCause = ""
-	}
-	if r.Launch != nil {
-		m.log.Info("supervise: a retry a person or the controller asked lifts the stop of a claim holding its task launch",
-			"launch", r.Launch.Launch, "attempt", r.Launch.Attempt, "task", r.Launch.Task, "issue", r.Launch.Issue,
-			"stoppedStartRow", m.claim.StoppedStartRow)
-	} else {
-		m.log.Info("supervise: a retry a person or the controller asked lifts the stop of a worker whose task reconcile holds its next launch",
-			"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
-	}
-	if err := m.liftStop(ctx); err != nil {
-		return err
-	}
-	return m.persist(ctx)
-}
-
-func (m *Machine) holdsRetriedTask(r TaskRetry) bool {
-	held := m.claim.Pending
-	if r.Launch == nil {
-		return held == nil || held.TaskLaunch == nil
-	}
-	return held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *r.Launch && held.ID == r.Binding
 }
 
 func (m *Machine) launchBudgetSpent() bool {

@@ -37,48 +37,6 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 				s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", forgot)
 			}
 		}
-		launch, issues, taskHeld, err := s.taskHeldRetry(r, c, fresh)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: read the task custody of a worker to retry", "claim", token)
-			s.refuse(w, r, http.StatusInternalServerError,
-				fmt.Sprintf("could not read the task custody of %s before its retry: %v", token, err))
-			return 0, "", false, false
-		}
-		if taskHeld {
-			binding := ""
-			if launch != nil {
-				binding = c.Pending.ID
-			}
-			if launch != nil && c.StopHolds() && s.endStoppedTaskLaunch != nil {
-				if err := s.endStoppedTaskLaunch(r.Context(), token, *launch, c.Pending.TaskLaunchProof); err != nil {
-					s.logRequestFailure(r, err, "api: end the launch the stop of a task worker ended", "claim", token,
-						"issue", launch.Issue, "launch", launch.Launch)
-					s.refuse(w, r, http.StatusInternalServerError,
-						fmt.Sprintf("could not end the launch %d of %s that the stop of %s ended: %v", launch.Launch, launch.Issue, token, err))
-					return 0, "", false, false
-				}
-			}
-			ctx, decided := s.decision(r, token)
-			err := m.PrepareTaskRetry(ctx, supervise.TaskRetry{Launch: launch, Binding: binding, Generation: c.Generation,
-				StoppedRow: c.StoppedStartRow})
-			decided()
-			if err != nil {
-				s.operationFailure(w, r, by, "retry", token, err)
-				return 0, "", false, false
-			}
-			for _, issue := range issues {
-				if err := s.wakeTaskIssue(r.Context(), issue); err != nil {
-					s.logRequestFailure(r, err, "api: read the task of a stopped worker again after the operator's retry",
-						"claim", token, "issue", issue)
-					s.refuse(w, r, http.StatusInternalServerError,
-						fmt.Sprintf("could not read the tasks of %s again after the retry of %s: %v", issue, token, err))
-					return 0, "", false, false
-				}
-			}
-			s.log.Info("api: a retry gave the stopped worker's task back to its reconcile, which gives it its next launch",
-				"claim", token, "issues", issues, "launch", launchNumber(launch))
-			return http.StatusAccepted, "", true, true
-		}
 		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
 			switch {
 			case refusal != "" && status == http.StatusInternalServerError:
@@ -93,31 +51,6 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 		}
 	}
 	return s.machineRetry(w, r, m, token, fresh, forgot, by)
-}
-
-func (s *server) taskHeldRetry(r *http.Request, c supervise.Claim, fresh bool) (*claim.TaskLaunch, []string, bool, error) {
-	if fresh || s.wakeTaskIssue == nil || !isPhaseWorker(c.Role) {
-		return nil, nil, false, nil
-	}
-	if c.Pending != nil && c.Pending.TaskLaunch != nil {
-		launch := *c.Pending.TaskLaunch
-		return &launch, []string{launch.Issue}, true, nil
-	}
-	if s.taskRetryIssues == nil {
-		return nil, nil, false, nil
-	}
-	issues, err := s.taskRetryIssues(r.Context(), c.Token)
-	if err != nil || len(issues) == 0 {
-		return nil, nil, false, err
-	}
-	return nil, issues, true, nil
-}
-
-func launchNumber(launch *claim.TaskLaunch) uint64 {
-	if launch == nil {
-		return 0
-	}
-	return launch.Launch
 }
 
 func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
