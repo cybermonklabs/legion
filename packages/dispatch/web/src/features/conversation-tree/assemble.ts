@@ -177,6 +177,14 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
     childrenOf(parent).push(draft.id);
   }
   for (const answer of answers) childrenOf(answer.parent).push(answer.id);
+  for (const draft of read) {
+    if (draft.kind !== "requirement" || draft.children.length < 2) continue;
+    const isCheck = (id: string) => drafts.get(id)?.kind === "check";
+    draft.children = [
+      ...draft.children.filter(isCheck),
+      ...draft.children.filter((id) => !isCheck(id)),
+    ];
+  }
   const rows = new Map<string, TreeRow>();
   const order: string[] = [];
   const byAddress = new Map<string, string>();

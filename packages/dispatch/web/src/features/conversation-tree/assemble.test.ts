@@ -243,6 +243,21 @@ test("the map marks a branch whose only waiting row is an open question under it
   expect(map.find((entry) => entry.id === ANSWER)?.waiting).toBe(true);
 });
 
+test("under a requirement its checks stand first, before the replies written under it, also replies the read lists earlier", () => {
+  const nodes = sampleNodes();
+  const r1 = nodes.find((node) => node.id === IDS.r1);
+  if (r1 === undefined) throw new Error("the sample holds no requirement");
+  const reply = treeNode(
+    { id: "c-reply-under-r1", kind: "comment", made_at: "2026-12-20T09:00:00Z", text: "A reply." },
+    r1
+  );
+  const at = nodes.findIndex((node) => node.id === IDS.c1);
+  const tree = assembleTree([...nodes.slice(0, at), reply, ...nodes.slice(at)]);
+  const children = tree.rows.get(R1)?.children ?? [];
+  expect(children).toEqual([C1, rowIdOf("comment", "c-reply-under-r1")]);
+  expect(tree.order.indexOf(C1)).toBe(tree.order.indexOf(R1) + 1);
+});
+
 test("nothing is folded unless the reader folds it, and a folded row hides its whole branch", () => {
   const tree = assembleTree(sampleNodes());
   expect(visibleRows(tree, new Set())).toEqual(tree.order);
