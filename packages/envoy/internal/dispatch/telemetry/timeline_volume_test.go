@@ -288,6 +288,43 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	// its send gives the refresh an event it has already stored beside the new one, as the one
 	// case did.
 	v.f = f
+	checkTimelineRefreshMark(t, store)
+}
+
+func checkTimelineRefreshMark(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const mark = "(SELECT tupleElement(max(through), 1) FROM events.issue_timeline_rows)"
+	const eligible = `WITH ` + mark + ` AS mark
+SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND
+    ((issue_key = 'TL-2' AND computed_at - INTERVAL 10 SECOND < mark - INTERVAL 1 MILLISECOND) OR
+     (issue_key = 'TL-1' AND computed_at - INTERVAL 10 SECOND < mark + INTERVAL 1 MILLISECOND))`
+	if got := store.Query(t, telemetrytest.Admin, eligible); got != "2" {
+		t.Fatalf("the cursor fixture has %s issues eligible by computation time, want TL-1 and TL-2", got)
+	}
+	lastComputed := func(issue string) string {
+		return store.Query(t, telemetrytest.Admin, "SELECT computed_at FROM events.issue_timeline_rows FINAL "+
+			"WHERE project = 'TL' AND issue_key = '"+issue+"'")
+	}
+	behind, ahead := lastComputed("TL-2"), lastComputed("TL-1")
+	const changes = `INSERT INTO events.timeline_changes (changed_at, project, issue_key)
+WITH ` + mark + ` AS mark
+SELECT change.1, 'TL', change.2
+FROM (SELECT arrayJoin([(mark - INTERVAL 1 MILLISECOND, 'TL-2'),
+                       (mark + INTERVAL 1 MILLISECOND, 'TL-1')]) AS change)`
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), changes); err != nil {
+		t.Fatal(err)
+	}
+	refreshTimeline(t, store)
+	_, written := refreshReadCounts(t, store, 1)
+	if got := lastComputed("TL-2"); got != behind {
+		t.Errorf("a change behind the global timeline mark rewrote TL-2: computation time went from %s to %s", behind, got)
+	}
+	if got := lastComputed("TL-1"); got == ahead {
+		t.Errorf("a change ahead of the global timeline mark left TL-1 computed at %s", ahead)
+	}
+	if written != 1 {
+		t.Errorf("the refresh of changes bracketing the global mark wrote %d rows, want only TL-1", written)
+	}
 }
 
 // refreshesFollowTheViews checks TL's stored rows against the live views after the fill, and that
@@ -592,8 +629,7 @@ func logMemoryAtFailure(t *testing.T, store *telemetrytest.Store) {
 
 const volumeFixtureLogComment = "timeline-volume-fixture"
 
-const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT INTO events.issue_timeline_rows (%' " +
-	"AND client_name = 'refreshable materialized view' " +
+const refreshLogSinceMark = "AND query_kind = 'Insert' AND query LIKE 'INSERT INTO events.issue_timeline_rows%' " +
 	"AND log_comment != '" + volumeFixtureLogComment + "' " +
 	"AND event_time_microseconds > (SELECT ifNull(max(event_time_microseconds), toDateTime64(0, 6)) " +
 	"FROM system.query_log WHERE query LIKE 'SELECT ''refresh mark''%' AND type = 'QueryFinish')"
@@ -603,14 +639,19 @@ func refreshReadCounts(t *testing.T, store *telemetrytest.Store, expected int) (
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
 		t.Fatal(err)
 	}
-	result := store.Query(t, telemetrytest.Admin, "SELECT count(), sum(read_rows), sum(written_rows) "+
-		"FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
+	result := store.Query(t, telemetrytest.Admin, "SELECT count(), "+
+		"countIf(client_name = 'refreshable materialized view' AND query LIKE 'INSERT INTO events.issue_timeline_rows (%'), "+
+		"sum(read_rows), sum(written_rows) FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
 	fields := strings.Split(result, "\t")
-	if len(fields) != 3 || fields[0] != strconv.Itoa(expected) {
-		t.Fatalf("UNKNOWN: the query log returned %q, want %d completed timeline refresh inserts and their read and written rows", result, expected)
+	want := strconv.Itoa(expected)
+	if len(fields) != 4 || fields[1] != want {
+		t.Fatalf("UNKNOWN: the query log returned %q (inserts, refresh inserts, read rows, written rows), want %d completed timeline refresh inserts", result, expected)
 	}
-	readRows, readErr := strconv.Atoi(fields[1])
-	writtenRows, writeErr := strconv.Atoi(fields[2])
+	if fields[0] != want {
+		t.Fatalf("the query log holds more timeline inserts than refreshes: %s inserts, want %d", fields[0], expected)
+	}
+	readRows, readErr := strconv.Atoi(fields[2])
+	writtenRows, writeErr := strconv.Atoi(fields[3])
 	if readErr != nil || writeErr != nil {
 		t.Fatalf("UNKNOWN: cannot read the timeline refresh row counts from %q", result)
 	}
