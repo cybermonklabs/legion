@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -779,6 +780,24 @@ func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where stri
 func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	began := time.Now()
 	store := migratedStore(t)
+	// INFRA-9347 profile; not for merge: the case's queries from system.query_log, after the case.
+	caseStart := time.Now()
+	t.Cleanup(func() {
+		admin := store.Client(telemetrytest.Admin)
+		if err := admin.Exec(context.Background(), "SYSTEM FLUSH LOGS"); err != nil {
+			t.Logf("probe: SYSTEM FLUSH LOGS: %v", err)
+		}
+		window := fmt.Sprintf("type != 'QueryStart' AND event_time_microseconds >= toDateTime64(%f, 6) AND query NOT LIKE '%%system.query_log%%'", float64(caseStart.UnixMicro())/1e6)
+		for _, q := range []struct{ what, statement string }{
+			{"totals (queries, ms summed, CPU s, OS CPU wait s, rows read, MB read)", "SELECT count(), sum(query_duration_ms), round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 2), round(sum(ProfileEvents['OSCPUWaitMicroseconds']) / 1e6, 2), sum(read_rows), round(sum(read_bytes) / 1e6) FROM system.query_log WHERE " + window},
+			{"slowest 25 (start offset s, ms, CPU ms, user CPU ms, sys CPU ms, CPU wait ms, peak MB, rows read, threads, user, query)", "SELECT round(dateDiff('millisecond', toDateTime64(" + fmt.Sprintf("%f", float64(caseStart.UnixMicro())/1e6) + ", 6), query_start_time_microseconds) / 1000, 1), query_duration_ms, intDiv(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'], 1000), intDiv(ProfileEvents['UserTimeMicroseconds'], 1000), intDiv(ProfileEvents['SystemTimeMicroseconds'], 1000), intDiv(ProfileEvents['OSCPUWaitMicroseconds'], 1000), round(memory_usage / 1e6), read_rows, length(thread_ids), user, replaceRegexpAll(substring(query, 1, 160), '[[:space:]]+', ' ') FROM system.query_log WHERE " + window + " ORDER BY query_duration_ms DESC LIMIT 25"},
+			{"top profile events of the 3 slowest (query_id, event, value)", "SELECT query_id, k, v FROM (SELECT query_id, ProfileEvents FROM system.query_log WHERE " + window + " ORDER BY query_duration_ms DESC LIMIT 3) ARRAY JOIN mapKeys(ProfileEvents) AS k, mapValues(ProfileEvents) AS v WHERE v > 0 ORDER BY query_id, v DESC LIMIT 20 BY query_id"},
+			{"server cores (admin max_threads)", "SELECT getSetting('max_threads')"},
+		} {
+			answer, err := admin.Query(context.Background(), q.statement+" FORMAT TabSeparated")
+			t.Logf("probe: %s: %v\n%s", q.what, err, answer)
+		}
+	})
 	instant := githubUseFixtureInstant(t, store)
 	t.Logf("the migrated store is ready in %s", time.Since(began).Round(time.Millisecond))
 	ctx := t.Context()
