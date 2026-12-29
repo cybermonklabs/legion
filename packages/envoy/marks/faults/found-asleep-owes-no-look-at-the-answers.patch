@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -558,7 +558,7 @@
+@@ -559,7 +559,7 @@
  		a.OpenID = ""
  	}
  	a.State = AgentStarting

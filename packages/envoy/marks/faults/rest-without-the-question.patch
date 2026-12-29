@@ -9,7 +9,7 @@
  		return a
  	}
  	a = a.withoutMark()
-@@ -381,7 +381,7 @@
+@@ -382,7 +382,7 @@
  		if !isWhole {
  			return a, false
  		}

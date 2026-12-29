@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -825,7 +825,7 @@
+@@ -826,7 +826,7 @@
  		return ActMarked
  	}
  	isLeft := found.isAnswer(kind)
