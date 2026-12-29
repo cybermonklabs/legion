@@ -265,28 +265,6 @@ func TestMessageForAnotherConversationIsRefused(t *testing.T) {
 	})
 }
 
-func TestMessageThatItsTurnNeverShowedGetsAnotherTurn(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		runs := 0
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if runs++; runs == 1 {
-				return agentruntest.Outcome{}
-			}
-			return turn.Reply("OK")
-		}
-		r.launch()
-		first := r.turn("m1", "Do it.")
-		pass(31 * time.Second)
-		first.silent()
-		if _, started := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted); !started {
-			t.Fatal("the repeat did not start the message")
-		}
-		wantPrompts(t, r, "Do it.", "Do it.")
-	})
-}
-
 func TestBlockThatTheProgramDropsBecomesAText(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

@@ -85,17 +85,11 @@ func TestMessageDuringTheWaitForANewTryStartsAtOnce(t *testing.T) {
 	})
 }
 
-func TestMessageThatAFailedTurnNeverShowedComesAgain(t *testing.T) {
+func TestMessageThatTheProgramRefusedComesAgain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		runs := 0
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if runs++; runs == 1 {
-				return agentruntest.Overloaded()
-			}
-			return turn.Reply("OK")
-		}
+		r.agent.Refuse = refusesOnce()
 		r.launch()
 		if _, started := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted); !started {
 			t.Fatal("the new try did not start the message")
@@ -127,21 +121,26 @@ func TestTurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 
 func TestNewTryComesAfterATurnOfTheProgram(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ shown, fails, restarts bool }{
-		"for a message that the conversation shows": {shown: true},
-		"for a message that it never showed":        {},
-		"when that turn fails too":                  {fails: true},
-		"after a restart":                           {shown: true, restarts: true},
+	for name, tc := range map[string]struct{ refused, unshown, fails, restarts bool }{
+		"for a message that the conversation shows":     {},
+		"for a message that the program took":           {unshown: true},
+		"for a message that the program refused":        {refused: true},
+		"when that turn fails too":                      {refused: true, fails: true},
+		"when that turn fails too, for a taken message": {unshown: true, fails: true},
+		"after a restart":                               {restarts: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				if tc.refused {
+					r.agent.Refuse = refusesOnce()
+				}
 				runs := 0
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if runs++; runs > 1 {
+					if runs++; runs > 1 || tc.refused {
 						return turn.Reply("OK")
 					}
-					if tc.shown {
+					if !tc.unshown {
 						turn.Show()
 					}
 					return agentruntest.Overloaded()
@@ -167,9 +166,9 @@ func TestNewTryComesAfterATurnOfTheProgram(t *testing.T) {
 					r.launch()
 				}
 				pass(time.Hour)
-				want := "Do it."
-				if tc.shown {
-					want = "API Error: 529 Overloaded"
+				want := "API Error: 529 Overloaded"
+				if tc.refused {
+					want = "Do it."
 				}
 				wantPrompts(t, r, "Do it.", want)
 			})

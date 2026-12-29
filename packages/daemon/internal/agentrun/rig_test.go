@@ -142,6 +142,17 @@ func (r *rig) worksFirst(finish <-chan struct{}) {
 	}
 }
 
+func refusesOnce() func(string) *acp.RequestError {
+	refused := false
+	return func(prompt string) *acp.RequestError {
+		if refused || prompt != "Do it." {
+			return nil
+		}
+		refused = true
+		return agentruntest.Overloaded().Error
+	}
+}
+
 func (r *rig) journalAway() (back func()) {
 	r.t.Helper()
 	away := r.settings.Journal + ".away"

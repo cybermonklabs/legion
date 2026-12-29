@@ -356,13 +356,17 @@ func TestConversationShowsAPrompt(t *testing.T) {
 		result = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Read: MANGO","tool_use_id":"toolu_01"}]},"uuid":"c639248a-631d-4f02-86d1-184c2225f883","timestamp":"2026-12-27T07:16:33.302Z"}`
 		notice = `{"isSidechain":false,"type":"user","message":{"role":"user","content":"<task-notification>done</task-notification>"},"uuid":"709fe037-1abb-4672-b9ce-8f555b02f38e","timestamp":"2026-12-27T07:18:56.817Z","origin":{"kind":"task-notification"}}`
 	)
+	const (
+		given  = `{"parentUuid":"fea850c8-b6e8-4657-acf6-6c8b3adf85e7","isSidechain":false,"type":"user","message":{"role":"user","content":"Reply with the word PING."},"uuid":"702a2fa0-e8c6-4453-bf14-e245245f56e7","timestamp":"2026-12-27T07:20:11.375Z","origin":{"kind":"plugin","name":"claude-envoy","asUser":true},"promptSource":"system"}`
+		during = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":"Reply with DELTA.","source_uuid":"ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7","delivery_id":"c0bdb4e0-40cf-46ec-9d2d-52ca6b43e47f","commandMode":"prompt","origin":{"kind":"plugin","name":"claude-envoy","asUser":true},"timestamp":"2026-12-27T07:21:04.279Z","sentAs":"system"},"type":"attachment","uuid":"47211d9e-2d47-47d4-9885-b751bba73f22","timestamp":"2026-12-27T07:21:04.279Z"}`
+	)
 	at := func(minute int) time.Time { return time.Date(2026, 12, 27, 7, minute, 0, 0, time.UTC) }
 	blocks := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
 	claude, settings := prepare(t)
 	if found, err := claude.Shows(conversation, agentrun.Sought{ID: "aa658bf9-a72d-45b8-b6ed-3f449443e1d1"}); found || err != nil {
 		t.Fatalf("a conversation without a file: %t, %v", found, err)
 	}
-	keep(t, settings, prompt, "", queued, result, notice)
+	keep(t, settings, prompt, "", queued, result, notice, given, during)
 	for name, tc := range map[string]struct {
 		sought agentrun.Sought
 		want   bool
@@ -374,6 +378,9 @@ func TestConversationShowsAPrompt(t *testing.T) {
 		"the text of an older prompt":          {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Since: at(13)}, false},
 		"the text of a prompt during a turn":   {agentrun.Sought{Blocks: blocks("Reply with BANANA"), Since: at(13)}, true},
 		"a text that only a tool wrote":        {agentrun.Sought{Blocks: blocks("MANGO")}, false},
+		"a text that the plugin wrote":         {agentrun.Sought{Blocks: blocks("Reply with the word PING.")}, false},
+		"one that it wrote during a turn":      {agentrun.Sought{Blocks: blocks("Reply with DELTA.")}, false},
+		"the ID of a prompt of the plugin":     {agentrun.Sought{ID: "ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7"}, false},
 		"a prompt after the limit":             {agentrun.Sought{Blocks: blocks("Remember this code word: WALRUS7."), Until: at(12)}, false},
 		"a part of the text":                   {agentrun.Sought{Blocks: blocks("WALRUS7.")}, false},
 		"the text and a second one":            {agentrun.Sought{Blocks: append(blocks("Remember this code word: WALRUS7."), acp.TextBlock("Now."))}, false},
@@ -398,6 +405,9 @@ func TestPlaceOfAMessage(t *testing.T) {
 	const (
 		queued  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"Stop it."}],"source_uuid":"s1","origin":{"kind":"human"}},"uuid":"r3","timestamp":"2026-12-27T07:14:51.266Z"}`
 		compact = `{"type":"system","subtype":"compact_boundary","uuid":"c1","timestamp":"2026-12-27T07:15:00.000Z"}`
+		given   = `{"type":"user","message":{"role":"user","content":"Go on."},"uuid":"p1","timestamp":"2026-12-27T07:16:00.000Z","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}}`
+		during  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"And this.","source_uuid":"s2","commandMode":"prompt","sentAs":"system","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"uuid":"p2","timestamp":"2026-12-27T07:17:00.000Z"}`
+		notice  = `{"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>done</task-notification>","source_uuid":"s3","commandMode":"task-notification","origin":{"kind":"task-notification"}},"uuid":"p3","timestamp":"2026-12-27T07:18:00.000Z"}`
 	)
 	at := time.Date(2026, 12, 27, 7, 12, 28, 469_000_000, time.UTC)
 	file := acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/plan.md", Text: "The plan."}})
@@ -425,6 +435,9 @@ func TestPlaceOfAMessage(t *testing.T) {
 		"a message a millisecond after the limit": {
 			sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}, Since: at.Add(-600 * time.Microsecond)}, want: agentrun.Place{Row: "r2", Later: 3},
 		},
+		"a message that the plugin gave":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}}, want: agentrun.Place{Row: "p1", Later: 1}},
+		"one that it gave during a turn":      {later: []string{given, during, notice}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("And this.")}}, want: agentrun.Place{Row: "p2"}},
+		"a message before two of the plugin":  {later: []string{given, during, notice}, sought: agentrun.Sought{ID: "r5"}, want: agentrun.Place{Row: "r5", Later: 2}},
 		"a message before a compaction":       {later: []string{compact}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}},
 		"its row before a compaction":         {later: []string{compact}, sought: agentrun.Sought{ID: "r1"}},
 		"the same message after a compaction": {later: []string{compact, row("r6", `[{"type":"text","text":"Do it."}]`)}, sought: agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}}, want: agentrun.Place{Row: "r6"}},

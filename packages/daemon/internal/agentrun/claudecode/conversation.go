@@ -39,7 +39,8 @@ type row struct {
 }
 
 type origin struct {
-	Kind string `json:"kind"`
+	Kind   string `json:"kind"`
+	AsUser bool   `json:"asUser"`
 }
 
 type queued struct {
@@ -80,8 +81,10 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 			place = agentrun.Place{}
 		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID), sought.ID == "" && line.is(sought):
 			place = agentrun.Place{Row: line.ID}
-		case line.prompt() != "" && place.Row != "":
-			place.Later++
+		case place.Row != "":
+			if _, from := line.message(); from.Kind == "human" || from.AsUser {
+				place.Later++
+			}
 		}
 		return true
 	})
@@ -127,17 +130,24 @@ func (c *Claude) cost(id string) (float64, error) {
 	return spent, err
 }
 
-func (r row) prompt() string {
+func (r row) message() (id string, from origin) {
 	switch r.Type {
 	case "user":
-		if r.Origin.Kind == "human" && !r.Hidden {
-			return r.ID
+		if !r.Hidden {
+			return r.ID, r.Origin
 		}
 	case "attachment":
 		var command queued
-		if json.Unmarshal(r.Attachment, &command) == nil && command.Type == "queued_command" && command.Origin.Kind == "human" {
-			return command.Prompt
+		if json.Unmarshal(r.Attachment, &command) == nil && command.Type == "queued_command" {
+			return command.Prompt, command.Origin
 		}
+	}
+	return "", origin{}
+}
+
+func (r row) prompt() string {
+	if id, from := r.message(); from.Kind == "human" {
+		return id
 	}
 	return ""
 }

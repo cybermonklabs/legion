@@ -197,6 +197,74 @@ func TestStopAnswersForItsOwnTurnOnly(t *testing.T) {
 	})
 }
 
+func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		message, work bool
+		ends          []launcherwire.EndReason
+		prompts       []string
+	}{
+		"when nobody says anything": {
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped},
+			prompts: []string{"Do it."},
+		},
+		"when the next message is on its way": {
+			message: true,
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted},
+			prompts: []string{"Do it.", "And this."},
+		},
+		"when the program then starts a turn that fails": {
+			work:    true,
+			ends:    []launcherwire.EndReason{launcherwire.EndReasonStopped, launcherwire.EndReasonFailed, launcherwire.EndReasonCompleted},
+			prompts: []string{"Do it.", "failed with an error of the model"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				late := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						return turn.Reply("OK")
+					}
+					<-turn.Done()
+					turn.Dismiss()
+					turn.Show()
+					<-late
+					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").silent()
+				wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				var second *stream[launcherwire.TurnAnswer]
+				if tc.message {
+					second = r.turn("m2", "And this.")
+					second.silent()
+				}
+				close(late)
+				pass(time.Second)
+				if tc.work {
+					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+				}
+				pass(time.Hour)
+				ends := r.daemon.ends()
+				var reasons []launcherwire.EndReason
+				for _, end := range ends {
+					reasons = append(reasons, end.Reason)
+				}
+				if !slices.Equal(reasons, tc.ends) {
+					t.Errorf("a person stopped the turn of m1, its result came later, and the turns ended as %q, want %q", reasons, tc.ends)
+				}
+				wantPrompts(t, r, tc.prompts...)
+				if tc.message {
+					wantStarted(t, second.next(), ends[1].Turn)
+				}
+			})
+		})
+	}
+}
+
 func TestStopThatTheProgramIgnoresIsNotKnown(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
