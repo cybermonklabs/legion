@@ -24,15 +24,18 @@ import (
 // The fault it catches is a ready-slot condition that reads only the slot's own inputs and ignores the
 // current change's unfinished and waiting tasks.
 func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
-	for _, waits := range []bool{true, false} {
-		name := "a current task is unfinished and another waits"
-		if !waits {
-			name = "control: every current task finished"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		waiting, openRetro bool
+	}{
+		{name: "a current task is unfinished and another waits", waiting: true},
+		{name: "only the generated retro is unfinished", openRetro: true},
+		{name: "control: every current task finished"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			const repo = mergewindowtest.Repo
 			current := []map[string]any{joinedTask(), reviewOfJoin("review")}
-			if waits {
+			if test.waiting {
 				current = append(current,
 					map[string]any{"id": "c", "role": "reviewer"},
 					map[string]any{"id": "w", "role": "reviewer", "needs": []string{"c"}})
@@ -54,26 +57,55 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 			if got := taskAttemptIn(t, f.workflow(t), joined); !got.Delivered {
 				t.Fatalf("UNKNOWN: setup did not deliver the join: %+v", got)
 			}
+			var retro, retroBinding string
+			var retroWorker tourCaller
+			if test.openRetro {
+				generated := generatedRoleSlots(f.workflow(t), "join", "review")
+				index := slices.IndexFunc(generated, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" })
+				if index < 0 || !generated[index].Ready {
+					t.Fatalf("the delivered work must have a ready retro: %+v", generated)
+				}
+				retro = takeGeneratedRolesTask(t, f, generated[index])
+				retroWorker = f.worker(t, "session-next-change-retro")
+				retroBinding = f.confirm(t, retro, f.team, retroWorker)
+			}
 			late := f.reportReview(t, review, binding, reviewer, "fail")
 			closeReportedTask(t, f, "review", review)
 			recorded := f.workflow(t)
 			if !slices.ContainsFunc(recorded.Defects, func(d report.TaskDefect) bool { return d.Attempt == joined && d.Receipt == late.ID }) {
 				t.Fatalf("UNKNOWN: the failed review of delivered work recorded no defect: %+v", recorded.Defects)
 			}
-			if waits {
+			if test.waiting {
 				if c, w := taskSlotIn(t, recorded, "c"), taskSlotIn(t, recorded, "w"); c.Attempt != "" || w.Ready || w.Attempt != "" {
 					t.Fatalf("UNKNOWN: setup wants c unfinished and w waiting, got c %+v, w %+v", c, w)
+				}
+			}
+			if test.openRetro {
+				held := taskAttemptIn(t, recorded, retro)
+				if !held.Current || held.Report != nil || len(held.Launches) != 1 || held.Launches[0].Retired ||
+					held.Launches[0].Session != retroWorker.Token {
+					t.Fatalf("the defect must leave the original retro running: %+v", held)
+				}
+				if reviewSlot := taskSlotIn(t, recorded, "review"); reviewSlot.ClosedAt == nil {
+					t.Fatalf("the reported review must be closed before measuring the retro: %+v", reviewSlot)
 				}
 			}
 			f.setPlan(t, append(slices.Clone(current), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": late.ID})...)
 			x := taskSlotIn(t, f.workflow(t), "x")
 			t.Logf("after the next change: x ready %t, launch-ready %t, attempt %q", x.Ready, x.LaunchReady, x.Attempt)
-			if waits && (x.Ready || x.LaunchReady || x.Attempt != "") {
-				t.Errorf("the next change's x is ready %t, launch-ready %t, attempt %q while c is unfinished and w waits; want it held until the current tasks finish (R22)",
-					x.Ready, x.LaunchReady, x.Attempt)
+			if test.waiting || test.openRetro {
+				if x.Ready || x.LaunchReady || x.Attempt != "" {
+					t.Errorf("the next change became ready before the current task finished: %+v", x)
+				}
+			} else if !x.Ready {
+				t.Errorf("control: with every current task finished the next change is not ready: %+v", x)
 			}
-			if !waits && !x.Ready {
-				t.Errorf("control: with every current task finished the next change's x is not ready: %+v", x)
+			if test.openRetro {
+				f.reportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the delivered work"})
+				ready := taskSlotIn(t, f.workflow(t), "x")
+				if !ready.Ready || ready.Attempt != "" {
+					t.Errorf("the original retro's report must make the next change ready: %+v", ready)
+				}
 			}
 		})
 	}
