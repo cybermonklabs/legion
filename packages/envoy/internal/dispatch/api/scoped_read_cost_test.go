@@ -37,7 +37,7 @@ func (g *scopedCostGuard) end() []string {
 }
 
 func (g *scopedCostGuard) note(ctx context.Context, sql string) {
-	if ctx.Value(scopedCostRequest{}) != nil || strings.HasPrefix(sql, "select cardinality(array[") {
+	if ctx.Value(scopedCostRequest{}) != nil || sql == store.ClearArguments {
 		return
 	}
 	g.mu.Lock()

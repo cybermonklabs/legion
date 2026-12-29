@@ -1,28 +1,26 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { surfaceMutedHoverBg } from "../theme/classes";
-import { borderDefault } from "../theme/shell-classes";
-import { type ControlSize, controlPadding } from "./control-names";
 import { heldPress } from "./held-press";
 
 export function StepButton({
-  ariaDisabled,
   children,
   onClick,
-  size = "comfortable",
+  pending = false,
+  refused,
 }: {
-  readonly ariaDisabled: boolean;
-  readonly children: ReactNode;
+  readonly children: string;
   readonly onClick: () => void;
-  readonly size?: ControlSize;
+  readonly pending?: boolean;
+  readonly refused?: string;
 }): ReactNode {
   return (
-    <button
-      className={`rounded-lg border text-sm refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedHoverBg}`}
-      {...heldPress(ariaDisabled, onClick)}
-      type="button"
+    <Button
+      onClick={heldPress(pending || refused !== undefined, onClick).onClick}
+      pending={pending}
+      refused={refused}
     >
       {children}
-    </button>
+    </Button>
   );
 }

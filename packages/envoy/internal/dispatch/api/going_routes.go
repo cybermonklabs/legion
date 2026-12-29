@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -243,19 +244,19 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
-	return func(ctx context.Context, q string) ([]going.Hit, error) {
+func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
+	return func(ctx context.Context, q string) (going.Found, error) {
 		ctx = withRequestViewer(ctx, caller)
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
-			return nil, err
+			return going.Found{}, err
 		}
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
-			return nil, err
+			return going.Found{}, err
 		}
-		return goingHits(found), nil
+		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != ""}, nil
 	}
 }
 
@@ -341,6 +342,11 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	after := goingResumeFrom(r)
+	var answer *goingAnswerTree
+	read := after
+	if wantsDisplayTrees(r) {
+		answer, read = &goingAnswerTree{}, 0
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -362,10 +368,18 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readGoingStream(ctx, id, read)
 		if err != nil || ctx.Err() != nil {
 			return
 		}
+		if len(frames) != 0 {
+			read = frames[len(frames)-1].Sequence
+		}
+		if err := answer.streamed(frames); err != nil {
+			slog.Warn("dispatch going: read an answer for its tree", "request", id, "error", err)
+			return
+		}
+		frames = slices.DeleteFunc(frames, func(frame goingEvent) bool { return frame.Sequence <= after })
 		if !state.Withdrawn && len(frames) != 0 {
 			visible, err := s.canReplayShortCard(ctx, id, actor)
 			if err != nil {

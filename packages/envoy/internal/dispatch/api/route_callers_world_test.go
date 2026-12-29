@@ -636,5 +636,3 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 	}
 	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
 }
-
-var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}

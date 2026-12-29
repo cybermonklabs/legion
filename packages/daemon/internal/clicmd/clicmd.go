@@ -21,10 +21,9 @@ const UnknownCount = "UNKNOWN"
 // The help lines of the commands legiond runs and legion forwards to it, so that both binaries
 // list each command in the same words.
 const (
-	ControllerShort         = "start the operator's controller, the interactive Oh My Pi session an operator talks to"
-	ControllerStartShort    = "start the operator's controller from controller.yaml"
-	ProbeBootShort          = "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit"
-	MergeHistoryReportShort = "count a project's recorded issues by what the record shows of each merge (ANSWERED, PARTIAL or NONE), reading the database only"
+	ControllerShort      = "start the operator's controller, the interactive Oh My Pi session an operator talks to"
+	ControllerStartShort = "start the operator's controller from controller.yaml"
+	ProbeBootShort       = "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit"
 )
 
 type ExitCode int

@@ -5,11 +5,14 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -40,6 +43,18 @@ func (startup *startupState) startStoreLoops() {
 			},
 		}).Run(poolguard.WithTransactionTracking(ctx))
 	})
+	sampler := store.NewDBSampler(database.Pool, startup.met, cmp.Or(boot.DBSampleInterval, store.DBSampleInterval), cievents.ReadCIReceipts)
+	runner.startJob(jobDatabaseSampler, func() { sampler.Run(ctx) })
+	if runner.allows(jobTableSizes) {
+		sizes := store.NewDBSizes(database.Pool, startup.met, cmp.Or(boot.DBSizeInterval, store.DBSizeInterval))
+		runner.startJob(jobTableSizes, func() {
+			if boot.DBSizeRetry > 0 {
+				sizes.RunOn(ctx, clock.Real(), boot.DBSizeRetry)
+			} else {
+				sizes.Run(ctx)
+			}
+		})
+	}
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
@@ -58,6 +73,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobIndexRetirement, func() {
 		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	})
+	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -86,6 +102,7 @@ func (startup *startupState) startStoreLoops() {
 			startup.startTextTreeFill()
 		}
 	}
+	startup.startVersionPass()
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])

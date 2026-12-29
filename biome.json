@@ -144,8 +144,15 @@
   "overrides": [
     {
       "includes": [
+        "packages/envoy-client/src/native/actor.ts",
+        "packages/envoy-client/src/native/hand-over.ts",
+        "packages/envoy-client/src/native/heartbeat.ts",
         "packages/envoy-client/src/native/host.ts",
         "packages/envoy-client/src/native/lease.ts",
+        "packages/envoy-client/src/native/read-copy.ts",
+        "packages/envoy-client/src/native/role.ts",
+        "packages/envoy-client/src/native/row.ts",
+        "packages/envoy-client/src/native/standstill.ts",
         "packages/envoy-client/src/native/wait.ts"
       ],
       "linter": {
@@ -155,7 +162,7 @@
               "level": "error",
               "options": {
                 "deniedGlobals": {
-                  "Bun": "A role's decisions reach nothing outside.",
+                  "Bun": "A role's decisions reach nothing outside: role-actor.ts carries them out.",
                   "Date": "A role's decisions get the time as an argument.",
                   "WebSocket": "A role's decisions reach nothing outside.",
                   "console": "A role's decisions reach nothing outside.",
@@ -164,7 +171,7 @@
                   "global": "A role's decisions reach nothing outside.",
                   "globalThis": "A role's decisions reach nothing outside.",
                   "performance": "A role's decisions get the time as an argument.",
-                  "process": "A role's decisions reach nothing outside.",
+                  "process": "A role's decisions reach nothing outside: role-actor.ts carries them out.",
                   "queueMicrotask": "A role's decisions reach nothing outside.",
                   "require": "A role's decisions reach nothing outside.",
                   "self": "A role's decisions reach nothing outside.",
@@ -183,10 +190,34 @@
                       "**",
                       "!@legion/contracts",
                       "!@legion/contracts/envoy-native",
+                      "!./hand-over",
                       "!./host",
-                      "!./wait"
+                      "!./lease",
+                      "!./wait",
+                      "!./row",
+                      "!./standstill"
                     ],
-                    "message": "A role's decisions import the contracts and each other alone: no connection, clock or inbox."
+                    "message": "A role's decisions import the contracts and each other alone: no connection, clock or inbox. role-actor.ts carries them out."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/envoy-client/src/native/actor.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**", "!./clock"],
+                    "message": "The actor uses only the clock that its caller gives it."
                   }
                 ]
               }

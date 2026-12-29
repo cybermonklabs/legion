@@ -6,7 +6,7 @@ import {
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts/going";
-import { Button } from "@legion/design/ui";
+import { Button, KindGlyph } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 

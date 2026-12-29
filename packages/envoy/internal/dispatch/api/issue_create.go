@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -120,14 +122,23 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	if create.existing != "" {
-		s.respondWithExistingExternalIssue(w, r, create.existing, input.Project, actor)
+		s.answerExistingExternalCreate(w, r, input, create.external, create.existing, actor)
 		return
 	}
 	input.Title = create.title
 	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
 	parentKey, labels, priority := create.parentKey, create.labels, create.priority
 	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
-	callerProject := caller.callerProject
+	callerProject, external := caller.callerProject, create.external
+	spec := ""
+	if input.Spec != nil {
+		spec = *input.Spec
+	}
+	var embedding *relatedEmbedding
+	if outage == nil {
+		embedding = s.startRelatedEmbedding(r.Context(), input.Title+"\n"+spec)
+	}
+	defer embedding.end()
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -157,6 +168,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// row could not be confirmed (nearCopyOutcome.unrecorded): its row is written in the create's
 	// transaction, under the id the refusal used, rather than after the commit.
 	recordInTx := false
+	nearCopyStep := accesslog.CreateStep{Step: accesslog.CreateStepExternal}
+	relatedRefused := accesslog.CreateStep{Step: accesslog.CreateStepRefused}
 	if outage == nil && input.External == "" {
 		ancestors := []string{}
 		if parentKey != "" {
@@ -170,19 +183,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if plan := goingMutation(r.Context()); plan != nil {
 			ancestors = append(ancestors, plan.made...)
 		}
-		spec := ""
-		if input.Spec != nil {
-			spec = *input.Spec
-		}
-		outcome = s.runNearCopyGate(r.Context(), input.Project, input.Title, spec, ancestors, input.Force)
+		outcome = s.runNearCopyGate(r.Context(), actor, input.Project, input.Title, spec, ancestors, input.Force)
+		nearCopyStep = outcome.Step
 		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
+				accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
 				code, status := refusalPair(r, apicode.PossibleDuplicate)
 				WriteJSON(w, status, issueDuplicateError{
 					Candidates: outcome.Refuse,
 					Code:       code,
-					Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
+					Error:      possibleDuplicateText(outcome.Refuse[0]),
 				})
 				return
 			}
@@ -195,6 +206,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			recordInTx = true
 		}
 	}
+	if outage == nil {
+		accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
+	}
+
+	externalRepo, externalNumber, explicitPull := external.opening()
+	opening, err := s.prepareOpeningImport(r.Context(), input.Project, parentKey, repo, externalRepo, externalNumber, explicitPull)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -202,19 +223,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if input.External != "" {
-		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(create.externalRepo, create.externalNumber)}); err != nil {
+	if external.reference != "" {
+		if err := lockExternalIssueCreation(r.Context(), tx, external.reference); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, create.externalRepo, create.externalNumber)
+		referenceRepo, referenceNumber, _ := strings.Cut(external.reference, "#")
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(referenceRepo, referenceNumber)}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, referenceRepo, referenceNumber)
 		switch {
 		case err == nil:
-			if err := tx.Rollback(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExternalCreateRace(w, r, tx, input, external, actor)
 			return
 		case !errors.Is(err, pgx.ErrNoRows):
 			s.writeHandlerError(w, r, err)
@@ -253,13 +275,32 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 	}
+	rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	projectOwners := []store.Owner{store.ProjectOwner(input.Project)}
+	for _, project := range rankProjects {
+		projectOwners = append(projectOwners, store.ProjectOwner(project))
+	}
+	// Board moves take this lock before the project owners whose order they publish.
+	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// Take the project owner lock before authorizing against its controller row. A
 	// publication or clear takes these locks in the same order.
 	var number int
 	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+	if err := store.LockOwnersAndRead(r.Context(), tx, projectOwners, `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rankOrdersBefore, err := readRankOrders(r.Context(), tx, rankProjects)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -362,14 +403,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// and its references. documentReadBack is the rendering the seed stored, read back by its own
 	// parse, which the advice's blocks read in place of parsing the same markdown again
 	// (documentBlocksFor).
-	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
+	specWrite, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	markdown = spec.Markdown
-	documentReadBack := spec.ReadBack
-	specChanges, specBlocks := spec.Changes, spec.Blocks
+	markdown = specWrite.Markdown
+	documentReadBack := specWrite.ReadBack
+	specChanges, specBlocks := specWrite.Changes, specWrite.Blocks
 	var parentRef *string
 	if parentKey != "" {
 		parentRef = &parentKey
@@ -411,11 +452,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
-	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -464,22 +500,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, externalURL(create.externalRepo, create.externalNumber)); err != nil {
+			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
+		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if err := tx.Rollback(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, create.externalRepo, create.externalNumber)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExternalCreateRace(w, r, tx, input, external, actor)
 			return
 		}
 	}
@@ -511,6 +538,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
+	if opening != nil && (issue.ResolvedRepo == nil || !strings.EqualFold(*issue.ResolvedRepo, opening.Repository)) {
+		opening.Kind = ""
+	}
+	payload.OpeningGitHubReference = opening
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
@@ -527,6 +558,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var orders []*model.Event
+	if err := s.queueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -570,11 +606,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	committed := s.clock().Now()
 	// A seeded spec never passed through a live edit, so nothing has queued the document
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
+	s.publish(r.Context(), appendedEvents(orders...)...)
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}
@@ -589,13 +627,27 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
-	// result rides the advice even if the advice read fails.
-	suggestions := s.relatedCheckOf(r, relatedInput{
-		project: input.Project,
-		text:    input.Title + "\n" + markdown,
-		title:   input.Title,
-		source:  suggestionSource{kind: "issue", issueKey: key, actor: actor},
-		record:  true,
+	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
+	// access-log line's related_check_ms holds the work above since then and the check's
+	// related_checks row write; its wait on its meaning half ends once the gate's time and that
+	// time have together taken the write's search budget (writeMeaningDeadline).
+	var gateTook time.Duration
+	if nearCopyStep.MS != nil {
+		gateTook = time.Duration(*nearCopyStep.MS) * time.Millisecond
+	}
+	suggestions, answerMS := s.relatedCheckOf(r, relatedInput{
+		project:   input.Project,
+		text:      input.Title + "\n" + markdown,
+		title:     input.Title,
+		source:    suggestionSource{kind: "issue", issueKey: key, actor: actor},
+		record:    true,
+		meaningBy: s.writeMeaningDeadline(committed, gateTook),
+		embedding: embedding,
+	})
+	answeredAt := s.clock().Now()
+	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
+		Step: accesslog.CreateStepRan, MS: milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,
+		EmbedMS: embedding.took(answeredAt),
 	})
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
@@ -638,11 +690,9 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 // create goes in and is told that no near-copy check was made, which is what a slow read must cost
 // rather than a project nobody can write to.
 //
-// 500 ms came from the replay on an idle machine (TestNearCopyRefusalReplay: p50 135 ms, p95
-// 228 ms, max 566 ms), which predicted it would cut 0.17% of creates. In production it cut 9 of
-// INFRA's first 29 creates in near_copy_checks (2026-11-17, build 4055c4a5, reason bound). 2 s is an
-// estimate, not a measurement: the rows written before read_ms and read_stage held no read time
-// past the bound. If production's reads are a uniform multiple of the replay's (about three times,
+// It is an estimate, not a measurement: 500 ms, taken from a replay of past creates on an idle
+// machine (p50 135 ms, p95 228 ms, max 566 ms), cut 9 of INFRA's first 29 creates in production
+// (2026-11-17). If production's reads are a uniform multiple of the replay's (about three times,
 // which puts the replay's 70th percentile at 500 ms), 2 s covers the replay's slowest read. How long
 // each read takes, and the step a read the bound cuts was in, is read from near_copy_checks'
 // read_ms and read_stage.
@@ -651,8 +701,9 @@ const duplicateGateTimeout = 2 * time.Second
 // nearCopyOutcome is everything the near-copy gate decides for one create, settled once by
 // runNearCopyGate and then only copied: the 409 the create is refused with, what the
 // issue.created event records, what the response tells the filer, and the near_copy_checks row.
-// The zero value is the create the gate never ran for - an external create - which records
-// nothing and says nothing, so no reader of the event log is told of a check that was never made.
+// The zero value is the create the gate never ran for - an external create or an outage's - which
+// records nothing and says nothing, so no reader of the event log is told of a check that was never
+// made.
 type nearCopyOutcome struct {
 	// Refuse is what a 409 POSSIBLE_DUPLICATE names, and is empty on every create that goes in:
 	// a create the gate refuses is never written.
@@ -682,26 +733,30 @@ type nearCopyOutcome struct {
 	// Check is the gate's answer as its near_copy_checks row records it (recordNearCopyCheck),
 	// nil for a create the gate never ran for.
 	Check *nearCopyCheck
+	Step  accesslog.CreateStep
 }
 
-// runNearCopyGate runs the gate for a create and settles every record of it at once. Only a
-// create the gate covers reaches it: createIssue leaves the zero outcome for an external create,
-// whose gate never runs.
+// runNearCopyGate runs the gate for a create by who, the creator, and settles every record of it at
+// once. ctx carries the request's caller, whose access the gate reads in its own snapshot
+// (snapshotViewerOf), so it names no issue that the caller could read only before. Only a create the
+// gate covers reaches it: createIssueFrom leaves the zero outcome for an external create and for an
+// outage's, whose gate never runs.
 //
 // The four states are the gate's own: it did not answer, it found nothing to say, it found a
 // refusal the create forced past, or it found one the create is refused with. Each sets what
 // that state records and leaves the rest zero, so no site downstream reads `force` or `external`
 // again and no record can disagree with another.
 func (s *server) runNearCopyGate(
-	ctx context.Context, project, title, spec string, ancestors []string, force bool,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	gate := s.duplicateGate(ctx, project, title, spec, ancestors)
+	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}
+	step := gate.step()
 	switch {
 	case !gate.answered():
 		check.outcome, check.reason = nearCopyNotMade, gate.NotMade
-		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check}
+		outcome := nearCopyOutcome{NearCopyCheck: s.nearCopyNotMadeNote(gate.NotMade), Check: check, Step: step}
 		if force {
 			outcome.Forced = &model.ForcedCreate{Past: []string{}}
 		}
@@ -709,23 +764,23 @@ func (s *server) runNearCopyGate(
 	case len(refusals) == 0:
 		check.outcome = nearCopyPassed
 		if force {
-			return nearCopyOutcome{Check: check}
+			return nearCopyOutcome{Check: check, Step: step}
 		}
 		nudge := gate.nudge()
 		if nudge != nil {
 			check.outcome = nearCopyNudged
 		}
-		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check}
+		return nearCopyOutcome{LikelyDuplicate: nudge, Check: check, Step: step}
 	case !force:
 		check.outcome = nearCopyRefused
-		return nearCopyOutcome{Refuse: refusals, Check: check}
+		return nearCopyOutcome{Refuse: refusals, Check: check, Step: step}
 	}
 	check.outcome = nearCopyForced
 	past := make([]string, 0, len(refusals))
 	for _, candidate := range refusals {
 		past = append(past, candidate.Key)
 	}
-	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check}
+	return nearCopyOutcome{Forced: &model.ForcedCreate{Past: past}, TitleMatches: refusals, Check: check, Step: step}
 }
 
 // unrecorded is the outcome of a refusal whose near_copy_checks row could not be written: a
@@ -778,6 +833,7 @@ func (s *server) respondWithExistingExternalIssue(
 	existingKey string,
 	project string,
 	actor model.Actor,
+	opening *model.OpeningGitHubReference,
 ) {
 	adviceReadTx, err := s.begin(r.Context())
 	if err != nil {
@@ -798,12 +854,39 @@ func (s *server) respondWithExistingExternalIssue(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var verified model.Event
+	if opening != nil && existing.ResolvedRepo != nil && strings.EqualFold(*existing.ResolvedRepo, opening.Repository) {
+		current, err := workflowstore.ReadOpeningGitHubReference(r.Context(), adviceReadTx, existingKey, existing.ResolvedRepo)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if current != nil && current.Number == opening.Number && strings.EqualFold(current.Repository, opening.Repository) &&
+			(current.Kind == "" || current.Kind == "pull_request" && opening.Kind == current.Kind &&
+				current.RepositoryID == 0 && current.PullID == 0 && opening.RepositoryID > 0 && opening.PullID > 0) {
+			payload, err := newIssueEventPayload(r.Context(), adviceReadTx, existing, model.ReferenceChanges{}, []string{"opening_github_reference"})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			payload.OpeningGitHubReference = opening
+			verified, err = s.appendEvent(r.Context(), adviceReadTx, issueOwner(existingKey).event("issue.updated", actor, payload))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	advice := s.writeAdvice(
 		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if verified.ID != 0 {
+		existing.LastSeq = verified.Seq
+		s.publish(r.Context(), verified)
 	}
 	suggestions := s.relatedCheckNotRun(r.Context(), relatedInput{
 		project: project,

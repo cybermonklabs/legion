@@ -98,6 +98,13 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want:  []string{roleTopic},
 		},
 		{
+			name: "a role route under a project, recorded as the old form of its role topic",
+			event: batchEvent{destinationsOf: []destination{
+				{subject: contracts.RoleSubject("TEST", "legion-test-x-planner"), role: "legion-test-x-planner"},
+			}},
+			want: []string{contracts.RoleTopicPrefix + "legion-test-x-planner"},
+		},
+		{
 			name: "a copy that waits on a mention",
 			event: batchEvent{
 				destinationsOf: []destination{{subject: s1}},

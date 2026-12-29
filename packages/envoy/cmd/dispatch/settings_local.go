@@ -68,8 +68,6 @@ var _ = declareSettingGroup(settingGroup{
 				" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 				"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 				"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
-		{Name: "DISPATCH_TEST_CUTOVER_HOLD_DIR", Required: "no",
-			Description: "Absolute directory for the delivery-rank proof's pre-commit hold. The announcer writes `arrived` after making the cutover and waits for `release` before commit. Requires a testhooks build and `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
 			Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller. Refused without `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
@@ -134,6 +132,12 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
 			Description: "When a legacy CI reconcile pass ends in a test process. Accepts an RFC 3339 moment or `none` for no end. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_DB_SAMPLE_INTERVAL", Default: "`1m`", Required: "no",
+			Description: "How often a test process's database sampler reads the transaction ids, the WAL position and the CI reconcile's oldest owed head that `/metrics` serves, in place of the minute a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_DB_SIZE_INTERVAL", Default: "`24h`", Required: "no",
+			Description: "How often a test process reads the size of each table and index of its schema that `/metrics` serves, in place of the day a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_DB_SIZE_RETRY", Default: "`1m`", Required: "no",
+			Description: "How long a test process waits after a failed or incomplete table/index size read. A positive Go duration of at most `1m`, capped at the normal read interval. It shortens a lock-recovery test without changing the daily interval after a complete read. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 		{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
 			Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change. Requires `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",

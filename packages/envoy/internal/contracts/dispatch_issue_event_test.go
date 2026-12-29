@@ -7,7 +7,8 @@ import (
 
 func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.T) {
 	t.Parallel()
-	sees := func(project string) bool { return project == "PUB" }
+	const source = "PUB"
+	sees := func(project string) bool { return project == source }
 	for _, test := range []struct {
 		name, kind, hidden, untouched string
 	}{
@@ -47,7 +48,7 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				if err := json.Unmarshal([]byte(stored), &payload); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true })
+				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, source, sees, func() bool { return true })
 				if err != nil {
 					t.Fatal(err)
 				}

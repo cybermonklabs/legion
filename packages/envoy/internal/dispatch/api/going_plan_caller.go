@@ -86,7 +86,7 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	return rows, nil
 }
 
-func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, final bool) (agentwire.CallAnswer, *agentwire.Error) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *agentwire.Error) {
 		return none, goingAgentRefusal(agentwire.CodeWriteNotApproved, "%s", reason)
@@ -243,6 +243,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return err
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
+		if refused != nil && refused.Code == agentwire.CodeSignInUnavailable {
+			return identity.ErrSignInUnavailable
+		}
 		if refused != nil {
 			return refused
 		}
@@ -293,8 +296,17 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
-	if answer.Status < 400 || answer.Status >= 500 || answer.Cut {
+	if answer.Status < 400 {
 		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
+	}
+	if code == apicode.SigninUnavailable.Name() {
+		return none, goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in")
+	}
+	if !final && answer.Status >= 500 {
+		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
+	}
+	if !final && goingPassingCodes[code] {
+		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route answered %s, which passes by itself", code)
 	}
 	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(code, goingAnswerMessage(answer)), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
@@ -303,10 +315,35 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	return landing.Answer, nil
 }
 
+var goingPassingCodes = map[string]bool{
+	apicode.ClaimContended.Name():  true,
+	apicode.DocNewerContent.Name(): true,
+	apicode.EditQueueFull.Name():   true,
+	apicode.ParentContended.Name(): true,
+	apicode.RankContended.Name():   true,
+	apicode.RouteChanged.Name():    true,
+}
+
 func goingAnswerCode(answer agentwire.CallAnswer) string {
-	var errorBody struct{ Code string }
-	_ = json.Unmarshal(answer.Body, &errorBody)
-	return errorBody.Code
+	decoder := json.NewDecoder(bytes.NewReader(answer.Body))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return ""
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return ""
+		}
+		if key == "code" {
+			value, _ := decoder.Token()
+			code, _ := value.(string)
+			return code
+		}
+		if decoder.Decode(new(json.RawMessage)) != nil {
+			return ""
+		}
+	}
+	return ""
 }
 
 func goingAnswerMessage(answer agentwire.CallAnswer) string {
@@ -392,10 +429,14 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 
 func (s *server) confirmGoingApproval(ctx context.Context, q queryer, run string, plan int, login string) error {
 	approval, err := readGoingApproval(ctx, q, run, plan, login, nil)
-	if err != nil {
+	if err != nil || approval.kind != goingGrantSignIn {
 		return err
 	}
-	return s.confirmGoingSignInOn(ctx, q, approval)
+	err = s.goingSignInStands(ctx, q, approval, true, currentGoingMembership)
+	if goingApprovalDenied(err) {
+		return errorf(apicode.GoingPlanChanged, "your sign-in ended")
+	}
+	return err
 }
 
 func goingRowCheckRefusal(run, reason string, err error) *agentwire.Error {

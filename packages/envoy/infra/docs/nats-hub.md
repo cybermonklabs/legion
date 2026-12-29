@@ -60,7 +60,7 @@ and `instanceGroup`, the group's name.
 | Input | Default | What it is |
 | --- | --- | --- |
 | `users` | none | The NATS server's nkey users. See [The hub's users](#the-hubs-users). At least one is required unless the hub has a `listener`. |
-| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses [`gcp:ClusteredNatsHub`](clustered-nats-hub.md). |
+| `protectedConsumers` | required with a consumer-naming user | `{projects, listenerMachineIds}`, two nonempty lists used to deny protected consumer calls that a static user's owner does not keep. Required beside a `listenerMachineId` user, a `daemon` user or the hub's own seeded listener. Where present, every listener and dispatch machine id, including the hub's own listener, must be listed; a host's `machineId` user is exempt. An invalid or repeated entry is refused. The denies grow with each project and listener machine id, and this hub carries its configuration in one instance metadata value, of which Compute Engine takes at most 256 KB; a hub that would pass that limit uses `gcp:ClusteredNatsHub`. |
 | `tailnetAuthKey` | required | A secret: the Tailscale auth key the VM joins the tailnet with. Use a single-use, pre-approved key: the hub's service account can read it for as long as the hub exists, and so can root on the VM, the NATS container included, until the node has joined, so a reusable key would let either add devices with the hub's tags. The tailnet must let it advertise `tags`. May come from another resource or stack. |
 | `hostname` | required | The VM's name on the tailnet and `natsUrl`'s host: 2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen (`^[a-z][a-z0-9-]{0,24}[a-z0-9]$`). It also names every child. |
 | `tags` | required | The tailnet tags the VM advertises when it joins, each `tag:<name>`. At least one. |
@@ -218,7 +218,8 @@ It refuses:
   given: it adds neither the protected-consumer denies nor the denies of the subject families that
   only named writers publish. A user that copies a built set therefore copies the denies that the
   hub renders for that kind too, and copies them again when `protectedConsumers` or the
-  `envoy-infra` release changes.
+  `envoy-infra` release changes. On a clustered hub `staticPublishDeny` can still add publish denies
+  to every static user, this kind included ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 `daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
 `nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
@@ -375,7 +376,7 @@ reload leaves a server on, refuses all four to every static user. No hub refuses
 three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
-([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+(`envoy-infra barrier-read` and `step-read`).
 
 ### The auth service
 
@@ -384,7 +385,7 @@ service, which reads the client's token and answers with that connection's
 grant, as [NATS authorization](../README.md#nats-authorization) renders it: one `auth_callout`
 block inside the authorization block, whose `auth_users` is the key of every user above, the
 hub's own seeded listener's and the session user's included; a `gcp:ClusteredNatsHub` listener
-given `natsAudience` has no key there (below). After the
+given `natsAudience` has no key there (below), and a `loginLevel` adds the level's name. After the
 authorization block come the ping lines, `ping_interval: "20s"` and `ping_max: 2`, so a hung
 replica of the auth service leaves the callout's queue group within 80 s. A static user
 connects by its seed and the session user's client with no credential, and neither reaches the
@@ -397,9 +398,9 @@ CONNECT still waits for the callout, and nats.go reads that PING as an error (th
 [NATS authorization](../README.md#nats-authorization) gives the measurement). `authCallout.xkey`
 is required: without it nats-server sends each connecting client's token to the auth service
 unsealed, on `$SYS.REQ.USER.AUTH`. The service connects as `authCallout.serviceUser`, an entry of
-`users` granted, as `permissions`, publish `$SYS._INBOX.>` and subscribe `$SYS.REQ.USER.AUTH`;
-with `privateProjects` the hub enforces it, refusing a service user of any other kind and one
-granted more (below). There is no `accounts` block: the service places each client in the global
+`users` granted, as `permissions`, publish `$SYS._INBOX.>` and subscribe `$SYS.REQ.USER.AUTH`, alone or
+with the queue `envoy-auth`; with `privateProjects` the hub enforces it, refusing a service user of any
+other kind and one granted more (below). There is no `accounts` block: the service places each client in the global
 account, beside the static users, so turning the callout on moves no stream.
 
 A hub with `authCallout` keeps its own session listener (`listener`, or `gcp:ClusteredNatsHub`'s
@@ -520,6 +521,186 @@ untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is 
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
 
+### The login's own database
+
+The auth service decides a login at the hub by tables of its own: the row of the writer hold with its
+log, records and cutovers, the mail path of each session with its changes and kept refusals, and the
+key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they
+stand in. Unset, they stand in the broker's own database, and rows that are there stay.
+
+- **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
+  way. The tables stand in the one schema that its `search_path` names, or in `public`. Write that name
+  with the letters `a` to `z`, digits and `_` alone: a start refuses each other name, since Postgres
+  reads `Login` as `login`. The broker makes the tables at its start, so its user needs the right to
+  create tables there. Each connection sets `idle_in_transaction_session_timeout` to a minute in its
+  startup message, unless the URL sets another time, so a pooler on the way has to pass that parameter.
+- **A dead connection** gives up its place in the broker at once when a login on it gets no answer. One
+  that nobody uses, and one whose statement runs long, the broker's machine finds out within 25 seconds,
+  since the other machine's kernel no longer answers it. Where a proxy to the database runs beside the
+  broker, only the proxy can find that out.
+- **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
+  to be read there is refused. A broker that has not read the database since its start admits the
+  operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
+  refuses a service as `login_database_unread`. A session's path is read before that, so a session is
+  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
+  seconds for the database, so that a rollout does not take logins from the older pods too soon.
+  Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
+  connection. Only where tables have to be made can a try last longer (below).
+- **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
+  `path` or `label_key` is the login's own database, and under `token` the broker's.
+- **Where tables have to be made**, at the first start with a database and at a release that adds a
+  table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
+  tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
+  seconds, so a rollout has replaced the older ones by then. In the log each copy that waits has a line
+  `the NATS login's database` with `state` `migrating`, and none with `ready` after it. If the connection
+  of the one that makes them goes silent, the server ends it a minute after its last statement, and the
+  next copy makes the tables. To end it sooner, end that connection on the database's server. This finds
+  it:
+
+  ```sql
+  select a.pid, a.client_addr, a.state, a.state_change
+  from pg_locks l join pg_stat_activity a using (pid)
+  where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database();
+  ```
+
+  `active` says that it still makes the tables: leave it. `idle in transaction`, with a `state_change`
+  that is many seconds ago, says that the server waits for a copy that does not answer. Then run
+  `select pg_terminate_backend(<pid>);`. The next copy makes the tables at once, and the others follow.
+  Behind a proxy beside the broker, the copy that had the connection may not learn that it is gone, and
+  wait for its 10 minutes: restart the one that still has no line with `ready`.
+- **A database that another build wrote to** stops the start, as the broker's own does, where it records
+  another file for a version that this release has. A later version that this release does not have stops
+  nothing, so a stack can go back to an older release. Where the database is reached only after the
+  start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
+
+Rows do not follow the setting from one database to the other. So set it before the stack has rows to
+keep, in this order:
+
+1. Set the address on every auth pod, and wait until the last pod without it has ended.
+2. Write the first `released` row of the writer hold ([Restoring a lost hold
+   row](../README.md#restoring-a-lost-hold-row)).
+3. Set `BROKER_NATS_HOLD_READ=true`.
+4. Offer `native` by the steps of the next section.
+
+After that, treat a change of the address as a restore of that database. Never roll the broker back
+below the release that knows the setting: an older one ignores the address, reads the broker's own
+database, and so knows neither the newest hold nor a stored path.
+
+### A session's mail path
+
+The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
+session gets its path at its first connection and keeps it, whatever the settings say later. Its
+program learns the path from its token answer, and the hub gives the connection the rights of the
+stored path. A session on `legacy` that has not connected for 31 days counts as new.
+
+A new session whose program names the sessions that it replaces starts on `native` where the newest
+of them that the same person or service stands behind is on `native`. A person who signs in to a
+session takes the place of the machine's service there, and a later token of the machine does not put
+the service back.
+
+Four settings of the broker, all of them optional:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of their database | `legacy` |
+| `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
+| `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
+| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
+
+This release has no rights for a session on `native`. So a broker with `legacy,native` does not
+start, and says so. It also refuses to start with `native` offered and no install line, with new
+sessions on `native` that is not offered to every session, and with session ids named and no offer.
+
+**The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
+of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
+Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or
+`BROKER_NATS_GOOGLE_AUDIENCE`. A `session-move` entry has no rights at the hub.
+
+| Request | What it does |
+| --- | --- |
+| `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. The same request again gets the first change again and changes nothing |
+| The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
+| The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
+| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
+| `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
+
+The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
+left. Do not compare that time with another clock. Send the same request again until
+`from_path_ended` is `true`.
+
+Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
+`program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
+that `transfer` gets the same `error` again, in both directions. A request whose change was made gets
+that change, as always. A new try takes a new `transfer`. After any other refusal, such as
+`change_open` or a 503, the same request can still succeed.
+
+**Before a stack offers `native`:**
+
+1. Each listener with `ENVOY_INBOUND=listener` reads the stored path before it opens a session's
+   relay socket, on every replica. A session that takes its mail there passes no login at the hub.
+2. The release that stores the paths has run on every auth pod for at least one token's life
+   (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
+3. The address of the login's own database is set, where the stack has one, and then every session that
+   the listener knows has a path: send the `"from": "none"` request for each, at
+   the earliest 10 minutes after the last older auth pod has ended. An offer that names its sessions
+   does not wait for this. The offer to every session does.
+4. The release has the rights for `native`.
+5. The broker is never rolled back below the release that stores the paths. An older one ignores a
+   stored `native` and gives the session today's rights, so its mail comes from the wrong side.
+
+Right after the offer to every session, move each actor that is stored on `legacy`: until then the
+hub refuses it.
+
+**After a restore of the database that holds the paths**, the login's own or the broker's, the stored
+paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+
+1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
+   broker kept. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the
+   database, also while the old database still serves. No session is let in at the hub from then on. The
+   operator and the services are. The tool gets 503 `try_again` to each request, and so does the
+   operator to each move, `"from": "legacy"` or `"from": "native"`.
+2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
+   The login's own database is restored into a new instance, once the old one is closed. Each pod that
+   reaches the hub gets the new address together with `restore`, never before it. Then set the row of
+   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
+   `row_exists`, and that row stands. A stop that was held when the backup was taken is
+   `held` again under its own hold id, and ends in the ordinary way
+   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
+   names an address at which nothing listens takes these requests also while no pod reaches the hub.
+3. Set the path of each session that the listener knows, that has a record at the move tool or that
+   has a list in the log. Take the first line that fits:
+
+   | The session | Send |
+   | --- | --- |
+   | Its newest stored change has a `place` as high as the tool's record and the log, or higher, and `GET` names its path | nothing |
+   | The same, but `GET` answers `unknown` for the path and not for that change's `to` | that change's own `to`, `transfer` and `place` |
+   | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
+   | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
+   | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
+   | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
+
+4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
+   30 seconds in that time and come back by themselves.
+
+A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
+clock is compared. A request whose `place` is not above the stored one changes nothing and answers
+the stored change. A session whose newest change has the highest `place` cannot be moved: a move gets
+400 `invalid`, and its path stays.
+
+Both `GET`s answer `unknown` for a stored path that this release does not know, and for such a word in
+a change. The hub refuses a session on such a path, and a move of it gets a 503. Over such a path, a
+request of these steps first stores the path of the session's newest change. If that change goes to
+such a word too, it stores the path that it names itself, as a new change with the next `place` or
+under the change that it made before.
+
+**The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
+labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. A
+`registration` is one session's own, also where several sessions share a pod or a machine. The digits
+are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
+the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
+stack to stack. An operator that signs in before the broker has read that key carries no label.
+
 ## The hub's listener
 
 With `listener`, the VM runs Envoy's listener beside NATS, as machine `<h>`. It listens on the
@@ -605,7 +786,7 @@ and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
 (see [Permission sets](../README.md#permission-sets)).
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
-The listener's user also has the [refusal-history grant](nats-permissions.md#listener-grant).
+The listener's user also has the refusal-history grant of the listener's user.
 It can request a read or write of its own machine's refusal records by key. A shared host
 user cannot create or update the bucket, and an edge listener has no access to it. The grant
 does not open the bucket or change which subjects the notification stream stores.
@@ -955,8 +1136,8 @@ e2fsck's repair, on a real disk, leaves what JetStream needs are for a first dep
 An instance template cannot change once it is created
 ([instance templates](https://cloud.google.com/compute/docs/instance-templates)), and the hub's
 holds the cloud-config, so a change to anything the cloud-config is rendered from (`users`,
-`listener` and its `allowedHosts`, `sessionUser`, `authCallout`, `tags`, `tailnetDnsName`,
-`natsImage`, `tailscaleImage`) or to `machineType`, `diskType`, `diskSizeGb`, `network` or
+`protectedConsumers`, `listener` and its `allowedHosts`, `sessionUser`, `authCallout`, `tags`,
+`tailnetDnsName`, `natsImage`, `tailscaleImage`) or to `machineType`, `diskType`, `diskSizeGb`, `network` or
 `subnetwork` makes a new template. So does a plugin release that changes the rendering itself:
 the release that added `listener` and `sessionUser` renamed the secret fetcher and gives every hub
 a Serve configuration, so upgrading to it replaces every existing hub's VM once, with the outage
@@ -1157,6 +1338,17 @@ it makes only an absent bucket, leaves a bucket that is there as it is, and need
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
 
+### The protected denies' release
+
+The release that adds `protectedConsumers` denies each static user that the hub builds from
+`natsgrant` the consumer calls that belong to another owner, and denies the users built on the
+listener grant the subject families that only named writers publish
+(Permission sets). The upgrade restarts the pods of a clustered hub that has such a
+user once, one after another, since a render that adds a deny changes the annotation
+`envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)).
+It replaces the VM of a `gcp:NatsHub` that has such a user once, with the outage above. A later
+change of `protectedConsumers` does the same.
+
 ### The stream barriers' release
 
 The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of the context records without an explicit deny of each ([The hub's users](#the-hubs-users)).
@@ -1171,7 +1363,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
@@ -1501,7 +1693,7 @@ sizing and what the consumer prepares, with an example. This section is what dif
 ### The same users
 
 Both hubs render their users through one function, `authorization` in `gcp/natshub.go`, and
-`core`'s `Render` under the same header. Without `staticPublishDeny` or a WebSocket listener,
+`core`'s `Render` under the same header. Without `staticPublishDeny`, a `loginLevel` or a WebSocket listener,
 the same `users`, seeded listener and `sessionUser` give the same authorization byte for byte
 (`TestClusteredNatsHubRendersTheVMHubsAuthorization`).
 A clustered listener given `natsAudience`, which `gcp:NatsHub` has no input for, renders no user:
@@ -1640,8 +1832,9 @@ reload of them the server would take is an edit of their value (`server/reload.g
 `pingIntervalOption.Apply` only logs (`server/reload.go:1171-1173`), and `setPingTimer` reads the
 interval when it re-arms (`client.go:6280-6300`), so each connection would take such an edit at
 its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256 of `auth.conf`'s
-callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, the ping lines and
-the server tags, `privateProjects`' and the layout step's, excluding the reloadable `timeout: 2`),
+callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, the ping lines,
+the server tags, `privateProjects`' and the layout step's, and the login level's line, excluding the
+reloadable `timeout: 2`),
 into the hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without
 `authCallout`), which rolls the pods, by the same depends-on order as the session user's roll, on
 a change of any of them: a pod restarted on the old `auth.conf` would keep the old callout, and
@@ -1675,7 +1868,7 @@ account, no step and no held marker: the step rides the callout annotation (abov
 marker its own (below), so a step's render, which moves the users into accounts, or the held marker
 alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
 of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
-ConfigMap holds ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+ConfigMap holds (`envoy-infra barrier-read` and `step-read`).
 
 The held render is the fifth exception. The hub writes the annotation
 `envoy-infra.sjawhar.dev/held-render` only on a render whose `auth.conf` holds the held render's
@@ -1707,6 +1900,10 @@ The intake receiver sits in `INTAKE`, an account of its own with no JetStream: t
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
 
+The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
+The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.
+No stream import or JetStream API import is needed, and the broker's grant admits no stream read or subscription to its wake lane.
+
 At the containment cut a push consumer's deliveries reach `CLIENTS` only under its connection's per-account prefix, so a deployment's clients must use their per-account prefixes before the cut is applied.
 The listener names its inboxes under `_INBOX.` and an edge listener under `_INBOX_envoy_edge_<machine id>`, neither per account.
 The deliveries cross through the inbox prefixes that the account holding the consumer's stream exports to `CLIENTS`.
@@ -1729,7 +1926,7 @@ With a step, an id that is empty or holds a wildcard, a space or a control chara
 Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the text, read back with nats-server's parser: its imports, and a name of its accounts, exports or imports that nats-server would read as a wildcard; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
-`envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
+`envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
 
 ### The held render
@@ -1753,6 +1950,92 @@ The deny digest changes with the held render only where a held grant adds a deny
 Without `heldRender` the hub writes the release render: no marker line, and every user keeps its own grant.
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.
+
+### The login level
+
+`loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
+level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
+in at that level can publish on a subject of the list, except one with an exempt grant.
+`packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
+`loginLevel` the hub's file names no level, and every auth service that has the login key answers.
+
+An auth service says which levels it offers in two places: in the name of its connection, as in
+`envoy-broker-callout levels=0-1`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+also names the broker setting that a level needs. An image without the label offers level 0 alone.
+An auth service follows the hub without a restart of its own. On each new connection it asks for the
+queue of each level that it offers, and keeps the one that the hub accepts.
+
+**Before you raise the level,** check these:
+
+- The pin of `envoy-infra` holds the record of the new level. The component refuses a level that its own
+  release has no record of.
+- `envoy-infra barrier-read` reads the level in that release. Today it does not, so set no level on a hub
+  that serves clients.
+- You can stay at the new level. **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is
+  one-way.** That stream already captures subject families whose deny level 0 does not promise, so the
+  hub never goes back to level 0.
+
+**To raise the level:**
+
+1. Roll out an auth service that offers the new level, on each deployment that answers this hub's
+   sign-ins. Check the name of each of its connections at the servers' `/connz`.
+2. Set `loginLevel` to the new level and apply. The servers restart one after another. A sign-in that
+   is under way on a server when it stops can fail, and succeeds when the client tries again.
+3. Check that each server reports the new level at `/varz`, as `metadata."envoy-login-level"`. An
+   auth service that does not offer the level answers nobody once the last server has restarted.
+
+**To lower the level,** first check that nothing needs it. All of these must hold for each subject family
+whose deny the lower level does not promise:
+
+- No stored stream captures the family.
+- The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
+- No layout step of the hub needs the level.
+
+On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower level 1 there. Where
+the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
+file with no level lets in every auth service, those from before the levels included, and the component
+cannot see that the hub had a level.
+
+**What is normal in the servers' logs.** Neither of these lines is a fault:
+
+- A permissions violation for a subscription to `$SYS.REQ.USER.AUTH` with the queue `envoy-auth-none`, or
+  with the queue of another level, at each new connection of an auth service. The service asks for
+  every queue at once, and a hub that has a level accepts one of them. So does a hub without a level
+  whose `users` declare the service's entry with the queue `envoy-auth`. So such a line does not show
+  that the hub has a level.
+- `Authorization callout user "envoy-login-level-<n>" not valid`, at each accepted reload. The hub's file
+  carries the level as a name in `auth_users`, so that nats-server refuses a reload that changes the
+  level. The name admits nobody.
+
+A server takes a new level only when it starts. While a change of the level rolls out, a server that
+has not restarted refuses the new file with `config reload not supported for AuthCallout`. It keeps the old
+level, and every other old value of the file, until it restarts.
+
+**If the auth service cannot answer after a raise,** new sign-ins fail, and a client that is signed in
+stays so for 15 minutes at most. `broker_nats_callout_login_refused` is 1 on each broker pod that the hub
+refuses. Take the first of these ways that applies:
+
+1. Take the auth service back to a release that still offers the level. This is one apply, and the
+   hub does not change.
+2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
+   auth service back to a release that offers the lower level. Apply the hub first and then the auth
+   service. Sign-ins fail until the second apply. This way never applies to level 1 on a hub that has
+   ENVOY_NOTIFICATIONS: only ways 1 and 3 remain there.
+3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
+
+**Which release may be restored.** On a hub that has a level above 0, restore no auth service whose
+image lacks the label `org.cybermonklabs.envoy.login-levels`, or whose label does not name the level. A release
+from before the label turns ready on such a hub and answers nobody. A release with the label that the
+hub refuses does not turn ready, so its rollout stops at the first pod.
+
+**A new login key,** the `nkey` of the entry that `authCallout.serviceUser` names, goes into the hub's
+file first, in a deploy of its own. The auth service presents it in the next deploy. The hub refuses a
+key that its file lacks, and a new broker pod whose key the hub refuses does not turn ready. A
+hub with a `loginLevel` takes one login key at a time. So once the last server has restarted with the
+new key, new sign-ins fail until the auth service presents it. To change the login user, change the
+`nkey` of its entry, and do not move `serviceUser` to another entry: a running server takes that change
+from its file at once, and the other servers do not hear that it left the auth service's queue, so some of
+their sign-ins fail until they restart.
 
 <a id="two-ports-guarded-by-the-networkpolicy-alone"></a>
 
@@ -2372,7 +2655,7 @@ for a required copied bucket; otherwise 200 `starting` from its first answer, be
 opens, or, with `ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses
 every consumer call (`startingSelectionHealth` in `cmd/listener`).
 The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
-[waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
+waits for it. The pod-down alert below names this pod
 and its container.
 
 ### Metrics and alerts
@@ -2469,10 +2752,10 @@ AWS listener's `interest-row-held` and `handover-pending` alarms page on.
 `envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
 whose consumer filter a rebuild left as it was because the session's interest row is missing
 while the session is not gone. Such a consumer starts no pull and skips no followed-topic
-message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
-the session's registration errors and the interest bucket's health.
+message. The hold ends once a check, one each minute, finds the row stored or the session gone, or
+once a restart of the session's relay reads the row; for a held session, read the session's registration errors and the interest bucket's health.
 `envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
-Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+Many sessions held at once can mean `envoy_interests` lost rows (a restore, an expiry, damage). During
 a rolling release a listener of the earlier build still deletes a session's row at a
 deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next

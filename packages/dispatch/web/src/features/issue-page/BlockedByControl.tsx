@@ -4,11 +4,12 @@ import { Link } from "react-router-dom";
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classes";
+import { pageFailedText, pageField } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
+import { PageButton } from "./PageButton";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -80,16 +81,13 @@ export function BlockedByControl({
           blockers.map((key) => <IssueLine issueKey={key} key={key} title={titleOf(key)} />)
         )}
         {isClosed || editing ? null : (
-          <button
+          <PageButton
             aria-label={blockedByControlName(issue.key, blockers.length)}
-            className={pageHeaderControl}
             onClick={open}
             ref={control}
-            type="button"
-            {...pageChrome}
           >
             {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
-          </button>
+          </PageButton>
         )}
       </div>
       {editing ? (

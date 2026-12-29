@@ -74,23 +74,13 @@ cleanup() {
     "$run_label: FAIL at $check after $((SECONDS - started))s${work:+ (logs: $work)}"
 }
 
-call() { call_as bearer "$@"; }
-
-call_person() { call_as person "$@"; }
-
-call_as() {
-  local as=$1 method=$2 path=$3 body=${4:-} out status header=''
-  local -a credential data=()
-  if [ "$as" = person ]; then
-    credential=(-b "$work/person-cookies" -H "Origin: $target_url")
-  else
-    credential=(-H @-)
-    header="Authorization: Bearer $agent_token"
-  fi
+call() {
+  local method=$1 path=$2 body=${3:-} out status
+  local -a data=()
   [ -z "$body" ] || data=(-H 'Content-Type: application/json' -d "$body")
   out=$(mktemp "$work/call.XXXXXX")
-  status=$(printf '%s' "$header" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
-    "${credential[@]}" "${data[@]}" "$target_url$path") || status=000
+  status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
+    -H @- "${data[@]}" "$target_url$path") || status=000
   case "$status" in
     2??)
       cat "$out"
@@ -148,23 +138,19 @@ two_builds_prerequisites() {
 }
 
 two_builds_build() {
-  local head_source=${2-} head_tree=$root base_flags=() head_flags=()
+  local head_source=$2 head_tree=$root
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
   evidence=$work
   note "work directory $work"
   mkdir -p "$work/bin" "$work/base" "$work/web-dist" "$work/logs"
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
-  if [ -n "$head_source" ]; then
-    base_flags=(-ldflags "-X main.buildCommit=$base_sha")
-    head_flags=(-ldflags "-X main.buildCommit=$head_source")
-    [ "$head_source" != "$base_sha" ] || head_tree=$work/base
-  fi
-  go -C "$work/base/packages/envoy" build -tags testhooks "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
+  [ "$head_source" != "$base_sha" ] || head_tree=$work/base
+  go -C "$work/base/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$base_sha" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$head_tree/packages/envoy" build -tags testhooks "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+  go -C "$head_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_source" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
     fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
-  note "built the base build from $base_sha and the head build from $head_tree${head_source:+, stamped $base_sha and $head_source}"
+  note "built the base build from $base_sha and the head build from $head_tree, stamped $base_sha and $head_source"
 }
 
 two_builds_reset_database() {

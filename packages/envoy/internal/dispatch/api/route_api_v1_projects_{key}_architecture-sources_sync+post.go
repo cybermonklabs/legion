@@ -13,7 +13,9 @@ var routePostV1ProjectsKeyArchitectureSourcesSync = declareRoute(routeDecl{
 	Sight:       sightPath,
 	Description: "Import every architecture source of a project now, each whatever another's import did; 200 carries every updated row in the order the sources were added, each with its own last_error (an access failure included).",
 	Handler:     (*server).syncArchitectureSources,
-	Successor:   successorIs(http.MethodPost, "/projects/{key}/architecture-syncs"),
-	WriteClass:  scopeProject,
-	Shape:       routeShape{Status: http.StatusOK, Response: []model.ArchitectureSource{}},
+	// A second run finds what the first imported unchanged, and imports the rest.
+	Resumes:    true,
+	Successor:  successorIs(http.MethodPost, "/projects/{key}/architecture-syncs"),
+	WriteClass: scopeProject,
+	Shape:      routeShape{Status: http.StatusOK, Response: []model.ArchitectureSource{}},
 })

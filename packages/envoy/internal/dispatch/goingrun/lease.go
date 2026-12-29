@@ -449,6 +449,8 @@ func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error
 	return tx.Commit(ctx)
 }
 
+const unfinishedTries = 3
+
 // ReleaseUnfinished returns a run to the queue whose approved rows the server could not write now.
 // Each return counts against the run as a crash does, and the third ends the run instead.
 func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) error {
@@ -464,13 +466,22 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 	if err := tx.QueryRow(ctx, `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`, id).Scan(&kills); err != nil {
 		return err
 	}
-	if kills >= 3 {
+	if kills >= unfinishedTries {
 		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: the approved changes could not be written on three tries"})
 	}
 	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// ReleaseUnfinishedEnds reports whether ReleaseUnfinished under this lease would end the run
+// instead of returning it to the queue.
+func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id, token string) (bool, error) {
+	var ends bool
+	err := q.QueryRow(ctx, `select kills + 1 >= $3 from going_runs
+		where id = $1::uuid and lease_token = $2::uuid and state = 'working'`, id, token, unfinishedTries).Scan(&ends)
+	return ends, err
 }
 
 // ReleaseInstance releases only this instance's leases. A crash while working on
