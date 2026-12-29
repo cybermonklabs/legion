@@ -1907,16 +1907,6 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
 			}
-			for i := range snapshot.Attempts {
-				if snapshot.Attempts[i].ID != stop.attempt {
-					continue
-				}
-				for j := range snapshot.Attempts[i].Launches {
-					if snapshot.Attempts[i].Launches[j].EndedAt != nil {
-						snapshot.Attempts[i].Launches[j].Retired = true
-					}
-				}
-			}
 			watch.last, watch.counted = asked.Sub(stop.clock), true
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked.UTC(), answered.UTC()
@@ -1940,7 +1930,7 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 }
 
 func stepModelsPastBound(clock time.Time, bound time.Duration, at time.Time) bool {
-	return !at.Before(clock.Add(bound + time.Second))
+	return !at.Before(clock.Add(bound))
 }
 
 func (r *stepModelsLive) watchFailure(wait bool) *stepModelsStopWatch {
@@ -2072,7 +2062,6 @@ func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
 	if ended == nil {
 		return time.Time{}, false
 	}
-	time.Sleep(time.Until(stop.clock.Add(stepModelsLocalStopBound + 300*time.Millisecond)))
 	return *ended, true
 }
 
