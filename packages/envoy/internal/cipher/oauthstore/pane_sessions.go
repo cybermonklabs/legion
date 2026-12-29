@@ -135,11 +135,10 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 // writePaneSession is RegisterPaneSession's write, in the transaction ctx carries: it binds the
 // name to registrant's machine and person when nothing is bound to it yet, refuses a name that
 // belongs to another person, and records registrant's person on a name bound with none. Where
-// that record changes no row, another write recorded a person on the name after this one read it,
-// and the record waited for that write to commit: a statement of its own then reads that person,
-// and the write refuses the name where it is another person than registrant's. Then it locks the
-// machine's row of the name and inserts it, applies the generation rule to a live, unreleased row,
-// or sets a lapsed or released row whole.
+// that record changes no row, another write recorded a person on the name after this one read it:
+// a statement of its own then reads that person, and the write refuses the name where it is another
+// person than registrant's. Then it locks the machine's row of the name and inserts it, applies the
+// generation rule to a live, unreleased row, or sets a lapsed or released row whole.
 func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
 	machine := registrant.Machine
 	if _, err := s.db(ctx).Exec(ctx, `insert into pane_session_registrars (session_name, machine, person) values ($1, $2, $3) on conflict (session_name) do nothing`,
