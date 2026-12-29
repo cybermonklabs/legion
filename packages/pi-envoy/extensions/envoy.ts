@@ -4205,7 +4205,23 @@ function* handPersonTurn(
   }
   owner.heldInputs.delete(claim);
   if (input !== undefined) input.state = "handed";
-  const isRepeat = mayBeRepeat && commandKind(turn.body) === undefined;
+  const person = identity.person;
+  const isRepeat =
+    commandKind(turn.body) === undefined &&
+    (mayBeRepeat ||
+      (person !== undefined &&
+        owner.earlier.cards.some(
+          ({ person: earlier }) =>
+            earlier !== undefined &&
+            earlier.resource === person.resource &&
+            earlier.id === person.id &&
+            earlier.target === person.target &&
+            earlier.attempt < person.attempt &&
+            earlier.mode !== person.mode &&
+            (person.edited_at === undefined ||
+              (earlier.edited_at !== undefined &&
+                Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
+        )));
   const said = isRepeat ? `${turn.body}\n${MAY_BE_A_REPEAT}` : turn.body;
   const content = isRepeat ? withRepeatNote(delivery.content) : delivery.content;
   if (sendUserInput === undefined) {

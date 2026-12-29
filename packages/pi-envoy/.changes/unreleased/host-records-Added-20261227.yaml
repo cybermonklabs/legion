@@ -22,7 +22,8 @@ body: |-
   Dispatch is answering cannot replay that stopped attempt.
   A Stop during a read of an earlier attempt reports an unknown outcome, without stopping later mail
   while Dispatch refuses its reply. The pending reply is sent again after Dispatch recovers.
-  An accepted Retry after an unconfirmed card carries the repeat warning in its typed words too.
+  An accepted Retry after an unconfirmed card carries the repeat warning in its typed words too,
+  also when it changes between steer and aside.
   A fork counts a copied card as shown, whether this build or an older release wrote it, but takes
   no handled records or mail position from the original session.
   Failed Stop-completion saves stay pending for retry, and a reopened store can show its restored notice.
