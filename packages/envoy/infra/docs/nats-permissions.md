@@ -1135,24 +1135,36 @@ refuses to start on a `topology` entry, as an entry of an unknown kind.
 
 `natsgrant.RoleService()` is the grant of [`envoy-role-service`](../../cmd/role-service/README.md), whose entry is `role-service/-/*=<account>`.
 It subscribes `envoy.roles.v1.send.>` in the queue `envoy-roles` alone, the monitoring subjects of that micro service (`$SRV.PING`, `$SRV.INFO` and `$SRV.STATS`), and its own inbox `_INBOX_envoy.role-service.>`.
-It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener, and the role replies of each caller kind: `_INBOX_envoy.session.*.*.roles.>`, `_INBOX_envoy.dispatch.*.roles.>`, `_INBOX_envoy.daemon.*.roles.>` and `_INBOX_envoy.operator.*.roles.>`.
+It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener, `envoy.roles.v1.pass.read`, by which it asks a listener who holds a role, and the role replies of each caller kind: `_INBOX_envoy.session.*.*.roles.>`, `_INBOX_envoy.listener.*.roles.>`, `_INBOX_envoy.dispatch.*.roles.>`, `_INBOX_envoy.daemon.*.roles.>` and `_INBOX_envoy.operator.*.roles.>`.
 It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation.
 It holds no JetStream request and no notification topic.
 
-Four other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+Five other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
 A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
-The four grants:
+The five grants:
 
 - `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`.
   A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets neither, and neither does a session about which the broker's answer names no authority.
   A program that is too old for its session's stored path gets neither as well, since it may publish nothing, and nothing is logged for it.
   Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
 
-- `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
-  A machine id that is not one subject token, such as `a.b`, adds neither, so that Dispatch cannot send to a role.
+- `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>` and of its question who holds a role, `envoy.roles.v1.read.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
+  A machine id that is not one subject token, such as `a.b`, adds none of them, so that Dispatch cannot send to a role.
+  This release of the role service answers no such question.
 
-- `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send`, in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
+- `natsgrant.RoleListener` adds to a `listener`, `webhook-listener` or `edge-listener` entry the publish of five calls to the role service, `envoy.roles.v1.<verb>.listener.<machine id>.<context id>` for `send`, `claim`, `release`, `read` and `holders`, and the subscribe of its role replies, `_INBOX_envoy.listener.<machine id>.roles.<context id>.>`.
+  The machine id is in the listener's spelling, so `a.b` is `a%2Eb`.
+  The context id is the hash of the scope that `natsgrant.RoleListenerScope` makes from the entry: every project, or the projects of an edge listener.
+  The hub refuses a call under any other scope, so an edge listener cannot call for a project that its entry does not name.
+  The grant also asks for the info of each store of the role service, `$JS.API.STREAM.INFO.<stream>`, by which a listener learns whether the hub has it: `KV_envoy_role_groups`, `KV_envoy_role_groups_copy`, `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and the four streams `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, named by `topology.RoleMailStream.Name`.
+  It reads the messages of the first two, `$JS.API.STREAM.MSG.GET.<stream>`, which say who serves a role, and writes none of these stores.
+  No listener of this release makes one of these calls or reads.
+  Upgrade the auth service before the listener that does.
+  Every listener's presence grant (`natsgrant.Presence`) also writes the exact shared key `$KV.envoy_presence._listeners`, named by `native.ListenersKey`, beside the session-presence writes of two tokens.
+  A host's shared user, the old shared login and Dispatch cannot write that key.
+
+- `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send` and of `envoy.roles.v1.pass.read`, each in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
 
 - `natsgrant.WithinProjects` adds to a `daemon/-/-` entry, for each project of the daemon's account, the publish of its send subject, `envoy.roles.v1.send.daemon.<project token>`, and of its question who holds a role, `envoy.roles.v1.read.daemon.<project token>`, and the subscribe of its role replies, `_INBOX_envoy.daemon.<project token>.roles.>`.
   This release of the role service answers no such question.

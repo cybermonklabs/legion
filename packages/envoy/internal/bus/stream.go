@@ -47,7 +47,7 @@ const (
 	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
-	// (internal/store). The two records under RoleGroupKeys belong beside the claims.
+	// (internal/store).
 	RoleClaimBucket = "envoy_roles"
 	// SessionBucket holds each live session's registration, keyed by session id
 	// (internal/session).
@@ -122,11 +122,16 @@ const (
 	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
 	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
-	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
-	// RoleSuccessionBucket its succession records. No program of this module opens either; the
-	// account layout places each in an account of its own (natslayout).
+	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
+	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
+	// RoleGroupKeys, of which RoleGroupsCopyBucket holds a second copy. No program of this module opens
+	// them; the account layout places the first two each in an account of its own (natslayout).
 	RoleLeasesBucket     = "envoy_role_leases"
 	RoleSuccessionBucket = "envoy_role_succession"
+	RoleGroupsBucket     = "envoy_role_groups"
+	RoleGroupsCopyBucket = "envoy_role_groups_copy"
+	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
+	RoleOutcomesBucket = "envoy_role_outcomes"
 )
 
 // The three keys of RoleLeasesBucket that only the held operator writes, each under a hold: the
@@ -140,11 +145,10 @@ const (
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
-// The keys in RoleClaimBucket of the two records that say who serves a role, the listener or the role
-// service (internal/roles, Group). Nothing in this build writes or reads them. RoleGroupKeys is the
-// subject filter of both and matches no claim: once a record exists, a scan of the claims has to pass
-// over what it matches. A missing record counts as one that says moving. Without RoleGroupSmall no role
-// at all is served, since only its list says which group a role is in.
+// The keys in RoleGroupsBucket and RoleGroupsCopyBucket of the two records that say who serves a role,
+// the listener or the role service (internal/roles, Group). Nothing in this build writes or reads them.
+// RoleGroupKeys is the subject filter of both. A missing record counts as one that says moving. Without
+// RoleGroupSmall no role at all is served, since only its list says which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"
