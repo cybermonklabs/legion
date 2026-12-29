@@ -8,6 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+// Red on main, and left red on purpose: dispatch://INFRA-9179. Its rig fixture is repaired
+// (the Dispatch workflow read, the task issue queue and each stop's notices), so what it now
+// walls on is its premise, not its setup. Since dispatch://INFRA-3570 an admitted child is
+// written in_progress with no phase move, so the phase start this test waits for never comes.
+// Do not make it green by giving the child legacy plan rows: that covers no child architect.
 func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
