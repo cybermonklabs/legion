@@ -26,7 +26,9 @@ const (
 	// others.
 	defaultBlockPassRun = 30 * time.Second
 	// overtakenReadsBeforeLock is how many reads in a row a newer version may make useless before the
-	// pass reads the document under the owner's lock, where no version can come in between.
+	// pass reads the document under the owner's lock, where no version can come in between. Each such
+	// read takes one off, until a batch without one is at least half full: beside a quick writer the
+	// other reads write less than the edits add, and the pass would not end.
 	overtakenReadsBeforeLock = 3
 	// lockedBatchTime is what that read and the batch after it are to take together.
 	lockedBatchTime = 2500 * time.Millisecond
@@ -113,7 +115,10 @@ type blockPasses struct {
 
 type blockPassState struct {
 	overtaken int
-	batches   int
+	// lockedReads is how many reads under the lock wrote a batch since one without such a read was at
+	// least half full.
+	lockedReads int
+	batches     int
 	// size is that of a batch, where one ended at the limit of its lock.
 	size int
 	ages refs.TextAges
@@ -196,7 +201,7 @@ func (s *Service) passOverOneRead(ctx context.Context, artifactID string, settle
 	var pass preparedPass
 	var result batchResult
 	var err error
-	if state.overtaken < overtakenReadsBeforeLock {
+	if state.overtaken+state.lockedReads < overtakenReadsBeforeLock {
 		var found bool
 		if pass, found, err = s.preparePass(ctx, s.store.Pool, artifactID, state.ages); err != nil || !found {
 			return batchResult{outcome: batchGone}, err
@@ -235,8 +240,11 @@ func (s *Service) writeNextBatch(ctx context.Context, pass *preparedPass, settle
 	result, err := s.commitBlockBatch(ctx, pass.artifactID, func(_, queued context.Context, tx pgx.Tx, size int) (batchResult, error) {
 		return s.writeBlockBatch(queued, tx, pass, size, size, settle)
 	})
-	if stoppedAtLimit(err) {
+	switch {
+	case stoppedAtLimit(err):
 		s.halveBatches(pass.artifactID)
+	case result.outcome == batchWritten && 2*result.writes >= s.batchSize(pass.artifactID):
+		s.blockPasses.update(pass.artifactID, func(state *blockPassState) { state.lockedReads = 0 })
 	}
 	return result, err
 }
@@ -259,8 +267,15 @@ func (s *Service) batchFromLockedRead(ctx context.Context, artifactID string, se
 		return s.writeBlockBatch(queued, tx, &pass, size, lockedBatchShare(size, time.Since(began)), settle)
 	})
 	s.blockPasses.update(artifactID, func(state *blockPassState) {
-		if err == nil || stoppedAtLimit(err) && reading {
+		switch {
+		case err == nil:
 			state.overtaken = 0
+			if result.outcome == batchWritten {
+				state.lockedReads++
+			}
+		case stoppedAtLimit(err) && reading:
+			// A read that is too slow for the lock has to get through outside it.
+			state.overtaken, state.lockedReads = 0, 0
 		}
 		state.keepAges(pass.ages)
 	})

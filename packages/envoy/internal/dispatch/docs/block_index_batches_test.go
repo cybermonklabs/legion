@@ -924,6 +924,67 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 	d.requireIndexed(t, "once the writer stopped")
 }
 
+func TestAPassThatWritesLittleOutsideTheLockReadsUnderItMoreOften(t *testing.T) {
+	t.Parallel()
+	const outside, locked, quiet = 'o', 'L', 'q'
+	for name, reads := range map[string]string{
+		"each read under the lock takes one off": "oooLooLoLLL",
+		"a full batch without one starts again":  "oooLooLqoooL",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, writer := batchService(t)
+			d := newBatchedDocument(t, database, writer, "little-outside", strings.Repeat("A paragraph.\n\n", 60))
+			passing, loads, statements, _ := passingService(t, database)
+			d.watch(passing)
+			passing.blockBatchSize = 4
+			passing.reads = newDocumentReads(0)
+			loads.document = d.id
+			edits, underLock := 0, 0
+			// An edit of every paragraph leaves a read of the version before it nothing to write.
+			rewordAll := func() {
+				edits++
+				d.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
+					for index, paragraph := range paragraphNodes(tree) {
+						paragraph.Children = parsedNodes(t, fmt.Sprintf("Paragraph %d of edit %d.", index, edits))[0].Children
+					}
+					return tree
+				})
+			}
+			for index, read := range reads {
+				loaded := false
+				loads.after = func() {
+					loads.after, loaded = nil, true
+					// Under the pass's lock the edit would wait for the pass, which waits here.
+					if read == outside && !statements.holding() {
+						rewordAll()
+					}
+				}
+				if read == locked {
+					rewordAll()
+				}
+				batches := d.batches
+				if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) || !loaded {
+					t.Fatalf("read %d of %s answered %v, loaded=%t, want the document loaded and more to do", index+1, reads, err, loaded)
+				}
+				documents, _ := readsUnderTheLock(statements)
+				if got := documents > underLock; got != (read == locked) {
+					t.Fatalf("read %d of %s was made under the lock: %t", index+1, reads, got)
+				}
+				underLock = documents
+				if wrote := d.batches > batches; wrote != (read != outside) {
+					t.Fatalf("read %d of %s wrote a batch: %t", index+1, reads, wrote)
+				}
+			}
+			if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+				t.Fatalf("once the writer stopped the pass answered indexed=%t (%v)", indexed, err)
+			}
+			d.requireIndexed(t, "once the writer stopped")
+		})
+	}
+}
+
 func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

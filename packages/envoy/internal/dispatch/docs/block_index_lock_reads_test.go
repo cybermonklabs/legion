@@ -44,6 +44,12 @@ func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
 	}
 }
 
+func (u *ownerLockTracer) holding() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.open) > 0
+}
+
 func (u *ownerLockTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	u.sent(conn, data.SQL)
 	return ctx
