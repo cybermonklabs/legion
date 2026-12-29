@@ -131,7 +131,7 @@ func TestEveryEventIDColumnIsKeyedAgainByTheCopy(t *testing.T) {
 		if why, ok := rule.NoEventIDCols[col]; ok {
 			t.Errorf("%s holds event ids, and its copy rule says it holds none (NoEventIDCols: %q)", name, why)
 		}
-		if rule.Table == copyRuleReplicate && rule.KeptBy == "" && !slices.Contains(rule.EventIDCols, col) {
+		if rule.replicated() && !slices.Contains(rule.EventIDCols, col) {
 			t.Errorf("%s holds event ids, and its copy rule does not name it among EventIDCols: each replica would keep its source's event", name)
 		}
 	}
@@ -242,7 +242,7 @@ func TestEachReplicaNamesItsOwnEvents(t *testing.T) {
 	var cols []column
 	for _, name := range eventIDColumns(t, ctx, database) {
 		table, col, _ := strings.Cut(name, ".")
-		if rule := copyRules[table]; rule.Table != copyRuleReplicate || rule.KeptBy != "" {
+		if rule := copyRules[table]; !rule.replicated() {
 			continue
 		}
 		c := column{name: name, table: table, col: col}

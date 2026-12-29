@@ -14,8 +14,9 @@ import (
 // a project's partition of meaning_vectors, which the server makes at run time
 // (store.EnsureMeaningVectorPartitions) and whose rows its partitioned table's rule covers, on a
 // database seed-finish has finished, which holds the load test's own commit-time table
-// (commit-trigger.sql). The copy names the first alone, and refuses before it scrubs or
-// multiplies anything.
+// (commit-trigger.sql) and the replay's id tables that replay-prepare moves into public
+// (replayIDsDDL). The copy names the first alone, and refuses before it scrubs or multiplies
+// anything.
 func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -114,14 +115,14 @@ func TestTheCopyRefusesABuildThatStarts25HoursAfterItsSnapshot(t *testing.T) {
 	}
 
 	seed := newStoreTestCopyTarget(t, database)
-	src, err := readCopySource(ctx, database, seed, snapshot, snapshot.Add(24*time.Hour))
+	src, err := readCopySource(ctx, database, seed, snapshot, snapshot.Add(24*time.Hour), nil)
 	if err != nil || !src.BuildStartedAt.Equal(snapshot.Add(24*time.Hour)) {
 		t.Errorf("a build 24 hours after the snapshot: %+v, %v; want it taken with that start", src, err)
 	}
-	if src, err := readCopySource(ctx, database, seed, snapshot, time.Time{}); err != nil || src.Kind != copySourceSeed || !src.BuildStartedAt.Equal(snapshot) {
+	if src, err := readCopySource(ctx, database, seed, snapshot, time.Time{}, nil); err != nil || src.Kind != copySourceSeed || !src.BuildStartedAt.Equal(snapshot) {
 		t.Errorf("a seed with no build start: %+v, %v; want its build started at its snapshot %s", src, err, snapshot)
 	}
-	if _, err := readCopySource(ctx, database, cloudSQLCopyTarget{}, snapshot, time.Time{}); err == nil || !strings.Contains(err.Error(), "-build-start") {
+	if _, err := readCopySource(ctx, database, cloudSQLCopyTarget{}, snapshot, time.Time{}, nil); err == nil || !strings.Contains(err.Error(), "-build-start") {
 		t.Errorf("a database outside the pod with no build start answered %v, want a refusal naming -build-start", err)
 	}
 }
