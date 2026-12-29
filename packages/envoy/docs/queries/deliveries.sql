@@ -1,7 +1,7 @@
 -- Deliveries a second to sessions and roles, counted on the acknowledgement, by subject family and
 -- recipient kind.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each family and recipient kind of the `envoy.delivery` lines: the
 -- deliveries whose receipt lies in the window. Deliveries a second are deliveries over the
 -- window's seconds.

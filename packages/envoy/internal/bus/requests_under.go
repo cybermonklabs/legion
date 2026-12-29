@@ -32,6 +32,14 @@ func (r contextRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt
 	return r.JetStreamContext.UpdateStream(cfg, r.with(opts)...)
 }
 
+func (r contextRequests) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	return readServedStream(r.JetStreamContext, stream, r.with(opts)...)
+}
+
+func (r contextRequests) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return updateServedStream(r.JetStreamContext, cfg, settings, r.with(opts)...)
+}
+
 func (r contextRequests) PurgeStream(stream string, opts ...nats.JSOpt) error {
 	return r.JetStreamContext.PurgeStream(stream, r.with(opts)...)
 }

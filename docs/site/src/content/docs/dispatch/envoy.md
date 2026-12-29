@@ -273,6 +273,41 @@ changes any held records, `published` if it publishes another envelope, or `igno
 to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records` and `attempt`.
 
+Each CI record has a bound of 384 KiB. A write that would take a record past it first trims the
+record: it drops the runs of each completed GitHub Actions check suite whose jobs later runs
+superseded, keeps the suite and its workflow facts, records in the suite the attempt it trimmed
+(`trimmed_attempt`) and the highest check run it dropped (`trimmed_through`), and logs
+`ci record trimmed the runs of superseded check suites to stay within its bound` with `suites` and
+`runs`. A suite keeps its runs where they can still decide a check: for each job name, workflow
+file and event, the suite of the newest run, the suite of the newest completed run that was not
+skipped (a reader falls back to it if a newer run that has not completed ends skipped), the newest
+suite of each, and each suite that can supply the newest skipped run; a suite that
+holds a check's current run, a ci-ok run from before ci-ok's evidence end, a run that has not
+completed, two jobs of one name in one attempt, or runs of one name that did not conclude alike
+and that its attempts do not place apart; a suite whose workflow facts or path the record lacks;
+and a suite the record does not hold whole. A webhook delivery of a run, or of its job attempt
+or dropped-run note, or the listener's repair of a dropped run and its job attempt, at or below
+the suite's `trimmed_through` changes nothing, so a late or
+repeated delivery cannot put a dropped run back; a whole listing read from GitHub can, and the
+write trims again if it must. A later attempt of a trimmed suite, or a completion that counts
+more runs, is checked for its runs again. Where nothing is left to trim,
+the record keeps none of the delivery's observation and is marked overflowed; where the mark
+itself would pass the bound, the record also drops its run history, which no reader reads from an
+overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
+bytes, to at most 393,234 bytes: the bucket sets no value limit of its own, and the NATS server's
+`max_payload` is 1,048,576 bytes. The refusal logs `github ci record refused` (or its `suite`, `suite event` or
+`status` form), the line the webhook-refused alarm counts, whose error names the record's key,
+`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
+of it would meet the same full record. A redelivery that meets the refusal again logs the line
+behind `redelivery <delivery>: `, which the alarm does not count, so the alarm counts each
+delivery's first refusal only. An overflowed record refuses in the same way each later
+write that would change it; a refused job-attempt or dropped-run note logs `github CI job attempt
+refused` or `github dropped CI run note refused`, which the alarm also counts, and the note still
+goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no
+whole run list, and the record stays overflowed until the bucket's age limit removes it, 7 days
+after its last write, or the pull request gets a new head. A size refusal from NATS itself leaves
+no mark and answers `503`, so a redelivery can store the delivery once NATS accepts it.
+
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
 record's `github ci record failed: <error>`), names after the error the delivery, its event and,
 for a publish, the topic that failed: `delivery="<guid>" event="<event>" topic=<topic>`. A
@@ -465,8 +500,9 @@ the session still gets the comment on its own inbox topic, as the route, a follo
 the claimant. While the mention is still being sent, Dispatch holds that copy back until the mention
 has arrived or failed. One copy is not guaranteed: when the mention's receipt times out, Dispatch
 records it as failed though it may have landed, so the session can get the comment twice, once as
-the mention and once on its inbox topic. A session treats the second copy as the same comment. A
-comment's edit reaches every one
+the mention and once on its inbox topic. A Retry of a mention also sends the comment again,
+with a higher attempt number, as a new request. A session treats every other further copy as the
+same comment. A comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
 ask's followers and the thread root's author (unless that author left the thread), mentioned or
 not. Each waits behind the new comment while that comment waits on its mention. Anything else on an
@@ -560,6 +596,7 @@ The session's subscription then ends in the agent's own program, or a person uns
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
+A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions
@@ -1572,6 +1609,12 @@ has not created its generation's retention durable, so it leaves the stream as i
 subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
+
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. A start, a keeper pass and the
+switch to interest retention set no value of their own, and a listener of a lower stream
+generation, whose writes would drop it, leaves the stream as it is. A server that knows no fast
+batch reports no such setting, and the listener's writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
