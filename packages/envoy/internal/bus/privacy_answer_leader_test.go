@@ -23,12 +23,12 @@ func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 	const leader = `"cluster":{"name":"hub","leader":"one"}`
 	for _, row := range []struct {
 		name, get, info string
-		refusal         string
+		refusal         any
 	}{
 		{"no bucket", noStream, noStream, ""},
 		{"no such key", noMessage, `{"total":0,"state":{"messages":1},` + leader + `}`, ""},
 		{"no stream once the leader has answered", noMessage, noStream, "stream not found"},
-		{"a copy that is not the leader", noMessage, `{"total":0,"state":{"messages":0}}`, "not its leader"},
+		{"a copy that is not the leader", noMessage, `{"total":0,"state":{"messages":0}}`, ErrNoLeaderAnswer},
 		{"a list shorter than its count", noMessage, `{"total":1,"state":{"messages":1},` + leader + `}`, "lists 0 of the 1 subjects"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -53,8 +53,15 @@ func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 			}
 			t.Cleanup(func() { closeClient(t, client) })
 			entry, err := ReadPrivacyAnswer(testwait.Context(t), client)
-			if entry.Kind != LeaderAbsent || (err == nil) != (row.refusal == "") || err != nil && !strings.Contains(err.Error(), row.refusal) {
-				t.Fatalf("read %+v, %v; want an absent answer, or an error that says %q", entry, err, row.refusal)
+			switch refusal := row.refusal.(type) {
+			case error:
+				if !errors.Is(err, refusal) {
+					t.Fatalf("read %+v, %v; want %v", entry, err, refusal)
+				}
+			case string:
+				if entry.Kind != LeaderAbsent || (err == nil) != (refusal == "") || err != nil && !strings.Contains(err.Error(), refusal) {
+					t.Fatalf("read %+v, %v; want an absent answer, or an error that says %q", entry, err, refusal)
+				}
 			}
 		})
 	}
