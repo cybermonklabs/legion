@@ -1816,33 +1816,56 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
-  a reviewer started by its first message has no recorded pull request yet (`no pull request is
-  recorded for <issue>` and `the reviewer waits for a recorded pull request` in `error`). Nothing
-  starts and nothing is counted; the claim waits `launching` with the reason as its last start
-  failure, and is tried again after `retryAfter`: the probe interval, or at most 30 seconds for a
-  reviewer waiting for its pull request. A waiting reviewer's try reads the record for its pull
-  request before it takes a wake of the pacing, so the wait spends none of the project's paced
-  wakes; it logs this line again at each try. Any other timer's try that waits again logs
+  answered the pull request an architect assigned the reviewer at another head than the assigned
+  one (`the head its architect assigned this reviewer` in `error`), or a reviewer started by its
+  first message has neither a recorded pull request nor an active assignment yet (`no pull request
+  is recorded for <issue>` and `the reviewer waits for a recorded pull request` in `error`).
+  Nothing starts and nothing is counted; the claim waits `launching` with the reason as its last
+  start failure, and is tried again after the delay in `retryAfter`. A first-message reviewer
+  that waits for its pull request is tried again after the shorter of the probe interval and 30
+  seconds, and its try reads the record for its pull request before it takes a wake of the pacing,
+  so that wait spends none of the project's paced wakes; it logs this line again at each try. Any
+  other timer's try that waits again logs
   **`supervise: a timer's relaunch waits again`** (WARN). Only the reviewer whose claim its first
   message's start made (the start row marked `firstMessage`), before its own step, waits for its
-  pull request, and only while that row is queued and less than 3 hours 5 minutes old, the longest
-  that message can stay in Envoy's keep. If the reviewer's own step comes during that wait, the
-  wait goes on to its bound unless the pull request is recorded first, because the claim's start
-  that carries the step is held behind the first message's start row (next entry). Every other
-  reviewer launch whose issue has no recorded pull request is refused and counted, as before first
+  pull request, and only while that row is queued and less than 3 hours 5 minutes old: the longest
+  that message can stay in Envoy's keep, plus five minutes. If the reviewer's own step comes during
+  this wait, its start stays behind the first message's start row (next entry), and the wait lasts
+  until the bound unless a recorded pull request or an active assignment gives a head sooner.
+  Every other reviewer launch that needs a pull request and has neither a recorded one nor an active
+  assignment is refused and counted, as before first
   messages started a role: its step's start, a wake, a retry, and the first message's own launch
   past that bound. It logs **`supervise: launch failed`** with
   `no pull request is recorded for <issue>` at each try, and the claim fails once
   `launch_failure_limit` tries are refused, so the issue's architect is told. A waiting reviewer
-  starts at the recorded head once its pull request is recorded; the first message waits in Envoy's
-  keep meanwhile, and its sender gets a dead letter when the keep ends first. When the issue leaves
+  can launch once GitHub answers at the recorded or assigned head; the first message waits in Envoy's
+  keep meanwhile. If the keep ends first, Envoy sends a dead letter for a copy a session sent, or
+  reports the expiry to Dispatch for a Dispatch copy. When the issue leaves
   the workflow, the next try ends the claim's session instead of launching it, and the claim stays
   queued with its session kept; it is over, so it holds no role.
   If the task needs its own pull request and lacks an implementation step, ask the architect to add
   the [preparation step](/legion/legion/concepts/#the-plan-of-an-issue). If the task is already running,
   the architect stops it before registering the revised plan. Keep qualifying tester or reviewer
   steps for the input tasks that implement: the reviewer after preparation attests only the prepared task.
-  Otherwise, a transient launch wait needs no action.
+
+  If `error` says `the head its architect assigned this reviewer`, GitHub answers the pull request
+  at another head than the reviewer's active review assignment names. A push leaves the assignment
+  at the head the architect named, and only an architect of the issue's tree records a new one, so
+  the pull request's record catching up does not end this wait. The reviewer's launch checks the
+  assignment each time it starts to review commits, including a restart in its kept session after
+  an operator's stop and retry. Send the pull request and both heads from `error` to the issue's
+  architect, and ask it to read the current head and record it with `assign_review`; the next try,
+  after the probe interval, reads the new assignment. The claim's `lastStartFailure` holds the
+  reason, and the daemon sends the architect no message for the wait itself. The mismatch also
+  stops holding the launch if GitHub answers the assigned head again, or if the assignment no
+  longer applies, for example after a new generation of the issue. Tries count nothing until the
+  time `error` names (`the launch waits until <time>`), 3 hours 5 minutes after the daemon first
+  owed the launch. A try at or after that time that still sees the mismatch is refused and counted,
+  and the refusal that spends the launch budget fails the claim under `assigned_head_moved`. The
+  daemon tries to retry a reviewer already failed that way when it records a new assignment; if
+  the claim stays failed, run `legion claims retry --claim <token>`.
+
+  For the other causes, a transient launch wait needs no action.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row
   marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's
@@ -1853,8 +1876,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   arrive, so the row finishes and those starts run. The line names the row, the issue, the claim,
   its state and when the row was queued: `launching` is most often a reviewer whose pull request
   was recorded after the keep, `ready` a launch the pause or the wake pacing held past it. The
-  message's sender got Envoy's dead letter, or Dispatch's expiry notice, when its keep ended, and
-  can send it again. Nothing to do.
+  message's keep has ended: Envoy sent a dead letter for a copy a session sent, or reported the
+  expiry to Dispatch for a Dispatch copy, and the sender can send it again. Nothing to do.
 - **`supervise: this claim's launches failed launch_failure_limit times within the hour; it takes
   no turn of the wake pacing and is launched again when the oldest of those failures is an hour
   old`** (WARN) means a claim's role failed to start `launch_failure_limit` times within the last
