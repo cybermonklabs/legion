@@ -9,6 +9,7 @@ import type {
 import {
   acknowledge,
   complete,
+  confirmIn,
   cut,
   handled,
   isNext,
@@ -406,17 +407,12 @@ describe("gaps and the independent receipt check", () => {
     expect(isSafe(cut(state), [], new Map(), undefined)).toBe(false);
   });
   test("GP1: a gap confirmed while a read was open is not taken from its late page", () => {
-    const inRead = acknowledge(saveGap(ready(), gap), spot(40), [gap], true, "m1");
-    expect(
-      takePage(
-        inRead,
-        { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) },
-        mailPage([], spot(40), { gaps: [gap] }),
-        new Set(),
-        0,
-        () => 0
-      ).gaps
-    ).toEqual([]);
+    const state = acknowledge(saveGap(ready(), gap), spot(40), [gap], true, "m1");
+    const read = { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) };
+    const named = mailPage([], spot(40), { gaps: [gap] });
+    const take = (after: ReadCall) => takePage(state, after, named, new Set(), 0, () => 0).gaps;
+    expect(take(confirmIn(read, [gap]))).toEqual([]);
+    expect(take(read)).toEqual([gap]);
   });
   test("LO1: an old store's late receipt answer cannot retire a new store's copies or gaps", () => {
     const state = saveGap(otherMailbox(ready(), "m2"), gap);
