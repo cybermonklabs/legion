@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -282,7 +283,16 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	return nil
 }
 
+func noteRunReader(ctx context.Context, person model.Actor) {
+	if person.Credential != nil && person.Credential.TokenID != "" {
+		accesslog.NoteToken(ctx, accesslog.KindToken, person.ID, person.Credential.TokenID)
+		return
+	}
+	accesslog.Note(ctx, accesslog.KindUser, person.ID)
+}
+
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
+	caller.forRun = true
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {

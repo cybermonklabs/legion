@@ -163,12 +163,16 @@ func (w *changeWork) Labels(ctx context.Context, project string) ([]string, erro
 	return answer.Labels, err
 }
 
-func (w *changeWork) Closest(ctx context.Context, project, words string) ([]string, error) {
+func (w *changeWork) asAnswerer(ctx context.Context) (context.Context, error) {
 	origin, err := goingrun.OriginOf(ctx, w.a.s.deps.Store.Pool, w.run.ID)
+	return searchorigin.WithAnswerer(ctx, origin), err
+}
+
+func (w *changeWork) Closest(ctx context.Context, project, words string) ([]string, error) {
+	ctx, err := w.asAnswerer(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ctx = searchorigin.WithAnswerer(ctx, origin)
 	asked, _ := text.HeadUnits16(words, changeQueryUnits)
 	var keys []string
 	for offset := 0; offset < changeClosestMax; offset += searchMaxLimit {

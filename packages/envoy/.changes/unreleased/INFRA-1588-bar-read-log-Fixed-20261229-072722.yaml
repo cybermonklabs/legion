@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The access log and the search records name the person for whom the command bar reads, not an anonymous caller.
+time: 2026-12-29T07:27:22Z
+custom:
+  Issue: INFRA-1588

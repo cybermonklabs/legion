@@ -93,7 +93,11 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	if w.a.readPattern(ctx, path) == "" {
 		return question.Read{}, goingAgentRefusal(agentwire.CodeCallFailed, "the command bar reads no route at %s", path)
 	}
-	answer := w.a.serveRead(ctx, caller, path)
+	reading, err := w.asAnswerer(ctx)
+	if err != nil {
+		return question.Read{}, err
+	}
+	answer := w.a.serveRead(reading, caller, path)
 	switch {
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
