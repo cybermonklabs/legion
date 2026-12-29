@@ -1788,15 +1788,15 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	if d.RulesChecked == nil {
 		unruled, err := c.tools.UnruledTables(ctx, c.st.Config.RulesSeedDSNFile)
 		if err != nil {
-			return fmt.Errorf("the check for tables with no copy rule on the seed the run's build migrated: %w", err)
+			return fmt.Errorf("check the migrated seed's copy rule coverage: %w", err)
 		}
 		if len(unruled) > 0 {
-			return fmt.Errorf("no copy rule names %s on the seed the run's build migrated, so the copy of dump %d would refuse them: each needs its rule before the first restore",
-				strings.Join(unruled, ", "), d.Index)
+			return fmt.Errorf("copy rules do not cover the migrated seed before dump %d's first restore:\n%s",
+				d.Index, strings.Join(unruled, "\n"))
 		}
 		at := c.now()
 		d.RulesChecked = &at
-		c.say("dump %d: every table of the seed the run's build migrated has a copy rule", d.Index)
+		c.say("dump %d: the migrated seed's tables and columns passed copy rule classification", d.Index)
 		if err := c.save(); err != nil {
 			return err
 		}
@@ -7628,8 +7628,8 @@ In order:
      Preparation's 1x clone is priced for -m1-life, capped at the copy's life.
      Its default is 12h, and prepare records its delete time in prepare.json.
      A meaning-graph build still running five minutes before that time stops preparation.
-  2. On each dump, before its first restore, the copy's check for tables with no rule
-     (copyTablesWithNoRule) on -rules-seed-dsn-file, a seed the run's build migrated, and
+  2. On each dump, before its first restore, the copy's table and column classification
+     (copyCatalogRuleFailures) on -rules-seed-dsn-file, a seed the run's build migrated, and
      -harness-loadgen's meaning-bounds -repo -commit at -server-commit, whose bounds by kind (and
      record) state.json keeps for the dump. Then the
      dump's copies at once, as prepare Jobs: the prepared copy on PD_SSD at -copy-tier, the A'
@@ -9981,7 +9981,7 @@ func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile string) ([]st
 		return nil, fmt.Errorf("open the seed: %w", err)
 	}
 	defer database.Pool.Close()
-	return copyTablesWithNoRule(ctx, database.Pool)
+	return copyCatalogRuleFailures(ctx, database.Pool, false)
 }
 
 func (podCampaignTools) Catalog(ctx context.Context, clusterSh, namespace, image, out string) error {
