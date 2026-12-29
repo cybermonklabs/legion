@@ -126,12 +126,14 @@ test("a link in the answer opens its item in the page, and the conversation stay
   const quasar = (await createIssue({ project: "CORE", title: "Quasar log" })).key;
   await fixedRun(
     page,
-    `The open one is ${quasar}.\n\n| Issue | Open |\n| --- | --- |\n| ${quasar} | yes |`,
+    `Three are open in Core, and two of them wait for a reviewer.\n\n` +
+      `| Issue | State | Priority |\n| --- | --- | --- |\n` +
+      `| ${quasar} | In review | P1 |\n\n${quasar} is the oldest of the three.`,
     [quasar]
   );
   await page.goto("/projects/CORE/issues");
   await askInTheBar(page, "what is open in Core");
-  await expect(panel(page).getByTestId("plan-run")).toContainText("The open one is");
+  await expect(panel(page).getByTestId("plan-run")).toContainText("Three are open");
   await expect(panel(page).getByRole("table"), "a table in the answer").toBeVisible();
 
   const link = panel(page)

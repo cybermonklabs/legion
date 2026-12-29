@@ -69,6 +69,22 @@ test("the panel shows the answer with a link to the item it used", async () => {
   }
 });
 
+test("the panel shows a table between two paragraphs of the answer", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(
+      shell,
+      "run-1",
+      "Three are open in Core, and two of them wait for a reviewer.\n\n| Issue | State | Priority |\n| --- | --- | --- |\n| DEMO-7 | In review | P1 |\n\nDEMO-7 is the oldest of the three."
+    );
+    expect(within(panel()).getAllByRole("table").length).toBe(1);
+    expect(within(panel()).getAllByRole("row").length).toBe(2);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("the panel shows a table in the answer as a table", async () => {
   const shell = openShell();
   try {
