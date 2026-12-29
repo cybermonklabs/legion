@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
-import { api } from "../../api/client";
+import { handoffQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
@@ -23,12 +23,8 @@ import { type Conversation, handoffFields } from "./conversation-model";
 
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
-function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
-  const handoff = useQuery({
-    queryKey: ["handoff", handoffId],
-    queryFn: () => api.getHandoff(handoffId),
-    staleTime: Number.POSITIVE_INFINITY,
-  });
+export function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
+  const handoff = useQuery(handoffQuery(handoffId));
   const fields = useMemo(
     () => (handoff.data === undefined ? undefined : handoffFields(handoff.data.body)),
     [handoff.data]
