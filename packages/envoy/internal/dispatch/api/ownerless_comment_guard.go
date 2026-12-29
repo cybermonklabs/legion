@@ -124,12 +124,12 @@ func namesLaterPost(ctx context.Context, q queryer, requested string) (bool, err
 	return later, nil
 }
 
-func actsAsSession(r *http.Request, supplied *model.Actor) bool {
+func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	caller, human, ok := admittedCallerOf(r)
 	if !ok || human {
 		return false
 	}
-	_, err := bearerSessionActor(r, caller, supplied)
+	_, err := s.bearerSessionActor(r, caller, supplied)
 	return err == nil
 }
 
@@ -197,7 +197,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	unheld := unheldIDLike(requested)
 	missing := r.Clone(r.Context())
 	missing.SetPathValue("id", unheld)
-	answer := &heldAnswer{header: w.Header().Clone()}
+	answer := &heldAnswer{outer: w, header: w.Header().Clone()}
 	handler(answer, missing)
 	header := w.Header()
 	clear(header)
@@ -238,12 +238,15 @@ func unheldIDLike(requested string) string {
 }
 
 type heldAnswer struct {
+	outer  http.ResponseWriter
 	header http.Header
 	status int
 	body   bytes.Buffer
 }
 
 func (a *heldAnswer) Header() http.Header { return a.header }
+
+func (a *heldAnswer) Unwrap() http.ResponseWriter { return a.outer }
 
 func (a *heldAnswer) WriteHeader(status int) {
 	if a.status == 0 {

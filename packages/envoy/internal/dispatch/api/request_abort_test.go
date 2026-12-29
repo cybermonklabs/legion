@@ -114,6 +114,76 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		requireAnsweredInternalError(t, answer)
 	})
 
+	for _, kind := range []string{"comment", "message"} {
+		t.Run("a "+kind+" follower's session-owner read", func(t *testing.T) {
+			t.Parallel()
+			rig := newClientCloseRig(t, testServerOptions{})
+			createTestProject(t, rig.handler, "TEST")
+			issue := titleIssue(t, rig.handler, "A follower waiting for its session's owner")
+			var id string
+			status := http.StatusNoContent
+			if kind == "comment" {
+				id = createReferenceAPIComment(t, rig.handler, issue.Key, "A thread to follow.").ID
+			} else {
+				id = createIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A message, not a comment thread."}, "alice").ID
+				status = http.StatusNotFound
+			}
+			token := mintPersonalToken(t, rig.handler, "alice", "thread follower", []string{model.ScopePerson})
+			const lock, route = "lock table session_owners in access exclusive mode", "/api/v1/comments/{id}/followers/{session_id}"
+			target := "/api/v1/comments/" + id + "/followers/session-followed"
+			follow := func(ctx context.Context) *http.Request {
+				request := httptest.NewRequestWithContext(ctx, http.MethodPut, target, nil)
+				request.Header.Set("Authorization", "Bearer "+token.Token)
+				return request
+			}
+
+			from := rig.logged.Len()
+			_, answered := rig.send(follow(t.Context()))
+			live := testwait.Receive(t, "the follower write before the hold to answer", answered)
+			if live.Code != status {
+				t.Fatalf("the live %s follower write answered %d %s, want %d", kind, live.Code, live.Body.String(), status)
+			}
+			requireRouteStatus(t, rig.logged.String()[from:], http.MethodPut, route, status)
+			if faults := errorLinesIn(rig.logged.String()[from:]); len(faults) != 0 {
+				t.Fatalf("the live %s follower write wrote level=ERROR lines:\n%s", kind, strings.Join(faults, "\n"))
+			}
+
+			from = rig.logged.Len()
+			requireAnsweredInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodPut, route, follow))
+			if !strings.Contains(rig.logged.String()[from:], closedByClientLine) {
+				t.Errorf("the %s follower write its client closed logged no client-closed classification:\n%s", kind, rig.logged.String()[from:])
+			}
+
+			holder := rig.hold(t, lock)
+			from = rig.logged.Len()
+			client, closeClient := context.WithCancel(t.Context())
+			defer closeClient()
+			held, answered := rig.send(follow(client))
+			backend := queuedRequestBackend(t, holder, http.MethodPut, route, held, answered)
+			var cancelled bool
+			if err := holder.QueryRow(t.Context(), "select pg_cancel_backend($1)", int64(backend)).Scan(&cancelled); err != nil || !cancelled {
+				t.Fatalf("cancel the live session-owner read on backend %d: cancelled %t, %v", backend, cancelled, err)
+			}
+			answer := testwait.Receive(t, "the follower write whose live owner read was cancelled to answer", answered)
+			rig.release(t, holder)
+			requireAnsweredInternalError(t, answer)
+			if err := client.Err(); err != nil {
+				t.Fatalf("the database-cancelled follower write's client ended: %v", err)
+			}
+			written := rig.logged.String()[from:]
+			requireRouteStatus(t, written, http.MethodPut, route, http.StatusInternalServerError)
+			if strings.Contains(written, closedByClientLine) {
+				t.Errorf("the %s follower write with a live client was classified as client-closed:\n%s", kind, written)
+			}
+			if !slices.ContainsFunc(errorLinesIn(written), func(line string) bool {
+				return strings.Contains(line, `msg="dispatch: API handler failed"`) &&
+					strings.Contains(line, "sqlstate=57014") && strings.Contains(line, "pathSessionOfThePerson")
+			}) {
+				t.Errorf("the %s follower write with a live client logged no session-owner 57014 error:\n%s", kind, written)
+			}
+		})
+	}
+
 	t.Run("the references read's closure", func(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testServerOptions{})
@@ -765,6 +835,16 @@ func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, 
 	client, closeClient := context.WithCancel(context.Background())
 	defer closeClient()
 	held, answered := rig.send(request(client))
+	queued := queuedRequestBackend(t, holder, method, route, held, answered)
+	closeClient()
+	if closed != nil {
+		closed(queued, answered)
+	}
+	return testwait.Receive(t, "the request its client closed to answer", answered), held
+}
+
+func queuedRequestBackend(t *testing.T, holder pgx.Tx, method, route string, held *heldRequest, answered <-chan *httptest.ResponseRecorder) uint32 {
+	t.Helper()
 	var queued uint32
 	testwait.Until(t, "a statement of the request to queue behind the held lock", func() (string, bool) {
 		select {
@@ -785,11 +865,7 @@ func (rig *clientCloseRig) closeOnceQueued(t *testing.T, holder pgx.Tx, method, 
 		}
 		return fmt.Sprintf("none of the request's backends %v queued", backends), false
 	})
-	closeClient()
-	if closed != nil {
-		closed(queued, answered)
-	}
-	return testwait.Receive(t, "the request its client closed to answer", answered), held
+	return queued
 }
 
 func requireClosedLine(t *testing.T, written, method, route string) {

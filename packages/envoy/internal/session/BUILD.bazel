@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
 
+# gazelle:exclude known_expiry_orders_test.go
 # gazelle:exclude known_memory_test.go
 
 go_library(
@@ -10,11 +11,14 @@ go_library(
         "claim.go",
         "delete.go",
         "expiry.go",
+        "expiry_progress.go",
         "handler.go",
         "instance.go",
         "known.go",
         "known_cache.go",
         "known_chunks.go",
+        "known_expiry.go",
+        "known_expiry_rule.go",
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
@@ -57,6 +61,7 @@ go_test(
         "claim_test.go",
         "delete_copy_behind_test.go",
         "delete_leader_lost_test.go",
+        "expiry_progress_test.go",
         "expiry_test.go",
         "export_test.go",
         "first_read_window_test.go",
@@ -66,6 +71,8 @@ go_test(
         "jetstream_twins_test.go",
         "known_chunk_rewrites_test.go",
         "known_chunks_test.go",
+        "known_expiry_position_test.go",
+        "known_expiry_test.go",
         "known_grant_test.go",
         "known_holder_transition_test.go",
         "known_hooks_test.go",
@@ -146,4 +153,22 @@ go_test(
     race = "off",  # keep
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],
+)
+
+# keep
+go_test(
+    name = "session_orders_test",
+    size = "small",
+    srcs = ["known_expiry_orders_test.go"],
+    args = [
+        "-test.run",
+        anchored([
+            "TestEachPartOfTheRuleIsNeeded",
+            "TestNoOrderOfEventsLeavesALossUntold",
+        ]),
+    ],
+    embed = [":session"],
+    race = "off",  # keep
+    tags = ["cpu:2"],
+    deps = ["//packages/envoy/internal/bus"],
 )

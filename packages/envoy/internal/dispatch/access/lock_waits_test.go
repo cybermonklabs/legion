@@ -36,11 +36,15 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := SetMemberKind(ctx, tx, member, model.MemberFull)
 		return err
 	}
+	sessionTie := func(ctx context.Context, tx pgx.Tx) error {
+		return tieSession(ctx, tx, "ses_lock_wait", member)
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},
 		{Name: "a member's row behind an owner write (SetMemberKind)", Hold: ownerWrite, Wait: memberKind},
+		{Name: "a session's person and proof (TieSession)", Hold: sessionTie, Wait: sessionTie},
 	})
 }
 
