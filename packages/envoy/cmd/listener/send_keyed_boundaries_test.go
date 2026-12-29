@@ -365,7 +365,7 @@ func TestALateForwardStoredCopyMismatchKeepsItsDiagnosticServerSide(t *testing.T
 				ack := bus.StoredAck{Sequence: duplicate.Sequence, Duplicate: duplicate.Duplicate, Resent: true}
 				record.charge.stored()
 				t.Logf("boundary inputs: NATS returned %+v; answeredLateForward receives %+v with supplied Resent and rig-clock lateness %t; no reconnect or HTTP ingress is driven", duplicate, ack, row.late)
-				answered, past := send.answeredLateForward(t.Context(), resolvedAt, forwarded, msgID, ack)
+				answered, past := send.answeredLateForward(t.Context(), resolvedAt, forwarded, msgID, bus.Keep{}, ack)
 				wantAnswered := row.different && row.late
 				if answered != wantAnswered || past != nil {
 					t.Fatalf("late-forward boundary = (answered %t, past %+v); want answered %t and no withdrawal", answered, past, wantAnswered)

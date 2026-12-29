@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -789,10 +792,139 @@ func TestAnInterestRemovalStillFencesARegistrationAfterExpiryWrites(t *testing.T
 			if err := known.RecordRegistrationWithin(ctx, admission, record, nil); !errors.Is(err, ErrRecordWrittenSince) {
 				t.Fatalf("the registration behind the removal and expiry writes answered %v; want ErrRecordWrittenSince", err)
 			}
-			stored, revision, found, err := known.ReadFullWithin(ctx, sessionID, admission)
+			stored, revision, _, found, err := known.ReadFullWithin(ctx, sessionID, admission)
 			if err != nil || !found || revision != before || !slices.Equal(stored.Topics, rowTopics) ||
 				stored.Expiry == nil || !stored.Expiry.Owes(ExpiryKey{StreamID: "stream-a", Sequence: 58}) {
 				t.Errorf("the refused registration left %+v at %d, found %t, %v; want revision %d, only the retained topics, and expiry sequence 58", stored, revision, found, err, before)
+			}
+		})
+	}
+}
+
+type expiryMovesAdmissionRead struct {
+	nats.KeyValue
+	base   bus.KeyValue
+	target string
+	armed  atomic.Bool
+	move   func(context.Context) error
+}
+
+func (r *expiryMovesAdmissionRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	entry, err := r.base.NewestFromLeader(ctx, key)
+	if err == nil && key == r.target && r.armed.CompareAndSwap(true, false) {
+		if err := r.move(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return entry, err
+}
+
+func TestAnAdmissionThatFollowsAMovedChunkedHeadKeepsTheExpiryOrigin(t *testing.T) {
+	t.Parallel()
+	const principal, sessionID = "person:ada@example.com", "ses_moved_expiry_origin"
+	for _, mode := range []string{"expiry_during_hydration", "control_head_does_not_move", "control_ordinary_write_after_hydration"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			at := time.Now().Truncate(time.Millisecond)
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, func() time.Time { return at })
+			writer := openKnownOn(t, conn, func() time.Time { return at })
+			ctx := testwait.Context(t)
+			record := KnownSession{SessionID: sessionID, Title: "the admitted registration", Topics: kvchunktest.Topics("hydrated_origin", 400), Principal: principal}
+			if err := register(t, known, record); err != nil {
+				t.Fatal(err)
+			}
+			base := known.watch().KV()
+			original, err := base.ReadFromLeader(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			layout, err := kvchunk.ReadLayout(original.Value)
+			if err != nil || !layout.Chunked() {
+				t.Fatalf("the original record must have real chunks: %+v, %v", layout, err)
+			}
+			update := func(ctx context.Context, sequence uint64) error {
+				return writer.UpdateExpiry(ctx, sessionID, func(held *KnownSession, _ uint64) error {
+					held.Expiry = &KnownExpiry{StreamID: "hydrated-stream", RegisteredAfter: sequence}
+					return nil
+				})
+			}
+			var movedRevision atomic.Uint64
+			reads := &expiryMovesAdmissionRead{KeyValue: base.Legacy(), base: base, target: sessionID}
+			reads.move = func(ctx context.Context) error {
+				if err := update(ctx, 1); err != nil {
+					return err
+				}
+				newer, err := base.ReadFromLeader(ctx, sessionID)
+				if err != nil {
+					return err
+				}
+				movedRevision.Store(newer.Revision)
+				for _, key := range layout.Keys() {
+					if err := rawKnown(t, conn).Delete(key); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			useKnownKV(t, known, reads)
+			if mode != "control_head_does_not_move" {
+				reads.armed.Store(true)
+			}
+			admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the registration while its original chunks leave: %v", err)
+			}
+			if mode == "control_head_does_not_move" {
+				if admission.Revision() != original.Revision || movedRevision.Load() != 0 {
+					t.Fatalf("the stable-head control moved from revision %d to %d", original.Revision, admission.Revision())
+				}
+			} else if movedRevision.Load() <= original.Revision || admission.Revision() != movedRevision.Load() {
+				t.Fatalf("the admission did not follow the newer expiry head: original %d, moved %d, admission %d", original.Revision, movedRevision.Load(), admission.Revision())
+			}
+			if mode == "control_ordinary_write_after_hydration" {
+				head, err := base.ReadFromLeader(ctx, sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := base.UpdateWithin(ctx, sessionID, head.Value, head.Revision); err != nil {
+					t.Fatalf("the ordinary identical rewrite: %v", err)
+				}
+			}
+			if err := update(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
+			before, err := base.ReadFromLeader(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.Title = "the completed delayed registration"
+			err = known.RecordRegistrationWithin(ctx, admission.WroteRow(), record, nil)
+			refused := mode == "control_ordinary_write_after_hydration"
+			if refused && !errors.Is(err, ErrRecordWrittenSince) || !refused && err != nil {
+				t.Errorf("the delayed registration answered %v, want expiry-only continuation unless an ordinary write intervened (%t)", err, refused)
+			}
+			after, readErr := base.ReadFromLeader(ctx, sessionID)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			value, _, _, readErr := kvchunk.Read(ctx, base, sessionID, after.Value, after.Revision)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var stored KnownSession
+			if err := json.Unmarshal(value, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(stored.Topics, record.Topics) || stored.Expiry == nil || stored.Expiry.RegisteredAfter != 2 {
+				t.Errorf("the delayed registration lost full topics or the latest expiry: %+v", stored)
+			}
+			if refused {
+				if after.Revision != before.Revision || stored.Title != "the admitted registration" {
+					t.Errorf("the refused registration replaced the ordinary writer at revision %d with %d", before.Revision, after.Revision)
+				}
+			} else if after.Revision <= before.Revision || stored.Title != record.Title {
+				t.Errorf("the expiry-only chain refused the delayed registration: revision %d to %d, title %q", before.Revision, after.Revision, stored.Title)
 			}
 		})
 	}

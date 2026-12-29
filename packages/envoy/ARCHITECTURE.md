@@ -471,6 +471,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
+  It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
+  Fast batches go only where the setting is on.
+
 - The notification stream's four end readers (`NextStoredMessage`, `FirstStoredMessageSince`, `LastStoredMessage` and `LastStoredSequence`) answer `nats.ErrMsgNotFound` or zero only when the leader lists no message the read requested, and a listed message they cannot read twice is `bus.ErrUnreadableSubject`, which callers in the listener, Dispatch's outbox and the session reaper treat as an unfinished read.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
@@ -615,6 +619,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every other write that changes the record's topics sets them to the record's ∩ the interest row's, reading the record from the bucket's leader before the row and both again when the record moved (`KnownSessions.ReconcileTopicsWithin`): every topic on a record came from a registration that wrote its row first, so a topic the later row read lacks was removed; the write touches no other field but the time, and a record's own topics count as evidence only where a registration's full write or a verified copy of the same chunk generation wrote them.
   A write that changes the interest row moves the known record's revision, since a registration's write is fenced on that revision and the record does not mirror the row: an interest change whose removal took a topic off the row, or named one the row no longer holds, writes the record even where its topics stay as they are, and a registration whose own row write changed the row writes its record even where its bytes match the record its admission read, so a registration's write held behind either meets a new revision.
   An expiry-only write may move that fence only with the same full registration source and an uninterrupted origin chain whose previous revision matches the stored compare-and-swap header; an interest, scope, heartbeat or registration write still breaks it.
+  Only the leader entry that a read took carries the header that proves that chain.
+  A read whose chunk hydration followed a newer head proves no origin.
+  Admission reads the head again within its context, at most three reads in all, and answers the retryable `503` when the head moves under each.
   That removal's write, and an interest change over a record past the 10-minute refresh age, moves the record's time where the record is inside its 30-day retention and its recorded scope covers the session's entry (`KnownSession.covers`); without a recorded scope, extending its time could retain metadata whose registration no credential establishes, so it keeps its time.
   Where the scope does not cover a registration, a token that may see that registration misses only its newer details, and the record can age out of its 30-day retention.
 
@@ -623,11 +630,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An absent, undecodable or unopened known record never suppresses the terminal missing-row judgment of a refused private-topic registration, which creates no record.
   An uncertain removal or failed filter repair applies that same typed judgment's cause and delivery through the existing hold and credential-narrowing path while retaining its original retryable `503`.
   A registration runs the same reconcile once its record lands, a standing record and a terminal lost answer included, within its answer's final deadline.
-  Identity protects a standing record but does not establish success after an uncertain write or a write since admission: a `200` also requires the admission revision still at the leader after the row mutation, then a read-only full leader record at a strictly newer revision in the same bucket incarnation, containing the requested topics still present in the leader row, without re-admission or replacement of that standing record.
+  Identity protects a standing record but does not establish success after an uncertain write or a write since admission: a `200` also requires the admission revision still at the leader after the row mutation, then a read-only full leader record in the same bucket incarnation whose validated ordinary-source origin is newer than that admission revision, containing the requested topics still present in the leader row, without re-admission or replacement of that standing record.
+  A revision that only expiry-only writes moved past the admission proves nothing, since a writer admitted at or before it can still cross that chain and replace the record's topics.
   The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain; required maintenance still precedes response selection, and optional proof metadata shares the earlier of its own timeout and final.
 
 - Over a record whose chunks are gone, admission, principal clear, reconcile and a clean stop's touch use the head's own fields, its scope, principal, key thumbprint and proof hash included, with topics and newer-build fields only from a full copy read before the leader read matching revision, bucket epoch and chunk generation, and no topic otherwise, since a manifest's view can carry a wildcard no registration followed.
   Replacing unreadable metadata owes one loss notice under that record's revision; expiry evidence, like topics and newer-build fields, comes only from a verified full copy, never the manifest's view.
+  Over a chunked record whose checksum-valid body this build cannot decode, admission and principal clear use the readable manifest's own principal, key thumbprint, key holder and proof hash for key continuity.
+  They take no topic, expiry evidence or newer-build field from that body.
+  A record whose manifest cannot be decoded either holds no identity.
   The known bucket's leader confirms its creation time before admission and before these writes.
   The gap between that check and a revision-conditional write assumes the operator does not delete and recreate the bucket while an admitted writer can still finish.
   No listener recreates a copied bucket, but operator provisioning is not an atomic write fence.
@@ -717,6 +728,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
   Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit with its origin header, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
+  No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
@@ -837,7 +849,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
 
 - Each Go client of the hub that ships connects through `internal/bus` or `natsconn.Connect`, never through `nats.Connect`.
+  The one exception is `envoy-infra topology`, which keeps hold of the socket to end a wait for its admission, so it gives `nats.Connect` a `natsconn.ClientDialer` of its own.
   nats.go sets no deadline until the TLS handshake of a `wss://` connection has ended, so a server that never answers it would hold the client, and the connection's lock, without end.
+  It also leaves a connection open when its TLS handshake, its WebSocket upgrade or, on a reconnect, its login failed, and dials the next one beside it.
+  So each client has a dialer of its own (`natsconn.ClientDialer`), which closes what its last dial left: nats.go dials only when the client has no connection in use.
+  A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
+  `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
 - A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
   The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.
@@ -877,6 +894,36 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
+
+## Token facts
+
+- The secrets broker keeps for good what each session's access tokens were issued for: the session, the person, the service, the person a machine's token is held for, the project scope and the projects.
+  While a token has a row, that row says it, ended or not; `oauth_token_facts` says it once the row is deleted.
+  So a reader reads both token tables and `oauth_token_facts`, in one statement.
+  Triggers of the database keep the facts, not the broker's code, because a cascade and a broker of the release before delete rows too.
+  They run with the rights of their owner, the broker's own login since it runs the migrations, so a role that may only delete tokens keeps their facts as well.
+
+- A deletion whose facts cannot be kept fails, and its caller gets the error from the commit.
+  So the sweep stands still and writes its failure line, and a login that a newer one replaces stays.
+  A revoke and a logout delete no token: they end it, and its row stays until the sweep.
+  No row fails the triggers by its content or its size, since one such row would stop the sweep for good.
+  A token of no session leaves nothing, and a claim that its row does not hold is kept as null, which is not the empty text or list of a token that named none.
+  Each fact is stored whole under a digest of its set, and each index on a session's name is a hash index: a btree entry holds about 2,700 bytes, and nothing bounds a token's person or service.
+
+- The triggers on a deletion run as its transaction commits, and each first takes the one advisory lock they share.
+  It is the last lock a deleting transaction waits for, so two that delete tokens of the same sessions in opposite order cannot deadlock.
+  A migration that deletes tokens runs `set constraints all immediate` after it: PostgreSQL refuses to alter a table with a trigger pending, and the broker applies its pending migrations in one transaction.
+  No statement of the broker changes a token's stored request, which holds these facts; one that did would keep the facts it replaces at once, not at the commit.
+
+- `sessions_before_token_facts` holds the sessions the broker knew when it began to keep facts, since a token of theirs can be gone without one.
+  Its sources are the tables that had a column for a session's name when the migration ran, and the three token tables, whose stored request holds one.
+  A pane session names each machine that held the name, where the registrar's row keeps only the first.
+  An enrollment of a release before `carry_principal` names its account by its operator, its subject or its runtime id.
+  A request names the account of the enrollment that made it, unless that enrollment names another session: a request can name any session in its body.
+  A pod session and an actor's binding name no account, so they only say that the broker knew the session.
+  Every trade binds the session it names before it commits, so a session that had a token in the last 90 days is among them, whichever kind of token or grant it got.
+  It keeps every principal that a source named for the session: a binding goes 90 days after the session's last token, and it keeps only the last of two paired accounts that held the name.
+  `envoy-broker old-sessions` counts them.
 
 ## Decisions
 

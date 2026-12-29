@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -525,6 +526,124 @@ func TestAnEarlyAdmittedRegistrationCannotAcknowledgeATopicAnOlderReconcileCanRe
 				}
 			default:
 				t.Errorf("B answered %d %s, want retryable 503 or a fenced 200 whose T survives", gotB.Code, gotB.Body.String())
+			}
+		})
+	}
+}
+
+func TestAnExpiryOnlyRevisionCannotProveAnUncertainChangedRowFencedAnOlderWriter(t *testing.T) {
+	t.Parallel()
+	const kept, topicT = "notifications.team.expiry-fence-kept", "notifications.team.expiry-fence-t"
+	for _, mode := range []string{"precommit_timeout", "control_committed_write", "control_settled_permanent_refusal"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newReconcileRig(t, nil, nil)
+			r.c.a.relays.setOwned(false)
+			s := newCauseSession(t, "expiry_only_post_row", kept, topicT)
+			s.caller = &ciphertoken.Caller{
+				Session: s.id, Service: "expiry-fence-service",
+				ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"INFRA"},
+			}
+			body := s.encoded(t, s.body)
+			requireStatus(t, r.c.a.send(http.MethodPost, subscribeRoute, body, s.caller), http.StatusOK, "the initial keyless service registration")
+			original, originalRevision := storedReconcileKnown(t, r.c.url, s.id)
+			if original.Principal == "" || original.Principal != s.caller.Principal() || !original.PrincipalRecorded || original.KeyThumbprint != "" || !original.ScopeRecorded() || !slices.Equal(original.ScopeProjects(), []string{"INFRA"}) {
+				t.Fatalf("the fixture must use a recorded service principal, fixed projects and no key: %+v", original)
+			}
+			b := r.c.second(t, causeRigConfig{})
+			b.relays.setOwned(false)
+			if _, err := r.c.a.harness.registry.Remove(testwait.Context(t), s.id, []string{topicT}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+				t.Fatalf("remove T from the row before known-record reconciliation: %v", err)
+			}
+			removed, removedRevision, err := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+			if err != nil || slices.Contains(removed.Topics, topicT) {
+				t.Fatalf("the row still holds T before the older registration: %+v, %v", removed, err)
+			}
+			older, releaseOlder := r.holdRecordWrite(t, s.id, nil)
+			letOlder := sync.OnceFunc(func() { close(releaseOlder) })
+			t.Cleanup(letOlder)
+			bodyA := s.encoded(t, s.body.with("topics", []string{kept}))
+			answerA := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answerA <- r.c.a.send(http.MethodPost, subscribeRoute, bodyA, s.caller) }()
+			testwait.Receive(t, "the older ordinary registration before its known-record CAS", older)
+			atPause, pauseRevision := storedReconcileKnown(t, r.c.url, s.id)
+			if pauseRevision != originalRevision || !sameManifestTopics(atPause.Topics, []string{kept, topicT, contracts.LegacyAgentSubject(s.id)}) {
+				t.Fatalf("the older writer did not pause over the original full record: revision %d, %+v", pauseRevision, atPause)
+			}
+			expiry := r.c.second(t, causeRigConfig{})
+			expiry.relays.setOwned(false)
+			var attempts, expiryWrites atomic.Int32
+			hookErrors := make(chan error, 1)
+			b.known.SetRegistrationWriteFault(func(ctx context.Context, target string, _ []byte) error {
+				if target != s.id {
+					return nil
+				}
+				attempt := attempts.Add(1)
+				if mode == "control_committed_write" {
+					return nil
+				}
+				if mode == "control_settled_permanent_refusal" {
+					return bus.ErrRefused
+				}
+				if attempt == 1 {
+					return natsgo.ErrTimeout
+				}
+				sequence := uint64(attempt)
+				if err := expiry.known.UpdateExpiry(ctx, s.id, func(record *session.KnownSession, _ uint64) error {
+					record.Expiry = &session.KnownExpiry{StreamID: "expiry-fence-stream", RegisteredAfter: sequence}
+					return nil
+				}); err != nil {
+					select {
+					case hookErrors <- err:
+					default:
+					}
+					return err
+				}
+				expiryWrites.Add(1)
+				return nil
+			})
+			t.Cleanup(func() { b.known.SetRegistrationWriteFault(nil) })
+			gotB := b.send(http.MethodPost, subscribeRoute, body, s.caller)
+			afterB, afterBRevision := storedReconcileKnown(t, r.c.url, s.id)
+			rowB, rowBRevision, rowErr := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+			letOlder()
+			gotA := testwait.Receive(t, "the older registration after the later registration's answer", answerA)
+			if gotA.Code != http.StatusOK && (gotA.Code != http.StatusServiceUnavailable || gotA.Header().Get("Retry-After") != "1") {
+				t.Errorf("the older registration answered %d %s, want 200 or retryable 503", gotA.Code, gotA.Body.String())
+			}
+			finalRow, _, finalErr := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+			finalKnown, _ := storedReconcileKnown(t, r.c.url, s.id)
+			var hookErr error
+			select {
+			case hookErr = <-hookErrors:
+			default:
+			}
+			if hookErr != nil || rowErr != nil || finalErr != nil || rowBRevision <= removedRevision || !slices.Contains(rowB.Topics, topicT) || !slices.Contains(finalRow.Topics, topicT) {
+				t.Fatalf("the later registration did not re-add and retain T in the row: before %d, later %d, row %v, final %v, errors %v / %v / %v", removedRevision, rowBRevision, rowB.Topics, finalRow.Topics, hookErr, rowErr, finalErr)
+			}
+			if afterB.Principal != original.Principal || afterB.KeyThumbprint != "" || !slices.Equal(afterB.ScopeProjects(), original.ScopeProjects()) {
+				t.Errorf("the later answer changed the service identity used by the race: %+v", afterB)
+			}
+			switch mode {
+			case "precommit_timeout":
+				if attempts.Load() < 2 || expiryWrites.Load() == 0 || afterBRevision <= originalRevision || afterB.Expiry == nil || !slices.Contains(afterB.Topics, topicT) {
+					t.Fatalf("the fixture did not reach newer expiry-only evidence after the precommit timeout: attempts %d, expiry writes %d, revision %d, record %+v", attempts.Load(), expiryWrites.Load(), afterBRevision, afterB)
+				}
+				if gotB.Code == http.StatusOK && !slices.Contains(finalKnown.Topics, topicT) {
+					t.Errorf("the later 200 treated expiry-only revision %d as an ordinary-writer fence, but the older writer removed T from known topics %v", afterBRevision, finalKnown.Topics)
+				}
+				if gotB.Code != http.StatusOK && (gotB.Code != http.StatusServiceUnavailable || gotB.Header().Get("Retry-After") != "1") {
+					t.Errorf("the uncertain registration answered %d %s with Retry-After %q, want a fenced 200 or retryable 503", gotB.Code, gotB.Body.String(), gotB.Header().Get("Retry-After"))
+				}
+			case "control_committed_write":
+				requireStatus(t, gotB, http.StatusOK, "the later committed ordinary write")
+				if !slices.Contains(finalKnown.Topics, topicT) || afterBRevision <= originalRevision {
+					t.Errorf("the committed later registration failed to fence the older writer: known topics %v at revision %d", finalKnown.Topics, afterBRevision)
+				}
+			case "control_settled_permanent_refusal":
+				requireStatus(t, gotB, http.StatusOK, "the settled permanent-refusal exception")
+				if attempts.Load() != 1 || b.logCount("the record that stands names this registration's principal", s.id) == 0 {
+					t.Errorf("the permanent-refusal control lost its one-attempt warning/200: attempts %d", attempts.Load())
+				}
 			}
 		})
 	}

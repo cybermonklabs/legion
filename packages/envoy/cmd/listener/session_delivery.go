@@ -1508,12 +1508,12 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 	if !admissionAfterRow {
 		return errors.New("the listener could not confirm the admitted known-session record after this registration's row write: the record moved, or its leader read failed or ran past its bound")
 	}
-	held, revision, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
+	held, _, origin, found, err := d.known.ReadFullWithin(ctx, requested.SessionID, admission)
 	if err != nil {
 		return err
 	}
-	if revision <= admission.Revision() {
-		return errors.New("the known-session record does not fence this registration's row mutation")
+	if origin <= admission.Revision() {
+		return errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
 	}
 	if !found || !held.PrincipalRecorded || held.Principal != requested.Principal || held.KeyThumbprint != requested.KeyThumbprint || !held.ScopeRecorded() || !slices.Equal(held.ScopeProjects(), requested.ScopeProjects()) {
 		return errors.New("the leader's full known-session record does not establish this registration")

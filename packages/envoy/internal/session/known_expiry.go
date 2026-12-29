@@ -248,8 +248,11 @@ func sameKnownSource(before, after []byte) bool {
 }
 
 func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) uint64 {
+	if revision != stored.Revision {
+		return 0
+	}
 	var written knownExpiryWrite
-	if revision == stored.Revision && json.Unmarshal(unknown[knownExpiryWriteKey], &written) == nil &&
+	if json.Unmarshal(unknown[knownExpiryWriteKey], &written) == nil &&
 		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision {
 		if previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64); err == nil && previous == written.Previous {
 			return written.Origin

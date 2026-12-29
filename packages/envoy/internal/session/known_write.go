@@ -189,10 +189,12 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	case errors.Is(err, kvchunk.ErrDamaged):
 		held.revision = revision
 		if held.decodeHead(copied, head) != nil {
+			held.record = KnownSession{}
 			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 		}
 		held.record.SessionID = sessionID
 		held.found, held.damaged, held.unreadAt = true, true, revision
+		held.origin = knownSourceOrigin(stored, held.unknown, revision)
 		return held, fmt.Errorf("read it whole: %w", err)
 	case err != nil:
 		return held, fmt.Errorf("read it whole: %w", err)
@@ -202,6 +204,11 @@ func readStored(ctx context.Context, copied knownHeld, sessionID string, stored 
 	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
 	if err != nil {
 		held.damaged, held.unreadAt = true, revision
+		if layout.Chunked() && held.decodeHead(knownHeld{}, head) == nil {
+			held.record.SessionID, held.found = sessionID, true
+		} else {
+			held.record = KnownSession{}
+		}
 		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
 	}
 	record.keepUnknownHolder(head)

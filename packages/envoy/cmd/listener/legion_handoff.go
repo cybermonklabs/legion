@@ -239,7 +239,7 @@ func handedOffSendResponse(ctx context.Context, r *http.Request, d *listenerDeps
 	}
 }
 
-func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyed bool) (repeat *keyedRepeat, duplicate bool, err error) {
+func answerHandedOff(ctx context.Context, reader copyReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyed bool) (repeat *keyedRepeat, duplicate bool, err error) {
 	if !handed.ack.Duplicate {
 		*item = handed.Envelope
 		return nil, false, nil
@@ -269,10 +269,10 @@ func answerHandedOff(ctx context.Context, reader storedReader, record *requestRe
 	return nil, record.answerStored(item, held, sender), nil
 }
 
-type handoffCopies struct{ storedReader }
+type handoffCopies struct{ copyReader }
 
 func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := r.storedReader.NextStoredMessage(ctx, subject, seq)
+	stored, err := r.copyReader.NextStoredMessage(ctx, subject, seq)
 	if err != nil {
 		return stored, err
 	}

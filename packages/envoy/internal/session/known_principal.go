@@ -46,32 +46,32 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	return record, true, nil
 }
 
-// ReadFullWithin reads topic evidence and its revision from the leader in the admission's bucket.
+// ReadFullWithin reads topic evidence, its revision and its validated ordinary-source origin in the admission's bucket.
 // A damaged head supplies topics only through a full copy of its revision, bucket epoch and generation.
-func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, admission Admission) (KnownSession, uint64, bool, error) {
+func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, admission Admission) (KnownSession, uint64, uint64, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
-		return KnownSession{}, 0, false, ErrKnownSessionsUnavailable
+		return KnownSession{}, 0, 0, false, ErrKnownSessionsUnavailable
 	}
 	held, err := s.readHeld(ctx, watcher, sessionID)
 	if err != nil && !(errors.Is(err, kvchunk.ErrDamaged) && held.full) {
-		return KnownSession{}, 0, false, err
+		return KnownSession{}, 0, 0, false, err
 	}
 	if !held.found || !held.full || held.record.LastSeen < s.cutoff() {
-		return KnownSession{}, held.revision, false, nil
+		return KnownSession{}, held.revision, held.origin, false, nil
 	}
 	if held.epoch != admission.admitted.epoch {
-		return KnownSession{}, 0, false, errors.New("the known-session bucket's epoch changed after admission")
+		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's epoch changed after admission")
 	}
 	state, err := held.kv.ReadStreamState(ctx)
 	if err != nil {
-		return KnownSession{}, 0, false, err
+		return KnownSession{}, 0, 0, false, err
 	}
 	if !state.FromLeader || !state.Created.Equal(admission.streamCreated) {
-		return KnownSession{}, 0, false, errors.New("the known-session bucket's creation time does not establish the admission")
+		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's creation time does not establish the admission")
 	}
 	held.record.SessionID = sessionID
-	return held.record, held.revision, true, nil
+	return held.record, held.revision, held.origin, true, nil
 }
 
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
@@ -249,10 +249,20 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
 	_, streamCreated := watcher.StreamHandle()
-	held, err := s.readHeld(ctx, watcher, sessionID)
+	var held knownHeld
+	var err error
+	for attempt := 1; ; attempt++ {
+		held, err = s.readHeld(ctx, watcher, sessionID)
+		if !held.full || held.origin != 0 || err != nil && !errors.Is(err, kvchunk.ErrDamaged) {
+			break
+		}
+		if attempt == knownKeepAttempts {
+			return Admission{}, (Admission{revision: held.revision}).writtenSince(sessionID)
+		}
+	}
 	switch {
 	case errors.Is(err, errKnownUndecodable):
-		held.record, held.found, held.damaged, held.unreadAt = KnownSession{}, true, true, held.revision
+		held.found, held.damaged, held.unreadAt = true, true, held.revision
 	case errors.Is(err, kvchunk.ErrDamaged):
 	case err != nil:
 		if knownBucketGone(ctx, held.kv) {
@@ -291,9 +301,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, admitted knownHeld, sent kvchunk.Sent) (knownHeld, error) {
 	held, err := s.readHeld(ctx, watcher, sessionID)
 	switch {
-	case errors.Is(err, errKnownUndecodable):
+	case errors.Is(err, errKnownUndecodable) && !held.found:
 		return knownHeld{}, err
-	case err != nil && !errors.Is(err, kvchunk.ErrDamaged):
+	case err != nil && !errors.Is(err, kvchunk.ErrDamaged) && !errors.Is(err, errKnownUndecodable):
 		return knownHeld{}, err
 	case held.revision != admitted.revision:
 		return knownHeld{}, fmt.Errorf("the record was written again after its read at revision %d", admitted.revision)
