@@ -10,6 +10,8 @@ import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
+import { importWhenOnline } from "../shell/DeploymentResilience";
+import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
@@ -20,7 +22,9 @@ import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { ProjectsSection } from "./ProjectsSection";
 
 const MembersSection = lazy(() =>
-  import("./MembersSection").then((module) => ({ default: module.MembersSection }))
+  importWhenOnline(() => import("./MembersSection")).then((module) => ({
+    default: module.MembersSection,
+  }))
 );
 
 const PhoneNotifications = lazy(() =>
@@ -91,9 +95,11 @@ export function SettingsPage(): ReactNode {
       <div className={settingsSectionGap}>
         <ProjectsSection />
         {me.data?.admin === true ? (
-          <Suspense fallback={null}>
-            <MembersSection />
-          </Suspense>
+          <ErrorBoundary region="the Members section">
+            <Suspense fallback={null}>
+              <MembersSection />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
         <GitHubAccountSection />
         <AgentTokensSection />

@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { openChoices, pickIn } from "../../__tests__/issue-picks";
 import { panelOf, rows } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
@@ -218,6 +219,26 @@ test("a header picker's arrows pick nothing, Enter picks once, and leaving drops
   expect(model).toHaveFocus();
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
 });
+
+test.each([
+  { letter: "o", name: "Model", row: "openai/model-c" },
+  { letter: "h", name: "Thinking level", row: "high" },
+] as const)(
+  "a letter that an input method takes leaves the closed $name picker closed; the same letter alone opens it",
+  async ({ letter, name, row }) => {
+    const header = renderSettings();
+    const trigger = picker(name);
+    act(() => trigger.focus());
+    pressInputMethodKey(trigger, letter, COMPOSING);
+    expect(isOpen(trigger), "while the event says it composes").toBe(false);
+    pressInputMethodKey(trigger, letter, KEY_CODE_229);
+    expect(isOpen(trigger), "with key code 229").toBe(false);
+
+    await userEvent.setup().keyboard(letter);
+    await waitFor(() => expect(highlighted(trigger)).toEqual([row]));
+    expect(header.onPick).not.toHaveBeenCalled();
+  }
+);
 
 test("a letter typed over a closed picker opens its list on that row, picks nothing, and Enter picks it once", async () => {
   const user = userEvent.setup();
