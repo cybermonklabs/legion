@@ -866,18 +866,10 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				t.Fatalf("seed the partial pull request: %v", err)
 			}
 			return map[string]http.HandlerFunc{
-				"GET /repos/acme/widgets/pulls/11": func(w http.ResponseWriter, _ *http.Request) {
-					mustEncode(t, w, map[string]any{
-						"number": 11, "title": "feat: commits refused", "html_url": "https://github.com/acme/widgets/pull/11",
-						"user": map[string]any{"login": "octocat"}, "labels": []any{},
-						"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-						"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-						"head": map[string]any{"ref": "feature"},
-					})
-				},
+				"GET /repos/acme/widgets/pulls/11": storedPullRequestAnswer(t, 11),
 				"GET /repos/acme/widgets/pulls/11/commits": func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Get("per_page") == "1" {
-						mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+						mustEncode(t, w, []any{map[string]any{"sha": fmt.Sprintf("%040x", 11), "commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
 						return
 					}
 					answer(http.StatusUnprocessableEntity, "Validation Failed")(w, r)

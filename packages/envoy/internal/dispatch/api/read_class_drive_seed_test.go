@@ -709,11 +709,12 @@ func (g *driveGitHub) serveDriveResults(issues map[string]string) {
 		if !known || sha != headCommit {
 			return `[]`
 		}
-		return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
-			"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
+		repositoryID, pullID := testPullIDs(repo, 50)
+		return fmt.Sprintf(`[{"id":%d,"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
+			"state":"closed","merged":true,"merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
 			"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-			issue+" the work", repo, baseMergeCommit, headCommit, repo)
+			"head":{"ref":"legion/x","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, issue+" the work", repo, baseMergeCommit, headCommit, repositoryID, repo, repositoryID, repo)
 	})
 	g.answersCompare(func(base, head string) string {
 		if base == "main" && (head == integrationCommit || head == mergeCommit) {
