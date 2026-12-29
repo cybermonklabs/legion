@@ -214,12 +214,14 @@ describe("reachedNothing", () => {
 });
 
 test.each([
-  ["forwarded", true, false],
-  ["blocked without proof", false, false],
-  ["blocked with proof", false, true],
+  ["plain-text", "forwarded", true, false],
+  ["plain-text", "blocked without proof", false, false],
+  ["plain-text", "blocked with proof", false, true],
+  ["JSON", "forwarded", true, false],
+  ["JSON", "blocked without proof", false, false],
 ] as const)(
-  "a plain-text gateway 429 after an unkeyed POST that was %s",
-  async (_, forward, proved) => {
+  "a %s gateway 429 after an unkeyed POST that was %s",
+  async (format, _, forward, proved) => {
     const path = "/api/v1/issues";
     const saved: string[] = [];
     const originStatuses: number[] = [];
@@ -253,6 +255,7 @@ test.each([
           originStatuses.push(answer.status);
           await answer.text();
         }
+        if (format === "JSON") return Response.json({ error: "slow down" }, { status: 429 });
         return new Response("slow down", {
           status: 429,
           headers: {
@@ -304,12 +307,9 @@ test.each([
       const read = await fetch(new URL(path, origin.url));
       expect(read.status).toBe(200);
       expect(await read.json()).toEqual(forward ? [libraryBody, cliBody] : []);
-      expect(error).toBeInstanceOf(DispatchGatewayError);
-      expect((error as DispatchGatewayError).status).toBe(429);
       expect(exit).toBe(1);
       expect(stderr.trim().split("\n")).toContain("dispatch: status: 429");
-      expect(writeOutcomeUnknown(error)).toBe(!proved);
-      for (const message of [(error as Error).message, stdout]) {
+      for (const message of [stdout, (error as Error).message]) {
         if (proved) {
           expect(message).toMatch(/did not forward the write to Dispatch/i);
         } else {
@@ -318,6 +318,9 @@ test.each([
           expect(message).not.toContain("did not reach Dispatch");
         }
       }
+      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect((error as DispatchGatewayError).status).toBe(429);
+      expect(writeOutcomeUnknown(error)).toBe(!proved);
     } finally {
       gateway.stop(true);
       origin.stop(true);

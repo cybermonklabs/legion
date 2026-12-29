@@ -2,10 +2,13 @@ import { ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { commandLine } from "../dispatch-command";
 import {
+  AirlockRefusedError,
+  AirlockTunnelRefusedError,
   DispatchGatewayError,
   DispatchNoRouteError,
   DispatchServiceError,
   type DispatchWriteUnsettledError,
+  tokenNotChecked,
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -196,7 +199,12 @@ export function refuseMissingPost(
 
 export function writeMayHaveLanded(error: unknown): boolean {
   if (error instanceof DispatchGatewayError) return error.mayHaveReachedDispatch;
-  return !(error instanceof DispatchServiceError) || mayHaveReachedServer(error.status);
+  if (error instanceof AirlockRefusedError || error instanceof AirlockTunnelRefusedError)
+    return false;
+  return (
+    !(error instanceof DispatchServiceError) ||
+    (mayHaveReachedServer(error.status) && !tokenNotChecked(error))
+  );
 }
 
 export interface ClosingNote {

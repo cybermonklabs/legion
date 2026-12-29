@@ -6795,6 +6795,79 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
+  test.each([
+    [
+      "a marked 403",
+      () =>
+        new Response("blocked", { status: 403, headers: { "Cipher-Proxy-Forwarded": "false" } }),
+      1,
+      "403",
+    ],
+    [
+      "unavailable broker",
+      () => errorAnswer(503, "BROKER_UNAVAILABLE", "broker unavailable"),
+      5,
+      "BROKER_UNAVAILABLE",
+    ],
+    [
+      "unavailable proof store",
+      () => errorAnswer(503, "PROOF_STORE_UNAVAILABLE", "proof store unavailable"),
+      5,
+      "PROOF_STORE_UNAVAILABLE",
+    ],
+  ] as const)(
+    "dispatch_issue_update reports a proven refusal from %s",
+    async (_, refused, attempts, cause) => {
+      const reasonDenied = closingServer({
+        message: refused,
+        patch: () => {
+          throw new Error("close must not be sent");
+        },
+      });
+      const reason = await closeCall(reasonDenied.fetchImpl).catch((error: Error) => error.message);
+      expect(reason).toContain(cause);
+      expect(reason).toContain("reason was not posted");
+      expect(reason).toContain("close was not sent");
+      expect(reasonDenied.requests.map(({ method }) => method)).toEqual([
+        "GET",
+        ...Array<string>(attempts).fill("POST"),
+      ]);
+
+      const closeDenied = closingServer({
+        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+        patch: refused,
+      });
+      const close = await closeCall(closeDenied.fetchImpl).catch((error: Error) => error.message);
+      expect(close).toContain(cause);
+      expect(close).toContain("dispatch://ACME-175/message/message-7");
+      expect(close).toContain("issue did not close");
+      expect(closeDenied.requests.map(({ method }) => method)).toEqual([
+        "GET",
+        "POST",
+        ...Array<string>(attempts).fill("PATCH"),
+      ]);
+    }
+  );
+
+  test("dispatch_issue_update preserves close uncertainty after a later marked refusal", async () => {
+    let copies = 0;
+    const server = closingServer({
+      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      patch: () =>
+        ++copies === 1
+          ? Response.json({ error: "slow down" }, { status: 429 })
+          : new Response("blocked", {
+              status: 403,
+              headers: { "Cipher-Proxy-Forwarded": "false" },
+            }),
+    });
+    const close = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
+    expect(close).toContain("403");
+    expect(close).toContain("dispatch://ACME-175/message/message-7");
+    expect(close).toMatch(/close may or may not have taken effect.*read the issue's status/i);
+    expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH", "PATCH"]);
+  });
+
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when the PATCH times out, 5xxes or 408s after the post", async () => {
     const unknown =

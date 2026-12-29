@@ -1550,10 +1550,10 @@ ran (a 401, `403 READ_ONLY_TOKEN`, a second `401 BROKER_TOKEN_NOT_ACTIVE`), a cr
 cannot present, no route to the end, the deadline, the caller's stop, or no attempt or time left,
 a 5xx included — is `DispatchWriteUnsettledError`, with what ended it as its cause and the
 write's key as its `key`.
-Before anything may have landed, a write that ends is told that event's own error: the refusal (a
-3xx included, which says nothing reached Dispatch), the transport's failure (a refused connection
-on every attempt is told as Dispatch being unreachable), the credential's, the deadline's (the last answer's refusal, where the wait it ends followed one)
-or the stop's.
+Before any earlier attempt may have landed, the client returns the ending event's own error.
+That can be a refusal, a transport or credential failure, a deadline, or the caller's stop.
+A gateway can redirect after forwarding the original request. The client stops without following
+the redirect and reports whether the write may have reached Dispatch.
 A credential whose trade goes on (the broker credential's fail-fast `TradeRetryingError`)
 is presented again on the write's pacing, and before anything may have landed a deadline or a stop
 that ends the wait after it ends the write with that credential's error (after a landing, the write

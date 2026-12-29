@@ -904,49 +904,59 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  test("a redirect after the origin writes a result leaves its outcome unsettled", async () => {
-    useRowGuard(30_000);
-    const seen = { posts: 0, pages: 0 };
-    const originStatuses: number[] = [];
-    const proxy = Bun.serve({
-      port: 0,
-      async fetch(request) {
-        if (request.method === "POST") {
-          seen.posts += 1;
-          const origin = await fetch(new URL(new URL(request.url).pathname, dispatchUrl), {
-            method: request.method,
-            headers: request.headers,
-            body: await request.text(),
+  test.each([
+    ["no body", null],
+    ["uncoded JSON", { error: "Sign in to continue" }],
+  ] as const)(
+    "a redirect after the origin writes a result leaves its outcome unsettled (%s)",
+    async (_, answer) => {
+      useRowGuard(30_000);
+      const seen = { posts: 0, pages: 0 };
+      const originStatuses: number[] = [];
+      const proxy = Bun.serve({
+        port: 0,
+        async fetch(request) {
+          if (request.method === "POST") {
+            seen.posts += 1;
+            const origin = await fetch(new URL(new URL(request.url).pathname, dispatchUrl), {
+              method: request.method,
+              headers: request.headers,
+              body: await request.text(),
+            });
+            originStatuses.push(origin.status);
+            await origin.text();
+            const headers = { Location: "/login" };
+            return answer === null
+              ? new Response(null, { status: 302, headers })
+              : Response.json(answer, { status: 302, headers });
+          }
+          seen.pages += 1;
+          return new Response("<html><body>Sign in</body></html>", {
+            headers: { "Content-Type": "text/html" },
           });
-          originStatuses.push(origin.status);
-          await origin.text();
-          return new Response(null, { status: 302, headers: { Location: "/login" } });
-        }
-        seen.pages += 1;
-        return new Response("<html><body>Sign in</body></html>", {
-          headers: { "Content-Type": "text/html" },
+        },
+      });
+      try {
+        const ran = await spawnJob(record, {
+          ...jobEnvironment(),
+          DISPATCH_URL: `http://127.0.0.1:${proxy.port}`,
         });
-      },
-    });
-    try {
-      const ran = await spawnJob(record, {
-        ...jobEnvironment(),
-        DISPATCH_URL: `http://127.0.0.1:${proxy.port}`,
-      });
-      expect({ code: ran.code, posts: seen.posts, pages: seen.pages }).toEqual({
-        code: 1,
-        posts: 1,
-        pages: 0,
-      });
-      expect(originStatuses).toEqual([201]);
-      expect(written.map(({ body }) => body)).toEqual([
-        { commit: SPEC_COMMIT, check: "p-1", verdict: "pass" },
-      ]);
-      expect(JSON.parse(ran.stdout)).toEqual({ write_outcome_unknown: "HTTP_302" });
-    } finally {
-      proxy.stop(true);
-    }
-  }, 30_000);
+        expect({ code: ran.code, posts: seen.posts, pages: seen.pages }).toEqual({
+          code: 1,
+          posts: 1,
+          pages: 0,
+        });
+        expect(originStatuses).toEqual([201]);
+        expect(written.map(({ body }) => body)).toEqual([
+          { commit: SPEC_COMMIT, check: "p-1", verdict: "pass" },
+        ]);
+        expect(JSON.parse(ran.stdout)).toEqual({ write_outcome_unknown: "HTTP_302" });
+      } finally {
+        proxy.stop(true);
+      }
+    },
+    30_000
+  );
 
   const posts = (): number => written.filter((seen) => seen.method === "POST").length;
   const tokenNotChecked = {

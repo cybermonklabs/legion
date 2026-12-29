@@ -15,8 +15,8 @@ A non-2xx answer is a `DispatchServiceError`, unless it leaves a write's outcome
 Dispatch's own refusal is JSON with a string `error`.
 The error's message is that text, under its `code`, or under `HTTP_<status>` when Dispatch set no code, and `fromDispatch` is true.
 
-Any other body did not come from Dispatch: a gateway's HTML page, an empty body, or JSON of another shape.
-It is a `DispatchGatewayError`, whose `fromDispatch` is false.
+The client reports a gateway's HTML page, an empty error body, or JSON of another shape as a `DispatchGatewayError`, whose `fromDispatch` is false.
+A write that receives a 429 with an uncoded JSON `error` also takes this path. That body gives no proof that a gateway kept the request from Dispatch.
 Its message names the method and the request's URL as built, its query included, where the configured URL is a plain http(s) URL, and that URL's fixed phrase otherwise (`requestForText`, `@legion/contracts/log-text`).
 The bearer is a header, so no message names it.
 The message then names the status and the reason phrase, a one-line plain-text excerpt of the body, and what asking again can do.
@@ -34,7 +34,7 @@ Raw `dispatch api` passes through other successful bodies, including an HTML pag
 
 For a read, a gateway's 408, 429 or 5xx can clear on a retry.
 For a write, a gateway's status alone tells you nothing about whether it forwarded the request.
-A gateway can return its own plain-text 429 after Dispatch accepted the write.
+A gateway can return a plain-text or uncoded JSON 429 after Dispatch accepted the write.
 Check whether the write took effect before retrying unless the proxy reports that it did not forward the write and Bun could not have sent an earlier copy.
 For a PUT or DELETE, `Cipher-Proxy-Forwarded: false` describes only the copy it answered ([An answer to a copy Bun sent again](#an-answer-to-a-copy-bun-sent-again)).
 A caller that knows more about its own request can give its own advice from the error's `answer`, `advice`, `transient` and `mayHaveReachedDispatch`.
@@ -44,9 +44,9 @@ Such a 404 means no linked issue, no such document, or a server without the rout
 
 ## A redirect
 
-No request of the client follows a redirect: not a read, and not a write.
-Dispatch's API routes answer no request with a 3xx, so a 3xx is a refusal of whatever answered in Dispatch's place.
-It is a `DispatchGatewayError`, whatever its body is.
+The client follows no redirects.
+When a gateway responds with a 3xx, the client treats it as a `DispatchGatewayError` regardless of its body.
+The original request may already have reached Dispatch before the gateway redirected the client. For a write, check whether it took effect before sending it again.
 Its message names the request as for any gateway's answer, then the status and the reason phrase, and the origin that the redirect points at.
 That origin is the scheme and the host of the `Location`, with a port that is not the scheme's own (`redirectOrigin` in `excerpt.ts`).
 The message holds nothing else of the `Location`: not its path, query, fragment or user.
@@ -82,7 +82,7 @@ Only a keyed write asks again on its schedule.
 For a keyed POST or PATCH, an outage, such as a 503, is a connection that never opened, so the write asks again, and ends with that error when the schedule runs out.
 Every other status ends a keyed POST or PATCH at once, a 407 for a grant that ended among them.
 A review, whose `via` names Cipher's proxy, ends with a `DispatchProxyRefusalError` in place of the tunnel error, whatever the status (`#proxyRefusal`): it names the proxy by its origin, with the status and the proxy's `Cipher-Proxy-Code`, or the client's own `AIRLOCK_TUNNEL_REFUSED` when the proxy sent none, or sent one not in the code form (`PROXY_CODE_FORM`), and once an attempt may have reached Dispatch, it is the `last` of a `DispatchWriteUnsettledError`.
-When the broker answers `503 GRANT_UNREADABLE` before forwarding a review, the error says the broker could not read the grant and advises trying again when it can read grants.
+When the broker answers `503 GRANT_UNREADABLE` and no attempt may have reached Dispatch, the error names the grant read failure and advises trying again when the broker can read grants. If an earlier attempt may have reached Dispatch, check whether the review took effect before retrying.
 The client makes one attempt of an unkeyed write, so the write ends at the first refusal, whatever the status; inside that one attempt, Bun can still send a PUT or a DELETE twice.
 A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps tunnels open for reuse, and when a reused one resets before the answer, it sends such a request again through a new tunnel; after an orderly close of a reused tunnel, it sends nothing again.
 So an unkeyed PUT or DELETE that meets a refused tunnel ends as `DispatchWriteUnsettledError`, which says to check whether the write took effect, and a keyed one counts the refusal as `proxy-unsettled`: it is asked again under its key, and at the end it is unsettled.

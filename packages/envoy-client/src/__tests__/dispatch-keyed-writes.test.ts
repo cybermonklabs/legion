@@ -610,25 +610,36 @@ describe("DispatchClient's writes", () => {
     expect(sent).toHaveLength(3);
   });
 
-  test("say a write may have landed when the last refusal alone says it did not", async () => {
-    const after502 = scripted([
-      page(502, "Bad Gateway"),
-      ...Array.from({ length: 4 }, () =>
-        refusal(429, "BROKER_TOKEN_RATE_LIMITED", "the broker limited the token check")
-      ),
-    ]);
-    const landed = await failure(
-      client(after502.fetchImpl, pacing().retry).comment("DSP-1", comment)
-    );
+  test.each([
+    ["HTML 502", () => page(502, "Bad Gateway")],
+    ["uncoded JSON 429", () => Response.json({ error: "slow down" }, { status: 429 })],
+  ] as const)(
+    "say a write may have landed after %s when the last refusal says it did not",
+    async (_, firstAnswer) => {
+      const attempts = scripted([
+        firstAnswer,
+        ...Array.from({ length: 4 }, () =>
+          refusal(429, "BROKER_TOKEN_RATE_LIMITED", "the broker limited the token check")
+        ),
+      ]);
+      const landed = await failure(
+        client(attempts.fetchImpl, pacing().retry).comment("DSP-1", comment)
+      );
 
-    expect(landed).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(landed).not.toBeInstanceOf(DispatchServiceError);
-    expect((landed as DispatchWriteUnsettledError).attempts).toBe(5);
-    expect((landed as DispatchWriteUnsettledError).last).toMatchObject({
-      code: "BROKER_TOKEN_RATE_LIMITED",
-      status: 429,
-    });
-  });
+      expect(landed).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(landed).not.toBeInstanceOf(DispatchServiceError);
+      expect((landed as DispatchWriteUnsettledError).attempts).toBe(5);
+      const keys = attempts.sent.map(({ headers }) => headers["Idempotency-Key"]);
+      expect(keys).toHaveLength(5);
+      expect(keys[0]).toBeTruthy();
+      expect(new Set(keys).size).toBe(1);
+      expect((landed as DispatchWriteUnsettledError).key).toBe(keys[0]);
+      expect((landed as DispatchWriteUnsettledError).last).toMatchObject({
+        code: "BROKER_TOKEN_RATE_LIMITED",
+        status: 429,
+      });
+    }
+  );
 
   test("a keyed write retried after plain gateway 429s keeps its key and uncertain outcome", async () => {
     const { fetchImpl, sent } = scripted(

@@ -1297,7 +1297,9 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     answer.error !== undefined && answer.response.headers.has(TEXT_REFUSAL_HEADER);
   if (!textRefusal && retriesUnderKey(status, answer.code)) {
     if (status === 409) return "in-flight";
-    return answer.error === undefined || mayHaveReachedServer(status)
+    return answer.error === undefined ||
+      isUncodedRateLimit(status, answer.code) ||
+      mayHaveReachedServer(status)
       ? "may-have-run"
       : "try-later";
   }
@@ -1397,6 +1399,10 @@ function gatewayAdvice(writes: boolean, status: number, mayHaveReachedDispatch: 
 
 function gatewayClears(status: number): boolean {
   return outage(status) || (status >= 200 && status < 300);
+}
+
+function isUncodedRateLimit(status: number, code: string | undefined): boolean {
+  return status === 429 && !code?.trim();
 }
 
 interface UnkeyedRequest {
@@ -4602,7 +4608,12 @@ export class DispatchClient {
     const payload: unknown = json === undefined ? text : json.value;
     if (!response.ok) {
       const refusal = refusalIn(json);
-      if (refusal !== undefined) {
+      const redirect = response.status >= 300 && response.status < 400;
+      if (
+        !redirect &&
+        refusal !== undefined &&
+        !(writes && isUncodedRateLimit(response.status, refusal.code))
+      ) {
         if (response.status === 409 && refusal.code === IDEMPOTENCY_KEY_COMMITTED) {
           throw new DispatchWriteLandedError(
             IDEMPOTENCY_KEY_COMMITTED,
