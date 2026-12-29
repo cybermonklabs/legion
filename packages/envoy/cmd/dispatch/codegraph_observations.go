@@ -92,6 +92,7 @@ func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, c
 		state.Generations = append(state.Generations, entry.Generation)
 	}
 	for _, retired := range index.Retired {
+		state.HighestRunSequence = max(state.HighestRunSequence, retired.RunSequence)
 		state.Generations = append(state.Generations, retired.Generation)
 	}
 	for i := len(index.Entries) - 1; i >= 0; i-- {

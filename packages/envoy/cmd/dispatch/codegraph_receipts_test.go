@@ -348,6 +348,24 @@ func TestCodegraphRetireReceiptRefusesMisCasedIndexEntries(t *testing.T) {
 	}
 }
 
+func TestCodegraphSequenceFloorIncludesRetiredEntriesAndRefusesMalformedIndex(t *testing.T) {
+	f := newReceiptStorage(t)
+	f.centralRetired = []codegraphbases.RetiredEntry{{
+		Generation: "39f5d31e-c451-4505-9db8-94d3638ecd2e", RunSequence: 42, LeftAt: time.Unix(100, 0).UTC(),
+	}}
+	request := receiptRequest()
+	chain := codegraphsched.Chain{Source: request.Source, Engine: request.Engine}
+	index, err := f.backend.readBucketState(t.Context(), receiptCenter, chain)
+	if err != nil || !index.Readable || index.HighestRunSequence != 42 || index.Newest == nil || index.Newest.RunSequence != 7 {
+		t.Errorf("state did not retain the retired sequence floor: %+v, %v; want floor 42 and usable sequence 7", index, err)
+	}
+	f.centralIndexEntriesField = "Entries"
+	index, err = f.backend.readBucketState(t.Context(), receiptCenter, chain)
+	if err == nil || index.Readable || index.HighestRunSequence != 0 || index.Newest != nil {
+		t.Fatalf("malformed index yielded a sequence floor or predecessor: %+v, %v", index, err)
+	}
+}
+
 func TestCodegraphHeadRequiresTheEnrolledRepositoryIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name, fullName string
@@ -409,6 +427,7 @@ type receiptStorage struct {
 	refuseCentral, missingCentralVersion, withdrawnCentral bool
 	centralIndexEmpty                                      bool
 	centralIndexEntriesField                               string
+	centralRetired                                         []codegraphbases.RetiredEntry
 }
 
 func newReceiptStorage(t *testing.T) *receiptStorage {
@@ -513,9 +532,13 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 			if central && f.centralIndexEntriesField != "" {
 				entriesField = f.centralIndexEntriesField
 			}
+			retired := []codegraphbases.RetiredEntry{}
+			if central && f.centralRetired != nil {
+				retired = f.centralRetired
+			}
 			write(map[string]any{
 				"engine":     map[string]any{"hash": receiptEngine, "release": "v1.2.3", "settings": map[string]string{}},
-				entriesField: entries, "withdrawn": []string{}, "retired": []string{},
+				entriesField: entries, "withdrawn": []string{}, "retired": retired,
 			})
 			return
 		}
