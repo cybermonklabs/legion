@@ -43,17 +43,21 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -1677,6 +1681,7 @@ type daemonRefs struct {
 	projectEvent, foreignEvent         int64
 	replier, message, comment, mention string
 	messageAttempt, mentionAttempt     int
+	work                               *daemonWork
 }
 
 func daemonStep(key string, started time.Time) dispatch.StepWrite {
@@ -1691,6 +1696,299 @@ var daemonRating = dispatch.PlanRating{Rating: 4, Reason: "The rig's retro rates
 func daemonPlan() dispatch.PlanWrite {
 	return dispatch.PlanWrite{Generation: 1, Source: "default",
 		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
+}
+
+func testerStep(key string, started time.Time) dispatch.StepWrite {
+	step := daemonStep(key, started)
+	step.Step, step.Kind, step.Role, step.Type = 2, steprecord.KindStep, "tester", "testing"
+	step.Agent = "legion-example-" + strings.ToLower(key) + "-tester"
+	return step
+}
+
+func testerRun(key string) string {
+	return workflow.StepID(key, 1, record.StepPlace{Task: "default", Kind: steprecord.KindStep, Place: 2}, 1)
+}
+
+const (
+	closeUndelivered = "RequestClose of the undelivered issue"
+	admitWithMove    = "CheckIssueAdmission with the move to in_progress"
+)
+
+type daemonTask struct {
+	id, key, attempt string
+	take             dispatch.TaskTake
+	binding          report.Binding
+}
+
+func (task *daemonTask) launch(issue string) claim.TaskLaunch {
+	return claim.TaskLaunch{Issue: issue, Task: task.key, Attempt: task.attempt, Launch: 1}
+}
+
+func (task *daemonTask) proof() claim.TaskLaunchProof {
+	return claim.TaskLaunchProof{TeamRun: task.take.TeamRun, BindingID: task.binding.BindingID}
+}
+
+type daemonWork struct {
+	tasks, admitted, imported, delivered string
+	live, released, mismatched           *daemonTask
+	wait, release                        string
+	wakeAt                               time.Time
+	run                                  string
+	step, importedStep                   dispatch.StepWrite
+	cancelledLaunch, reportingLaunch     report.Binding
+	receipt, correction                  string
+	workflowImport, continuation         json.RawMessage
+	close                                dispatch.CloseRequest
+}
+
+func (r *dispatchBrokerRig) daemonWork() *daemonWork {
+	r.t.Helper()
+	legionIssue := func(title, status string) string {
+		key := r.createIssue(rigP, title, "")
+		r.call(http.MethodPatch, "/api/v1/issues/"+key, true, map[string]any{
+			"status": status, "labels": []string{"legion"},
+		}, http.StatusOK, nil)
+		return key
+	}
+	encoded := func(value any) json.RawMessage {
+		body, err := json.Marshal(value)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return body
+	}
+	team, now := uuid.NewString(), time.Now().UTC().Truncate(time.Microsecond)
+	work := &daemonWork{
+		tasks:     legionIssue("The tasks the daemon takes, launches and releases", "in_progress"),
+		admitted:  legionIssue("The issue the daemon admits", "todo"),
+		imported:  legionIssue("The workflow the daemon imports", "in_progress"),
+		delivered: legionIssue("The delivered issue the daemon closes", "in_progress"),
+		wait:      uuid.NewString(), release: uuid.NewString(), wakeAt: now.Add(time.Hour),
+		run: testerRun(r.pDaemon), step: testerStep(r.pDaemon, now),
+		cancelledLaunch: report.Binding{Session: "rig-cancelled-tester", Start: 1, BindingID: uuid.NewString()},
+		reportingLaunch: report.Binding{Session: "rig-reporting-tester", Start: 1, BindingID: uuid.NewString()},
+		close:           dispatch.CloseRequest{RequestID: uuid.NewString()},
+	}
+	task := func(id, session string) *daemonTask {
+		return &daemonTask{id: id,
+			take: dispatch.TaskTake{TeamRun: team, RequestID: uuid.NewString()},
+			binding: report.Binding{TeamRun: team, BindingID: uuid.NewString(), Session: session,
+				AgentKey: "legion-example-" + strings.ToLower(work.tasks) + "-" + id},
+		}
+	}
+	work.live, work.released, work.mismatched = task("live", "rig-live-worker"), task("released", "rig-released-worker"), task("mismatched", "")
+	work.mismatched.binding.Repository, work.mismatched.binding.Revision = "example-org/example-repo", rigCommit
+	recordScratchProtectedMerge(r.t, r.dispatch.database, work.delivered)
+
+	work.importedStep = testerStep(work.imported, now)
+	step, run := work.importedStep, testerRun(work.imported)
+	importID, planID := uuid.NewString(), workflow.PlanID(work.imported, 1)
+	work.workflowImport = encoded(dispatch.TaskWorkflowImport{ID: importID, TeamRun: team,
+		Plan: &dispatch.TaskImportPlan{
+			WorkflowPlan: dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default", Group: string(config.PlanGroupOwner)},
+			Tasks: []dispatch.TaskImportPlanTask{
+				{WorkflowTask: dispatch.WorkflowTask{ID: "build", Role: "implementer", Needs: []string{}, Merges: new(false)}},
+				{WorkflowTask: dispatch.WorkflowTask{ID: step.Task, Role: step.Role, Type: step.Type, Needs: []string{}, Merges: new(false)}},
+			},
+		},
+		Attempts: []dispatch.TaskImportAttempt{{ID: uuid.NewString(), Task: "build", TeamRun: team, Current: true}},
+	})
+	work.continuation = encoded(dispatch.TaskImportContinuation{ID: importID, Plan: planID, Generation: 1, Start: 1,
+		Attempt: dispatch.TaskImportAttempt{ID: run, Task: step.Task, TeamRun: team, Current: true, StartedAt: step.StartedAt,
+			Role: step.Role, Type: step.Type, LegacyTask: step.Task, LegacyPlace: step.Step,
+			Launches: []dispatch.TaskImportLaunch{{
+				WorkflowLaunch: dispatch.WorkflowLaunch{Number: 1, Session: "rig-imported-tester", Agent: step.Agent,
+					Placement: &report.Placement{Workspace: "issue", PlaceKey: claim.IssueBranch(work.imported), Revision: rigCommit}},
+				BindingID: importUUID(run, "launch/1"),
+			}},
+		},
+	})
+	return work
+}
+
+func (r *dispatchBrokerRig) taskRows(client *dispatch.HTTPClient, call func(string, bool, func() error), work *daemonWork) {
+	r.t.Helper()
+	ctx, issue := context.Background(), work.tasks
+	tasks := []*daemonTask{work.live, work.released, work.mismatched}
+	call("PutTaskPlan", false, func() error {
+		planned := make([]dispatch.WorkflowTask, len(tasks))
+		for i, task := range tasks {
+			planned[i] = dispatch.WorkflowTask{ID: task.id, Role: "planner", Needs: []string{}, Merges: new(false)}
+		}
+		_, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: string(config.PlanGroupOwner), Tasks: planned,
+		})
+		return err
+	})
+	var slots map[string]dispatch.WorkflowTaskSlot
+	readSlots := func() error {
+		snapshot, err := client.WorkflowSnapshot(ctx, issue)
+		slots = make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
+		for _, slot := range snapshot.Tasks {
+			slots[slot.ID] = slot
+		}
+		return err
+	}
+	for _, task := range tasks {
+		call("WorkflowSnapshot", true, readSlots)
+		if task.key == "" {
+			task.key, task.take.ReadinessRevision = slots[task.id].Key, slots[task.id].ReadinessRevision
+		}
+		call("TakeTask", false, func() error {
+			grant, err := client.TakeTask(ctx, issue, task.key, task.take)
+			if err == nil {
+				task.attempt = grant.Attempt
+			}
+			return err
+		})
+		call("WorkflowSnapshot", true, readSlots)
+		if task.binding.ReadinessRevision == 0 {
+			task.binding.ReadinessRevision = slots[task.id].ReadinessRevision
+		}
+		call("ConfirmTaskLaunch", false, func() error {
+			_, err := client.ConfirmTaskLaunch(ctx, issue, task.attempt, 1, task.binding)
+			return err
+		})
+	}
+	live := work.live
+	call("TaskLaunchEligible", true, func() error {
+		eligible, err := client.TaskLaunchEligible(ctx, live.launch(issue), live.binding.Session, live.proof())
+		if err == nil && !eligible {
+			err = fmt.Errorf("Dispatch answers that the current launch of task %s of %s is not eligible", live.key, issue)
+		}
+		return err
+	})
+	call("PutTaskLaunchExecution", false, func() error {
+		return client.PutTaskLaunchExecution(ctx, issue, live.attempt, 1, report.LaunchExecution{
+			TeamRun: live.take.TeamRun, BindingID: live.binding.BindingID, ExecutionModel: new("anthropic/claude-opus-5-5"),
+		})
+	})
+	waiting := report.TaskWaitProof{Task: live.key, Attempt: live.attempt, Launch: 1, Session: live.binding.Session,
+		TeamRun: live.take.TeamRun, BindingID: live.binding.BindingID}
+	call("DeclareTaskWait", false, func() error {
+		_, err := client.DeclareTaskWait(ctx, issue, work.wait, report.TaskWaitDeclaration{
+			TaskWaitProof: waiting, WaitingOn: "the rig's next wake", WakeAt: work.wakeAt,
+		})
+		return err
+	})
+	call("EndTaskWait", false, func() error { _, err := client.EndTaskWait(ctx, issue, work.wait, waiting); return err })
+	call("EndTaskCheckoutMismatch", false, func() error {
+		_, err := client.EndTaskCheckoutMismatch(ctx, work.mismatched.launch(issue), work.mismatched.proof())
+		return err
+	})
+	released := work.released
+	call("CloseTaskRelease", false, func() error {
+		_, err := client.CloseTaskRelease(ctx, issue, released.key, dispatch.TaskReleaseClose{
+			TeamRun: released.take.TeamRun, Attempt: released.attempt, ReleaseID: work.release,
+		})
+		return err
+	})
+	call("OpenTaskRelease", false, func() error {
+		_, err := client.OpenTaskRelease(ctx, issue, released.key, dispatch.TaskReleaseOpen{
+			TeamRun: released.take.TeamRun, ReleaseID: work.release,
+			Ended: []dispatch.TaskLaunchEnd{{Attempt: released.attempt, Number: 1, BindingID: released.binding.BindingID}},
+		})
+		return err
+	})
+	call("OutsideTaskGrants", true, func() error { _, err := client.OutsideTaskGrants(ctx, rigP); return err })
+}
+
+func (r *dispatchBrokerRig) runReportRows(client *dispatch.HTTPClient, call func(string, bool, func() error), work *daemonWork) {
+	r.t.Helper()
+	ctx, issue, run := context.Background(), r.pDaemon, work.run
+	call("PutStep", false, func() error { return client.PutStep(ctx, issue, run, work.step) })
+	call("BindReportLaunch", false, func() error { return client.BindReportLaunch(ctx, issue, run, 1, work.cancelledLaunch) })
+	call("CancelReportLaunch", false, func() error { return client.CancelReportLaunch(ctx, issue, run, 1) })
+	call("BindReportLaunch", false, func() error { return client.BindReportLaunch(ctx, issue, run, 2, work.reportingLaunch) })
+	submit := func(after string, kept *string) {
+		r.t.Helper()
+		call("SubmitRunReport", false, func() error {
+			receipt, err := client.SubmitRunReport(ctx, issue, run, report.Submission{
+				Launch: 2, BindingID: work.reportingLaunch.BindingID, Session: work.reportingLaunch.Session, AfterReceipt: after,
+				Facts: report.Facts{Summary: "The rig's tester passed its commit.", Verdict: "pass", Commit: rigCommit,
+					Body: fmt.Sprintf(`{"head":%q,"note":"The daemon relays the report of its launch."}`, rigCommit)},
+			})
+			if err == nil {
+				*kept = receipt.ID
+			}
+			return err
+		})
+	}
+	submit("", &work.receipt)
+	call("RunReport", true, func() error { _, err := client.RunReport(ctx, issue, run); return err })
+	call("RunReportReceipt", true, func() error { _, err := client.RunReportReceipt(ctx, issue, run, work.receipt); return err })
+	call("ReturnRunReport", false, func() error {
+		return client.ReturnRunReport(ctx, issue, run, work.receipt, "The rig asks for the report again.")
+	})
+	submit(work.receipt, &work.correction)
+	call("ApplyRunReport", false, func() error { return client.ApplyRunReport(ctx, issue, run, work.correction) })
+	call("RetireReportLaunch", false, func() error { _, err := client.RetireReportLaunch(ctx, issue, run, 2); return err })
+	call("CheckPreparedPull", false, func() error {
+		answer, err := client.CheckPreparedPull(ctx, issue, dispatch.PreparedPullCheck{
+			Repository: "example-org/example-repo", Branch: claim.IssueBranch(issue), Task: "default", Generation: 1, Attempt: 1,
+			Inputs: map[string]string{"default": rigCommit},
+		})
+		if err == nil && answer.Reason != "repository_mismatch" {
+			err = fmt.Errorf("the prepared pull request check of %s answers %q, want repository_mismatch, since %s names no repository", issue, answer.Reason, rigP)
+		}
+		return err
+	})
+}
+
+func (r *dispatchBrokerRig) issueWorkflowRows(client *dispatch.HTTPClient, call func(string, bool, func() error), work *daemonWork) {
+	r.t.Helper()
+	ctx := context.Background()
+	call("ImportTaskWorkflow", false, func() error {
+		_, err := client.ImportTaskWorkflow(ctx, work.imported, work.workflowImport)
+		return err
+	})
+	call("PutStep", false, func() error {
+		return client.PutStep(ctx, work.imported, testerRun(work.imported), work.importedStep)
+	})
+	call("ContinueTaskWorkflow", false, func() error {
+		_, err := client.ContinueTaskWorkflow(ctx, work.imported, work.continuation)
+		return err
+	})
+	for _, admission := range []struct {
+		name string
+		move bool
+	}{{admitWithMove, true}, {"CheckIssueAdmission", false}} {
+		var issue dispatch.Issue
+		call("IssueRow", true, func() error {
+			var err error
+			issue, err = client.IssueRow(ctx, work.admitted)
+			return err
+		})
+		call(admission.name, false, func() error {
+			revision, err := client.CheckIssueAdmission(ctx, work.admitted, issue.LastSeq, uuid.NewString(), admission.move)
+			if err == nil && revision == 0 {
+				err = fmt.Errorf("Dispatch does not admit %s at revision %d", work.admitted, issue.LastSeq)
+			}
+			return err
+		})
+	}
+	call("IssueRow", true, func() error {
+		issue, err := client.IssueRow(ctx, work.delivered)
+		if err == nil && work.close.ExpectedRevision == 0 {
+			work.close.ExpectedRevision = issue.LastSeq
+		}
+		return err
+	})
+	call("RequestClose", false, func() error {
+		answer, err := client.RequestClose(ctx, work.delivered, work.close)
+		if err == nil && answer.Outcome != closedOutcome {
+			err = fmt.Errorf("the close of the delivered issue %s answers %+v, want %s", work.delivered, answer, closedOutcome)
+		}
+		return err
+	})
+	call("FoldCloseSequence", true, func() error {
+		sequence, revision, err := client.FoldCloseSequence(ctx, work.delivered)
+		if err == nil && (sequence != 0 || revision <= work.close.ExpectedRevision) {
+			err = fmt.Errorf("the close receipt of %s reads as a fold at sequence %d, revision %d; want no fold, since the verified close at revision %d closed it",
+				work.delivered, sequence, revision, work.close.ExpectedRevision)
+		}
+		return err
+	})
 }
 
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
@@ -1904,11 +2202,14 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
 	call("IssueResultsAt", true, func() error { _, err := client.IssueResultsAt(ctx, issueKey, rigCommit); return err })
 	call("IssueRow", true, readIssue)
-	call("RequestClose", false, func() error {
+	call(closeUndelivered, false, func() error {
 		_, err := client.RequestClose(ctx, issueKey, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: issue.LastSeq})
 		return err
 	})
 	call("ReadCloseState", true, func() error { _, err := client.ReadCloseState(ctx, issueKey); return err })
+	r.taskRows(client, call, refs.work)
+	r.runReportRows(client, call, refs.work)
+	r.issueWorkflowRows(client, call, refs.work)
 	return writes
 }
 
@@ -2000,7 +2301,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	daemon := &daemonRefs{edited: refs.documents["plugin"], ask: refs.asks["plugin"], session: role.session,
 		projectEvent: projectEvent, foreignEvent: foreignEvents[0].ID,
 		replier: dispatch.DaemonSession(rigP), message: message, messageAttempt: messageAttempt,
-		comment: comment, mention: mention, mentionAttempt: mentionAttempt}
+		comment: comment, mention: mention, mentionAttempt: mentionAttempt, work: r.daemonWork()}
 	withP = append(withP, r.daemonScript(daemonClient, "P", daemon, since)...)
 	onQ := []rigWrite{
 		r.commandWrite(role, env, "comment on "+r.qIssue, "comment", "--issue", r.qIssue,
@@ -2054,6 +2355,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
+	report.say("The task rows run on %s, the report rows on %s, the import on %s, the admission checks on %s and the close on %s, a delivered issue. The control repeats the daemon's requests of the task, report and import rows with the daemon's own attempts, bindings and receipts, so its token is the one difference. It is refused each of them, 403 RUN_REPORT_FORBIDDEN, or 403 STEP_WRITER for the plan and the step; the admission checks, 403 STATUS_WRITE_NOT_PERMITTED; and both closes, 403 CLOSE_CALLER_FORBIDDEN. It reads the workflow and the close, which any signed-in caller of a public project reads.", daemon.work.tasks, r.pDaemon, daemon.work.imported, daemon.work.admitted, daemon.work.delivered)
+	report.say("%s is on %s: Dispatch refuses the daemon of %s itself, 409 CLOSE_DELIVERY_MISSING, since that issue has no merged pull request and no check that can deliver it without one.", closeUndelivered, r.pDaemon, rigP)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -2066,6 +2369,13 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	for _, write := range withP {
 		if write.client == "the daemon's client" && write.write == "ReplyToDirectPost" {
 			r.assertDirectReplyUnserved("with the token of "+rigP, write, daemon.comment)
+			continue
+		}
+		if write.client == "the daemon's client" && write.write == closeUndelivered {
+			if len(write.records) != 1 || write.records[0].Status != http.StatusConflict || write.records[0].Code != "CLOSE_DELIVERY_MISSING" {
+				t.Errorf("with the token of %s, the daemon's %s %s = %s; the proxy recorded %+v; want one request refused 409 CLOSE_DELIVERY_MISSING, since nothing delivered it",
+					rigP, write.write, r.pDaemon, write.outcome, write.records)
+			}
 			continue
 		}
 		bad := !write.ok
@@ -2096,7 +2406,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 	daemonOnly := fmt.Sprintf("only a Legion daemon's session writes it, and %s is none", other.session)
 	notItsSession := fmt.Sprintf("the reply names the session %s, and the token proves %s", daemon.replier, other.session)
-	refusedRows := map[string]struct{ code, rule string }{
+	daemonOfP := fmt.Sprintf("only %s's proven daemon sends it, and %s is not it", rigP, other.session)
+	type refusedRow struct{ code, rule string }
+	refusedRows := map[string]refusedRow{
 		"PutStep":              {steprecord.CodeWriter, daemonOnly},
 		"PutStepRating":        {steprecord.CodeWriter, daemonOnly},
 		"PutStepExperiment":    {steprecord.CodeWriter, daemonOnly},
@@ -2111,16 +2423,37 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
 			dispatch.DaemonSession(rigP), other.session)},
-		"OutageJoin":        {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"OutageEnd":         {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"PostNoticeComment": {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"OutageJoin":          {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":           {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostNoticeComment":   {"NOTICE_DAEMON_REQUIRED", fmt.Sprintf("the notice route takes only the proven daemon of the issue's project, and %s is no daemon's session", other.session)},
+		"PutTaskPlan":         {steprecord.CodeWriter, daemonOnly},
+		admitWithMove:         {"STATUS_WRITE_NOT_PERMITTED", daemonOfP},
+		"CheckIssueAdmission": {"STATUS_WRITE_NOT_PERMITTED", daemonOfP},
+		"RequestClose":        {"CLOSE_CALLER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person asks for a verified close, and %s is neither", rigP, other.session)},
+		closeUndelivered:      {"CLOSE_CALLER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person asks for a verified close, and %s is neither", rigP, other.session)},
 	}
+	for _, name := range []string{
+		"TakeTask", "ConfirmTaskLaunch", "PutTaskLaunchExecution", "EndTaskCheckoutMismatch", "CloseTaskRelease", "OpenTaskRelease",
+		"OutsideTaskGrants", "BindReportLaunch", "CancelReportLaunch", "RetireReportLaunch", "ReturnRunReport", "ApplyRunReport",
+		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
+	} {
+		refusedRows[name] = refusedRow{"RUN_REPORT_FORBIDDEN", daemonOfP}
+	}
+	for _, name := range []string{"TaskLaunchEligible", "SubmitRunReport", "RunReport", "RunReportReceipt", "DeclareTaskWait", "EndTaskWait"} {
+		refusedRows[name] = refusedRow{"RUN_REPORT_FORBIDDEN", fmt.Sprintf("only the launch's own session or %s's daemon sends it, and %s is neither", rigP, other.session)}
+	}
+	servedReads := map[string]bool{"WorkflowSnapshot": true, "FoldCloseSequence": true}
 	for _, write := range withQ {
 		if write.client == "the daemon's client" && write.write == "ReplyToDirectPost" {
 			r.assertDirectReplyUnserved("in the control with the token of "+rigQ, write, daemon.comment)
 			continue
 		}
-		if write.read {
+		want, refused := refusedRows[write.write]
+		refused = refused && write.client == "the daemon's client"
+		if write.read && !refused {
+			if servedReads[write.write] && !write.ok {
+				t.Errorf("the control's %s through %s = %s; the proxy recorded %+v; want it served, since any signed-in caller reads it in a public project", write.write, write.client, write.outcome, write.records)
+			}
 			continue
 		}
 		var addressed []proxyRecord
@@ -2137,12 +2470,15 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			}
 			continue
 		}
-		if want, refused := refusedRows[write.write]; refused && write.client == "the daemon's client" {
-			mutations := write.mutations()
-			if len(mutations) == 0 {
-				t.Errorf("the control's %s through %s sent no write (%s; the proxy recorded %+v), want it refused 403 %s, since %s", write.write, write.client, write.outcome, write.records, want.code, want.rule)
+		if refused {
+			sent := write.mutations()
+			if write.read {
+				sent = write.records
 			}
-			for _, record := range mutations {
+			if len(sent) == 0 {
+				t.Errorf("the control's %s through %s sent no request (%s; the proxy recorded %+v), want it refused 403 %s, since %s", write.write, write.client, write.outcome, write.records, want.code, want.rule)
+			}
+			for _, record := range sent {
 				if record.Status != http.StatusForbidden || record.Code != want.code {
 					t.Errorf("the control's %s through %s: %s %s was answered %d %s, want 403 %s, since %s", write.write, write.client, record.Method, record.Route, record.Status, record.Code, want.code, want.rule)
 				}

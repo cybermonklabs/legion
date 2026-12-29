@@ -7,12 +7,16 @@
   a write of it whose proof names an origin outside `DISPATCH_PROOF_ORIGINS` is refused 401 `BROKER_TOKEN_PROOF_INVALID`;
   `dispatch whoami`, in a role's environment read from the launch golden `pod-with-dispatch-broker.json`, acts for the role's person and names the project its token names, and without the setting both comments carry `Bearer` and whoami runs under the shared token;
   with a role's token of its project every kind of write a role makes, through the command and through the plugin's client, three writes of the command on another project's issue, and with the daemon's token every method of the daemon's client, its replies made as the daemon's own session to a person's message and mention that the listener stand-in delivers to that session, is answered 2xx, but for its direct reply, which this Dispatch answers with its router's 404 `NO_ROUTE` under either token, since it serves no direct-reply route.
+  One more row of the daemon's client asks for the verified close of an issue that nothing delivered, and Dispatch refuses it 409 `CLOSE_DELIVERY_MISSING` with the daemon's own token.
   With a token of another project (project Q, where the first is project P) each write on project P's objects is accepted too, but for the daemon script's step record, its rating, its experiment, its commits, its plan and its attestation, refused 403 `STEP_WRITER`, and its role holders, refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token's session is no daemon's.
   Its clear of project P's controller is refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token is neither that project's daemon's nor a person's.
   Its four replies are refused 403 `ACTOR_SESSION_MISMATCH`, since they name the daemon's session and that token proves another.
   `WriteHandoff` is refused 403 `HANDOFF_FORBIDDEN`: only the issue's own-project daemon with its broker token writes its step handoff.
   `OutageJoin` and `OutageEnd` are refused 403 `PROJECT_SCOPE`: that project's outage endpoint takes that project's token.
   Its `PostNoticeComment`, whose text ends in the marker of an outbox row and which names an artifact refusal, is refused 403 `NOTICE_DAEMON_REQUIRED`, since that token's session is no daemon's.
+  Its calls on tasks, launches, run reports, workflow waits, workflow imports and the prepared pull request check are refused 403 `RUN_REPORT_FORBIDDEN`, reads of a launch, of a report and of the outside task grants included, since that token is neither project P's daemon's nor the launch's own session's.
+  Its task plan is refused 403 `STEP_WRITER`, its two admission checks 403 `STATUS_WRITE_NOT_PERMITTED`, and its two verified closes, of a delivered issue and of one that nothing delivered, 403 `CLOSE_CALLER_FORBIDDEN`.
+  It reads an issue's workflow and its close, as any signed-in caller of a public project does.
   An upload into another session's conversation is refused 403 `SESSION_SCOPE`;
   and `TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession`, under the tmux runtime with `dispatch_token_broker` on a tmux server of its own: the managing architect's pane runs `dispatch issue-update --status todo` on a triage child of its Legion root in a project under Dispatch's parent-status rule, and Dispatch accepts it as the pane's own session, which the daemon registered at the broker with a key of the pane's own; the same move with the shared bearer is refused 403 `STATUS_WRITE_NOT_PERMITTED`, and with another pane's key the broker trades nothing;
 
@@ -49,3 +53,13 @@ Each marked write uses a fresh UUID, key round 0 and the sequence from a fresh `
 `HandOver` uses another fresh `IssueRow` read after the marked write.
 
 The request tables and the control's address check classify `/api/v1/` and `/api/v2/` paths by the same resource and project rules.
+
+## Task workflow, report and close rows
+
+The rows use four issues that the privileged setup makes, beside the daemon's own issue: one for the tasks, one to admit, one to import a workflow on, and one whose own pull request the setup records merged into its repository's default branch.
+The daemon's token makes the plan, takes three tasks, launches them, and records an execution, a wait, a checkout mismatch and a release.
+The tasks are `planner` tasks, because the test gates project P on an approved spec and Dispatch grants a task that produces work only once that spec is approved.
+The run reports are of a tester's step on the daemon's own issue: the daemon relays a report, returns it, relays the correction and applies it.
+The prepared pull request check answers `repository_mismatch`, since project P names no repository, so the row shows who may ask and not that a pull request is prepared.
+
+The control sends the same task, launch, report and import requests with the attempts, bindings and receipts that the daemon's token obtained, so its token is the one difference.
