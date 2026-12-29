@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -327,9 +330,47 @@ func (r *lateCompletionLive) retainedClaimStanding(token claim.Token) string {
 }
 
 const (
+	lateCompletionRoute = "/legion/v1/handoff/complete"
 	lateOperatorRequest = "api: operator request"
 	lateDeliverRoute    = "/deliver"
 )
+
+type lateArrival struct {
+	at   time.Time
+	from string
+}
+
+func (r *lateCompletionLive) countCompletionArrivals(base string) string {
+	t := r.t
+	t.Helper()
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("read the daemon's address %q: %v", base, err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == lateCompletionRoute {
+			r.arrivalsMu.Lock()
+			r.arrivals = append(r.arrivals, lateArrival{at: time.Now(), from: request.RemoteAddr})
+			r.arrivalsMu.Unlock()
+		}
+		proxy.ServeHTTP(w, request)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func (r *lateCompletionLive) arrivalsSince(mark time.Time) []lateArrival {
+	r.arrivalsMu.Lock()
+	defer r.arrivalsMu.Unlock()
+	var since []lateArrival
+	for _, arrival := range r.arrivals {
+		if arrival.at.After(mark) {
+			since = append(since, arrival)
+		}
+	}
+	return since
+}
 
 func (r *lateCompletionLive) noOperatorDeliveryReached(token claim.Token) {
 	r.t.Helper()

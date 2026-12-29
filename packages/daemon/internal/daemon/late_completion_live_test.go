@@ -99,6 +99,8 @@ type lateCompletionLive struct {
 	implementRecord, testRecord                    handoffRecord
 	implementReceipt, testReceipt                  report.Receipt
 	implementMark                                  time.Time
+	arrivalsMu                                     sync.Mutex
+	arrivals                                       []lateArrival
 	testerRefusal                                  lateAnswer
 	implementerRepeat, testerRepeat                lateAnswer
 }
@@ -312,6 +314,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	if inputs == nil {
+		r.rt.daemonURL = r.countCompletionArrivals(r.cfg.DaemonURL)
+	}
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
 	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
@@ -527,10 +532,17 @@ func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	r.testerCall.release()
 	result := r.testerCall.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)
-	if testwait.Holds(lateQuietWatch, 100*time.Millisecond, func() bool { return len(r.completionsSince(mark)) > 0 }) {
+	if testwait.Holds(lateQuietWatch, 100*time.Millisecond, func() bool {
+		return len(r.completionsSince(mark)) > 0 || len(r.arrivalsSince(mark)) > 0
+	}) {
+		if arrived := r.arrivalsSince(mark); len(arrived) > 0 {
+			t.Fatalf("%d completion requests reached the daemon's address in the %s the proof watched after the refusal, the first from %s at %s; want none carried to it",
+				len(arrived), lateQuietWatch, arrived[0].from, arrived[0].at.Format(time.RFC3339Nano))
+		}
 		t.Fatalf("the daemon answered %v in the %s the proof watched after the refusal; want no completion of any claim of %s carried to it",
 			answeredLine(r.completionsSince(mark)[0]), lateQuietWatch, r.key)
 	}
+	r.note("read back: no completion request of any claim of %s arrived at the daemon's address in that window, counted where they arrive rather than where they are answered", r.key)
 	for _, line := range r.completionsSince(time.Time{}) {
 		r.note("daemon: %s", answeredLine(line))
 	}
