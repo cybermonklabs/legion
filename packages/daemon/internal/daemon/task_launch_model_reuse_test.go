@@ -311,6 +311,20 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
 	client := &retroLaunchAuthority{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+
+	snapshot.Attempts[1].Report = nil
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the busy worker's launch decision to settle", m.Wait)
+	if launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt); err != nil || found {
+		t.Fatalf("the keyed worker acquired a second launch before reporting its current task: %+v (found %t, err %v)", launch, found, err)
+	}
+	if client.binding.BindingID != "" {
+		t.Fatalf("the keyed worker confirmed a second launch while it still held the first: %+v", client.binding)
+	}
+
+	snapshot.Attempts[1].Report = previous.Report
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
