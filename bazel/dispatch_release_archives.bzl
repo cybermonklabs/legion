@@ -1,6 +1,6 @@
 """Digest pins for the public Dispatch CI input bundle."""
 
-DISPATCH_CI_ARCHIVE_ROOT = "https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-3400c1efc933b089ba2666396cc27afbb74bb952/"
+DISPATCH_CI_ARCHIVE_ROOT = "https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-699461539ace2862f0fed2e7127a8224b83f909e/"
 DISPATCH_CI_ARCHIVE_FLOOR = "0fde2dcff6e4eb08a172d6fe7309151dabe011b1"
 
 DISPATCH_CI_ARCHIVES = {
@@ -8,48 +8,48 @@ DISPATCH_CI_ARCHIVES = {
         commit = "62110c253b58ea2c852b60b85a7cd371f4951eac",
         variant = "without-pi-shared",
         sha256 = {
-            "linux-amd64": "396d1a9fbb6ced3f16ac32cf3e62a1fef4f3964f2492507df6ee593e7b8198a2",
-            "linux-arm64": "c9aad7318a0352b5528f94873965943535909101e12f0b42121f5d09dba45ccc",
+            "linux-amd64": "34d1d12fa8ac7a28bfb8c36cc09f95b9f069cff781fd4caf92bf3cb7205e322e",
+            "linux-arm64": "f5b384a45933eb3027fffb8e8d5cdd666547b229e07eee038bed8dd5a2c3d575",
         },
     ),
     "dispatch_composed_source": struct(
         commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
         variant = "without-pi-shared",
         sha256 = {
-            "linux-amd64": "bf1108d98b6300fb2f23c76d1974686dda171cd0871baaebfd8bf3d0ce4ae0e8",
-            "linux-arm64": "7a329adeb60fe16e1e691cbd1892a8a3ea60352747a1759df2849510ab2a97e8",
+            "linux-amd64": "1467812da1eb1020e6fc4b726c560124751eb25c62ddc13d36d49f2683763efc",
+            "linux-arm64": "76fbc197de94051153682fa3cc1ee36cc45cdefbb6daeccdb488131bf6544502",
         },
     ),
     "dispatch_issue_create_source": struct(
         commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
         variant = "without-pi-shared",
         sha256 = {
-            "linux-amd64": "6b36d9d9c2b8436389883d6e0780dcc19feb43b940860bffeb1fbc34421fd6a7",
-            "linux-arm64": "6e60238f07c070b82e2380e046851e7773f156828f7ce1d6c7eaad6498604c11",
+            "linux-amd64": "5e8953f5ec92cfe317e99b14c1d5d9116f3b37c3756b178414c81c5833b111d2",
+            "linux-arm64": "2508e39902a3d9033b3f154638bf28040846e7269bda18ee6a38a4883c931903",
         },
     ),
     "dispatch_owner_source": struct(
         commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
         variant = "with-pi-shared",
         sha256 = {
-            "linux-amd64": "a53c0fbf05f55ae69859b7b21bd14d65aadd7cef9b621d9afcd294c944beef09",
-            "linux-arm64": "a26274c78db00cc28766781283f7028ab999dd24a13865e724b44c87a988920d",
+            "linux-amd64": "5578dbe9a16e805814767232b562432233c65345d568cef3683c9925b007fa72",
+            "linux-arm64": "17fe3b2344134534cf58f98d8c7a95205dab6bf740adefe24d647a42d16238da",
         },
     ),
     "dispatch_previous_release_source": struct(
-        commit = "5d31354332e46caf706d01c6787d93132781d175",
+        commit = "7b04cd31309fe3873449a0f2284199dc244c3742",
         variant = "without-pi-shared",
         sha256 = {
-            "linux-amd64": "b0b23c3d2a0a0f2cce83da89a88cd3c894aec0dae1748c4eeaabcb4001121eb5",
-            "linux-arm64": "95f988286d5590025584e945ea23faa6763e85bc6a8a8b1bdc98a61410ae5f34",
+            "linux-amd64": "a4e03228535e08e5a8ee706493cb0501fc28f8177c614fe2aa03d0d11a9fb7c5",
+            "linux-arm64": "e75b78d15bb66c51a3d197d002cda296f4b00934ad7117688196ff5f50551a05",
         },
     ),
     "dispatch_rollback_floor_release_source": struct(
-        commit = "91be99d7ce574e3befc05583bf6e5f4df7208314",
+        commit = "d9a8040c67e03d302c1708da78c58fb7deea8205",
         variant = "without-pi-shared",
         sha256 = {
-            "linux-amd64": "b8e5054a3ace6d6f0137c41112102d7a4387cc6f4d6cabfe8948a66ee7fea815",
-            "linux-arm64": "73422c47bccdee33cc90551020a583b45194c542905fff122537fc5b0f8b4b1a",
+            "linux-amd64": "235bb83413d46891a3ff68ab9a34fdd81295d18d8d23e4eff3d95b9f67b3a6c8",
+            "linux-arm64": "e61b97889eb33a6fc880637c932ac391b290c5a460bbe2da855db2bb24303e37",
         },
     ),
 }
