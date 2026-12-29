@@ -49,6 +49,12 @@ FAILED = events(summary("//:small", "FAILED"))
 BUILT, TESTED = ("test-build", "//:broken", "FAILED_TO_BUILD"), ("test", "//:small", "FAILED")
 FIRST_BUILD = ("build", "exited", 1, "complete", [BUILT], FIRST_ERROR)
 LAST_BUILD = ("build", "exited", 0, "complete", [], None)
+GUARD = "//bazel/go:check_go_work_sum"
+UNSUMMED = events(summary(GUARD, "FAILED"))
+CHECKED, UNCHECKED = ("guard", GUARD, "FAILED"), ("guard", GUARD, "FAILED_TO_BUILD")
+UNBUILT = events({"id": {"progress": {}}, "progress": {"stderr": "ERROR: BUILD.bazel:9:1: the check has no source\n"}},
+                 {"id": {"targetCompleted": {"label": GUARD}}, "completed": {}})
+CHECK_ERROR = "guard", "ERROR: BUILD.bazel:9:1: the check has no source"
 BOTH = dict(BAZEL_EXIT_test_build="1", BAZEL_EVENTS_test_build=BROKEN, BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED)
 
 
@@ -308,6 +314,31 @@ class RecorderTest(unittest.TestCase):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_failed_go_workspace_check_has_its_own_record_and_the_tests_record_names_it(self):
+        failed = dict(BAZEL_EXIT_guard="3", BAZEL_EVENTS_guard=UNSUMMED)
+        unbuilt = dict(BAZEL_EXIT_guard="1", BAZEL_EVENTS_guard=UNBUILT)
+        passed = "test", "exited", 0, "complete"
+        for name, given, change, step_exit, want in (
+            ("it alone fails", failed, None, 3,
+             {"ci-failed-targets": (*passed, [CHECKED], None),
+              "ci-failed-targets-guard": ("test", "exited", 3, "complete", [CHECKED], None), "ci-failed-targets-build": LAST_BUILD}),
+            ("the first build and the tests failed before it, and the last build cuts its event file",
+             dict(BOTH, **unbuilt), lambda file: cut(file, 1), 1,
+             {"ci-failed-targets": ("test", "exited", 3, "complete", [BUILT, TESTED, UNCHECKED], FIRST_ERROR),
+              "ci-failed-targets-test-build": FIRST_BUILD,
+              "ci-failed-targets-guard": ("test", "exited", 1, "incomplete", [UNCHECKED], CHECK_ERROR), "ci-failed-targets-build": LAST_BUILD}),
+            ("the deadline stops it after its error", dict(unbuilt, BAZEL_EXIT_guard="124"), None, 124,
+             {"ci-failed-targets": (*passed, [UNCHECKED], CHECK_ERROR),
+              "ci-failed-targets-guard": ("test", "timed_out", 124, "incomplete", [UNCHECKED], CHECK_ERROR),
+              "ci-failed-targets-build": (None, "not_started", None, "missing", [], None)}),
+        ):
+            with self.subTest(name):
+                runner, ran = self.build_and_test(f"guard, {name}", labels=f"//:small\n{GUARD}\n", **given)
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                if change:
+                    change(runner / "bazel-bep/go-work-sum-bep.json")
+                self.assertEqual(self.record(runner), want)
 
     def test_a_step_whose_output_is_closed_fails_although_bazel_does_not_start(self):
         runner, ran = self.build_and_test("closed output", "exec >&-; ")
