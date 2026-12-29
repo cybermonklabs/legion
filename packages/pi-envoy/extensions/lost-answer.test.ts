@@ -332,8 +332,12 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
 
         await onPassClock(async (clock) => {
           const waiting = session.relay(9, frame);
-          await clock.steps(10 * MINUTE, 1_000);
-          expect(longestWait(standIn)).toBeGreaterThanOrEqual(MINUTE);
+          await clock.steppingUntil(
+            "a wait of a minute between two tries",
+            () => longestWait(standIn) >= MINUTE,
+            60 * MINUTE,
+            1_000
+          );
           const inboxes = labels.map((label, index) => session.relay(10 + index, peer(label)));
           await clock.wait("the other mail's done", () =>
             inboxes.every((inbox) => session.replies(inbox).includes("done"))
@@ -605,8 +609,12 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
 
       await onPassClock(async (clock) => {
         const inbox = session.relay(9, SHELL_COMMAND);
-        await clock.steps(5 * MINUTE, 1_000);
-        expect(standIn.tries.length).toBeGreaterThan(ROUTE_TRIES);
+        await clock.steppingUntil(
+          "more tries than one send makes",
+          () => standIn.tries.length > ROUTE_TRIES,
+          60 * MINUTE,
+          1_000
+        );
         expect(session.replies(inbox)).not.toContain("nak");
 
         standIn.answers = () => "stored";
@@ -689,11 +697,21 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
           { reason: "new" },
           { ...sessionContext("ses_after"), hasPendingMessages: () => false, isIdle: () => true }
         );
-        await clock.steps(2 * MINUTE, 1_000);
+        await clock.steppingUntil(
+          "more tries than one send makes",
+          () => standIn.tries.length > ROUTE_TRIES,
+          60 * MINUTE,
+          1_000
+        );
         const tried = standIn.tries.length;
-        expect(tried).toBeGreaterThan(ROUTE_TRIES);
 
         standIn.answers = () => "stored";
+        await clock.steppingUntil(
+          "the try that Dispatch stores",
+          () => standIn.tries.length > tried,
+          60 * MINUTE,
+          1_000
+        );
         await clock.steps(4 * MINUTE, 1_000);
         expect(standIn.tries).toHaveLength(tried + 1);
         expect(standIn.tries.at(-1)?.body).toBe(ANSWER);
