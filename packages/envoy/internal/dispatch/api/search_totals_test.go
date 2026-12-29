@@ -59,8 +59,10 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 	t.Parallel()
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	options.embedder = embedder
+	handler, database, _ := newTestServer(t, options)
 	crowded := createInteractionIssue(t, handler, "CAPA", "Chart the harbour", "The harbour chart.")
 	lone := createInteractionIssue(t, handler, "CAPB", "Chart the estuary", "The estuary chart.")
 	seedSextantMessagesBySQL(t, database, crowded.Key, decidedSearchCountCap)
@@ -104,4 +106,5 @@ func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 			}
 		}
 	}
+	})
 }
