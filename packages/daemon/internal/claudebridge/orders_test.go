@@ -41,6 +41,7 @@ type orderMessage struct {
 	copies, open, place, answered   uint8
 	taken, toldNotRun, toldNotKnown bool
 	caught, shown, lost, held       bool
+	doubted                         bool
 }
 
 type orderInput struct {
@@ -288,6 +289,7 @@ func (w *orderWalk) hear(s *orderState, answer InboxAnswer) {
 		s.wrong("one request gets two answers")
 	}
 	message.answered |= 1 << copied
+	message.doubted = message.doubted || answer.Code == "not_known" && message.held
 	if answer.Code == "withdrawn" {
 		w.unrun(s, m)
 	}
@@ -307,7 +309,7 @@ func (w *orderWalk) hear(s *orderState, answer InboxAnswer) {
 		s.wrong("today's plugin gets the code " + answer.Code + ", which it takes for an error")
 	case answer.Code == "not_known":
 		message.toldNotKnown = true
-		if s.pods == 0 && !message.held && !s.has(func(in orderInput) bool { return in.message == m && (!in.dropped || in.late) }) {
+		if s.pods == 0 && !message.doubted && !s.has(func(in orderInput) bool { return in.message == m && (!in.dropped || in.late) }) {
 			s.wrong("\"not known\" is said of a message that Claude Code never got, or said that it cancelled")
 		}
 	}
@@ -373,7 +375,7 @@ func (w *orderWalk) give(s *orderState, m uint8, uuid string) {
 			s.wrong("Claude Code gets a message again while it still has it")
 		}
 	}
-	if message.toldNotRun || message.toldNotKnown {
+	if message.toldNotRun || message.toldNotKnown || message.doubted {
 		s.wrong("Claude Code gets a message after its person was told that a Stop caught it")
 	}
 	if slices.ContainsFunc(s.mail[:], func(other orderMessage) bool { return other.place != 0 && other.place < message.place }) {
@@ -743,7 +745,7 @@ func (w *orderWalk) lifeSteps(s *orderState, step func(string, func())) {
 		lose(true)
 		mail := s.mail
 		for m := range mail {
-			mail[m].place, mail[m].held = 0, false
+			mail[m].place, mail[m].held, mail[m].doubted = 0, false, false
 		}
 		s.orderWorld = orderWorld{mail: mail, copies: s.copies, breaks: s.breaks, pods: s.pods + 1, stops: s.stops, turns: s.turns}
 		s.uuids, s.bridge = [ordersInputs]string{}, orderBridge()
