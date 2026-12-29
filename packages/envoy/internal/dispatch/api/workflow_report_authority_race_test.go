@@ -269,3 +269,59 @@ func revokeReportAuthorityToken(t *testing.T, ctx context.Context, brokerURL, ac
 		t.Fatalf("read the credential revocation response: %v", err)
 	}
 }
+
+func TestTaskReportKeepsItsWriterWhenTheBrokerStartsOrStopsNamingAMarkOwner(t *testing.T) {
+	for _, change := range []string{"unchanged", "authority_appears", "authority_disappears"} {
+		t.Run(change, func(t *testing.T) {
+			const session = "session-report-mark-owner"
+			f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+			attempt := f.take(t, "work", f.team)
+			worker := f.worker(t, session)
+			binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
+			before := liveNamedToken(worker.Broker.jkt)
+			before.Projects, before.Session = []string{legionProjectOf(f.issue.Key)}, session
+			after := before
+			if change == "authority_appears" {
+				after.Authority = issueClaimAuthority(t, after, "theorem-session")
+			}
+			if change == "authority_disappears" {
+				before.Authority = issueClaimAuthority(t, before, "theorem-session")
+			}
+			f.brokerSays(worker.Token, before)
+			var pullReads, rechecks atomic.Int32
+			f.served.deps.BrokerTokens = stubBrokerTokens(t, f.brokerTokens, func(options *ciphertoken.Options) {
+				options.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if pullReads.Load() != 0 && r.URL.Path == ciphertoken.IntrospectPath {
+						rechecks.Add(1)
+					}
+					return http.DefaultTransport.RoundTrip(r)
+				})}
+			})(f.database)
+			path := fmt.Sprintf("/repos/%s/pulls/%d", settlementRepo, settlementPull)
+			f.github.mu.Lock()
+			answerPull := f.github.answers[http.MethodGet+" "+path]
+			f.github.mu.Unlock()
+			if answerPull == nil {
+				t.Fatalf("missing pull identity fixture for %s", path)
+			}
+			f.github.answer(http.MethodGet, path, func(w http.ResponseWriter, r *http.Request) {
+				f.brokerSays(worker.Token, after)
+				pullReads.Add(1)
+				answerPull(w, r)
+			})
+			key := uuid.NewString()
+			res := f.serve(f.reportRequest(t, attempt, worker, report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
+				Summary: "Run finished", Body: "{}", Commit: taskWorkflowHead,
+				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+			}}, key))
+			if pulls, checks := pullReads.Load(), rechecks.Load(); pulls != 1 || checks != 1 {
+				t.Fatalf("pull reads=%d, fresh introspections=%d, want one each; HTTP %d %s", pulls, checks, res.Code, res.Body)
+			}
+			receipts := countRows(t, f.database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2::uuid`, f.issue.Key, attempt)
+			t.Logf("HTTP=%d pull_reads=%d fresh_introspections=%d receipts=%d", res.Code, pullReads.Load(), rechecks.Load(), receipts)
+			if res.Code != http.StatusOK || receipts != 1 {
+				t.Fatalf("work report with still-active credential: HTTP %d %s; receipts=%d, want HTTP 200 and one receipt", res.Code, res.Body, receipts)
+			}
+		})
+	}
+}

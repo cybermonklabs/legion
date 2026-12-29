@@ -204,10 +204,22 @@ func (s *server) recheckBrokerWriter(r *http.Request, q queryer, prior model.Act
 	if err != nil {
 		return s.verifyRefusal(err)
 	}
-	if !reflect.DeepEqual(brokerSessionActor(caller), prior) {
+	// The mark owner is claim metadata, not an authority this recheck judges: while a request is in
+	// flight a broker that starts or stops naming the owner must not refuse a still-valid writer.
+	if !reflect.DeepEqual(actorWithoutMarkOwner(brokerSessionActor(caller)), actorWithoutMarkOwner(prior)) {
 		return errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
 	}
 	return checkBrokerSessionAssignment(r.Context(), q, caller)
+}
+
+func actorWithoutMarkOwner(actor model.Actor) model.Actor {
+	if actor.Credential == nil || actor.Credential.MarkOwner == nil {
+		return actor
+	}
+	credential := *actor.Credential
+	credential.MarkOwner = nil
+	actor.Credential = &credential
+	return actor
 }
 
 func brokerSessionActor(caller ciphertoken.Caller) model.Actor {
