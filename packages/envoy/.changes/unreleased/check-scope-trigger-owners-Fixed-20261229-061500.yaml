@@ -6,7 +6,7 @@ body: |-
   its checks again. No server's requests run under row-level security yet, so today every check state
   stays as it was.
 
-  The migration also takes `EXECUTE` on every trigger function of the schema `public` from `PUBLIC`.
+  The migration also takes `EXECUTE` on the trigger functions of Dispatch's own migrations from `PUBLIC`.
   With it, a role could bind such a function to a table of its own and run code with the owner's rights
   through it. Dispatch's own triggers fire as before. Where a trigger on another owner's table already
   runs a function of `public`, the migration changes nothing and stops with an error that names the
