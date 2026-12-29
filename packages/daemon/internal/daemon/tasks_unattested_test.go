@@ -70,7 +70,9 @@ Integrate the work.
 		t.Fatalf("version 2 lost the running implementer or advanced its dependent: plan %+v, implementer %+v, join %+v", after.Plan, implementation, join)
 	}
 	head := r.repo.Commit(t, claim.IssueBranch(r.key), map[string]string{"a.txt": "implemented a\n"}, "implement a")
-	submitTypedPlanReport(t, client, agent, start, report.Facts{Summary: "Implemented a.", Commit: head})
+	submitTypedPlanReport(t, client, agent, start, report.Facts{
+		Summary: "Implemented a.", Commit: head, Body: `{"summary":"Implemented a."}`,
+	})
 }
 
 func newTypedPlanRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
