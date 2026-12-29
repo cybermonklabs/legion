@@ -1298,7 +1298,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if limited == nil {
 		return body, status, header, times, nil
 	}
-	if unfinished {
+	if false {
 		limited.Incomplete = true
 		body = nil
 	}
