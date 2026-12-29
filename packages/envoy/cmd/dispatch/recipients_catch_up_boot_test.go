@@ -36,8 +36,9 @@ var recipientsCatchUpBootTemplate = storetest.Filled{
 }
 
 const (
-	recipientsCatchUpBootLine = `msg="dispatch: caught up the recipients of the events an older build published"`
-	recipientsCatchUpTickLine = `msg="dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start"`
+	recipientsCatchUpBootMessage = "dispatch: caught up the recipients of the events an older build published"
+	recipientsCatchUpBootLine    = `msg="` + recipientsCatchUpBootMessage + `"`
+	recipientsCatchUpTickLine    = `msg="dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start"`
 )
 
 // The tick's event is inserted published so this process's outbox does not route it.
@@ -59,11 +60,10 @@ func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T
 	if lines := process.logLines(recipientsCatchUpBootLine, "rows=1 "); len(lines) != 1 {
 		t.Fatalf("the boot logged the catch-up pass's line with one row written %d times; want once:\n%s", len(lines), process.Output.String())
 	}
-	output := process.Output.String()
-	passIdx, listeningIdx := strings.Index(output, recipientsCatchUpBootLine), strings.Index(output, process.listeningLine())
+	passIdx, listeningIdx := process.logIndex(logLine(recipientsCatchUpBootMessage)), process.logIndex(process.listeningWant())
 	if passIdx < 0 || listeningIdx < 0 || passIdx > listeningIdx {
-		t.Fatalf("boot output has %s at %d and %s at %d; want the catch-up pass before listening:\n%s",
-			recipientsCatchUpBootLine, passIdx, process.listeningLine(), listeningIdx, output)
+		t.Fatalf("the boot logged %q as line %d and %s as line %d; want the catch-up pass before listening:\n%s",
+			recipientsCatchUpBootMessage, passIdx, process.listeningWant(), listeningIdx, process.Output.String())
 	}
 	if rows := publishedRecipients(t, ctx, database, booted); len(rows) != 1 || rows[0] != "session-boot" {
 		t.Fatalf("after the boot the template's event holds the published rows %v; want session-boot's", rows)
