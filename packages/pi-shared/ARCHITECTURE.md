@@ -12,6 +12,10 @@ This file owns the interface between those two plugins and the rules both follow
 - The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
+  A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
+  The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
+  A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
+  A completion without a task report identity goes to the daemon, as do production checks.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
