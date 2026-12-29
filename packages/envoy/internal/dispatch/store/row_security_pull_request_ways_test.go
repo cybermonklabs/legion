@@ -34,11 +34,14 @@ const (
 	formerEarly = `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'early')`
 	formerOther = `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'other')`
 	linkedOther = `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-2', 'https://github.com/acme/widgets/pull/1', 'url')`
+	boundOther  = `insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/widgets', 1, 'KEYCASE-2', 'default/work')`
 	delivered   = `insert into delivery_pull_requests (repo, number, title, url, author, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo, attribution_inputs_stale)
 		values ('acme/widgets', 1, 'Work', 'https://github.com/acme/widgets/pull/1', 'carol', 'KEYCASE-1', '{KEYCASE-1}', '{}', '{}', '{}', '{}', '{}', '{}', 'acme/widgets', false)`
 	namesAnother = `update delivery_pull_requests set issue_key = null, attribution_title_keys = '{KEYCASE-9}' where number = 1`
-	citesAnother = `update delivery_pull_requests set issue_key = null, attribution_title_keys = '{}', attribution_cited_issues = '{https://github.com/acme/widgets/issues/60}' where number = 1`
+	ownIssueHeld = `update issues set repo = 'acme/widgets' where key = 'KEYCASE-1'`
+	citedAway    = `update projects set default_repo = 'acme/elsewhere' where key = 'SEEDB'`
+	citesAnother = `update delivery_pull_requests set attribution_cited_issues = '{https://github.com/acme/widgets/issues/60}' where number = 1`
 	linkedCited  = `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-2', 'https://github.com/acme/widgets/issues/60', 'url')`
 	// unstoredItem leaves the pull request as a release before the items stored it.
 	unstoredItem = `set local session_replication_role = replica; delete from pull_request_item_heads; delete from pull_request_items;
@@ -69,9 +72,12 @@ var itemWays = []itemWay{
 	{name: "a link that joins", without: withoutTrigger("issue_external_links", "issue_external_links_item_claims_insert"), before: []string{openedFirst}, write: []string{linkedOther}, project: "SEEDB", holds: true},
 	{name: "a link that moves to another issue", without: withoutTrigger("issue_external_links", "issue_external_links_item_claims_update"), before: []string{openedFirst, linkedOther}, write: []string{`update issue_external_links set issue_key = 'KEYCASE-3' where issue_key = 'KEYCASE-2'`}, project: "GAMMA", holds: true},
 	{name: "a link that goes", without: withoutTrigger("issue_external_links", "issue_external_links_item_claims_delete"), before: []string{openedFirst, linkedOther}, write: []string{`delete from issue_external_links where issue_key = 'KEYCASE-2'`}, project: "SEEDB", held: true},
+	{name: "a task that binds it", without: withoutTrigger("workflow_task_pull_requests", "workflow_task_pull_requests_item_claims_insert"), before: []string{openedFirst}, write: []string{boundOther}, project: "SEEDB", holds: true},
+	{name: "a binding that moves to another issue", without: withoutTrigger("workflow_task_pull_requests", "workflow_task_pull_requests_item_claims_update"), before: []string{openedFirst, boundOther}, write: []string{`update workflow_task_pull_requests set issue_key = 'KEYCASE-3' where issue_key = 'KEYCASE-2'`}, project: "GAMMA", holds: true},
+	{name: "a binding that goes", without: withoutTrigger("workflow_task_pull_requests", "workflow_task_pull_requests_item_claims_delete"), before: []string{openedFirst, boundOther}, write: []string{`delete from workflow_task_pull_requests where issue_key = 'KEYCASE-2'`}, project: "SEEDB", held: true},
 	{name: "an issue that is named before it is stored", without: withoutTrigger("issues", "issues_item_claims_insert"), before: []string{delivered, namesAnother}, write: []string{`insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDB', 9, 'named early', '00000000000000000009', '{"kind":"user","id":"carol"}')`}, project: "SEEDB", holds: true},
-	{name: "a cited issue that moves into the repository", without: withoutTrigger("issues", "issues_item_claims_update"), before: []string{delivered, linkedCited, citesAnother}, write: []string{`update issues set repo = 'acme/widgets' where key = 'KEYCASE-2'`}, project: "SEEDB", holds: true},
-	{name: "a cited issue whose project moves into the repository", without: withoutTrigger("projects", "projects_item_claims_update"), before: []string{delivered, linkedCited, citesAnother}, write: []string{`update projects set default_repo = 'acme/widgets' where key = 'SEEDB'`}, project: "SEEDB", holds: true},
+	{name: "a cited issue that moves into the repository", without: withoutTrigger("issues", "issues_item_claims_update"), before: []string{ownIssueHeld, citedAway, delivered, linkedCited, citesAnother}, write: []string{`update issues set repo = 'acme/widgets' where key = 'KEYCASE-2'`}, project: "SEEDB", holds: true},
+	{name: "a cited issue whose project moves into the repository", without: withoutTrigger("projects", "projects_item_claims_update"), before: []string{ownIssueHeld, citedAway, delivered, linkedCited, citesAnother}, write: []string{`update projects set default_repo = 'acme/widgets' where key = 'SEEDB'`}, project: "SEEDB", holds: true},
 	{name: "a new item passes its keys on", without: withoutNewItems, write: []string{openedFirst}, project: "SEEDA", holds: true},
 	{name: "a changed item passes its keys on", without: withoutItemChanges, before: []string{openedFirst}, write: []string{linkedOther}, project: "SEEDB", holds: true},
 	{name: "a new commit of an item passes its keys on", without: withoutNewCommits, before: []string{openedFirst}, write: []string{formerEarly}, ofCommit: true, project: "SEEDA", holds: true},
