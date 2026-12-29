@@ -56,25 +56,33 @@ func (a *startTaskAuthority) TaskLaunchText(_ context.Context, launch claim.Task
 	if current == nil {
 		current = []store.SavedTaskLaunch{startTaskLaunchRow("", startTaskSession, startTaskGeneration)}
 	}
-	exact := false
+	found := false
 	for _, row := range current {
-		if row.TaskLaunch == launch && row.Session == session && row.TaskLaunchProof == proof {
-			exact = true
-			break
+		if row.TaskLaunch != launch {
+			continue
 		}
+		found = true
+		if row.Session != session || row.TaskLaunchProof != proof {
+			return dispatch.TaskLaunchWord{}, &dispatch.Error{Status: http.StatusForbidden,
+				Code: "RUN_REPORT_FORBIDDEN", Message: "the session, team or binding does not hold this launch"}
+		}
+		break
 	}
-	if !exact {
+	if !found {
 		return dispatch.TaskLaunchWord{}, &dispatch.Error{Status: http.StatusConflict,
-			Code: "RUN_REPORT_CONFLICT", Message: "the task, launch, session, team or binding is not current"}
+			Code: "RUN_REPORT_CONFLICT", Message: "the task launch is not current"}
 	}
 	if err, named := a.errOf[proof.BindingID]; named {
 		return dispatch.TaskLaunchWord{}, err
 	}
-	if proof.TeamRun == "" || proof.BindingID == "" {
-		return dispatch.TaskLaunchWord{}, errors.New("the ask carried no exact proof of the launch")
+	if a.err != nil {
+		return dispatch.TaskLaunchWord{}, a.err
 	}
-	word := dispatch.TaskLaunchWord{Eligible: a.eligible}
-	if a.eligible && !a.noText {
+	if !a.eligible {
+		return dispatch.TaskLaunchWord{}, dispatchStatus(http.StatusConflict)
+	}
+	word := dispatch.TaskLaunchWord{Eligible: true}
+	if !a.noText {
 		bound := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 		word.TaskText = &report.SavedTaskText{Text: "", BoundAt: &bound}
 		if a.textRead {
@@ -82,7 +90,7 @@ func (a *startTaskAuthority) TaskLaunchText(_ context.Context, launch claim.Task
 			word.TaskText.ReadAt = &read
 		}
 	}
-	return word, a.err
+	return word, nil
 }
 
 func startTaskLaunchRow(token claim.Token, session string, generation uint64) store.SavedTaskLaunch {
@@ -439,5 +447,38 @@ func TestAStartTaskFromAnEarlierPodCannotStartTheCurrentPodsTask(t *testing.T) {
 	}
 	if current := rig.ask(t, startTaskGeneration, startTaskSession); current.State != shimwire.StartTaskMayStart {
 		t.Fatalf("the current pod got %+v, want may-start", current)
+	}
+}
+
+func TestTheStartTaskStandInRefusesAsDispatchDoes(t *testing.T) {
+	t.Parallel()
+	row := startTaskLaunchRow("", startTaskSession, startTaskGeneration)
+	for _, tc := range []struct {
+		name    string
+		launch  claim.TaskLaunch
+		session string
+		proof   claim.TaskLaunchProof
+		ready   bool
+		want    int
+	}{
+		{name: "the exact ready launch", launch: row.TaskLaunch, session: row.Session, proof: row.TaskLaunchProof, ready: true},
+		{name: "the launch is not ready", launch: row.TaskLaunch, session: row.Session, proof: row.TaskLaunchProof, want: http.StatusConflict},
+		{name: "another session", launch: row.TaskLaunch, session: "someone-else", proof: row.TaskLaunchProof, ready: true, want: http.StatusForbidden},
+		{name: "another team", launch: row.TaskLaunch, session: row.Session, proof: claim.TaskLaunchProof{TeamRun: "someone-else", BindingID: row.BindingID}, ready: true, want: http.StatusForbidden},
+		{name: "another binding", launch: row.TaskLaunch, session: row.Session, proof: claim.TaskLaunchProof{TeamRun: row.TeamRun, BindingID: "someone-else"}, ready: true, want: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			word, err := (&startTaskAuthority{eligible: tc.ready}).TaskLaunchText(t.Context(), tc.launch, tc.session, tc.proof)
+			if tc.want == 0 {
+				if err != nil || !word.Eligible {
+					t.Fatalf("ready launch = %+v, %v", word, err)
+				}
+				return
+			}
+			var refused *dispatch.Error
+			if !errors.As(err, &refused) || refused.Status != tc.want {
+				t.Fatalf("the stand-in answered %+v, %v; want status %d", word, err, tc.want)
+			}
+		})
 	}
 }

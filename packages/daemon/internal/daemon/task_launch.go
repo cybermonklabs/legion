@@ -526,7 +526,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	c := m.View().Claim
-	noDelivery := byCommand || w.agentRunOrdered(c.Token, c.Generation)
+	processByCommand := w.agentRunOrdered(c.Token, c.Generation)
+	noDelivery := byCommand
+	if c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		noDelivery = processByCommand
+	}
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
 	productionInPod := podRuntime && attempt.Definition.Type == "production"
@@ -664,6 +668,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
+	if binding.Session != "" || awaitingProcessSession {
+		byCommand = processByCommand
+	}
+	noDelivery = byCommand
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
 		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
 	if err != nil {

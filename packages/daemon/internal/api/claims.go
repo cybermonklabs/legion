@@ -47,13 +47,6 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	) {
 		return
 	}
-	if req.OmpSessionFile == "" {
-		launch, known, err := s.bootTokens.Resolve(r.Context(), req.BootToken)
-		if err != nil || !known || s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation) {
-			s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
-			return
-		}
-	}
 	launch, known, err := s.bootTokens.Resolve(r.Context(), req.BootToken)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: resolve a registration's boot token")
@@ -65,7 +58,14 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 			return
 		}
+		if !s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile}) {
+			return
+		}
 		s.registerController(w, r, req)
+		return
+	}
+	if req.OmpSessionFile == "" && (s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation)) {
+		s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
 		return
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)

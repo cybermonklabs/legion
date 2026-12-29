@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -141,10 +142,11 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if hold, err := n.hold(ctx, issue); err != nil || hold != taskWorkFree {
 		return err
 	}
+	var sendErrors error
 	for _, row := range due {
 		word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof)
 		switch {
-		case taskCustodyRefusal(err):
+		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
 			continue
 		case err != nil:
@@ -156,10 +158,10 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			continue
 		}
 		if err := n.sendOne(ctx, token, row); err != nil {
-			return err
+			sendErrors = errors.Join(sendErrors, err)
 		}
 	}
-	return nil
+	return sendErrors
 }
 
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
@@ -213,7 +215,6 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 		n.mu.Unlock()
 		return nil
 	}
-	sent := state.sent
 	n.mu.Unlock()
 
 	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
@@ -223,12 +224,10 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	}
 	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with the task command of dispatch, and take it when you are ready.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
-	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, sent)
-	if err := n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
-		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true}); err != nil {
-		return err
-	}
 	now := n.now()
+	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
+	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
+		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	state.sent++
@@ -236,5 +235,5 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 		state.gap = min(state.gap*2, taskNoticeLongest)
 	}
 	state.nextAt = now.Add(state.gap)
-	return nil
+	return err
 }

@@ -128,7 +128,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		switch value := frame.(type) {
 		case shimwire.LauncherState:
 			if err := value.Validate(); err != nil {
-				return
+				s.owner.log.Warn("launcher: a state cannot be applied", "claim", s.token, "launcher", s.id, "pod", s.podUID, "error", err)
+				continue
 			}
 			s.mu.Lock()
 			s.state = value

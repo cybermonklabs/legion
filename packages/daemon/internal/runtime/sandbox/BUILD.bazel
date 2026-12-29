@@ -192,6 +192,7 @@ go_test(
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
         "launcher_start_golden_test.go",
+        "launcher_state_refusal_test.go",
         "launcher_state_test.go",
         "launcher_test.go",
         "launcher_wait_test.go",

@@ -33,21 +33,22 @@ var (
 type taskwayRuns struct {
 	telling sync.Mutex
 
-	mu        sync.RWMutex
-	agents    *taskway.Agents
-	runs      *taskway.Registry
-	post      func(claim.Token, supervise.Event) bool
-	log       *slog.Logger
-	recorder  taskwayRunRecorder
-	reports   *savedReports
-	now       func() time.Time
-	launches  taskwayLaunchReader
-	claimOf   func(claim.Token) (supervise.Claim, bool)
-	hold      func(ctx context.Context, issue string) (taskWorkHold, error)
-	authority taskwayLaunchAuthority
-	shorten   func(claim.Token)
-	waiting   map[claim.Token]agentStateOfPod
-	refusals  *taskCustodyRefusals
+	mu          sync.RWMutex
+	agents      *taskway.Agents
+	runs        *taskway.Registry
+	post        func(claim.Token, supervise.Event) bool
+	log         *slog.Logger
+	recorder    taskwayRunRecorder
+	reports     *savedReports
+	now         func() time.Time
+	launches    taskwayLaunchReader
+	claimOf     func(claim.Token) (supervise.Claim, bool)
+	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
+	authority   taskwayLaunchAuthority
+	shorten     func(claim.Token)
+	waiting     map[claim.Token]agentStateOfPod
+	refusals    *taskCustodyRefusals
+	diagnostics taskwayDiagnostics
 }
 
 type agentStateOfPod struct {
@@ -166,6 +167,14 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
 	}
+	t.mu.RLock()
+	claimOf := t.claimOf
+	t.mu.RUnlock()
+	if claimOf != nil {
+		if c, found := claimOf(token); found {
+			t.registered(c)
+		}
+	}
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.told(token, podUID, state)
@@ -179,8 +188,10 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 	}
 	run, ordered := runs.AgentRun(token)
 	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
+		t.diagnostics.droppedState(t.logger(), token, podUID, state.Generation)
 		return
 	}
+	t.diagnostics.agentState(t.logger(), token, podUID, state)
 	events := agents.Took(token, state)
 	t.forget(token)
 	for _, ev := range events {
@@ -237,6 +248,9 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 		case taskCustodyRefusal(err):
 			refusals.note(t.logger(), row.TaskLaunch, err)
 			continue
+		case dispatchForbidden(err):
+			refusals.note(t.logger(), row.TaskLaunch, err)
+			return wait("Dispatch refused this task launch. Ask again after its custody is corrected.")
 		case err != nil:
 			return wait("Dispatch did not answer about this task. Ask again.")
 		case !word.Eligible:
@@ -368,6 +382,7 @@ func (t *taskwayRuns) Forgot(token claim.Token) {
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.forget(token)
+	t.diagnostics.forgot(token)
 	agents, runs, _ := t.held()
 	if runs != nil {
 		runs.Forget(token)

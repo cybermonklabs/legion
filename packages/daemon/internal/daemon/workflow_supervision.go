@@ -50,6 +50,9 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || w.agentProgramRole != nil && !w.agentProgramRole(c.Role)) {
 		w.agentRuns.Forgot(c.Token)
 	}
+	if w.agentRuns != nil {
+		w.agentRuns.registered(c)
+	}
 	if w.taskClaimObservation(c, state) {
 		return
 	}
