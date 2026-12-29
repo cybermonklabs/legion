@@ -361,16 +361,31 @@ func (t *Turn) Say(text string) {
 
 // Call starts a tool call with this command, and gives its ID.
 func (t *Turn) Call(command string) string {
-	id := "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	id := callID()
 	t.live.store.write(map[string]any{
 		"type": "assistant", "uuid": uuid.NewString(),
 		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{
 			"type": "tool_use", "id": id, "name": "Bash", "input": map[string]any{"command": command},
 		}}},
 	})
+	t.announce(id, command)
+	return id
+}
+
+// Announce starts a tool call with this command and tells the client of it, as Call does, but writes
+// nothing into the conversation: so it is when Claude Code ends before it has written the call. It
+// gives the ID of the call.
+func (t *Turn) Announce(command string) string {
+	id := callID()
+	t.announce(id, command)
+	return id
+}
+
+func callID() string { return "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+func (t *Turn) announce(id, command string) {
 	t.live.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "status": "pending", "kind": "execute", "title": "Terminal"})
 	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "title": command})
-	return id
 }
 
 // Answer ends a tool call.

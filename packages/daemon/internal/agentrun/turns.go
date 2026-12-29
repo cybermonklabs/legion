@@ -403,8 +403,8 @@ func (h handler) Update(update acpclient.Update) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()
-	if h.session == nil && h.owed {
-		h.calls.read(update)
+	if h.session != nil || h.owed {
+		h.calls.read(update, h.session == nil)
 	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))

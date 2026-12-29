@@ -108,6 +108,9 @@ func (r *runner) prompted() *turn {
 func (r *runner) resulted() {
 	t := r.work
 	t.resulted = true
+	if t == r.prompted() {
+		r.calls = nil
+	}
 	r.countEarly(t)
 	if t != r.prompted() {
 		r.unread = append(r.unread, t)
@@ -134,7 +137,11 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
-	t.resulted, t.ending = true, r.ending(t, response, failure)
+	t.ending = r.ending(t, response, failure)
+	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
+		r.calls = nil
+	}
+	t.resulted = true
 	r.readResults()
 	r.notify()
 }
@@ -275,6 +282,9 @@ func (r *runner) saveEnd(t *turn) error {
 		return err
 	}
 	ending := *t.ending
+	if ending.Reason == launcherwire.EndReasonInterrupted {
+		ending.Calls = r.calls.open()
+	}
 	if ending.Reason == launcherwire.EndReasonFailed {
 		ending.NextTry = r.nextTry(ending.Error)
 	}

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/launcherwire"
 )
@@ -870,5 +873,30 @@ func TestAConfirmationCanComeAgain(t *testing.T) {
 	r.must(r.Confirm(turn))
 	if left := r.Unconfirmed(); len(left) != 0 {
 		t.Errorf("Unconfirmed = %+v, want none", left)
+	}
+}
+
+func TestAnInterruptedEndKeepsItsCallsWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	var calls []Call
+	for i := range 25 {
+		calls = append(calls, Call{ID: "toolu_" + strconv.Itoa(i), Title: strings.Repeat("é", 250)})
+	}
+	end, err := r.EndTurn(r.begin(""), Ending{Reason: launcherwire.EndReasonInterrupted, Calls: calls}, nil)
+	r.must(err)
+	calls[24].ID = "changed by the caller"
+	r.reopen()
+	kept := r.Ends()[0].Calls
+	if len(kept) != 20 || kept[0].ID != "toolu_5" || kept[19].ID != "toolu_24" || utf8.RuneCountInString(kept[19].Title) != 200 || !utf8.ValidString(kept[19].Title) {
+		t.Fatalf("the journal kept %d calls, from %q to %q, want the last 20 with titles of 200 characters", len(kept), kept[0].ID, kept[len(kept)-1].ID)
+	}
+	if len(end.Calls) != 20 || end.Calls[19] != kept[19] {
+		t.Fatalf("EndTurn gave the calls %+v, want the ones that the journal kept", end.Calls)
+	}
+	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped, launcherwire.EndReasonFailed} {
+		if end, err := r.EndTurn(r.begin(""), Ending{Reason: reason, Calls: calls}, nil); err != nil || len(end.Calls) != 0 {
+			t.Fatalf("a turn that ended as %s kept the calls %+v (%v), want none", reason, end.Calls, err)
+		}
 	}
 }

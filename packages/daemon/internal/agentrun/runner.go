@@ -186,6 +186,10 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 }
 
 func (r *runner) recover(ctx context.Context) error {
+	before, _ := r.journal.LastEnd()
+	for _, open := range before.Calls {
+		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, saved: true})
+	}
 	if open, found := r.journal.OpenTurn(); found {
 		r.turn = &turn{
 			id:           open.ID,
@@ -203,6 +207,9 @@ func (r *runner) recover(ctx context.Context) error {
 	last, found := r.journal.LastEnd()
 	r.owed = found && last.Reason == launcherwire.EndReasonInterrupted && len(last.Saved) == 0 &&
 		last.Conversation == r.settings.Conversation
+	if !r.owed {
+		r.calls = nil
+	}
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}

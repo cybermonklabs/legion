@@ -21,8 +21,10 @@
 // last step failed. A process that is killed during a save leaves the state before the change or the
 // state after it.
 //
-// The journal holds IDs, times, and the model, the cost and the error of a turn. It holds no text of
-// a message, a prompt or a task, and no credential.
+// The journal holds IDs, times, the model, the cost and the error of a turn, and the titles of the tool
+// calls that an interrupted turn left without an answer. Such a title can be a whole command line,
+// with all that it holds, as in the conversation's own file. The journal holds no text of a message,
+// a prompt or a task.
 package journal
 
 import (
@@ -120,13 +122,41 @@ type TurnError struct {
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
-// and is zero when it does not. It counts only for a turn that ends as failed.
+// and is zero when it does not. It counts only for a turn that ends as failed. Calls are the tool
+// calls that had no answer when the turn was interrupted, and are empty for each other reason. EndTurn
+// keeps the last 20 of them, and cuts each title at 200 characters.
 type Ending struct {
 	Reason  launcherwire.EndReason `json:"reason"`
 	Model   string                 `json:"model,omitempty"`
 	CostUSD float64                `json:"cost_usd,omitempty"`
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
+	Calls   []Call                 `json:"calls,omitempty"`
+}
+
+// Call is a tool call of the agent program, by its ID and its title. A title can be a whole command
+// line.
+type Call struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+const (
+	keptCalls = 20
+	keptTitle = 200
+)
+
+func cut(calls []Call) []Call {
+	if len(calls) == 0 {
+		return nil
+	}
+	calls = slices.Clone(calls[max(0, len(calls)-keptCalls):])
+	for i := range calls {
+		if title := []rune(calls[i].Title); len(title) > keptTitle {
+			calls[i].Title = string(title[:keptTitle])
+		}
+	}
+	return calls
 }
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
@@ -454,6 +484,10 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error
 		if ending.Reason != launcherwire.EndReasonFailed {
 			ending.Error, ending.NextTry = TurnError{}, time.Time{}
 		}
+		if ending.Reason != launcherwire.EndReasonInterrupted {
+			ending.Calls = nil
+		}
+		ending.Calls = cut(ending.Calls)
 		var saved []string
 		for _, key := range keys {
 			if !slices.Contains(s.Given, key) {
@@ -608,6 +642,7 @@ func copied(ends []End) []End {
 	ends = slices.Clone(ends)
 	for i := range ends {
 		ends[i].Saved = slices.Clone(ends[i].Saved)
+		ends[i].Calls = slices.Clone(ends[i].Calls)
 		if retryable := ends[i].Error.Retryable; retryable != nil {
 			value := *retryable
 			ends[i].Error.Retryable = &value

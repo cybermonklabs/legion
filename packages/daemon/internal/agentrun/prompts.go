@@ -15,19 +15,25 @@ type call struct {
 	id     acp.ToolCallId
 	title  string
 	closed bool
+	saved  bool
 }
 
 type calls []call
 
-func (c *calls) read(update acpclient.Update) {
+func (c *calls) read(update acpclient.Update, replay bool) {
 	if update.Typed == nil {
 		return
 	}
 	switch kind := update.Typed.Update; {
-	case kind.UserMessageChunk != nil:
-		*c = nil
+	case kind.UserMessageChunk != nil && replay:
+		*c = slices.DeleteFunc(*c, func(known call) bool { return !known.saved })
 	case kind.ToolCall != nil:
-		*c = append(*c, call{id: kind.ToolCall.ToolCallId, title: kind.ToolCall.Title, closed: closes(kind.ToolCall.Status)})
+		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCall.ToolCallId })
+		if i < 0 {
+			i = len(*c)
+			*c = append(*c, call{id: kind.ToolCall.ToolCallId})
+		}
+		(*c)[i].title, (*c)[i].closed = kind.ToolCall.Title, closes(kind.ToolCall.Status)
 	case kind.ToolCallUpdate != nil:
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCallUpdate.ToolCallId })
 		if i < 0 {
@@ -46,27 +52,28 @@ func closes(status acp.ToolCallStatus) bool {
 	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed
 }
 
-func (c calls) open() []string {
-	var titles []string
+func (c calls) open() []journal.Call {
+	var open []journal.Call
 	for _, known := range c {
 		if !known.closed {
-			titles = append(titles, known.title)
+			open = append(open, journal.Call{ID: string(known.id), Title: known.title})
 		}
 	}
-	return titles
+	return open
 }
 
-func interruptedPrompt(calls []string, hasTask bool) []acp.ContentBlock {
+func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	text := "Your last turn was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
 	if len(calls) == 0 {
-		text += "\n\nEach tool call of that turn has its answer."
+		text += "\n\nThis conversation shows no tool call of that turn without an answer."
 	} else {
 		text += "\n\nThese tool calls never got an answer, so they can have had their effect or not:\n"
-		for _, title := range calls {
-			text += "\n- `" + strings.ReplaceAll(title, "\n", " ") + "`"
+		for _, call := range calls {
+			text += "\n- `" + strings.ReplaceAll(call.Title, "\n", " ") + "`"
 		}
 		text += "\n\nCheck what each of them did, and run it again where that is needed."
 	}
+	text += " A call from right before the end can be missing here. So before you repeat something that has an effect, for example a message that you send, check whether it was done."
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
 

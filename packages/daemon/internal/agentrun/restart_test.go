@@ -397,3 +397,102 @@ func TestNewTryAfterARestartAsksForTheTaskAgain(t *testing.T) {
 		wantPrompts(t, r, "Do it.", again)
 	})
 }
+
+func TestCallThatTheConversationLacksIsNamedAfterTheProgramDied(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ own, dies bool }{
+		"at once":                     {},
+		"after a turn of the program": {own: true},
+		"and when the launcher dies while the agent is told": {dies: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch runs++; runs {
+					case 1:
+						turn.Answer(turn.Call("ls"))
+						turn.Announce("send the report")
+						return turn.Hold()
+					case 2, 4:
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				r.crash()
+				if tc.own {
+					finish := make(chan struct{})
+					r.wrap = func(program agentrun.Program) agentrun.Program {
+						return worksAtOnce{program, func() {
+							r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+								turn.Until(finish)
+								return agentruntest.Outcome{}
+							})
+						}}
+					}
+					r.launch()
+					r.wrap = nil
+					pass(time.Second)
+					wantPrompts(t, r, "Do it.")
+					close(finish)
+				} else {
+					r.launch()
+				}
+				pass(time.Second)
+				if tc.dies {
+					r.dies()
+				} else {
+					r.crash()
+					r.launch()
+				}
+				pass(time.Hour)
+				r.turn("m2", "Next.").next()
+				synctest.Wait()
+				r.crash()
+				r.launch()
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "never got an answer", "never got an answer", "Next.", "was interrupted")
+				prompts := r.prompts()
+				for i, prompt := range prompts[1:3] {
+					if !strings.Contains(prompt, "- `send the report`") || strings.Contains(prompt, "- `ls`") || !strings.Contains(prompt, "can be missing") {
+						t.Fatalf("prompt %d is %q, want it to name the call that the program reported and the conversation lacks", i+2, prompt)
+					}
+				}
+				if last := prompts[4]; strings.Contains(last, "send the report") || !strings.Contains(last, "can be missing") {
+					t.Fatalf("the prompt after a later kill is %q, want it without the call that the agent was told of in a turn that ended", last)
+				}
+			})
+		})
+	}
+}
+
+func TestPromptAfterTheLauncherDiedSaysThatACallCanBeMissing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if runs++; runs == 1 {
+				turn.Answer(turn.Call("ls"))
+				turn.Announce("send the report")
+				return turn.Hold()
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		synctest.Wait()
+		r.dies()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "was interrupted")
+		if prompt := r.prompts()[1]; !strings.Contains(prompt, "This conversation shows no tool call of that turn without an answer.") || !strings.Contains(prompt, "can be missing") {
+			t.Fatalf("the prompt after the launcher died is %q, want it to say that a call from right before the end can be missing", prompt)
+		}
+	})
+}
