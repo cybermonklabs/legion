@@ -252,7 +252,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		_, readErr = io.Copy(io.Discard, response.Body)
 	}
 	if readErr != nil {
-		return Published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		return Published{}, unreadAnswer("publish notice to "+topic, response.Status+" "+excerpt(answered, cut), readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
 	return Published{}, publishRefusal(op, response.StatusCode, answered, refusal)
