@@ -1368,7 +1368,10 @@ plus the answer's `valid_for`, at most eight seconds.
 
 A listener that raises a bucket to `ENVOY_NATS_REPLICAS` copies needs
 `$JS.API.STREAM.UPDATE.KV_<bucket>` for that bucket. If the grant refuses the raise, the listener
-stays up and not ready, logs the bucket and replica count, and retries.
+stays up and not ready, logs the bucket and replica count, and retries. The listener state bucket
+`envoy_listener` is the exception: where the grant refuses its raise, the listener delivers without
+a lease and becomes ready. Then run one pod for the machine id, repair the grant, and restart that
+pod before you add another ([no-lease mode](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/listener/README.md#without-the-grant-no-lease-mode)).
 
 ### Keeping the stream
 
