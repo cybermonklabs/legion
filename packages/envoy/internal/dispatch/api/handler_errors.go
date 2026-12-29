@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -142,6 +143,44 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	writeError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
+func (s *server) visibleTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	if refused.Owner == (store.Owner{}) {
+		return refused
+	}
+	if r != nil {
+		sees, err := s.callerSeesOwner(r, refused.Owner)
+		if err != nil {
+			slog.Warn("dispatch: read whether the caller may see the busy item of its write", "error", err)
+		} else if sees {
+			return refused
+		}
+	}
+	hidden := *refused
+	hidden.Owner = store.Owner{}
+	return &hidden
+}
+
+func (s *server) callerSeesOwner(r *http.Request, owner store.Owner) (bool, error) {
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return false, nil
+	}
+	ctx, project := asof.WithoutCut(r.Context()), owner.Key
+	if owner.Kind != store.OwnerProject {
+		var issue, artifact *string
+		if owner.Kind == store.OwnerIssue {
+			issue = &owner.Key
+		} else {
+			artifact = &owner.Key
+		}
+		var err error
+		if project, _, err = graphstore.ScopeOf(ctx, s.deps.Store.Pool, issue, artifact); err != nil || project == "" {
+			return false, err
+		}
+	}
+	return s.callerReads(ctx, caller, project)
+}
+
 func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
@@ -260,6 +299,18 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
 		return
 	}
+<<<<<<< 2dafa261c4a56b8400aef8040ef5b19ecf424f74
+=======
+	if errors.Is(err, docs.ErrPreconditionBusy) {
+		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
+		return
+	}
+	var turn *store.TurnRefusedError
+	if errors.As(err, &turn) {
+		refuseFullQueue(w, r, s.visibleTurnRefusal(r, turn))
+		return
+	}
+>>>>>>> af23f82396ce1c12580653a5a9a7c02269aa6f44
 	var answeredAskKept *docs.ErrAnsweredAskKept
 	if errors.As(err, &answeredAskKept) {
 		writeError(w, r, apicode.AnsweredAskKept, answeredAskKept.Error())
