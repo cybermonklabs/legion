@@ -675,7 +675,9 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 	since := cut.Time().Add(-72 * time.Hour)
 	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys.
+	// other sessions' events. Only one unconfirmed event matches both index keys, and every other
+	// event is published, as in a deployment's log: with none published, an index on published_at
+	// would be empty, and the cheapest read of any statement that bounds published_at.
 	if _, err := database.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee, visibility)
@@ -691,15 +693,16 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			insert into messages (issue_key, author, body, created_at)
 			select key, created_by, 'The private publication.', $1 from issue returning *
 		)
-		insert into events (issue_key, type, actor, payload, notify, created_at, published_destinations, seq)
+		insert into events (issue_key, type, actor, payload, notify, created_at, published_at, published_destinations, seq)
 		select case when n = 6000 then message.issue_key end, 'message.created', message.author,
-		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false,
-		       case when n < 3000 then $1::timestamptz - interval '1 microsecond'
-		            when n < 6000 then $2::timestamptz + interval '1 microsecond'
-		            else $1::timestamptz end,
+		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false, at.created,
+		       case when n <> 6000 then at.created end,
 		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
 		       case when n = 6000 then 2 else 0 end
 		from generate_series(0, 17999) n cross join message
+		cross join lateral (select case when n < 3000 then $1::timestamptz - interval '1 microsecond'
+		                                when n < 6000 then $2::timestamptz + interval '1 microsecond'
+		                                else $1::timestamptz end as created) at
 	`, since, cut.Time(), topic); err != nil {
 		t.Fatalf("seed the window and surrounding events: %v", err)
 	}

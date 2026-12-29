@@ -805,13 +805,76 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	}
 }
 
+// Two processes can settle one attempt from the same read. Both settles and, between them, the
+// lapse of the first one's claim queue on the comment's owner lock, and PostgreSQL grants a queued
+// lock in order. So the second settle runs after the first committed and after its claim lapsed,
+// having read whatever it reads before the lock while the attempt was still pending: only the
+// pending condition of its update refuses it. Without the lapse the claim alone would.
+func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	rig := sweepRig{t: t, database: database}
+	issue := createTestIssue(t, handler, "ONCE", "A mention that is gone")
+	gone := rig.strandMentions(issue, 1, "10 minutes", false)
+	ctx := context.Background()
+	owed, _, err := served.undeliverableDeliveries(ctx)
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold the comment's owner lock: %v", err)
+	}
+	settle := func() (bool, error) { return served.settleUndeliverableMention(ctx, owed[0]) }
+	lapse := func() (bool, error) {
+		return true, pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update comment_deliveries set claimed_at = now() - interval '10 minutes' where comment_id = any($1::uuid[])`, gone)
+			return err
+		})
+	}
+	type answer struct {
+		done bool
+		err  error
+	}
+	steps := []struct {
+		name string
+		run  func() (bool, error)
+		want bool
+	}{{"the first settle", settle, true}, {"the lapse of its claim", lapse, true}, {"the second settle", settle, false}}
+	answers := make([]chan answer, len(steps))
+	for i, step := range steps {
+		answers[i] = make(chan answer, 1)
+		go func() {
+			done, err := step.run()
+			answers[i] <- answer{done, err}
+		}()
+		storetest.WaitForLockWaiters(t, holder, i+1)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the owner lock: %v", err)
+	}
+	for i, step := range steps {
+		if got := testwait.Receive(t, step.name+" to answer", answers[i]); got.err != nil || got.done != step.want {
+			t.Errorf("%s = %v (%v), want %v", step.name, got.done, got.err, step.want)
+		}
+	}
+	if receipts := rig.count(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = any($1::text[])`, gone); receipts != 1 {
+		t.Errorf("the attempt has %d receipts after two settles, want 1", receipts)
+	}
+}
+
 // The sweep settles a mention attempt nothing can send under the comment's owner lock, taken
 // before the attempt's update (settleUndeliverableMention), so a writer of the comment that holds
 // that lock - an edit that puts the mention back - is waited for, and the settle waits for it
 // holding no transaction id. The test holds the lock and requires exactly that, then lets the
-// settle through and requires the attempt settled failed. A second settle from the same read, as
-// another process makes it once the first settle's claim has lapsed, is refused and leaves the one
-// receipt.
+// settle through and requires the attempt settled failed.
 func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -856,22 +919,13 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	if failed := rig.count(`select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'failed'`, gone); failed != 1 {
 		t.Fatalf("%d attempts of the stranded mention are failed, want its one", failed)
 	}
-	if _, err := database.Pool.Exec(ctx, `update comment_deliveries set claimed_at = now() - interval '10 minutes' where comment_id = any($1::uuid[])`, gone); err != nil {
-		t.Fatalf("let the claim of the first settle lapse: %v", err)
-	}
-	if again, err := served.settleUndeliverableMention(ctx, owed[0]); err != nil || again {
-		t.Errorf("a second settle of the attempt from the same read = %v (%v), want it refused", again, err)
-	}
-	if receipts := rig.count(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = any($1::text[])`, gone); receipts != 1 {
-		t.Errorf("the attempt has %d receipts after two settles, want 1", receipts)
-	}
 }
 
 // A mention attempt a later attempt overtook, and that no sender ever settled, is settled
 // superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
 // rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
 // without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
-// failed with mentionSupersededError, gives its claim back and sends nothing. That pass
+// failed with possiblySentSupersededText, gives its claim back and sends nothing. That pass
 // (settleSupersededMentions) is one of the two this issue keeps running in production
 // (server.go, SettleDeliveries).
 //
@@ -909,7 +963,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		func(attempts []model.CommentDelivery) bool {
 			return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
 		})
-	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != mentionSupersededError {
+	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != possiblySentSupersededText {
 		t.Fatalf("the attempt the Retry overtook = %#v, want the sweep to have settled it superseded: "+
 			"the attempt that overtook it delivered the comment", settled[0])
 	}

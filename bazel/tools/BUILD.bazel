@@ -52,9 +52,16 @@ go_stdlib_cache(
     packages = [
         "encoding/json",
         "testing",
+        "testing/internal/testdeps",
     ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
-    visibility = ["//tools/moves:__subpackages__"],
+    visibility = [
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools/moves:__subpackages__",
+    ],
 )
 
 go_cgo_stdlib_cache(
@@ -211,10 +218,10 @@ linux_tool(
     target = "nats-server",
 )
 
-linux_tool(
+alias(
     name = "nats_server_2_15_4",
-    repository = "nats_server",
-    target = "nats-server",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(

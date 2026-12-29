@@ -96,9 +96,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "control: the movement of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.MarkIssueMoved(ctx, tx, "LEGION-999", at))
 		}},
-		{name: "its stalled tree told", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkTreeStalledTold(ctx, tx, key, at))
-		}, marks: true},
 		{name: "its merge snapshot", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			if _, err := store.PutMergeSnapshot(ctx, tx, key, merge); err != nil {
 				t.Fatal(err)

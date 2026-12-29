@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
+	model.IssueEligibility
 	LastEventID *int64              `json:"last_event_id"`
 	Steps       *[]model.StepRecord `json:"steps,omitempty"`
 	StepCount   *int                `json:"step_count,omitempty"`
@@ -125,11 +127,12 @@ func (s *server) readIssueBillingOwners(ctx context.Context, issues []issueListI
 
 type issueListRowV2 struct {
 	issueSummaryRow
+	unmet       []*string
 	lastEventID *int64
 }
 
 func (r *issueListRowV2) targets(leading ...any) []any {
-	return append(r.issueSummaryRow.targets(leading...), &r.lastEventID)
+	return append(r.issueSummaryRow.targets(leading...), &r.unmet, &r.lastEventID)
 }
 
 func (r *issueListRowV2) resolve(actors actorDecodeCache) (issueListItemV2, error) {
@@ -137,7 +140,7 @@ func (r *issueListRowV2) resolve(actors actorDecodeCache) (issueListItemV2, erro
 	if err != nil {
 		return issueListItemV2{}, err
 	}
-	return issueListItemV2{IssueSummary: summary, LastEventID: r.lastEventID}, nil
+	return issueListItemV2{IssueSummary: summary, IssueEligibility: summaryEligibility(r.unmet), LastEventID: r.lastEventID}, nil
 }
 
 type v2IssueFilterSet struct {
@@ -445,7 +448,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 }
 
 var issuePlainFilterArmsV2 = issueListStatusFilter + `
-		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
+		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParent + `
 		  and ` + issueListUpdatedToFilter + `
 		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
@@ -457,7 +460,7 @@ func issuePlainStoredFilterArmsV2(drops bool) string {
 	return issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
 		  and ` + issueListUpdatedFromFilter + `
-		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or ` + test + `)
 		  and ` + issueListClosedFilter + `
@@ -870,7 +873,7 @@ func issueFilteredRowFilter(routes bool) string {
 		  and ` + issueListParentFilterV2 + `
 		  and ` + issueListUpdatedFromFilter + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
 		  and ` + issueListClosedFilter + issueBoardFilterArmsV2 + movedTypeGuard
 }
@@ -918,14 +921,42 @@ var listingValuesSeenV2 = listingValues{
 	repoColumns:     refs.IssueRepoColumns,
 }
 
-var issueKeyedSummaryJoins = `left join lateral (
-		select array_agg(l.target_key order by l.target_key) as keys
+var issueSummaryColumnsV2 = issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
+	       coalesce(blockers.unmet, '{}')`
+
+func pageBlockerTerms(issueKeyIn, targetColumns string) string {
+	return `page_links as materialized (
+		select l.issue_key, l.target_key
 		from issue_links l
-		cross join lateral (
-			select blocker.project_key from issues blocker where blocker.key = l.target_key limit 1
-		) b
-		where l.issue_key = i.key and l.kind = 'blocked_by' and ` + issueSeenV2("$19")("b") + `
-	) blockers on true
+		where l.kind = 'blocked_by' and ` + issueKeyIn + `
+	), page_targets as materialized (
+		select t.key, t.status, t.parent_key,
+		       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition` + targetColumns + `
+		from issues t` + store.IssueBlockerDecisionJoin("t") + `
+		where t.key = any(array(select target_key from page_links))
+	)`
+}
+
+var issueKeyedSummaryJoins = `left join (
+		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
+			select u.link
+			from unnest(issue_unmet_blockers((
+				select jsonb_object_agg(pl.issue_key || ' ' || pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)
+				from page_links pl
+				join page_targets pt on pt.key = pl.target_key
+			))) as u(link)
+		), page_blockers as materialized (
+			select pl.issue_key,
+			       array_agg(pl.target_key order by pl.target_key) filter (where pt.seen) as keys,
+			       coalesce(array_agg(pl.target_key order by pl.target_key) filter (where pt.seen and u.link is not null), '{}')
+			         || case when bool_or(pt.seen is not true and u.link is not null) then array[null::text] else '{}' end as unmet
+			from page_links pl
+			join page_targets pt on pt.key = pl.target_key
+			left join unmet_links u on u.link = pl.issue_key || ' ' || pl.target_key
+			group by pl.issue_key
+		)
+		select issue_key, keys, unmet from page_blockers
+	) blockers on blockers.issue_key = i.key
 	left join lateral (
 		select a.id::text as id
 		from artifacts a
@@ -974,7 +1005,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order 
 		limit %s offset %s
 	)`, order.terms(), limit, offset)
 	columns := "(select count(*) from filtered) as total,\n\t       " +
-		issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + ",\n\t       " + issueLastEventIDColumn("i")
+		issueSummaryColumnsV2 + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from page
@@ -1116,7 +1147,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 	), subjects as (
 		select key from page
 	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
-	select ` + issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
+	select ` + issueSummaryColumnsV2 + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `
@@ -1256,14 +1287,6 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 	return candidates, rows.Err()
 }
 
-func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request, routeStatus string) (routeRoster, bool) {
-	roster, err := s.readListingRoster(r.Context(), routeStatus)
-	if !s.admitListingRoster(w, r, roster, err, routeStatus) {
-		return routeRoster{}, false
-	}
-	return roster, true
-}
-
 func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
 	if routeStatus != "" && routeStatus != model.RouteUnknown {
 		return s.readRouteRoster(ctx)
@@ -1292,26 +1315,22 @@ func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	return false
 }
 
-func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, known *routeRoster) ([]issueListItemV2, bool) {
+func (s *server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *routeRoster) {
 	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
 		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
 	}) {
-		return items, true
+		return
 	}
 	var roster routeRoster
 	if known != nil {
 		roster = *known
 	} else {
-		var ok bool
-		if roster, ok = s.resolveRosterForListing(w, r, ""); !ok {
-			return nil, false
-		}
+		roster = s.routeRosterOrUnknown(ctx)
 	}
 	now := s.clock().Now()
 	for i := range items {
 		roster.judge(&items[i].IssueSummary, now)
 	}
-	return items, true
 }
 
 type v2IssueListRead struct {
@@ -1500,10 +1519,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items, read.known)
-		if !ok {
-			return
-		}
+		s.enrichIssueListV2(r.Context(), items, read.known)
 		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 		return
 	}
@@ -1540,9 +1556,11 @@ func (s *server) inReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error)
 
 const plainReadWorkMem = "32MB"
 
+const plainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
+
 func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '`+plainReadWorkMem+`', true)`); err != nil {
+		if _, err := tx.Exec(ctx, plainReadSettings); err != nil {
 			return err
 		}
 		return read(tx)
@@ -1657,10 +1675,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			read.listed.judge(&items[i].IssueSummary, now)
 		}
 	} else {
-		var ok bool
-		if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
-			return
-		}
+		s.enrichIssueListV2(ctx, items, nil)
 	}
 	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 }
@@ -1753,10 +1768,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items, read.known)
-		if !ok {
-			return
-		}
+		s.enrichIssueListV2(r.Context(), items, read.known)
 		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), false, read.billingOwner)
 		return
 	}

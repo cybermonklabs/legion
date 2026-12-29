@@ -1,12 +1,12 @@
 # lib/pack-plugin.sh
 
-Packs one of this checkout's two plugins, `@sjawhar/pi-envoy` (`packages/pi-envoy`) or `@sjawhar/pi-legion` (`packages/pi-legion`), the way the release packs it, and prints the tarball's path:
+Packs one of this checkout's Oh My Pi plugins, `@sjawhar/pi-envoy` (`packages/pi-envoy`), `@sjawhar/pi-dispatch` (`plugins/pi-dispatch`) or `@sjawhar/pi-legion` (`packages/pi-legion`), the way the release packs it, and prints the tarball's path:
 what `npm pack` ships (`package.json` `files`:
-`dist/` with the one bundle and the prepack's `dist/skills`, the Legion plugin's `agents/`, and the packed manifest).
+`dist/` with the bundles and the prepack's `dist/skills`, the Legion plugin's `agents/`, and the packed manifest).
 Every script that installs a branch-built plugin packs through it:
 [`lib/install-plugin-profile.sh`](./install-plugin-profile.md#libinstall-plugin-profilesh), which `claude-backend-tmux.sh`, the operator walkthrough's `record-casts.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`) call.
 The worker image packs on its own, as the release does:
-`packages/daemon/docker/worker.Dockerfile`'s two plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
+`packages/daemon/docker/worker.Dockerfile`'s plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 
 `scripts/e2e/lib/plugin_pack.bzl` declares the Bazel action that packs both plugins for the skill-scenario rig.
 The rig's `rig_plugins` (`packages/pi-legion/BUILD.bazel`) and the daemon's `daemon_plugin_releases` (`packages/daemon/internal/daemon/test_parts.bzl`) are each a `plugin_pack(name)`, so both pack the same sources with the same command.
@@ -20,7 +20,7 @@ legion=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion")
 older=$(scripts/e2e/lib/pack-plugin.sh pi-legion "$work/pack/pi-legion-older" --daemon-contract "$(($(bash scripts/daemon-contract.sh) - 1))")
 ```
 
-The first argument is the package's directory under `packages/`, `pi-envoy` or `pi-legion`;
+The first argument is the plugin's directory name, `pi-envoy`, `pi-dispatch` or `pi-legion`, under `packages/` or, for `pi-dispatch`, `plugins/`;
 any other is refused, since the other workspace packages are not plugins.
 `<out dir>` is created when missing, and refused inside the checkout (jj would snapshot the tarball) or when it already holds a `.tgz`.
 A checkout without the root's `node_modules` or the package's own, the two `bun install --frozen-lockfile` at the checkout's root writes, is refused with exit 2 before anything is staged, naming the missing directory and that install as the remedy:
@@ -40,7 +40,7 @@ the prepack's `bun build` runs in the stage, and Bun reads a `\` in a path as a 
    Every other top-level entry of the checkout and every other package is a symlink to the checkout, so prepack's scripts, skills and workspace imports resolve without writing to the checkout.
 
 2. use `jq` to read the original manifest and write a new `package.json` in the stage, so a read-only input needs no permission change.
-   Set `omp.extensions` to `["dist/<entry>.js"]` from the committed `extensions/<entry>.ts`, as the `pi_envoy_build` and `pi_legion_build` jobs in `.github/workflows/release.yaml` do in "Point extensions at the packed bundle".
+   Set `omp.extensions` to `["dist/<entry>.js"]` from the committed `extensions/<entry>.ts` or `src/<entry>.ts`, as the `pi_envoy_build` and `pi_legion_build` jobs in `.github/workflows/release.yaml` do in "Point extensions at the packed bundle" and its `pi_dispatch_build` job does in "Write the release into the manifest".
    For `pi-legion`, set `legion.daemonApiVersion` to the tree's contract or the value of `--daemon-contract`.
    Copy bundled dependencies and their transitive dependencies into the stage's own `node_modules`, so prepack can normalize their modes without changing the install.
    Other imports still resolve through links to the checkout;
@@ -58,7 +58,7 @@ The stage is removed on every way out, `SIGHUP`/`SIGINT`/`SIGTERM` included (eac
 Read-only directories in the private stage become writable only during cleanup, after archive modes are set.
 Cleanup does not follow links into the checkout.
 The run's exit status is the pack's own: a stage the script cannot remove leaves a message on stderr and does not change it.
-A staging step that fails (the stage's `mkdir`, an `ln` or a `cp`) first lists the stage and its `packages/` on stderr with `ls -la`, or prints the error of an `ls` that cannot list one;
+A staging step that fails (the stage's `mkdir`, an `ln` or a `cp`) first lists the stage and its `packages/` or `plugins/` on stderr with `ls -la`, or prints the error of an `ls` that cannot list one;
 the run still ends with that step's own status, and the stage is removed as on every other way out.
 Nothing is written inside the checkout, so `jj status` is as it was before the run, and two runs in one checkout need no lock.
 `packages/pi-legion/scripts/prepack.test.ts`'s row "packs from a copy" holds the checkout's manifest to its bytes and its change time across a pack.

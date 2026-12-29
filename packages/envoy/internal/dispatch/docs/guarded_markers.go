@@ -150,7 +150,7 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 }
 
 type guardedLoadResult struct {
-	persistence.LoadResult
+	StoredLoad
 	guarded []byte
 }
 
@@ -158,10 +158,10 @@ type guardedLoadKey struct{}
 
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
 	sink := new([]byte)
-	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
+	result, err := store.LoadRoom(context.WithValue(ctx, guardedLoadKey{}, sink), room)
 	guarded := *sink
 	*sink = nil
-	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
+	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
 func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {

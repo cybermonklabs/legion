@@ -68,7 +68,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	movedBack := again || w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, w.Task, record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
@@ -152,9 +152,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended, reports,
 			withChangeReasons(withCarried("", carried), changing))
 	}
-	if row.To == phase.Verifying {
-		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
-	}
 	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, handoff, pr, reason)
 	if err != nil {
 		return err
@@ -184,7 +181,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done", "Legion (its tasks finished)")
+		return e.leaveClosed(ctx, tx, written, "Legion (its tasks finished)")
 	}
 	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))

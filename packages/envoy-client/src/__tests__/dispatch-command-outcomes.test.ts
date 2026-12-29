@@ -117,6 +117,7 @@ function answerCut(socket: Socket, status: number, part: string): void {
 const writeRetry: DispatchWriteRetry = {
   pausesMs: [10, 10],
   withinMs: 10_000,
+  queueFullWithinMs: 10_000,
   silenceMs: 10_000,
   inFlightPauseMs: 10,
   inFlightWithinMs: 10_000,

@@ -1,7 +1,5 @@
 package api
 
-//     credential it reads (refuseLimitedToken): a route outside the approve list and the
-
 import (
 	"context"
 	"errors"
@@ -100,7 +98,6 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 	return nil
 }
 
-// (refuseLimitedToken, server.approveRefusal): the approve list in words, the /api/v1 routes it
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
@@ -210,6 +207,9 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		}
 		id := r.PathValue("id")
 		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+			return
+		}
+		if !s.requireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
 		kind, err := s.askKind(r.Context(), id)

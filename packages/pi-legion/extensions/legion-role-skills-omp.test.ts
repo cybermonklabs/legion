@@ -51,6 +51,8 @@ const DOGFOOD = path.resolve(
   "../node_modules/compound-engineering/skills/ce-dogfood"
 );
 const DOGFOOD_REFERENCE = "references/agent-browser-driver.md";
+const FAST_FEEDBACK_FILE = "legion-fast-feedback/SKILL.md";
+const GOAL_CHECK_REFERENCE = "legion-goal-check/assets/goal-check.md";
 
 function stringField(value: unknown, name: string): string {
   if (typeof value !== "object" || value === null || !(name in value)) return "";
@@ -131,8 +133,8 @@ async function pane(
       ? [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })]
       : [
           call("read", { path: "skill://sdd" }),
-          call("read", { path: "skill://legion-fast-feedback/SKILL.md:raw" }),
-          call("read", { path: "skill://legion-goal-check/assets/goal-check.md:raw" }),
+          call("read", { path: `skill://${FAST_FEEDBACK_FILE}:raw` }),
+          call("read", { path: `skill://${GOAL_CHECK_REFERENCE}:raw` }),
         ];
   const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
@@ -182,6 +184,9 @@ test.skipIf(guard.skip)(
     const catalog = taskAgents(person);
     expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
 
+    const skills = path.resolve(import.meta.dir, "../../../skills");
+    const feedbackText = readFileSync(path.join(skills, FAST_FEEDBACK_FILE), "utf8");
+    const goalCheckText = readFileSync(path.join(skills, GOAL_CHECK_REFERENCE), "utf8");
     for (const [who, run] of [
       ["person", personPane],
       ["architect", architectPane],
@@ -190,9 +195,9 @@ test.skipIf(guard.skip)(
       expect(missing?.is_error, who).toBe(true);
       expect(missing?.text, who).toContain("Unknown skill: sdd");
       expect(feedback?.is_error, who).toBe(false);
-      expect(feedback?.text, who).toContain("# Fast feedback");
+      expect(feedback?.text, who).toContain(feedbackText);
       expect(reference?.is_error, who).toBe(false);
-      expect(reference?.text, who).toContain("# Goal check of <ROOT>");
+      expect(reference?.text, who).toContain(goalCheckText);
     }
 
     for (const [role, run] of [

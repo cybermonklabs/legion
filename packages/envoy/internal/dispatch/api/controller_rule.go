@@ -89,10 +89,10 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 }
 
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.Caller.alternative() != controllerRule {
+	if callerRuleAlternative(route.Caller) != controllerRule {
 		return handler
 	}
-	scopes := route.Caller.scopes()
+	scopes := callerRuleScopes(route.Caller)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -152,8 +152,8 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.Caller.alternative() == controllerRule {
-			if fault := placed(route, route.Caller.scopes()); fault != "" {
+		if callerRuleAlternative(route.Caller) == controllerRule {
+			if fault := placed(route, callerRuleScopes(route.Caller)); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}

@@ -1,24 +1,6 @@
 -- replaces: 20261203165023_question_revisions_document_blocks_triggers.up.sql sha256:3456f812e115661cf704f61350a448a2e625301d17f9390b820fbe78dfd8d206
 -- replaces: 20261203165023_question_revisions_document_blocks_triggers.up.sql sha256:b46417216bccfd112336661da1d309d94d236db0b6dc7c948927f325be2c1564
--- 20261203165023_question_revisions_document_blocks_triggers.up.sql — the question map's three
--- revision triggers on `document_blocks`, which run document_blocks_question_revisions()
--- (20261203165018) and move the document of a block row that holds a stored address, on either
--- side of a write.
---
--- Shared revision rules, split rationale and supported schema histories:
--- 20261203165018_question_map_revisions.up.sql.
---
--- Locks: every statement is a `set` or `create or replace trigger`; no existing row is read or
--- rewritten. `create or replace trigger`
--- takes SHARE ROW EXCLUSIVE on `document_blocks` alone (waits for writers only, never for
--- readers), under a 500ms `lock_timeout`. While its lock request waits for a writer already in
--- flight, every later writer of `document_blocks` queues behind it. The bound keeps that queue to
--- half a second, and the runner then applies the migration again. A database that ran e46dcf5c's
--- text of 20261203165018 already holds these triggers, and `create or replace trigger` replaces
--- each with the same definition, so it boots.
---
--- It refuses and rewrites no stored row.
-
+-- replaces: 20261203165023_question_revisions_document_blocks_triggers.up.sql sha256:a3318551ff23d89f76db1bc8be82404981bb32eb5b2535c0bda0d8968999d504
 set local lock_timeout = '500ms';
 
 create or replace trigger document_blocks_question_revisions_inserted after insert on document_blocks

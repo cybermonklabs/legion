@@ -113,6 +113,7 @@ func maskedBands() []maskedBand {
 	return []maskedBand{
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)},
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},
+		{masked: entryNumber(dispatchEligibilityAndOrderContract), below: entryNumber(deliveryRankContract)},
 		// A caller below the verifying entry is served no closeWait at all, so the band that takes
 		// closeWait.inFlight alone has nothing left to take and writes no line of its own.
 		{masked: entryNumber(closeWaitInFlightHeadsContract), below: entryNumber(verifyingContract)},
@@ -442,12 +443,13 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 					contract, value.PluginContract, value.Follows, restore, followsRestore)
 			}
 		}
-		readingCaller := entryNumber(slotsReadingContract)
-		readingState := narrowingState(t)
-		_, readingNarrowings := stateNarrowedStating(t, readingState, statePodAddr+":41000", podClaims(0), readingCaller)
-		wantNarrowings(t, readingNarrowings, readingCaller, narrowingsExpected(readingState, readingCaller))
-		for _, line := range readingNarrowings {
-			told[line.Dropped] = true
+		for _, caller := range []int{entryNumber(slotsReadingContract), entryNumber(dispatchEligibilityAndOrderContract) - 1} {
+			state := narrowingState(t)
+			_, lines := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), caller)
+			wantNarrowings(t, lines, caller, narrowingsExpected(state, caller))
+			for _, line := range lines {
+				told[line.Dropped] = true
+			}
 		}
 		for _, narrowing := range stateNarrowings() {
 			if !told[narrowing.dropped] {

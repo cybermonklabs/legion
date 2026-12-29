@@ -88,7 +88,7 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 					if err != nil {
 						t.Fatalf("jetstream: %v", err)
 					}
-					unread := kvwatchtest.StartUnreadKeys(t, serverURL(t), bus.CIStateBucket)
+					unread := kvwatchtest.StartUnreadKeys(t, testnats.URL(t), bus.CIStateBucket)
 					conn := testnats.Connect(t, unread.URL())
 					t.Cleanup(conn.Close)
 					reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
@@ -129,7 +129,7 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, direct)
-	unread := kvwatchtest.StartUnreadKeys(t, serverURL(t), bus.CIStateBucket)
+	unread := kvwatchtest.StartUnreadKeys(t, testnats.URL(t), bus.CIStateBucket)
 	for _, elsewhere := range []head{{h.owner, "another-repo", h.number, h.sha}, {"another-org", h.repo, h.number, h.sha}} {
 		if err := record(store, elsewhere.check("build", 910, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
 			t.Fatalf("record %s: %v", elsewhere.key(), err)
@@ -145,7 +145,7 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 		}
 	}
 	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 911, Attempt: 2}
-	if err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
+	if _, err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
 		t.Errorf("the note of a job's second attempt = %v, want it kept", err)
 	}
 }
@@ -160,7 +160,7 @@ func TestTheMarksOfAnUnreadableRecordAreAnError(t *testing.T) {
 	if err := record(openStore(t, direct), h.check("build", 912, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
-	unread := kvwatchtest.StartUnreadKeys(t, kvwatchtest.StartEndedWatches(t, serverURL(t), bus.CIStateBucket), bus.CIStateBucket)
+	unread := kvwatchtest.StartUnreadKeys(t, kvwatchtest.StartEndedWatches(t, testnats.URL(t), bus.CIStateBucket), bus.CIStateBucket)
 	unread.Miss(h.key(), -1)
 	conn := testnats.Connect(t, unread.URL())
 	t.Cleanup(conn.Close)

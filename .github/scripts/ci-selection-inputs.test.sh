@@ -2,6 +2,8 @@
 # Tests for `ci-selection-inputs.py shared`: a change to a workflow that runs the tests, ci.yaml or
 # main-cache.yaml, selects every target, and a change to another workflow does not. A change to the
 # CI tool pins does where it changes what the job's own steps read, or where the script cannot tell.
+# A change to MODULE.bazel does where a statement changes that Bazel-diff cannot follow, and a change
+# to a module include does whole.
 #
 # Each case commits one change in a miniature repository and runs the real script there. That
 # repository holds the real setup-bazel action and workflows, so a case fails here when one of their
@@ -27,7 +29,7 @@ git -C "$work" config user.name test
 mkdir -p "$work/.github/workflows" "$work/.github/actions/setup-bazel" "$work/bazel/tools"
 printf 'module(name = "fixture")\n' > "$work/MODULE.bazel"
 printf 'name: docs-site.yaml\n' > "$work/.github/workflows/docs-site.yaml"
-for path in .github/workflows/{ci,main-cache}.yaml .github/actions/setup-bazel/action.yml; do
+for path in .github/workflows/{ci,ci-full,main-cache}.yaml .github/actions/setup-bazel/action.yml; do
   cat "$script_dir/../../$path" > "$work/$path"
 done
 helper=bazel/tools/test-docker.sh
@@ -49,8 +51,9 @@ tools:
   - name: compose
     digest: aaaa
 YAML
-step_rows=({bazelisk,bazel,bazel-diff,bazel-remote}{,-aarch64})
-printf '  - name: %s\n    digest: aaaa\n' "${step_rows[@]}" >> "$work/$pins"
+step_rows=({bazelisk,bazel,bazel-diff}{,-aarch64})
+retired_rows=(bazel-remote{,-aarch64})
+printf '  - name: %s\n    digest: aaaa\n' "${step_rows[@]}" "${retired_rows[@]}" >> "$work/$pins"
 cat >> "$work/$pins" <<'YAML'
 no_second_source:
   - url: https://example.com/gitleaks.tar.gz
@@ -92,6 +95,9 @@ shared_with() {
 echo "case: a change to ci.yaml"
 check "names ci.yaml" "$(is "$(shared_after ci.yaml)" .github/workflows/ci.yaml)"
 
+echo "case: a change to ci-full.yaml"
+check "names ci-full.yaml" "$(is "$(shared_after ci-full.yaml)" .github/workflows/ci-full.yaml)"
+
 echo "case: a change to main-cache.yaml"
 check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/workflows/main-cache.yaml)"
 
@@ -102,6 +108,10 @@ echo "case: tool pins that the job's own steps do not read"
 check "a comment names nothing" "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "")"
 check "the digest of a tool that tests run names nothing" \
   "$(is "$(shared_after_pins '/name: jj$/{n;s/a/b/}')" "")"
+for row in "${retired_rows[@]}"; do
+  check "the digest of retired $row names nothing" \
+    "$(is "$(shared_after_pins "/name: $row\$/{n;s/a/b/}")" "")"
+done
 check "a new row that nobody reads names nothing" \
   "$(is "$(shared_after_pins 's/^tools:$/&\n  - name: nobody\n    digest: aaaa/')" "")"
 check "a deleted download without a second source names nothing" \
@@ -159,5 +169,93 @@ check "a broken file selects every target" "$(is "$(shared_after_pins 's/^tools:
 check "a tool without a name selects every target" "$(is "$(shared_after_pins 's/name: jj/id: jj/')" "//...")"
 check "a second row of one name selects every target" \
   "$(is "$(shared_after_pins 's/name: jj/name: bazel/')" "//...")"
+
+# shared_after_module <file> <sed expression>: what an edit of the file names, where the module
+# below, its include and a .bazelrc have held these lines since before the change.
+shared_after_module() {
+  local base
+  cat > "$work/MODULE.bazel" <<'STARLARK'
+module(name = "fixture")
+
+bazel_dep(name = "rules_go", version = "0.65.0")
+bazel_dep(name = "gazelle", version = "0.54.0")
+
+zig = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
+use_repo(zig, "zig_sdk")
+
+register_toolchains("@zig_sdk//toolchain:linux_amd64")
+register_toolchains("@sdk//:all")
+
+include("//bazel/tools:tools.MODULE.bazel")
+
+go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
+go_sdk.nogo(nogo = "//:nogo")
+
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+go_deps.module(path = "example.com/a", sum = "h1:a", version = "v1.0.0")
+use_repo(go_deps, "com_example_a")
+
+releases = use_extension("//bazel:releases.bzl", "releases")
+releases.release(name = "release_a", commit = "aaaa")
+use_repo(releases, "release_a")
+
+change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
+change_base(name = "migrations_base", paths = ["migrations"])
+
+sdk = use_repo_rule("//bazel:sdk.bzl", "sdk")
+sdk(name = "sdk", version = "1")
+
+runner = use_repo_rule("//bazel:runner.bzl", "runner")
+runner(name = "runner", version = "1")
+STARLARK
+  cat > "$work/bazel/tools/tools.MODULE.bazel" <<'STARLARK'
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+http_file(name = "tool", url = "https://example.com/tool")
+STARLARK
+  printf 'test --run_under=@runner//:run\n' > "$work/.bazelrc"
+  git -C "$work" add -A
+  git -C "$work" commit -q -m module
+  base=$(git -C "$work" rev-parse HEAD)
+  sed -i "$2" "$work/$1"
+  shared_since_base
+  git -C "$work" reset -q --hard HEAD^
+}
+
+# narrowed <check> <sed expression>: an edit of MODULE.bazel that Bazel-diff follows names nothing.
+narrowed() {
+  check "$1 names nothing" "$(is "$(shared_after_module MODULE.bazel "$2")" "")"
+}
+
+# whole <check> <sed expression>: an edit of MODULE.bazel that Bazel-diff cannot follow names it.
+whole() {
+  check "$1 names MODULE.bazel" "$(is "$(shared_after_module MODULE.bazel "$2")" MODULE.bazel)"
+}
+
+echo "case: MODULE.bazel statements that only define or import repositories"
+narrowed "a comment in the module" '1i # A comment.'
+narrowed "a new version of a go_deps module" 's/v1\.0\.0/v1.1.0/'
+narrowed "a go_deps repository imported" 's/use_repo(go_deps, "com_example_a")/use_repo(go_deps, "com_example_a", "com_example_b")/'
+narrowed "an attribute of a repository rule's call" 's/\["migrations"\]/["migrations", "seeds"]/'
+narrowed "a new call of a repository rule" '$a change_base(name = "seeds_base", paths = ["seeds"])'
+narrowed "a tag of this module's own extension" 's/commit = "aaaa"/commit = "bbbb"/'
+
+echo "case: MODULE.bazel statements that Bazel-diff cannot follow"
+whole "a bazel_dep version" 's/0\.65\.0/0.66.0/'
+whole "a new override" '$a single_version_override(module_name = "rules_go", patches = ["//:go.patch"])'
+whole "a registered toolchain" 's/linux_amd64/linux_arm64/'
+whole "the order of two registered toolchains" '/register_toolchains("@zig_sdk/{h;d};/register_toolchains("@sdk/G'
+whole "a tag of another module's extension that the script does not list" 's|//:nogo|//:other_nogo|'
+whole "a use_repo of another module's extension that the script does not list" '/^go_sdk\.nogo/a use_repo(go_sdk, "go_toolchains")'
+whole "the call of a repository rule that a toolchain is registered from" 's/sdk(name = "sdk", version = "1")/sdk(name = "sdk", version = "2")/'
+whole "the call of a repository rule that the .bazelrc names" 's/runner(name = "runner", version = "1")/runner(name = "runner", version = "2")/'
+whole "a binding that moves a tag to another module's extension" 's|"//bazel:releases.bzl"|"@other//:releases.bzl"|'
+whole "a repository rule's call without a literal name" '$a change_base(name = NAME, paths = ["seeds"])'
+whole "a statement the script cannot read" '$a GO_VERSION = "1.25"'
+
+echo "case: a module include and a module that does not parse"
+check "an edit of the include names the include" \
+  "$(is "$(shared_after_module bazel/tools/tools.MODULE.bazel 's|/tool"|/tool2"|')" bazel/tools/tools.MODULE.bazel)"
+check "a module that does not parse selects every target" \
+  "$(is "$(shared_after_module MODULE.bazel 's/^module(/module((/')" "//...")"
 
 summary "ci-selection-inputs.py shared"
