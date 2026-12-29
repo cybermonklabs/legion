@@ -91,16 +91,17 @@ var (
 )
 
 var (
-	askCountsStage       = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
-	askDetailsStage      = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
-	askListDetailsStage  = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
-	singleAskThreadStage = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
-	listedAskThreadStage = readStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
-	approvalGateStage    = readStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
-	readReplySides       = readStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
-	readDocumentStage    = readStage{"artifactByIDStatement"}
-	readCommentStage     = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	commentAbsenceStage  = readStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
+	askCountsStage         = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
+	askDetailsStage        = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
+	askListDetailsStage    = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
+	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
+	listedAskThreadStage   = readStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
+	approvalGateStage      = readStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
+	readReplySides         = readStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	readDocumentStage      = readStage{"artifactByIDStatement"}
+	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
+	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	commentAbsenceStage    = readStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
@@ -131,7 +132,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "project=RDOC", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, slices.Concat(commentGuardStages, []readStage{readCommentStage, readReplySides})},
 	{http.MethodGet, v2CommentRoute, "", true, slices.Concat(commentGuardStages, []readStage{readCommentStage, readReplySides})},
-	{http.MethodGet, v2CommentRoute, "include=blocks", true, slices.Concat(commentGuardStages, []readStage{{beginSnapshot}, readCommentStage, readReplySides, {"itemBlockRowsQueries(comment)"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {commitRead}})},
+	{http.MethodGet, v2CommentRoute, "include=blocks", true, slices.Concat(commentGuardStages, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), readReplySides, {commitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []readStage {
