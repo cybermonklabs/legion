@@ -27,6 +27,7 @@ type scriptedHub struct {
 	asked             []string
 	roundTrips        int
 	refusing          bool
+	cutsAnswer        bool
 	waiting           chan error
 	changed           chan struct{}
 	onAnswer, onLeave func()
@@ -127,12 +128,19 @@ func (h *scriptedHub) connect(accepts ...string) {
 func (h *scriptedHub) lose() {
 	h.mu.Lock()
 	h.connected = false
+	h.mu.Unlock()
+	h.expire()
+	h.change()
+}
+
+// expire ends the round trip that waits, with no answer.
+func (h *scriptedHub) expire() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.waiting != nil {
 		h.waiting <- errScripted
 		h.waiting = nil
 	}
-	h.mu.Unlock()
-	h.change()
 }
 
 func (h *scriptedHub) refuseKey() {
@@ -157,7 +165,12 @@ func (h *scriptedHub) answer() {
 			h.refusing = false
 		}
 	}
-	h.waiting <- nil
+	var lost error
+	if h.cutsAnswer {
+		h.connected, lost = false, errScripted
+		h.change()
+	}
+	h.waiting <- lost
 	h.waiting = nil
 }
 
@@ -359,6 +372,9 @@ func TestLoginLevelLoopCallsSilenceNoRefusal(t *testing.T) {
 		time.Sleep(time.Hour)
 		synctest.Wait()
 		require.Equal(t, LoginState{Level: noLevel}, rig.state(), "a hub that has not answered the round trip")
+		rig.expire()
+		synctest.Wait()
+		require.Equal(t, LoginState{Level: noLevel}, rig.state(), "a round trip that ended without an answer")
 		rig.answer()
 		synctest.Wait()
 		require.Equal(t, LoginState{Level: 1}, rig.state())
@@ -368,28 +384,43 @@ func TestLoginLevelLoopCallsSilenceNoRefusal(t *testing.T) {
 func TestLoginLevelLoopEveryOrderOfEvents(t *testing.T) {
 	const depth = 5
 	type move struct {
-		name string
-		do   func(*loopRig)
+		name   string
+		do     func(*loopRig)
+		events int
 	}
 	connect := func(name string, accepts ...string) move {
-		return move{"connect to a hub " + name, func(r *loopRig) { r.connect(accepts...) }}
+		return move{"connect to a hub " + name, func(r *loopRig) { r.connect(accepts...) }, 1}
+	}
+	refusedAndLost := func(name string, cutsAnswer bool) move {
+		return move{"be refused each queue and lose the connection " + name, func(r *loopRig) {
+			r.connect(queuesOf(2)...)
+			synctest.Wait()
+			if r.cutsAnswer = cutsAnswer; !cutsAnswer {
+				r.onAnswer = func() { r.onAnswer = nil; r.lose() }
+			}
+			r.answer()
+			synctest.Wait()
+			r.cutsAnswer, r.onAnswer = false, nil
+		}, 3}
 	}
 	moves := []move{
-		{"answer", (*loopRig).answer},
-		{"lose the connection", (*loopRig).lose},
-		{"refuse the key", (*loopRig).refuseKey},
-		{"hear late of the last loss and reconnect", (*loopRig).hearLate},
-		{"lose the connection when the loop next leaves a queue", (*loopRig).loseOnLeave},
+		{"answer", (*loopRig).answer, 1},
+		{"lose the connection", (*loopRig).lose, 1},
+		{"refuse the key", (*loopRig).refuseKey, 1},
+		{"hear late of the last loss and reconnect", (*loopRig).hearLate, 1},
+		{"lose the connection when the loop next leaves a queue", (*loopRig).loseOnLeave, 1},
 		{"take the held queue", func(r *loopRig) {
 			if slices.Equal(r.accepts, queuesOf(1)) {
 				r.take(queuesOf(0)...)
 			} else {
 				r.take(queuesOf(1)...)
 			}
-		}},
+		}, 1},
 		connect("without a level", withoutLevel...),
 		connect("at level 1", queuesOf(1)...),
 		connect("that refuses each queue", queuesOf(2)...),
+		refusedAndLost("with the answer", false),
+		refusedAndLost("before the answer", true),
 	}
 	check := func(t *testing.T, order []move) {
 		t.Helper()
@@ -409,14 +440,13 @@ func TestLoginLevelLoopEveryOrderOfEvents(t *testing.T) {
 		interrupted.stop()
 		require.Empty(t, interrupted.queues(), "the queues after a shutdown right after %s", strings.Join(names, ", "))
 	}
-	var walk func(t *testing.T, order []move)
-	walk = func(t *testing.T, order []move) {
+	var walk func(t *testing.T, order []move, left int)
+	walk = func(t *testing.T, order []move, left int) {
 		check(t, order)
-		if len(order) == depth {
-			return
-		}
 		for _, move := range moves {
-			walk(t, append(slices.Clip(order), move))
+			if move.events <= left {
+				walk(t, append(slices.Clip(order), move), left-move.events)
+			}
 		}
 	}
 	timeless := func(t *testing.T, body func(*testing.T)) {
@@ -430,7 +460,7 @@ func TestLoginLevelLoopEveryOrderOfEvents(t *testing.T) {
 	for _, first := range moves {
 		t.Run(first.name, func(t *testing.T) {
 			t.Parallel()
-			timeless(t, func(t *testing.T) { walk(t, []move{first}) })
+			timeless(t, func(t *testing.T) { walk(t, []move{first}, depth-first.events) })
 		})
 	}
 }
@@ -515,11 +545,11 @@ func TestLoginLevelLoopDropsTheAnswerOfALostConnection(t *testing.T) {
 	}
 }
 
-// TestLoginLevelLoopReportsAnAnswerBeforeALoss loses the connection for good while the loop leaves the
-// queues that it asked beside the accepted one. A refusal that went unreported would turn a new pod
-// healthy once the wait for the hub's first answer ends.
-func TestLoginLevelLoopReportsAnAnswerBeforeALoss(t *testing.T) {
-	for _, row := range []struct {
+// TestLoginLevelLoopReportsARefusalOfALostConnection loses the connection for good at each moment after
+// the hub's answer. A refusal that went unreported would turn a new pod healthy once the wait for the
+// hub's first answer ends, and an acceptance that no standing connection gave would do so at once.
+func TestLoginLevelLoopReportsARefusalOfALostConnection(t *testing.T) {
+	for _, answer := range []struct {
 		name    string
 		accepts []string
 		want    LoginState
@@ -528,19 +558,35 @@ func TestLoginLevelLoopReportsAnAnswerBeforeALoss(t *testing.T) {
 		{"refused", queuesOf(2), LoginState{Level: noLevel, Refused: true}, ErrLoginRefused},
 		{"accepted", queuesOf(1), LoginState{Level: noLevel}, nil},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				rig := startLoop(0, 1)
-				defer rig.stop()
-				rig.loseOnLeave()
-				rig.connect(row.accepts...)
-				rig.settled()
-				_, connected, _ := rig.Connection()
-				require.False(t, connected)
-				require.Equal(t, row.want, rig.state())
-				require.Equal(t, row.ready, rig.status.ready(time.Now().Add(time.Hour)))
+		for _, loss := range []struct {
+			name          string
+			script        func(*scriptedHub)
+			afterAccepted error
+		}{
+			{"before the round trip ends", func(hub *scriptedHub) { hub.cutsAnswer = true }, ErrLoginPending},
+			{"before the loop reads the answer", func(hub *scriptedHub) { hub.onAnswer = hub.lose }, ErrLoginPending},
+			{"as the loop leaves its queues", (*scriptedHub).loseOnLeave, nil},
+		} {
+			t.Run(answer.name+", lost "+loss.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					rig := startLoop(0, 1)
+					defer rig.stop()
+					synctest.Wait()
+					loss.script(rig.scriptedHub)
+					rig.connect(answer.accepts...)
+					rig.settled()
+					_, connected, _ := rig.Connection()
+					require.False(t, connected)
+					require.Equal(t, answer.want, rig.state())
+					atOnce := answer.ready
+					if !answer.want.Refused {
+						atOnce = loss.afterAccepted
+					}
+					require.Equal(t, atOnce, rig.status.ready(time.Now()))
+					require.Equal(t, answer.ready, rig.status.ready(time.Now().Add(time.Hour)))
+				})
 			})
-		})
+		}
 	}
 }
 

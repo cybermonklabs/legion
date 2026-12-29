@@ -92,7 +92,8 @@ func (l *loginLoop) settle(ctx context.Context) {
 }
 
 // ask reports a refusal before it leaves the queues: a Leave can wait for the whole of a dial, and a
-// process whose hub has given no answer by then counts as healthy.
+// process whose hub has given no answer by then counts as healthy. A refusal of each level is an answer
+// also where its connection ended before ask read it, since no later connection has to follow.
 func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 	asked := make(map[int]levelSub, len(l.offered)+1)
 	if l.held != nil {
@@ -119,9 +120,7 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 		}
 		asked[level] = sub
 	}
-	if l.hub.RoundTrip(ctx) != nil {
-		return false
-	}
+	settled := l.hub.RoundTrip(ctx) == nil
 	answer := loginAnswer{epoch: epoch, level: noLevel, refuse: refusedLevels, at: l.now()}
 	for _, level := range l.offered {
 		if asked[level].Refused() != nil {
@@ -132,7 +131,8 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 			break
 		}
 	}
-	if now, connected, _ := l.hub.Connection(); !connected || now != epoch {
+	now, connected, _ := l.hub.Connection()
+	if connected && now != epoch || answer.level != noLevel && !(settled && connected) {
 		return false
 	}
 	l.asked, l.answer, l.held = true, answer, nil

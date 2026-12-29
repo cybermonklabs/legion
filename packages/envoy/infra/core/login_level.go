@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nats-io/nkeys"
+
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -173,10 +175,17 @@ func (r renderedConf) calloutFault(keys []string, service ConfUser) error {
 	if r.noAuthUser == service.NKey {
 		return fmt.Errorf("no_auth_user is %s, so a client that presents no credential becomes the auth service", service.Name)
 	}
-	for _, key := range []string{"issuer", "xkey"} {
-		if text, _ := plain(r.callout[key]).(string); text == "" {
-			return fmt.Errorf("auth_callout holds no %s", key)
-		}
+	issuer, _ := plain(r.callout["issuer"]).(string)
+	if !isPublicKey(issuer, nkeys.PrefixByteAccount) {
+		return fmt.Errorf("auth_callout holds no issuer that is an account's public key")
+	}
+	xkey, _ := plain(r.callout["xkey"]).(string)
+	if !isPublicKey(xkey, nkeys.PrefixByteCurve) {
+		return fmt.Errorf("auth_callout holds no xkey that is a curve public key")
+	}
+	account, _ := plain(r.callout["account"]).(string)
+	if _, named := r.callout["account"]; account != service.Account || named && account == "" {
+		return fmt.Errorf("auth_callout names the account %q, and %s is a user of the account %q", account, service.Name, service.Account)
 	}
 	declared := make([]string, len(r.users))
 	for i, u := range r.users {

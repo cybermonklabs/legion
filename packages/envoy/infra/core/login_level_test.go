@@ -410,6 +410,11 @@ func TestLoginLevelOf(t *testing.T) {
 		}, "no_auth_user is example-auth"},
 		{"no curve key", "1", change("    xkey: \"XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL\"\n", ""), "auth_callout holds no xkey"},
 		{"no issuer", "1", change("    issuer: \"AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\"\n", ""), "auth_callout holds no issuer"},
+		{"an issuer that is no account key", "1", change("issuer: \"AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\"", `issuer: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF"`), "auth_callout holds no issuer"},
+		{"an issuer with a wrong checksum", "1", change("AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3A"), "auth_callout holds no issuer"},
+		{"a curve key that is a user's", "1", change("XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF"), "auth_callout holds no xkey"},
+		{"a callout in an account beside the login user's", "1", change("    auth_users: ", "    account: \"STORE\"\n    auth_users: "), `auth_callout names the account "STORE"`},
+		{"a callout in an account with no name", "1", change("    auth_users: ", "    account: \"\"\n    auth_users: "), `auth_callout names the account ""`},
 		{"the login user judged by the auth service", "1", change(`, "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "envoy-login-level-1"`, `, "envoy-login-level-1"`), "auth_users does not hold"},
 		{"a key of no user past the auth service", "1", change(levelName, `, "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", "envoy-login-level-1"]`), "auth_users does not hold"},
 		{"another rule beside the entry", "1", change(`"subscribe": {"allow": `+entry, `"sub": {"allow": [">"]}, "subscribe": {"allow": `+entry), "holds the key sub"},
@@ -451,6 +456,29 @@ func TestLoginLevelOf(t *testing.T) {
 				require.ErrorContains(t, err, "auth.conf: ")
 				require.False(t, set)
 				require.Zero(t, level)
+			}
+		})
+	}
+}
+
+func TestLoginLevelOfACalloutInAnotherAccount(t *testing.T) {
+	t.Parallel()
+	level := loginLevels()[2]
+	for _, render := range loginLevelRenders(t) {
+		if render.a.Layout == natslayout.StepNone {
+			continue
+		}
+		t.Run(render.name, func(t *testing.T) {
+			t.Parallel()
+			a := render.a
+			a.LoginLevel = level.level
+			text, err := a.Render(hubHeader)
+			require.NoError(t, err)
+			line := "    account: \"" + natslayout.ClientsAccount + "\"\n"
+			for _, other := range []string{"", "    account: \"STORE\"\n"} {
+				_, set, err := core.LoginLevelOf([]byte(replacedOnce(t, text, line, other)))
+				require.ErrorContains(t, err, `is a user of the account "`+natslayout.ClientsAccount+`"`, "the callout's line %q", other)
+				require.False(t, set)
 			}
 		})
 	}
