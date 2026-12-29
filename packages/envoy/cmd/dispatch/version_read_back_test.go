@@ -34,10 +34,9 @@ func (r versionRead) key() string {
 }
 
 type versionAnswer struct {
-	status   int
-	header   http.Header
-	body     []byte
-	signedIn bool
+	status int
+	header http.Header
+	body   []byte
 }
 
 type unreadMember struct {
@@ -144,8 +143,8 @@ func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
 			if row.want != "" {
 				current.Set("Cache-Control", row.want)
 			}
-			base := versionAnswer{status: row.status, header: previous, body: []byte("unchanged"), signedIn: true}
-			other := versionAnswer{status: row.status, header: current, body: []byte("unchanged"), signedIn: true}
+			base := versionAnswer{status: row.status, header: previous, body: []byte("unchanged")}
+			other := versionAnswer{status: row.status, header: current, body: []byte("unchanged")}
 			if difference, _ := answerDifference("GET /api/v1/artifacts/{id}/versions/{number}", base, other, acrossBuilds); difference != "" {
 				t.Fatalf("the exact policy delta differs: %s", difference)
 			}
@@ -181,6 +180,17 @@ func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
 				if difference, _ := answerDifference("", base, missingCaller, acrossBuilds); difference == "" {
 					t.Error("the signed-in success lost its caller without failing the comparison")
 				}
+			} else {
+				unresolved := other
+				unresolved.header = current.Clone()
+				unresolved.header.Del(addedCallerHeader)
+				unresolved.header.Del("Cache-Control")
+				if row.cache != nil {
+					unresolved.header["Cache-Control"] = row.cache
+				}
+				if difference, _ := answerDifference("", base, unresolved, acrossBuilds); difference != "" {
+					t.Errorf("a refusal that resolved no caller differs: %s", difference)
+				}
 			}
 		})
 	}
@@ -192,7 +202,9 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
 	}
 	baseHeader, otherHeader := base.header.Clone(), other.header.Clone()
-	if builds == acrossBuilds && base.signedIn && other.signedIn {
+	_, baseNames := baseHeader[addedCallerHeader]
+	_, otherNames := otherHeader[addedCallerHeader]
+	if builds == acrossBuilds && !baseNames && (otherNames || other.status >= http.StatusBadRequest) {
 		if difference := versionCallerCacheDifference(baseHeader, otherHeader, other.status); difference != "" {
 			return difference, nil
 		}
@@ -203,6 +215,7 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 				baseHeader.Del(name)
 			}
 		}
+		otherHeader.Del(addedCallerHeader)
 	}
 	for _, unread := range unreadHeaders {
 		if unread.presence {
@@ -218,9 +231,6 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 		}
 		baseHeader.Del(unread.name)
 		otherHeader.Del(unread.name)
-	}
-	if _, sent := baseHeader[addedCallerHeader]; builds == acrossBuilds && !sent {
-		otherHeader.Del(addedCallerHeader)
 	}
 	etag := http.CanonicalHeaderKey("ETag")
 	baseTag, baseTagged := baseHeader[etag]
@@ -770,7 +780,11 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 	}
 
 	callerRead := reads[0]
-	withCaller := manifest.withAnswer(callerRead, func(answer *versionAnswer) {
+	withoutCaller := manifest.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Cache-Control", "private, no-cache")
+		answer.header["Vary"] = []string{"Authorization", "Cookie", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}
+	})
+	withCaller := withoutCaller.withAnswer(callerRead, func(answer *versionAnswer) {
 		answer.header.Set("Dispatch-Caller", `kind="user", person="alice"`)
 	})
 	changedCaller := withCaller.withAnswer(callerRead, func(answer *versionAnswer) {
@@ -782,10 +796,10 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		builds         readingBuilds
 		wantDifference bool
 	}{
-		{"introduced across builds", manifest, withCaller, acrossBuilds, false},
-		{"introduced within one build", manifest, withCaller, oneBuild, true},
+		{"introduced across builds", withoutCaller, withCaller, acrossBuilds, false},
+		{"introduced within one build", withoutCaller, withCaller, oneBuild, true},
 		{"changed after introduction", withCaller, changedCaller, acrossBuilds, true},
-		{"removed after introduction", withCaller, manifest, acrossBuilds, true},
+		{"removed after introduction", withCaller, withoutCaller, acrossBuilds, true},
 	} {
 		t.Run(caller.name, func(t *testing.T) {
 			line, _ := caller.base.difference(callerRead, caller.other, caller.builds)
