@@ -356,31 +356,31 @@ func TestNewMessagesDoNotKeepTheReadsFromARemovalBehindThem(t *testing.T) {
 
 // Every cycle breaks off at a read that gets no answer, and a new message arrives before each: the
 // sweep under way still ends where it was to end when it began, since its end moves with the reads
-// that were made and not with those that a cycle had only selected. So the removed low message (1)
+// that were made and not with those that a cycle had only selected. So the removed low message (2)
 // has its turn once the sweep's own messages are read. Control: an end that moves with the
 // selection takes in each new message, and the reads never come back to it.
 func TestCyclesThatBreakOffDoNotMoveTheEndOfTheirSweep(t *testing.T) {
 	t.Parallel()
 	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
 	const sessionID = "ses_presence_breaks_off"
-	rig.owe(sessionID, presenceStream, 1, 2, 3)
+	rig.owe(sessionID, presenceStream, 2, 3, 4)
 	for i, want := range []struct {
 		fails   uint64
 		reads   []uint64
 		removed float64
 	}{
-		{2, []uint64{1, 2}, 0},
-		{3, []uint64{3}, 0},
-		{4, []uint64{1, 2}, 0},
-		{5, []uint64{1}, 1},
+		{3, []uint64{2, 3}, 0},
+		{4, []uint64{4}, 0},
+		{5, []uint64{2, 3}, 0},
+		{6, []uint64{2}, 1},
 	} {
 		rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: uint64(i + 1)})
 		rig.stream.failRead(want.fails, natsgo.ErrTimeout)
 		rig.cycle(t)
 		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
 		rig.requireRemoved(t, want.removed)
-		rig.stream.remove(1, true)
-		rig.owe(sessionID, presenceStream, uint64(4+i))
+		rig.stream.remove(2, true)
+		rig.owe(sessionID, presenceStream, uint64(5+i))
 	}
 }
 
@@ -418,6 +418,44 @@ func TestAFreshFailureInEachCycleKeepsNoRemovalFromItsProof(t *testing.T) {
 			rig.complete(record, failed...)
 			rig.owe(sessionID, presenceStream, 8)
 		}
+	}
+}
+
+// A cycle with nothing to read ends a repeat that waits: its messages go into the next batch with
+// the others. Control: a repeat that outlives such a cycle reads its message (3) alone, and the
+// removed one beside it (5) counts a cycle later.
+func TestACycleWithNothingToReadEndsARepeat(t *testing.T) {
+	t.Parallel()
+	const first = "ses_presence_repeat_first"
+	for _, row := range []struct {
+		name    string
+		settled []uint64
+		holes   uint64
+	}{
+		{"no message is owed", []uint64{3, 4}, 1},
+		{"the stream has no hole", []uint64{4}, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+			rig.owe(first, presenceStream, 3, 4)
+			rig.stream.remove(3, true)
+			rig.stream.failRead(4, natsgo.ErrTimeout)
+			rig.cycle(t)
+			rig.requireReads(t, "the cycle that breaks off", 3, 4)
+			record, settled := rig.identities(first, presenceStream, row.settled...)
+			rig.complete(record, settled...)
+			rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: row.holes})
+			rig.cycle(t)
+			rig.requireReads(t, "the cycle with nothing to read")
+			rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+			rig.stream.remove(3, false)
+			rig.stream.remove(5, true)
+			rig.owe("ses_presence_repeat_later", presenceStream, 3, 5)
+			rig.cycle(t)
+			rig.requireReads(t, "the cycle after it", 3, 5)
+			rig.requireRemoved(t, 1)
+		})
 	}
 }
 
