@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -368,7 +367,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return queue(ctx, tx)
 	}
 	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-		err = store.TransactScoped(ctx, r.pool, "copy a catch-up with what it claims", treelock.Exclusive(), requeue)
+		err = store.TransactKept(ctx, r.pool, "copy a catch-up with what it claims", requeue)
 	} else {
 		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, requeue)
 	}

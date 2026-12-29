@@ -1120,9 +1120,8 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 }
 
 // TransactTask runs write, which writes a task of the claim token, in one transaction. Where the task names what a
-// person decided (kept), or the claim holds some of it, the exclusive tree lock comes before every row: settlements,
-// hand-overs and admissions write the same rows under it, and a pass over several trees takes them, and the claims, in
-// an order that no claim write could follow.
+// person decided (kept), or the claim holds some of it, the transaction is TransactKept's. Every other task write takes
+// no shared lock.
 func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte, write func(context.Context, pgx.Tx) error) error {
 	if len(kept) == 0 {
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1140,7 +1139,7 @@ func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte
 			return err
 		}
 	}
-	return TransactScoped(ctx, s.pool, "write a task that holds what a person decided", treelock.Exclusive(), write)
+	return TransactKept(ctx, s.pool, "write a task that holds what a person decided", write)
 }
 
 type storedTaskLaunch struct {
