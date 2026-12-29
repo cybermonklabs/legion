@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,10 +16,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type roleRouteListener struct {
@@ -825,7 +828,12 @@ func TestAReplyWhoseRouteReadFailsIsNotRefused(t *testing.T) {
 
 // A pending attempt's committed session intent permits its recipient to reply to a mention
 // or message, or accept a direct message as its turn, before the relay runs. Another session
-// cannot answer or accept it.
+// cannot answer or accept it. A reply moves the attempt out of pending, so it commits the
+// attempt's receipt with its own event: no relay runs here, and the post's own intent is listed
+// as pending until a receipt for its attempt says otherwise. That receipt is the attempt's one
+// sent receipt, so its actor is the relay's: the attempt's requester, else the post's author
+// (alice wrote both posts). A message's receipt names the replying session by the title that
+// session's own actor carries, else by its stored title.
 func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_pending_a", "ses_pending_b"
@@ -838,41 +846,69 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 			t.Fatalf("the mentioned session's reply to its pending attempt: status=%d body=%s, want 201",
 				response.Code, response.Body.String())
 		}
-		if reply := decodeBody[roleRouteCommentReply](t, response); reply.Body != "Re-ran: 2 passed." ||
-			reply.Author.Kind != "session" || reply.Author.ID != addressed {
+		reply := decodeBody[roleRouteCommentReply](t, response)
+		if reply.Body != "Re-ran: 2 passed." || reply.Author.Kind != "session" || reply.Author.ID != addressed {
 			t.Fatalf("the stored reply = %#v, want the mentioned session's own", reply)
 		}
 		if _, _, replyID := rig.commentAttempt(t, mine); replyID == nil {
 			t.Fatal("the mention's attempt holds no reply after the session it names answered it")
 		}
+		requireReplyReceipts(t, rig.database, "comment", mine.ID, reply.ID, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: addressed, replyID: reply.ID, actor: "user:alice", inReplyCommit: true,
+		})
 		theirs := rig.pendingMention(t, "session:"+addressed, "And the second spec?")
 		replyRefused(t, "another session's reply to a pending mention",
 			rig.replyComment(t, theirs, other, map[string]any{"body": "Not mine to answer."}))
 		if _, _, replyID := rig.commentAttempt(t, theirs); replyID != nil {
 			t.Fatalf("the refused mention's attempt holds reply %s, want none", *replyID)
 		}
+		requireReplyReceipts(t, rig.database, "comment", theirs.ID, "")
 	})
 
 	t.Run("the targeted session replies, and no other session does", func(t *testing.T) {
+		const title = "Pending reader"
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			insert into session_titles (session_id, title, titled_at) values ($1, $2, now())
+			on conflict (session_id) do update set title = excluded.title, titled_at = excluded.titled_at
+		`, addressed, title); err != nil {
+			t.Fatalf("store the title of %s: %v", addressed, err)
+		}
 		mine := rig.pendingDirect(t, addressed, "How far is the plan?")
 		response := rig.replyMessage(t, mine, addressed, map[string]any{"body": "Half-way; the seed is next."}, false)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the targeted session's reply to its pending attempt: status=%d body=%s, want 201",
 				response.Code, response.Body.String())
 		}
-		if reply := decodeBody[roleRouteMessageReply](t, response); reply.Body != "Half-way; the seed is next." ||
-			reply.Author.Kind != "session" || reply.Author.ID != addressed {
+		reply := decodeBody[roleRouteMessageReply](t, response)
+		if reply.Body != "Half-way; the seed is next." || reply.Author.Kind != "session" || reply.Author.ID != addressed {
 			t.Fatalf("the stored reply = %#v, want the targeted session's own", reply)
 		}
 		if _, _, replyID := rig.messageAttempt(t, mine); replyID == nil {
 			t.Fatal("the message's attempt holds no reply after the session it was sent to answered it")
 		}
+		requireReplyReceipts(t, rig.database, "message", mine.ID, reply.ID, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: addressed, actor: "user:alice", title: title, inReplyCommit: true,
+		})
+		const working = "Reading the plan"
+		titled := rig.pendingDirect(t, addressed, "And the rollout?")
+		answer := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+titled.ID+"/reply", map[string]any{
+			"attempt": 1, "body": "Rolling out at noon.",
+			"actor": map[string]any{"kind": "session", "id": addressed, "origin": map[string]any{"session_title": working}},
+		})
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("the targeted session's titled reply to its pending attempt: status=%d body=%s, want 201",
+				answer.Code, answer.Body.String())
+		}
+		requireReplyReceipts(t, rig.database, "message", titled.ID, decodeBody[roleRouteMessageReply](t, answer).ID, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: addressed, actor: "user:alice", title: working, inReplyCommit: true,
+		})
 		theirs := rig.pendingDirect(t, addressed, "And the seed?")
 		replyRefused(t, "another session's reply to a pending direct message",
 			rig.replyMessage(t, theirs, other, map[string]any{"body": "Not mine to answer."}, false))
 		if _, _, replyID := rig.messageAttempt(t, theirs); replyID != nil {
 			t.Fatalf("the refused message's attempt holds reply %s, want none", *replyID)
 		}
+		requireReplyReceipts(t, rig.database, "message", theirs.ID, "")
 	})
 
 	t.Run("the targeted session accepts, and no other session does", func(t *testing.T) {
@@ -893,4 +929,219 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 				refused.Code, refused.Body.String())
 		}
 	})
+}
+
+type replyReceipt struct {
+	state, sessionID, replyID, actor, title string
+	inReplyCommit                           bool
+}
+
+func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, replyID string, want ...replyReceipt) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select r.payload ->> 'state', coalesce(r.payload ->> 'session_id', ''), coalesce(r.payload ->> 'reply_id', ''),
+		       concat(r.actor ->> 'kind', ':', r.actor ->> 'id'), coalesce(r.payload ->> 'title', ''),
+		       coalesce(r.created_at = a.created_at, false)
+		from events r
+		left join events a on a.type = $4 and a.payload ->> 'id' = $5
+		where r.type = $1 and r.payload ->> $2 = $3 and (r.payload ->> 'attempt')::int = 1
+		order by r.id
+	`, kind+".delivery", kind+"_id", postID, kind+".answered", replyID)
+	if err != nil {
+		t.Fatalf("read the %s receipts of %s: %v", kind, postID, err)
+	}
+	receipts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (replyReceipt, error) {
+		var receipt replyReceipt
+		err := row.Scan(&receipt.state, &receipt.sessionID, &receipt.replyID, &receipt.actor, &receipt.title, &receipt.inReplyCommit)
+		return receipt, err
+	})
+	if err != nil {
+		t.Fatalf("read the %s receipts of %s: %v", kind, postID, err)
+	}
+	if !slices.Equal(receipts, want) {
+		t.Fatalf("the %s.delivery receipts of attempt 1 of %s = %+v, want %+v, each committed with the reply's %s.answered",
+			kind, postID, receipts, want, kind)
+	}
+}
+
+// A session's error callback fails its delivery and appends that attempt's receipt, which takes
+// the item out of its list. A session that replaced it may still reply to the attempt, which moves
+// it from failed to sent under the first session and puts the item back in that list. So the reply
+// commits the attempt's sent receipt, an event that names the post: the first session's after
+// read from a cursor between the two callbacks names the item once, and the read after it nothing.
+// That receipt names the attempt's session, the first one, and a message's receipt names it by
+// the first session's stored title, never by the title of the session that replied.
+func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixtureWith(t, nil, nil, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions/"+answersSession+"/successors" {
+			return false
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": answersSession, "successors": []string{answersOther}})
+		return true
+	})
+	const failedTitle, successorTitle = "Migration runner", "Migration runner's successor"
+	for session, title := range map[string]string{answersSession: failedTitle, answersOther: successorTitle} {
+		if _, err := f.database.Pool.Exec(context.Background(),
+			`insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, session, title,
+		); err != nil {
+			t.Fatalf("record %s's title: %v", session, err)
+		}
+	}
+	for _, kind := range []string{model.SessionAnswerKindComment, model.SessionAnswerKindMessage} {
+		t.Run(kind, func(t *testing.T) {
+			var id, reply string
+			attempt := map[string]any{"attempt": 1}
+			if kind == model.SessionAnswerKindComment {
+				id = f.comment(t, map[string]any{
+					"body": "Run the migration, please.", "mentions": []map[string]any{{"target": "session:" + answersSession}},
+				}, "alice")
+				reply, attempt["target"] = "/api/v1/comments/"+id+"/reply", "session:"+answersSession
+			} else {
+				id = f.direct(t, answersSession, map[string]any{"body": "Run the migration, please.", "delivery": "steer"}, "alice")
+				reply = "/api/v1/messages/" + id + "/reply"
+			}
+			refusal := maps.Clone(attempt)
+			refusal["error"] = "No migration tool on this host."
+			f.write(t, http.MethodPost, reply, refusal, answersSession)
+			f.publishOutbox(t)
+			f.catchUpAnswers(t)
+			failed := f.list(t, answersSession, "")
+			if slices.ContainsFunc(failed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == id }) {
+				t.Fatalf("%s's list after its error callback holds %s %s, want it gone with its failed attempt", answersSession, kind, id)
+			}
+
+			answer := maps.Clone(attempt)
+			answer["body"] = "Ran it: 2 passed."
+			answered := f.write(t, http.MethodPost, reply, answer, answersOther)
+			relayed := replyReceipt{state: model.DeliveryStateSent, sessionID: answersSession, actor: "user:alice"}
+			sent := replyReceipt{
+				state: model.DeliveryStateSent, sessionID: answersSession, actor: "user:alice", inReplyCommit: true,
+			}
+			if kind == model.SessionAnswerKindComment {
+				sent.replyID = answered
+			} else {
+				relayed.title, sent.title = "Answers", failedTitle
+			}
+			requireReplyReceipts(t, f.database, kind, id, answered, relayed,
+				replyReceipt{state: model.DeliveryStateFailed, sessionID: answersSession, actor: "session:" + answersSession},
+				sent,
+			)
+			f.publishOutbox(t)
+			f.catchUpAnswers(t)
+			changes := f.changesAfter(t, answersSession, failed.Cursor)
+			if len(changes.Changed) != 1 || changes.Changed[0].Kind != kind || changes.Changed[0].ID != id || len(changes.Removed) != 0 {
+				t.Fatalf("%s's after read past its error callback names %+v changed and %+v removed, want only %s %s",
+					answersSession, changes.Changed, changes.Removed, kind, id)
+			}
+			if quiet := f.changesAfter(t, answersSession, changes.Cursor); len(quiet.Changed) != 0 || len(quiet.Removed) != 0 {
+				t.Fatalf("%s's next after read names %+v changed and %+v removed, want nothing", answersSession, quiet.Changed, quiet.Removed)
+			}
+		})
+	}
+}
+
+// Two sessions answer each other's mention at once. Each reply commits the receipt of the attempt
+// it answers, and that receipt's actor is the attempt's requester, the other session. A receipt
+// stamps no session title, so each reply's transaction records the title of its own replier alone
+// (the deferred events_session_title trigger): replies that each recorded both titles, in opposite
+// orders, would deadlock at commit. The overlap is forced: a third transaction holds the first
+// replier's title row, so the first reply's commit waits on it, the second reply commits or waits
+// beside it, and then the row is let go. Both replies commit, and no receipt carries a title.
+func TestTwoSessionsAnsweringEachOthersMentionsAtOnceBothCommit(t *testing.T) {
+	t.Parallel()
+	const first, second = "ses_reciprocal_a", "ses_reciprocal_b"
+	ctx := context.Background()
+	rig := newRoleRouteRepliesPending(t)
+	other := createInteractionIssue(t, rig.handler, "RECIP", "The second session's mention", "before")
+	titled := func(session string) map[string]any {
+		return map[string]any{"kind": "session", "id": session, "origin": map[string]any{"session_title": "Title of " + session}}
+	}
+	mention := func(issue, author, target string) string {
+		response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Over to you.", "delivery": "steer", "actor": titled(author),
+			"mentions": []map[string]any{{"target": "session:" + target}},
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s's mention of %s: status=%d body=%s", author, target, response.Code, response.Body.String())
+		}
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, response).ID
+	}
+	toFirst, toSecond := mention(rig.issue, second, first), mention(other.Key, first, second)
+	reply := func(commentID, session string) <-chan *httptest.ResponseRecorder {
+		data, err := json.Marshal(map[string]any{"attempt": 1, "body": "On it.", "actor": titled(session)})
+		if err != nil {
+			t.Fatalf("encode %s's reply: %v", session, err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/comments/"+commentID+"/reply", strings.NewReader(string(data)))
+		request.Header.Set("Authorization", "Bearer agent-token")
+		request.Header.Set("Content-Type", "application/json")
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			recorder := httptest.NewRecorder()
+			rig.handler.ServeHTTP(recorder, request)
+			answered <- recorder
+		}()
+		return answered
+	}
+	waiting := func() int {
+		var waiters int
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
+		`).Scan(&waiters); err != nil {
+			t.Fatalf("count the transactions waiting on a lock: %v", err)
+		}
+		return waiters
+	}
+
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds %s's title row: %v", first, err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	var held string
+	if err := holder.QueryRow(ctx, `select session_id from session_titles where session_id = $1 for update`, first).Scan(&held); err != nil {
+		t.Fatalf("hold %s's title row: %v", first, err)
+	}
+	firstReply := reply(toFirst, first)
+	testwait.Until(t, "the first reply's commit to wait on its replier's title row", func() (int, bool) {
+		waiters := waiting()
+		return waiters, waiters >= 1
+	})
+	secondReply := reply(toSecond, second)
+	var secondAnswer *httptest.ResponseRecorder
+	testwait.Until(t, "the second reply to commit, or to wait beside the first", func() (int, bool) {
+		select {
+		case secondAnswer = <-secondReply:
+			return 0, true
+		default:
+		}
+		waiters := waiting()
+		return waiters, waiters >= 2
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of %s's title row: %v", first, err)
+	}
+	firstAnswer := testwait.Receive(t, "the first reply", firstReply)
+	if secondAnswer == nil {
+		secondAnswer = testwait.Receive(t, "the second reply", secondReply)
+	}
+	for session, answer := range map[string]*httptest.ResponseRecorder{first: firstAnswer, second: secondAnswer} {
+		if answer.Code != http.StatusCreated {
+			t.Errorf("%s's reply beside the other's: status=%d body=%s, want 201", session, answer.Code, answer.Body.String())
+		}
+	}
+	var titledReceipts int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) from events
+		where type = 'comment.delivery' and payload ->> 'comment_id' = any($1)
+		  and coalesce(actor -> 'origin' ->> 'session_title', '') <> ''
+	`, []string{toFirst, toSecond}).Scan(&titledReceipts); err != nil {
+		t.Fatalf("read the replies' receipts: %v", err)
+	}
+	if titledReceipts != 0 {
+		t.Fatalf("%d of the replies' receipts carry a session title, want none", titledReceipts)
+	}
 }
