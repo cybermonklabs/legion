@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -106,6 +107,20 @@ func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 // OpenTimeout; the body is read at the caller's pace and bounded by ctx alone, and closing it ends
 // the request. The body is verified as it is read (VerifyingReader).
 func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
+	return s.get(ctx, sha, MaxObjectSize)
+}
+
+// ReadWithin verifies and reads a private object within the caller's archive size bound.
+func (s *GCS) ReadWithin(ctx context.Context, sha string, limit int64) ([]byte, error) {
+	object, err := s.get(ctx, sha, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer object.Body.Close()
+	return io.ReadAll(object.Body)
+}
+
+func (s *GCS) get(ctx context.Context, sha string, limit int64) (*Object, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(OpenTimeout, cancel)
 	// VerifyingReader checks the SHA-256 from the key; the SDK need not also check CRC32C.
@@ -124,10 +139,10 @@ func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
 		cancel()
 		return nil, fmt.Errorf("get file %s: no content length", sha)
 	}
-	if size > MaxObjectSize {
+	if size > limit {
 		_ = reader.Close()
 		cancel()
-		return nil, fmt.Errorf("get file %s: %d bytes, limit %d", sha, size, MaxObjectSize)
+		return nil, fmt.Errorf("get file %s: %d bytes, limit %d", sha, size, limit)
 	}
 	return &Object{
 		Body: NewVerifyingReader(&cancelOnClose{ReadCloser: reader, cancel: cancel}, sha, size),

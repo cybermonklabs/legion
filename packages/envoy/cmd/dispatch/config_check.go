@@ -162,6 +162,9 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	if bucket, gcs := strings.CutPrefix(boot.FileStoreBucket, files.GCSScheme); gcs {
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
+	if boot.ServiceCIEvidenceBucket != "" {
+		problems.invalid("DISPATCH_SERVICE_CI_EVIDENCE_BUCKET", files.CheckGCSBucket(boot.ServiceCIEvidenceBucket))
+	}
 	if boot.SpecRoots != "" {
 		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)

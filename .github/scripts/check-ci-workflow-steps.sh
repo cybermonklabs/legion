@@ -22,6 +22,16 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
 CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
+HOSTED = "steps.ci-route.outputs.service == 'false'"
+SERVICE = "steps.ci-route.outputs.service == 'true'"
+SERVICE_STEPS = {
+    "Check out the build service reporter",
+    "Record the exact build service request",
+    "Publish the build service request",
+    "Await the build service verdict",
+    "Publish the build service result",
+}
+DISK_GUARD = "if [[ '${{ steps.ci-route.outputs.service }}' == true ]]; then exit 0; fi\n"
 
 
 def job_settings(path, job):
@@ -39,6 +49,42 @@ def job_settings(path, job):
 
 def label(step):
     return step.get("name") or step.get("uses") or str(step.get("run") or step)[:60]
+
+
+def hosted_ci_steps(steps):
+    ids = [step.get("id") for step in steps]
+    has_route = any(key in ids for key in ("ci-route", "service-verdict", "hosted-verdict", "require-verdict"))
+    if has_route:
+        for key in ("ci-route", "service-verdict", "hosted-verdict", "require-verdict"):
+            if ids.count(key) != 1:
+                sys.exit(f"::error::{CI}: the CI routes require one {key} step")
+        if ids[0] != "ci-route" or ids[-1] != "require-verdict":
+            sys.exit(f"::error::{CI}: select the route before work and check the verdict last")
+        if {step.get("name") for step in steps if step.get("if") in (SERVICE, f"always() && {SERVICE}")} != SERVICE_STEPS:
+            sys.exit(f"::error::{CI}: the build service route must guard exactly its own steps")
+    for step in steps:
+        condition = step.get("if", "")
+        if step.get("id") in ("ci-route", "require-verdict") or condition in (SERVICE, f"always() && {SERVICE}"):
+            continue
+        step = dict(step)
+        if step.get("id") == "hosted-verdict":
+            del step["id"]
+        if has_route and step.get("id") == "free-disk":
+            if condition or not step.get("run", "").startswith(DISK_GUARD):
+                sys.exit(f"::error::{CI}: the background disk step must start on both routes and exit early on the service route")
+            step["run"] = step["run"].removeprefix(DISK_GUARD)
+        elif has_route and "wait" in step:
+            if condition:
+                sys.exit(f"::error::{CI}: a background wait step cannot have a condition")
+        elif condition == HOSTED:
+            del step["if"]
+        elif isinstance(condition, str) and condition.startswith(f"{HOSTED} && "):
+            step["if"] = condition.removeprefix(f"{HOSTED} && ")
+        elif isinstance(condition, str) and condition.startswith(f"always() && {HOSTED}"):
+            step["if"] = condition.replace(f" && {HOSTED}", "", 1)
+        elif has_route:
+            sys.exit(f"::error::{CI}: {label(step)} needs the hosted CI route guard")
+        yield step
 
 
 def shared(path, job, own):
@@ -68,7 +114,11 @@ def mirrors(ci_step, cache_step):
     return ci_step == cache_step or permits_ci_cache_skip(ci_step, cache_step)
 
 
-ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
+ci_timeout, ci = job_settings(CI, "ci")
+base_steps = sum(step.get("name") == OWN_BASE for step in ci)
+if base_steps != 1:
+    sys.exit(f"::error::{CI}: job ci has {base_steps} steps named {OWN_BASE!r}, not 1")
+ci = [step for step in hosted_ci_steps(ci) if step.get("name") != OWN_BASE]
 problems = []
 mirrored = set()
 for job, own in MAIN_CACHE_JOBS.items():

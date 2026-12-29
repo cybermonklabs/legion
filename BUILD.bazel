@@ -108,6 +108,22 @@ harness_test(
 )
 
 # keep
+harness_test(
+    name = "ci_service_result_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_service_result_test",
+    ],
+    data = [
+        ".github/scripts/ci-service-result.py",
+        ".github/scripts/ci_service_result_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
 tool_harness_test(
     name = "check_ci_workflow_steps",
     size = "small",

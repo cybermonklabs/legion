@@ -31,13 +31,14 @@ const FailedTargetsLimit = 32 << 20
 
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
-	client   *githubapp.Client
-	writer   *writerApp
-	clock    clock.Clock
-	attempts *completedAttempts
-	ownCI    *ownCIKept
-	staging  bool
-	log      *slog.Logger
+	client            *githubapp.Client
+	writer            *writerApp
+	clock             clock.Clock
+	attempts          *completedAttempts
+	ownCI             *ownCIKept
+	serviceCIEvidence func(context.Context, string) ([]byte, error)
+	staging           bool
+	log               *slog.Logger
 }
 
 type writerApp struct {
@@ -188,6 +189,9 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	jobs, err := r.listAttemptJobs(ctx, owner, name, run.ID, max(run.Attempt, 1))
 	if err != nil {
 		return mergebot.RunFailures{}, err
+	}
+	if r.staging && owner == "cybermonklabs" && name == "legion" && onlyCIJob(jobs) && failedOnlyAtServiceVerdict(jobs[0]) {
+		return r.stagingServiceFailures(ctx, owner, name, run, jobs[0])
 	}
 	var byName map[string]delivery.FetchedArtifact
 	return RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {

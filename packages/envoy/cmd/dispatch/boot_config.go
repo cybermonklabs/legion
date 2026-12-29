@@ -159,6 +159,7 @@ type bootConfig struct {
 	ConversationFrameOrigins  []string
 	TrustedProxyRanges        []netip.Prefix
 	FileStoreBucket           string
+	ServiceCIEvidenceBucket   string
 	LargeFileStorage          string
 	ListenAddr                string
 	ListenSocket              *listenfd.Socket

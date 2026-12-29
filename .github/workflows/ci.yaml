@@ -11,7 +11,9 @@ on:
     branches: ['automation/merge-bot/**']
 
 permissions:
+  actions: read
   contents: read
+  checks: read
 
 # A ready pull request's new head cancels an older first attempt. Reruns use a separate group so an
 # old rerun cannot replace a pending run for the current head: GitHub replaces a waiting run even when
@@ -41,11 +43,26 @@ jobs:
       run:
         working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}
     steps:
+      - name: Choose the CI execution route
+        id: ci-route
+        working-directory: .
+        env:
+          USE_SERVICE: >-
+            ${{ (vars.LEGION_BUILD_SERVICE_PR == 'true'
+            && github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.id == github.event.repository.id
+            && github.event.pull_request.base.repo.id == github.event.repository.id
+            && github.event.pull_request.base.ref == github.event.repository.default_branch)
+            || (vars.LEGION_BUILD_SERVICE_STAGING == 'true' && github.event_name == 'push'
+            && startsWith(github.ref, 'refs/heads/automation/merge-bot/')) }}
+        run: printf 'service=%s\n' "$USE_SERVICE" >> "$GITHUB_OUTPUT"
+
       - name: Free disk space
         id: free-disk
         background: true
         working-directory: .
         run: |
+          if [[ '${{ steps.ci-route.outputs.service }}' == true ]]; then exit 0; fi
           df -h /
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
@@ -75,7 +92,52 @@ jobs:
           fi
           df -h /
 
+      - name: Check out the build service reporter
+        if: &service steps.ci-route.outputs.service == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: service-reporter
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: /.github/scripts/ci-service-result.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Record the exact build service request
+        if: *service
+        working-directory: .
+        run: python3 -I service-reporter/.github/scripts/ci-service-result.py request "$RUNNER_TEMP/ci-service-request/request.json"
+
+      - name: Publish the build service request
+        if: *service
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-service-request-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-service-request/request.json
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Await the build service verdict
+        id: service-verdict
+        if: *service
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEGION_BUILD_SERVICE_APP_ID: ${{ vars.LEGION_BUILD_SERVICE_APP_ID }}
+        run: python3 -I service-reporter/.github/scripts/ci-service-result.py wait "$RUNNER_TEMP/bazel-bep/service-result.json"
+
+      - name: Publish the build service result
+        if: always() && steps.ci-route.outputs.service == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-service-result-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-bep/service-result.json
+          retention-days: 14
+          if-no-files-found: error
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: &hosted steps.ci-route.outputs.service == 'false'
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
           # The full worktree needs the head's blobs before it can run CI.
@@ -83,7 +145,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the pull request merge commit
-        if: github.event_name == 'pull_request'
+        if: &hosted-pr steps.ci-route.outputs.service == 'false' && github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
@@ -92,6 +154,7 @@ jobs:
           persist-credentials: false
 
       - name: Find the comparison base
+        if: *hosted
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -163,7 +226,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Verify CI helper paths
-        if: github.event_name == 'pull_request'
+        if: *hosted-pr
         run: |
           set -euo pipefail
           git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/$GITHUB_BASE_REF"
@@ -215,6 +278,7 @@ jobs:
           done
 
       - uses: ./.github/actions/setup-bazel
+        if: *hosted
         with:
           bazel-diff: 'true'
           host-go: 'true'
@@ -222,7 +286,7 @@ jobs:
           restore-repository-cache: 'false'
 
       - name: Use the pull request build toolchain
-        if: github.event_name == 'pull_request'
+        if: *hosted-pr
         run: |
           set -euo pipefail
           # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
@@ -271,6 +335,7 @@ jobs:
           fi
 
       - name: Stage the base files used by sandboxed tests
+        if: *hosted
         run: |
           set -euo pipefail
           snapshots="$RUNNER_TEMP/change-base"
@@ -285,6 +350,7 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
+        if: *hosted
         timeout-minutes: 6
         run: |
           set -euo pipefail
@@ -333,6 +399,7 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
+        if: *hosted
         run: |
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
@@ -395,7 +462,8 @@ jobs:
 
       - name: Install the proposed Go release for the build
         if: >-
-          github.event_name == 'pull_request'
+          steps.ci-route.outputs.service == 'false'
+          && github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -404,7 +472,8 @@ jobs:
 
       - name: Export the Go release used by the build
         if: >-
-          github.event_name == 'pull_request'
+          steps.ci-route.outputs.service == 'false'
+          && github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
         run: |
           set -euo pipefail
@@ -413,9 +482,11 @@ jobs:
           printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Locate Bazel test reports
+        if: *hosted
         run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
 
       - name: Start isolated test Docker
+        if: *hosted
         id: test-docker
         run: |
           set -euo pipefail
@@ -433,9 +504,12 @@ jobs:
       - wait: free-disk
 
       - name: Report free space before build
+        if: *hosted
         run: df -h /
 
       - name: Build and test
+        id: hosted-verdict
+        if: *hosted
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
         run: |
@@ -541,7 +615,7 @@ jobs:
           exit "$result"
 
       - name: Release report disk reserve
-        if: always()
+        if: &hosted-cleanup always() && steps.ci-route.outputs.service == 'false'
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
@@ -555,6 +629,7 @@ jobs:
       - name: Stop isolated test Docker
         if: >-
           always()
+          && steps.ci-route.outputs.service == 'false'
           && (steps.test-docker.outcome == 'success'
           || steps.test-docker.outcome == 'failure'
           || steps.test-docker.outcome == 'cancelled')
@@ -567,7 +642,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: always()
+        if: *hosted-cleanup
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -669,7 +744,7 @@ jobs:
           PY
 
       - name: Check for slow test cases
-        if: always()
+        if: *hosted-cleanup
         timeout-minutes: 2
         run: |
           set -euo pipefail
@@ -688,7 +763,7 @@ jobs:
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
-        if: always()
+        if: *hosted-cleanup
         run: |
           set -euo pipefail
           [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
@@ -701,7 +776,7 @@ jobs:
           fi
 
       - name: Record failed targets and how Bazel ended
-        if: always()
+        if: *hosted-cleanup
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -714,9 +789,25 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: *hosted-cleanup
         with:
           name: bazel-bep
-          path: ${{ runner.temp }}/bazel-bep/
+          path: |
+            ${{ runner.temp }}/bazel-bep/
+            !${{ runner.temp }}/bazel-bep/build-exec.binpb.zst
+            !${{ runner.temp }}/bazel-bep/test-exec.binpb.zst
           retention-days: 14
           if-no-files-found: warn
+
+      - name: Require the selected CI route to have passed
+        id: require-verdict
+        working-directory: .
+        env:
+          USE_SERVICE: ${{ steps.ci-route.outputs.service }}
+          SERVICE_RESULT: ${{ steps.service-verdict.outcome }}
+          HOSTED_RESULT: ${{ steps.hosted-verdict.outcome }}
+        run: |
+          case "$USE_SERVICE:$SERVICE_RESULT:$HOSTED_RESULT" in
+            true:success:skipped|false:skipped:success) ;;
+            *) echo "::error::Expected one successful CI result from the selected route."; exit 1 ;;
+          esac

@@ -231,4 +231,36 @@ for name in '' '-rest' '-${{ matrix.part }}-2'; do
   check "bazel-bep$name fails" "$(is "$status" 1)"
 done
 
+echo "case: removing a route guard or conditioning the background wait fails"
+hosted_ci=$(sed "/^      - /a\\        if: steps.ci-route.outputs.service == 'false'" <<< "$ci_steps")
+hosted_ci=${hosted_ci/'- name: Build and test'/$'- name: Build and test\n        id: hosted-verdict'}
+service_ci='      - id: ci-route
+        run: echo route
+      - name: Check out the build service reporter
+        if: steps.ci-route.outputs.service == "true"'
+service_ci=$(steps "${service_ci/\"true\"/\'true\'}" \
+  "      - name: Record the exact build service request
+        if: steps.ci-route.outputs.service == 'true'" \
+  "      - name: Publish the build service request
+        if: steps.ci-route.outputs.service == 'true'" \
+  "      - name: Await the build service verdict
+        id: service-verdict
+        if: steps.ci-route.outputs.service == 'true'" \
+  "      - name: Publish the build service result
+        if: always() && steps.ci-route.outputs.service == 'true'")
+wait_step='      - wait: free-disk'
+verdict_step='      - id: require-verdict
+        run: echo verdict'
+with_route=$(steps "$service_ci" "$hosted_ci" "$wait_step" "$verdict_step")
+cache_with_wait=$(steps "$cache_steps" "$wait_step")
+run_check "$(pair with-route "$with_route" "$cache_with_wait")"
+check "both routes are guarded" "$(is "$status" 0)"
+unguarded=$(sed '/^        id: hosted-verdict$/{n;d;}' <<< "$with_route")
+run_check "$(pair unguarded "$unguarded" "$cache_with_wait")"
+check "the hosted build must be guarded" "$(is "$status" 1)"
+check "names the exposed build step" "$(contains "$out" 'Build and test needs the hosted CI route guard')"
+conditional_wait=$(sed "/^      - wait: free-disk$/a\\        if: steps.ci-route.outputs.service == 'false'" <<< "$with_route")
+run_check "$(pair conditional-wait "$conditional_wait" "$cache_with_wait")"
+check "the wait step must be unconditional" "$(is "$status" 1)"
+
 summary "check-ci-workflow-steps.sh"

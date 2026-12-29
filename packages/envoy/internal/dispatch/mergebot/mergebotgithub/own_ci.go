@@ -233,7 +233,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if !passed && !failedExactly(job.Conclusion) {
 		return fact(mergebot.OwnCINotPassed, *job.Conclusion), nil
 	}
-	buildFailed := false
+	failedStep := ""
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).Ended() {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("the completed ci job has an unfinished step")
@@ -244,16 +244,19 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		if passed {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("a step contradicts the ci job's success")
 		}
-		if buildFailed || step.Name != runner.BazelBuildStep || !failedExactly(step.Conclusion) {
+		if failedStep != "" || (step.Name != runner.BazelBuildStep && step.Name != serviceCIVerdictStep) || !failedExactly(step.Conclusion) {
 			return fact(mergebot.OwnCINotPassed, "other_step"), nil
 		}
-		buildFailed = true
+		failedStep = step.Name
 	}
 	if passed {
 		return fact(mergebot.OwnCIPassed, ""), nil
 	}
-	if !buildFailed {
+	if failedStep == "" {
 		return fact(mergebot.OwnCIUnread, "steps"), errors.New("the failed ci job has no unsuccessful step")
+	}
+	if failedStep == serviceCIVerdictStep {
+		return r.ownCIService(ctx, owner, name, run, job, number, head, baseRef)
 	}
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {
@@ -433,13 +436,22 @@ func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
 }
 
 type ownCIStream struct {
-	command                    string
-	finished, success, failure bool
-	kind, base                 string
+	command                      string
+	finished, success, failure   bool
+	kind, base, tested, patterns string
+	commandOptions               []string
+	requestedPatterns            []string
+	noTests                      bool
+	exitCode                     *int
+	lastMessage                  bool
+	invalidBounds                bool
 }
 
 type ownCIBazelEvent struct {
 	ID struct {
+		Pattern *struct {
+			Names []string `json:"pattern"`
+		} `json:"pattern"`
 		TargetCompleted *struct {
 			Aspect string `json:"aspect"`
 		} `json:"targetCompleted"`
@@ -469,6 +481,7 @@ type ownCIBazelEvent struct {
 	TestSummary *struct {
 		OverallStatus string `json:"overallStatus"`
 	} `json:"testSummary"`
+	LastMessage bool `json:"lastMessage"`
 }
 
 var failedTestStatus = []string{"FAILED", "TIMEOUT", "REMOTE_FAILURE", "FAILED_TO_BUILD"}
@@ -488,6 +501,8 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 		if err := json.Unmarshal(line, &event); err != nil {
 			return ownCIStream{}, err
 		}
+		s.invalidBounds = s.invalidBounds || s.lastMessage
+		s.lastMessage = event.LastMessage
 		if event.Started != nil {
 			if s.command != "" || event.Started.Command == "" {
 				return ownCIStream{}, errors.New("the stream starts more than one invocation, or one with no command")
@@ -495,10 +510,17 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 			s.command = event.Started.Command
 		}
 		if f := event.Finished; f != nil {
+			s.invalidBounds = s.invalidBounds || s.finished || f.ExitCode == nil
+			if f.ExitCode != nil {
+				s.exitCode = &f.ExitCode.Code
+				s.invalidBounds = s.invalidBounds || (f.ExitCode.Name == "SUCCESS") != (f.ExitCode.Code == 0)
+			}
 			s.finished = true
 			s.success = f.ExitCode != nil && f.ExitCode.Name == "SUCCESS" && f.ExitCode.Code == 0
+			s.noTests = f.ExitCode != nil && f.ExitCode.Name == "NO_TESTS_FOUND" && f.ExitCode.Code == 4
 		}
 		if o := event.OptionsParsed; o != nil {
+			s.commandOptions = o.CmdLine
 			for _, option := range o.CmdLine {
 				if value, ok := strings.CutPrefix(option, ownCIBaseKindOption); ok {
 					s.kind = value
@@ -506,7 +528,16 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 				if value, ok := strings.CutPrefix(option, ownCIBaseSHAOption); ok {
 					s.base = value
 				}
+				if value, ok := strings.CutPrefix(option, "--build_metadata=COMMIT_SHA="); ok {
+					s.tested = value
+				}
+				if value, ok := strings.CutPrefix(option, "--target_pattern_file="); ok {
+					s.patterns = value
+				}
 			}
+		}
+		if pattern := event.ID.Pattern; pattern != nil {
+			s.requestedPatterns = append(s.requestedPatterns, pattern.Names...)
 		}
 		if event.TestResult != nil && event.TestResult.Status == "" || event.TestSummary != nil && event.TestSummary.OverallStatus == "" {
 			return ownCIStream{}, errors.New("a test result or summary of the stream holds no status")

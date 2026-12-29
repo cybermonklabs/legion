@@ -23,6 +23,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "`on` starts the listener immediately and waits for `envoy-dispatch migrate` to complete this build's release prerequisites. The process registers before opening application routes. `off` runs migrations and release passes in the server before listening."},
 		{Name: "DISPATCH_NATIVE_REMOVAL_STEP", Required: "no",
 			Description: "Stacks on an earlier envoy-infra still render it, `on` or `off`. This release accepts the setting and reads none of it: `config check` and `migrate` take any value, and the boot resolves what it resolves without it."},
+		{Name: "DISPATCH_SERVICE_CI_EVIDENCE_BUCKET", Required: "no",
+			Description: "Private Google Cloud Storage bucket holding the build service's verified CI evidence by SHA-256. Dispatch reads it with its own workload identity. Use a bare bucket name. The merge bot reads the sealed evidence before it classifies a failed reporter step as the approved CI timeout."},
 		{Name: "DISPATCH_FILE_STORE_BUCKET", Required: "no",
 			Description: "Bucket uploaded files (images, attachments) are stored in, keyed by their SHA-256. `gs://<bucket>` is a Google Cloud Storage bucket, reached with Application Default Credentials (on GKE the pod's Workload Identity principal), which needs `storage.objects.create` and `storage.objects.get` on it and nothing more; any other value is an S3 bucket's name, and the AWS SDK finds its region and credentials itself (`AWS_*`, the shared config files, the task role). `backfill-files` reads it too and opens the same store. Unset, every upload's bytes stay in Postgres, as before the bucket existed." +
 				" Both Dispatch and `backfill-files` use the same store selection. The store keeps one object per " +

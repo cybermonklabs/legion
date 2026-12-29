@@ -103,6 +103,7 @@ type ReferencedWorkflow struct {
 // where GitHub sent none. RunAttempt is the attempt of the run GitHub says the job belongs to, 0
 // where it sent none.
 type FetchedJob struct {
+	ID          int64
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
@@ -356,6 +357,7 @@ type jobsPayload struct {
 }
 
 type jobItem struct {
+	ID          int64      `json:"id"`
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
@@ -451,6 +453,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
+			ID:         j.ID,
 			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, RunAttempt: j.RunAttempt, Status: j.Status,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}

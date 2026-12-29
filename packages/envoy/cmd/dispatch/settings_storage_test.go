@@ -60,6 +60,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("backfill-files with no bucket: exit %d, output %q, want a refusal naming DISPATCH_FILE_STORE_BUCKET", code, stdout.String()+stderr.String())
 		}
 	},
+	"DISPATCH_SERVICE_CI_EVIDENCE_BUCKET": func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{"DISPATCH_SERVICE_CI_EVIDENCE_BUCKET": " example-ci-evidence "})
+		if boot.ServiceCIEvidenceBucket != "example-ci-evidence" {
+			t.Errorf("the private evidence bucket is %q, want the trimmed name", boot.ServiceCIEvidenceBucket)
+		}
+	},
 	largeFileStorageVariable: func(t *testing.T) {
 		const place = "gs://example-results/<ISSUE-KEY>/"
 		boot := resolveWith(t, map[string]string{largeFileStorageVariable: " " + place + " "})

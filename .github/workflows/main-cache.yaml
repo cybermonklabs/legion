@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   select:
+    if: vars.LEGION_BUILD_SERVICE_MAIN_CACHE != 'true'
     runs-on: ubuntu-24.04
     cache-mode: read
     # actions: read lists this workflow's passed runs on main (Find the comparison base).
@@ -397,6 +398,7 @@ jobs:
           if-no-files-found: error
 
   main-cache:
+    if: vars.LEGION_BUILD_SERVICE_MAIN_CACHE != 'true'
     needs: select
     strategy:
       fail-fast: false
@@ -789,6 +791,53 @@ jobs:
         if: always()
         with:
           name: bazel-bep-${{ matrix.part }}
-          path: ${{ runner.temp }}/bazel-bep/
+          path: |
+            ${{ runner.temp }}/bazel-bep/
+            !${{ runner.temp }}/bazel-bep/build-exec.binpb.zst
+            !${{ runner.temp }}/bazel-bep/test-exec.binpb.zst
           retention-days: 14
           if-no-files-found: warn
+
+  main-cache-service:
+    if: vars.LEGION_BUILD_SERVICE_MAIN_CACHE == 'true'
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    timeout-minutes: 100
+    steps:
+      - name: Check out the protected build service reporter
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: /.github/scripts/ci-service-result.py
+          sparse-checkout-cone-mode: false
+
+      - name: Record the exact build service request
+        run: python3 -I .github/scripts/ci-service-result.py request "$RUNNER_TEMP/ci-service-request/request.json"
+
+      - name: Publish the build service request
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-service-request-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-service-request/request.json
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Await the build service verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEGION_BUILD_SERVICE_APP_ID: ${{ vars.LEGION_BUILD_SERVICE_APP_ID }}
+        run: python3 -I .github/scripts/ci-service-result.py wait "$RUNNER_TEMP/service-result.json"
+
+      - name: Publish the build service result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-service-result-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/service-result.json
+          retention-days: 14
+          if-no-files-found: error

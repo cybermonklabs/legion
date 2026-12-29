@@ -125,6 +125,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_POD_VIEW_CALLS_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_LARGE_FILE_STORAGE":                {"invalid-secret \x1b[2J", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
+	"DISPATCH_SERVICE_CI_EVIDENCE_BUCKET":        {"gs://bucket/hidden-path", nil},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":           {"invalid-secret", map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/fixture/decision"}},
 	"DISPATCH_DECISION_MODEL_TOKEN_FILE":         {"", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "https://decide.example"}},
 	"DISPATCH_AGENT_TOKEN":                       {"duplicate duplicate", nil},

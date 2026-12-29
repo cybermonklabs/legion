@@ -124,12 +124,13 @@ func (c *Client) checkRunAnnotations(ctx context.Context, token, owner, repo str
 
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
-	Status                                                string
+	Status, Text                                          string
 }
 
 type checkRunOutput struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`
+	Text    string `json:"text,omitempty"`
 }
 
 func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, run CheckRunPost) (int64, error) {
@@ -145,7 +146,7 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	}
 	payload := map[string]any{
 		"name": run.Name, "head_sha": run.HeadSHA, "status": status, "external_id": run.ExternalID,
-		"output": checkRunOutput{Title: run.Title, Summary: run.Summary},
+		"output": checkRunOutput{Title: run.Title, Summary: run.Summary, Text: run.Text},
 	}
 	if status == "completed" {
 		payload["conclusion"] = run.Conclusion

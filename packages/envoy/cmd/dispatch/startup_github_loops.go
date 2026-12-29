@@ -14,10 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -173,7 +175,20 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)
 			startup.exitBoot()
 		}
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
+		var readEvidence func(context.Context, string) ([]byte, error)
+		if boot.ServiceCIEvidenceBucket != "" {
+			evidence, err := files.NewGCS(ctx, boot.ServiceCIEvidenceBucket)
+			if err != nil {
+				slog.Error("dispatch: open the private build service CI evidence reader", "error", err)
+				startup.exitBoot()
+			}
+			readEvidence = func(ctx context.Context, sha string) ([]byte, error) {
+				ctx, cancel := context.WithTimeout(ctx, files.OpenTimeout)
+				defer cancel()
+				return evidence.ReadWithin(ctx, sha, mergebotgithub.ServiceCIEvidenceLimit)
+			}
+		}
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer, readEvidence)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
 		if startup.natsClient != nil {

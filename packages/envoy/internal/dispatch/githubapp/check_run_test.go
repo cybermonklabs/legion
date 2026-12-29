@@ -95,6 +95,7 @@ func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	})
 	id, err := client.CreateCheckRun(context.Background(), "installation-token", "acme", "web", CheckRunPost{
 		Name: "merge-window", HeadSHA: checkRunCommit, Conclusion: "failure", Title: "Held by #7", Summary: "#9 waits for #7.", ExternalID: checkRunCommit,
+		Text: `{"verdict":"failure"}`,
 	})
 	if err != nil || id != 4242 {
 		t.Fatalf("CreateCheckRun = %d, %v; want 4242", id, err)
@@ -105,7 +106,7 @@ func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	completed, _ := body["completed_at"].(string)
 	delete(body, "completed_at")
 	want := map[string]any{"name": "merge-window", "head_sha": checkRunCommit, "status": "completed", "conclusion": "failure", "external_id": checkRunCommit,
-		"output": map[string]any{"title": "Held by #7", "summary": "#9 waits for #7."}}
+		"output": map[string]any{"title": "Held by #7", "summary": "#9 waits for #7.", "text": `{"verdict":"failure"}`}}
 	if !reflect.DeepEqual(body, want) || completed == "" {
 		t.Fatalf("CreateCheckRun posted %v at %q, want %v and a completed_at", body, completed, want)
 	}
