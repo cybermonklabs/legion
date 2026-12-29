@@ -56,12 +56,16 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
-  A fact and a project-wide pass hold the first of the two locks, and a pass of admission holds the second alone.
+  A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
-  These locks keep such a write apart from both, and not a fact from a pass of admission.
+  These locks keep such a write apart from both.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
+
+- A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
+  `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
