@@ -37,7 +37,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
 		var err error
-		state.unreadableSubjects = bus.RegisterUnreadableSubjects(state.met, dispatchUnreadableSeries(state.appCfg)...)
+		state.unreadableSubjects = bus.RegisterUnreadableSubjects(state.met, dispatchUnreadableSeries(state.appCfg, !bus.ConnectsAsStaticUser(env.lookup))...)
 		state.storeFullRefusals = bus.RegisterStoreFullRefusals(state.met)
 		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"), bus.WithUnreadableSubjects(state.unreadableSubjects, dispatchUnreadableWriter),
 			bus.WithStoreFullRefusals(state.storeFullRefusals))
@@ -110,8 +110,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 const dispatchUnreadableWriter = "dispatch"
 
-func dispatchUnreadableSeries(app *auth.AppConfig) []bus.UnreadableSeries {
+func dispatchUnreadableSeries(app *auth.AppConfig, writesPrivateProjects bool) []bus.UnreadableSeries {
 	series := bus.ClientUnreadableSeries(dispatchUnreadableWriter)
+	if writesPrivateProjects {
+		series = append(series, bus.PrivateProjectsUnreadableSeries())
+	}
 	if app == nil || app.PEM == "" {
 		return series
 	}
@@ -138,4 +141,11 @@ func busGitHubRate(client *bus.Client) githubRateStore {
 
 func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
 	return client.ClickHouseDurableReads
+}
+
+func (state *startupState) countUnreadablePrivateProjects(keys int64) {
+	series := bus.PrivateProjectsUnreadableSeries()
+	for range keys {
+		bus.JetStreamAPI{Unreadable: state.unreadableSubjects}.CountUnreadable(series.Stream, series.Writer)
+	}
 }
