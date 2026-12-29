@@ -51,7 +51,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	)
 	outboxWindows := met.NewCounter(
 		"envoy_dispatch_outbox_windows_total",
-		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
+		"Runs of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
 	)
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
