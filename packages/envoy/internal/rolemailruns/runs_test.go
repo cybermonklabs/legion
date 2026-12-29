@@ -154,6 +154,12 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 			"", "",
 		},
 		{
+			rolemailruns.Run{Stuck: "release b", Script: rolemailruns.Script{Name: "the rights no longer reach a role", Steps: []rolemailruns.Step{begins, {At: 10, Do: "rights", Rights: "narrow"}}}},
+			[]string{"", quick, slow, beside},
+			[]string{"read b", "release b"},
+			"", "",
+		},
+		{
 			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup b 3", "request_lost")}, Script: rolemailruns.Script{Name: "a role comes back beside its open read", Steps: []rolemailruns.Step{begins, {At: 5, Do: "store", Role: "b", Messages: []string{"long"}}, {At: 10, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 11, Do: "host_release", Role: "b"}, {At: 12, Do: "host_claim", Role: "b"}}}},
 			[]string{"", quick, slow, beside},
 			nil,
