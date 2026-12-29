@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -29,9 +30,9 @@ import (
 
 func projectRepositoriesServer(t *testing.T, issuer *apitest.ServiceTokenIssuer, readers ...string) *testserver.BrokerTokenRig {
 	t.Helper()
-	subjects := make([]api.ServiceSubject, len(readers))
+	subjects := make([]core.ServiceSubject, len(readers))
 	for i, reader := range readers {
-		subjects[i] = api.ServiceSubject{Subject: reader}
+		subjects[i] = core.ServiceSubject{Subject: reader}
 	}
 	return testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), ProjectRepositoryReaders: subjects})
 }
@@ -209,14 +210,14 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 	}
 	for _, server := range []struct {
 		name    string
-		oidc    api.ServiceTokenVerifier
-		readers []api.ServiceSubject
+		oidc    core.ServiceTokenVerifier
+		readers []core.ServiceSubject
 		tokens  []tokenOf
 	}{
 		{
 			name:    "two named issuers",
 			oidc:    oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "cipher", URL: cipher.URL()}, {Name: "dispatch", URL: dispatch.URL()}}, apitest.ServiceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t))),
-			readers: []api.ServiceSubject{{Issuer: "cipher", Subject: apitest.ProjectRepositoryReader}},
+			readers: []core.ServiceSubject{{Issuer: "cipher", Subject: apitest.ProjectRepositoryReader}},
 			tokens: []tokenOf{
 				{cipher, http.StatusOK, "cipher/" + apitest.ProjectRepositoryReader},
 				{dispatch, http.StatusUnauthorized, "dispatch/" + apitest.ProjectRepositoryReader},
@@ -225,7 +226,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 		{
 			name:    "the control: one bare issuer URL",
 			oidc:    cipher.Verifier(t),
-			readers: []api.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+			readers: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 			tokens:  []tokenOf{{cipher, http.StatusOK, apitest.ProjectRepositoryReader}},
 		},
 	} {
@@ -256,7 +257,7 @@ func TestTheProjectRepositoriesOfAProjectWithAChainTooDeepAreARefusal(t *testing
 		       case when n = 1 then null else 'DEEP-' || (n - 1) end,
 		       '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
 		from generate_series(1, $1::int) n
-		order by n`, api.ParentDepthCapForTest+2)
+		order by n`, core.ParentDepthCapForTest+2)
 	apitest.SeedExec(t, rig.Database, "an issue naming a repository", `
 		insert into issues (key, project_key, number, title, status, repo, created_by, rank)
 		values ('DEEP-100', 'DEEP', 100, 'Names a repository', 'todo', 'acme/gadgets', '{"kind":"user","id":"alice"}', 'Z')`)

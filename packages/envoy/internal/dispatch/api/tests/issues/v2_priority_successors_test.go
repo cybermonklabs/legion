@@ -7,10 +7,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -35,7 +35,7 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 		keys := []string{}
-		for _, row := range apitest.DecodeBody[api.IssueListPageV2ForTest](t, response).Items {
+		for _, row := range apitest.DecodeBody[core.IssueListPageV2ForTest](t, response).Items {
 			if row.LastEventID == nil {
 				t.Errorf("GET %s item %s has null last_event_id, want its newest event id", target, row.Key)
 			}
@@ -79,7 +79,7 @@ func TestTheV2PriorityRoutesAnswerExactnessAndTakeExpected(t *testing.T) {
 		map[string]any{"id": id, "title": "Exact heading", "description": exact}, http.StatusCreated))
 	requireExactness(t, "the /api/v2 create's answer", created, true)
 
-	listed := apitest.DecodeBody[api.PageForTest[displaymodel.PriorityRow]](t, apitest.TreesRequest(t, handler, "/api/v2/priorities", true))
+	listed := apitest.DecodeBody[core.PageForTest[displaymodel.PriorityRow]](t, apitest.TreesRequest(t, handler, "/api/v2/priorities", true))
 	index := slices.IndexFunc(listed.Items, func(row displaymodel.PriorityRow) bool { return row.ID == id })
 	if index < 0 {
 		t.Fatalf("GET /api/v2/priorities lists no %s: %+v", id, listed.Items)

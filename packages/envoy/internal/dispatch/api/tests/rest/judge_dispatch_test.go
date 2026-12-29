@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
@@ -108,7 +109,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	testcleanup.Add(t, dispatchServer.Close)
 	origin := "http://" + dispatchServer.Listener.Addr().String()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), AccessAccounts: []api.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
+		Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
 		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.URL, Origins: []string{origin},

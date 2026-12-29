@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -54,7 +55,7 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			h := mergewindowtest.NewHarness(t, f.Database)
 			const repo, head = mergewindowtest.Repo, apitest.TaskWorkflowHead
 			f.ServeTaskPullIdentity(repo, apitest.SettlementPull)
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			h.Open(apitest.SettlementPull, f.Issue.Key, apitest.LifecycleNextHead, "joined", "main")
 			apitest.VerifyFixturePullRepository(t, f.Database, repo, apitest.SettlementPull)
 			base := h.Origin.SHA("main")
@@ -105,8 +106,8 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			apitest.WantStatus(t, "cancel the review's launch", f.Call(t, http.MethodDelete,
 				"/runs/"+review+"/launches/1?cancel=true", f.Daemon, nil), http.StatusOK)
 			err := api.GateReaderRecordTaskCarryForTest(gate, t.Context(), f.Issue.Key, repo, apitest.SettlementPull, base, head, evidence, true)
-			var refusal *api.ApiErrorForTest
-			if !errors.Is(err, api.ErrReportStaleForTest) || !errors.As(err, &refusal) || api.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" {
+			var refusal *core.ApiErrorForTest
+			if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" {
 				t.Fatalf("the carry after the %s: err=%v, want 409 RUN_REPORT_CONFLICT", change, err)
 			}
 			if got := carriedHeads(); got != 0 {

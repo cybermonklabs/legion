@@ -4,12 +4,13 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 var legionBoardColumnsText = func() string {
 	var text strings.Builder
-	text.WriteString(countInWords(len(legion.Columns), "column"))
+	text.WriteString(core.CountInWords(len(legion.Columns), "column"))
 	text.WriteString(": ")
 	for i, column := range legion.Columns {
 		if i > 0 {
@@ -20,11 +21,11 @@ var legionBoardColumnsText = func() string {
 	return text.String()
 }()
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightPath,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon, with the flow numbers of the telemetry store's views. " +
 			"The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. " +
 			"The board has " + legionBoardColumnsText + ". The step column holds an issue at a step of a role its plan defines, " +
@@ -51,9 +52,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the four lists are then empty and the rest of the board is served. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
-		Handler: s.getLegionBoard,
-		Shape: routeShape{
-			Status: http.StatusOK, Response: legionBoardResponse{},
+		Handler: (&server{Server: s}).getLegionBoard,
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.LegionBoardResponse{},
 			NoETag: "Its computed_at is the clock (getLegionBoard).",
 		},
 		OfINFRA979: true,

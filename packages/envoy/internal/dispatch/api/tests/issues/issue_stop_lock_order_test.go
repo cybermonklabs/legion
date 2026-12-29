@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -156,7 +157,7 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 	waitForStopPatch(t, rowHolder, stops)
 	var held string
 	if err := rig.Database.Pool.QueryRow(ctx, `select coalesce(string_agg(left(regexp_replace(query, '\s+', ' ', 'g'), 160), ' | '), '')
-		from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'`, api.IssuePatchApplicationName).Scan(&held); err != nil {
+		from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'`, core.IssuePatchApplicationName).Scan(&held); err != nil {
 		t.Fatalf("read the statement the stop waits in: %v", err)
 	}
 	t.Logf("MEASURED: the stop of %s waits behind the row of %s in: %s", root, openChild, held)
@@ -171,7 +172,7 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 			landedEarly = true
 			return 0, true
 		}
-		waiting, err := storetest.LockWaitersFrom(ctx, rowHolder, api.IssuePatchApplicationName)
+		waiting, err := storetest.LockWaitersFrom(ctx, rowHolder, core.IssuePatchApplicationName)
 		if err != nil {
 			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
 		}
@@ -256,14 +257,14 @@ func TestAStopTheWriteDidNotPlanIsRefusedAndItsRetryStops(t *testing.T) {
 			if notices := stopNotices(t, rig); len(notices) != 0 {
 				t.Fatalf("the refused stop notified %v, want no notices", reachedBy(notices))
 			}
-			if labels := issueLabelsForStopLockTest(t, rig, root); !api.CarriesLegionForTest(labels) {
+			if labels := issueLabelsForStopLockTest(t, rig, root); !core.CarriesLegionForTest(labels) {
 				t.Fatalf("the refused stop left %s with labels %v, want legion kept", root, labels)
 			}
 			accepted := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+root, fields)
 			if accepted.Code != http.StatusOK {
 				t.Fatalf("retry the stop of %s: HTTP %d %s", root, accepted.Code, accepted.Body)
 			}
-			if labels := issueLabelsForStopLockTest(t, rig, root); api.CarriesLegionForTest(labels) {
+			if labels := issueLabelsForStopLockTest(t, rig, root); core.CarriesLegionForTest(labels) {
 				t.Fatalf("the retried stop left %s with labels %v, want legion removed", root, labels)
 			}
 			if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
@@ -328,7 +329,7 @@ func putUnderForStopLockTest(t *testing.T, rig *testserver.LegionStatusRig, chil
 func waitForStopPatch(t *testing.T, holder pgx.Tx, responses <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, "the patch backend to block on the held owner lock", "the stop patch", responses, func() (int, bool) {
-		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, api.IssuePatchApplicationName)
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, core.IssuePatchApplicationName)
 		if err != nil {
 			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
 		}

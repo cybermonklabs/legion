@@ -17,25 +17,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
 	t.Parallel()
-	first, second := &api.WriteEventCaptureForTest{}, &api.WriteEventCaptureForTest{}
-	one := events.WithCommittedObserver(context.Background(), api.WriteEventCaptureObserveFuncForTest(first))
-	two := events.WithCommittedObserver(context.Background(), api.WriteEventCaptureObserveFuncForTest(second))
+	first, second := &core.WriteEventCaptureForTest{}, &core.WriteEventCaptureForTest{}
+	one := events.WithCommittedObserver(context.Background(), core.WriteEventCaptureObserveFuncForTest(first))
+	two := events.WithCommittedObserver(context.Background(), core.WriteEventCaptureObserveFuncForTest(second))
 	events.ObserveCommitted(one, model.Event{ID: 1}, model.Event{ID: 1})
 	events.ObserveCommitted(two, model.Event{ID: 2})
-	sealed := api.WriteEventCaptureFinishForTest(first)
+	sealed := core.WriteEventCaptureFinishForTest(first)
 	var late sync.WaitGroup
 	for range 8 {
 		late.Go(func() { events.ObserveCommitted(context.WithoutCancel(one), model.Event{ID: 3}) })
 	}
 	late.Wait()
-	if !slices.Equal(sealed, []int64{1}) || !slices.Equal(api.WriteEventCaptureFinishForTest(first), []int64{1}) || !slices.Equal(api.WriteEventCaptureFinishForTest(second), []int64{2}) {
-		t.Fatalf("capture crossed requests, repeated an event or changed after sealing: %v %v %v", sealed, api.WriteEventCaptureIdsForTest(first), api.WriteEventCaptureIdsForTest(second))
+	if !slices.Equal(sealed, []int64{1}) || !slices.Equal(core.WriteEventCaptureFinishForTest(first), []int64{1}) || !slices.Equal(core.WriteEventCaptureFinishForTest(second), []int64{2}) {
+		t.Fatalf("capture crossed requests, repeated an event or changed after sealing: %v %v %v", sealed, core.WriteEventCaptureIdsForTest(first), core.WriteEventCaptureIdsForTest(second))
 	}
 }
 
@@ -53,22 +54,22 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 			}
 			original = append(original, '\n')
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/array-write", nil)
-			canonical := api.NewKeyedAnswerForTest(api.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: request})
-			api.ServerNameWriteRecipientsForTest((&api.ServerForTest{}), func(w http.ResponseWriter, r *http.Request) { api.WriteJSON(w, http.StatusOK, value) })(canonical, request)
-			stored := bytes.Clone(api.KeyedAnswerBodyForTest(canonical).Bytes())
-			if api.KeyedAnswerFinalStatusForTest(canonical) != http.StatusOK || !bytes.Equal(stored, original) {
-				t.Fatalf("old SQL reader would receive %d %q, want 200 %q", api.KeyedAnswerFinalStatusForTest(canonical), stored, original)
+			canonical := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: request})
+			api.ServerNameWriteRecipientsForTest((&api.ServerForTest{Server: &core.Server{}}), func(w http.ResponseWriter, r *http.Request) { core.WriteJSON(w, http.StatusOK, value) })(canonical, request)
+			stored := bytes.Clone(core.KeyedAnswerBodyForTest(canonical).Bytes())
+			if core.KeyedAnswerFinalStatusForTest(canonical) != http.StatusOK || !bytes.Equal(stored, original) {
+				t.Fatalf("old SQL reader would receive %d %q, want 200 %q", core.KeyedAnswerFinalStatusForTest(canonical), stored, original)
 			}
 			for _, preference := range []bool{false, true, false, true} {
 				request.Header.Del("Prefer")
 				if preference {
-					request.Header.Set("Prefer", api.RecipientPreference)
+					request.Header.Set("Prefer", core.RecipientPreference)
 				}
 				response := httptest.NewRecorder()
-				if err := api.DeliverWriteAnswerForTest(response, request, api.KeyedAnswerFinalStatusForTest(canonical), canonical.Header(), stored, api.KeyedAnswerRecipientsForTest(canonical)); err != nil {
+				if err := core.DeliverWriteAnswerForTest(response, request, core.KeyedAnswerFinalStatusForTest(canonical), canonical.Header(), stored, core.KeyedAnswerRecipientsForTest(canonical)); err != nil {
 					t.Fatal(err)
 				}
-				if response.Header().Get(api.CanonicalWriteValueHeaderForTest) != "" {
+				if response.Header().Get(core.CanonicalWriteValueHeaderForTest) != "" {
 					t.Fatal("internal canonical marker reached a client")
 				}
 				if !preference {
@@ -88,7 +89,7 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 					}
 				}
 			}
-			if !bytes.Equal(stored, api.KeyedAnswerBodyForTest(canonical).Bytes()) {
+			if !bytes.Equal(stored, core.KeyedAnswerBodyForTest(canonical).Bytes()) {
 				t.Fatal("negotiation changed the kept canonical answer")
 			}
 		})
@@ -100,22 +101,22 @@ func TestWriteRecipientsCanonical204Negotiation(t *testing.T) {
 	for _, firstPrefers := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v2/follower", nil)
 		if firstPrefers {
-			request.Header.Set("Prefer", api.RecipientPreference)
+			request.Header.Set("Prefer", core.RecipientPreference)
 		}
-		canonical := api.NewKeyedAnswerForTest(api.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: request})
-		api.ServerNameWriteRecipientsForTest((&api.ServerForTest{}), func(w http.ResponseWriter, _ *http.Request) {
+		canonical := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: request})
+		api.ServerNameWriteRecipientsForTest((&api.ServerForTest{Server: &core.Server{}}), func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})(canonical, request)
-		if api.KeyedAnswerFinalStatusForTest(canonical) != http.StatusNoContent || api.KeyedAnswerBodyForTest(canonical).Len() != 0 || canonical.Header().Get("Content-Type") != "" {
-			t.Fatalf("old SQL reader would receive %d %q %v", api.KeyedAnswerFinalStatusForTest(canonical), api.KeyedAnswerBodyForTest(canonical).Bytes(), canonical.Header())
+		if core.KeyedAnswerFinalStatusForTest(canonical) != http.StatusNoContent || core.KeyedAnswerBodyForTest(canonical).Len() != 0 || canonical.Header().Get("Content-Type") != "" {
+			t.Fatalf("old SQL reader would receive %d %q %v", core.KeyedAnswerFinalStatusForTest(canonical), core.KeyedAnswerBodyForTest(canonical).Bytes(), canonical.Header())
 		}
 		for _, preferred := range []bool{false, true} {
 			request.Header.Del("Prefer")
 			if preferred {
-				request.Header.Set("Prefer", api.RecipientPreference)
+				request.Header.Set("Prefer", core.RecipientPreference)
 			}
 			response := httptest.NewRecorder()
-			if err := api.DeliverWriteAnswerForTest(response, request, api.KeyedAnswerFinalStatusForTest(canonical), canonical.Header(), api.KeyedAnswerBodyForTest(canonical).Bytes(), api.KeyedAnswerRecipientsForTest(canonical)); err != nil {
+			if err := core.DeliverWriteAnswerForTest(response, request, core.KeyedAnswerFinalStatusForTest(canonical), canonical.Header(), core.KeyedAnswerBodyForTest(canonical).Bytes(), core.KeyedAnswerRecipientsForTest(canonical)); err != nil {
 				t.Fatal(err)
 			}
 			if !preferred {
@@ -141,16 +142,16 @@ func TestWriteAnswerMergesVaryWithoutLeakingMetadata(t *testing.T) {
 	for _, preferred := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodPost, "/", nil)
 		if preferred {
-			request.Header.Set("Prefer", api.RecipientPreference)
+			request.Header.Set("Prefer", core.RecipientPreference)
 		}
 		response := httptest.NewRecorder()
 		response.Header().Add("Vary", "Accept-Encoding")
 		response.Header().Add("Vary", "Dispatch-Trees, X-Outer")
 		headers := http.Header{
-			"Vary":                               {"X-Handler, prefer", "Prefer"},
-			api.CanonicalWriteValueHeaderForTest: {"OK"},
+			"Vary":                                {"X-Handler, prefer", "Prefer"},
+			core.CanonicalWriteValueHeaderForTest: {"OK"},
 		}
-		if err := api.DeliverWriteAnswerForTest(response, request, http.StatusOK, headers, []byte("[]\n"), &model.WriteRecipients{Known: true}); err != nil {
+		if err := core.DeliverWriteAnswerForTest(response, request, http.StatusOK, headers, []byte("[]\n"), &model.WriteRecipients{Known: true}); err != nil {
 			t.Fatal(err)
 		}
 		counts := map[string]int{}
@@ -164,7 +165,7 @@ func TestWriteAnswerMergesVaryWithoutLeakingMetadata(t *testing.T) {
 				t.Errorf("Vary %s occurs %d times: %v", name, counts[name], response.Header().Values("Vary"))
 			}
 		}
-		if response.Header().Get(api.CanonicalWriteValueHeaderForTest) != "" {
+		if response.Header().Get(core.CanonicalWriteValueHeaderForTest) != "" {
 			t.Fatal("internal canonical marker reached a client")
 		}
 	}
@@ -190,7 +191,7 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 						if row.status == http.StatusNoContent {
 							w.WriteHeader(row.status)
 						} else {
-							api.WriteJSON(w, row.status, row.body)
+							core.WriteJSON(w, row.status, row.body)
 						}
 					})(w, r)
 				})
@@ -204,7 +205,7 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 					request.Header.Set("X-Dispatch-User", "alice")
 					request.Header.Set("Idempotency-Key", "wire-shape")
 					if preferred {
-						request.Header.Set("Prefer", api.RecipientPreference)
+						request.Header.Set("Prefer", core.RecipientPreference)
 					}
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
@@ -239,7 +240,7 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 					api.TakeSuccessorValuesForTest(headers)
 					api.TakeFilePickerUploadForTest(headers)
 					for name := range headers {
-						if strings.Contains(name, " ") || strings.EqualFold(name, api.CanonicalWriteValueHeaderForTest) {
+						if strings.Contains(name, " ") || strings.EqualFold(name, core.CanonicalWriteValueHeaderForTest) {
 							t.Fatalf("rollback reader exposes private metadata: %q", name)
 						}
 					}
@@ -256,20 +257,20 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 
 func TestWriteRecipientsDeliverAnArrayPastTheKeptLimit(t *testing.T) {
 	t.Parallel()
-	value := []string{strings.Repeat("x", api.KeyedAnswerKeptForTest)}
+	value := []string{strings.Repeat("x", core.KeyedAnswerKeptForTest)}
 	for _, preferred := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodPost, "/array", nil)
 		if preferred {
-			request.Header.Set("Prefer", api.RecipientPreference)
+			request.Header.Set("Prefer", core.RecipientPreference)
 		}
 		response := httptest.NewRecorder()
-		answer := api.NewKeyedAnswerForTest(api.KeyedAnswerFieldsForTest{W: response, Request: request})
-		api.ServerNameWriteRecipientsForTest((&api.ServerForTest{}), func(w http.ResponseWriter, _ *http.Request) {
-			api.WriteJSON(w, http.StatusOK, value)
+		answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: response, Request: request})
+		api.ServerNameWriteRecipientsForTest((&api.ServerForTest{Server: &core.Server{}}), func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, value)
 		})(answer, request)
-		api.KeyedAnswerDeliverForTest(answer)
-		if !api.KeyedAnswerPassedForTest(answer) || api.KeyedAnswerBodyForTest(answer).Len() != 0 || response.Code != http.StatusOK {
-			t.Fatalf("large answer: passed=%t kept=%d status=%d", api.KeyedAnswerPassedForTest(answer), api.KeyedAnswerBodyForTest(answer).Len(), response.Code)
+		core.KeyedAnswerDeliverForTest(answer)
+		if !core.KeyedAnswerPassedForTest(answer) || core.KeyedAnswerBodyForTest(answer).Len() != 0 || response.Code != http.StatusOK {
+			t.Fatalf("large answer: passed=%t kept=%d status=%d", core.KeyedAnswerPassedForTest(answer), core.KeyedAnswerBodyForTest(answer).Len(), response.Code)
 		}
 		if !preferred {
 			want := "[\"" + value[0] + "\"]\n"

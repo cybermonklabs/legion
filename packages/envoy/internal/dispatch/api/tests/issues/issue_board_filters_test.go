@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
@@ -22,7 +23,7 @@ func TestIssueListQAcceptsBoardFilters(t *testing.T) {
 	t.Parallel()
 	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"} {
 		t.Run(pattern, func(t *testing.T) {
-			for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+			for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 				if route.Method != http.MethodGet || route.Pattern != pattern {
 					continue
 				}
@@ -62,7 +63,7 @@ func TestIssueListQEscapesWildcards(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("filtered listing: %d %s", response.Code, response.Body.String())
 			}
-			answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+			answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 			keys := make([]string, 0, len(answer.Items))
 			for _, item := range answer.Items {
 				keys = append(keys, item.Key)
@@ -88,7 +89,7 @@ func TestIssueListQMatchesKeyOrTitle(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("query %q: %d %s", query, response.Code, response.Body.String())
 		}
-		answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 		if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Key != want {
 			t.Errorf("query %q: got %+v; want only %s", query, answer, want)
 		}
@@ -106,7 +107,7 @@ func TestIssueListClaimTakeableIncludesUnclaimedDone(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list unclaimed Done: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Key != done {
 		t.Errorf("got %+v; want only the unclaimed Done issue %s", answer, done)
 	}
@@ -150,7 +151,7 @@ func TestIssueListClaimTakeablePagesAfterFiltering(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("list takeable claims: %d %s", response.Code, response.Body.String())
 		}
-		answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 		if answer.Total != 3 || len(answer.Items) != 1 {
 			t.Fatalf("page %s returned %d items, total %d; want one item, total three", offset, len(answer.Items), answer.Total)
 		}
@@ -172,7 +173,7 @@ func TestIssueListClaimTakeablePagesAfterFiltering(t *testing.T) {
 	if unclaimed.Code != http.StatusOK {
 		t.Fatalf("list unclaimed issues while the roster refills: %d %s", unclaimed.Code, unclaimed.Body.String())
 	}
-	answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, unclaimed)
+	answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, unclaimed)
 	if answer.Total != 2 || len(answer.Items) != 1 || (answer.Items[0].Key != free && answer.Items[0].Key != closed) {
 		t.Errorf("fallback page: got %+v; want a page of %s and %s with their total", answer, free, closed)
 	}
@@ -182,12 +183,12 @@ func TestIssueListClaimTakeableFollowsTheTakeRule(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(100000, 0)
 	grace := contracts.IssueClaimUnresponsiveGrace
-	roster := api.BuildRouteRosterForTest([]envoy.Session{
+	roster := core.BuildRouteRosterForTest([]envoy.Session{
 		{SessionID: "active", State: envoy.StateLive},
 		{SessionID: "at-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace).UnixMilli()},
 		{SessionID: "past-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace - time.Second).UnixMilli()},
 	})
-	blocked := api.RouteRosterBlockingClaimHoldersForTest(roster, now)
+	blocked := core.RouteRosterBlockingClaimHoldersForTest(roster, now)
 	slices.Sort(blocked)
 	if want := []string{"active", "at-grace"}; !slices.Equal(blocked, want) {
 		t.Errorf("sessions whose claims cannot be taken = %v; want %v", blocked, want)

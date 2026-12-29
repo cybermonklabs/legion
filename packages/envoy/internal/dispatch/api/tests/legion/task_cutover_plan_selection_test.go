@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -53,11 +53,11 @@ func TestStaleDefaultPlanReplayProjectsTheCurrentOwnerPlan(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.ActivateQualifiedNeedFixture(t, rig.Database)
 	foreign := testserver.DefaultDependencyIssue(t, rig.RouteTour)
-	if api.LegionProjectOfForTest(foreign.Issue.Key) == api.LegionProjectOfForTest(rig.Issue.Key) {
+	if core.LegionProjectOfForTest(foreign.Issue.Key) == core.LegionProjectOfForTest(rig.Issue.Key) {
 		t.Fatal("fixture did not create a foreign dependency")
 	}
 	need := "dispatch://" + foreign.Issue.Key
-	project := api.LegionProjectOfForTest(foreign.Issue.Key)
+	project := core.LegionProjectOfForTest(foreign.Issue.Key)
 	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#audit}\nCheck the report.\n:::\n")
 	ownerID := uuid.NewString()
 	selected := apitest.WantStatus(t, "select the owner plan with the readable original dependency",

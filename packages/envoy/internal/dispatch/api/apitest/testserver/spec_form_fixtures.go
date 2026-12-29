@@ -9,8 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,7 +19,7 @@ import (
 type SpecFormTree struct {
 	Handler  http.Handler
 	Database *store.Store
-	Deps     api.Deps
+	Deps     core.Deps
 	Root     string
 	Outside  string
 }
@@ -30,7 +30,7 @@ func NewSpecFormTree(t *testing.T, options TestServerOptions) SpecFormTree {
 	return SeedSpecFormTree(t, handler, database, deps)
 }
 
-func SeedSpecFormTree(t *testing.T, handler http.Handler, database *store.Store, deps api.Deps) SpecFormTree {
+func SeedSpecFormTree(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps) SpecFormTree {
 	t.Helper()
 	apitest.SeedPeople(t, database, "ada.lovelace@example.com")
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
@@ -54,12 +54,12 @@ func UploadFormDocument(t *testing.T, handler http.Handler, issue, name, markdow
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s to %s: status=%d body=%s", name, issue, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, response).Artifact
+	return apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response).Artifact
 }
 
 type approvalRequestRead struct {
-	Ask      *model.Ask                  `json:"ask"`
-	SpecForm *api.SpecFormSummaryForTest `json:"spec_form"`
+	Ask      *model.Ask                   `json:"ask"`
+	SpecForm *core.SpecFormSummaryForTest `json:"spec_form"`
 }
 
 func RequireFormRequestOpened(t *testing.T, response *httptest.ResponseRecorder) approvalRequestRead {
@@ -145,9 +145,9 @@ func (f FormFault) Lines(version int) []string {
 	return lines
 }
 
-func (f FormFault) Findings(issue apitest.FormIssue, version int) []api.SpecFormFindingForTest {
-	finding := func(rule specform.Rule, detail string) api.SpecFormFindingForTest {
-		return api.SpecFormFindingForTest{
+func (f FormFault) Findings(issue apitest.FormIssue, version int) []core.SpecFormFindingForTest {
+	finding := func(rule specform.Rule, detail string) core.SpecFormFindingForTest {
+		return core.SpecFormFindingForTest{
 			Document: "spec.md", ArtifactID: issue.PrimaryArtifactID, Version: version,
 			Finding: specform.Finding{
 				Node: f.Node, Kind: f.Kind, Where: fmt.Sprintf("spec.md version %d", version),
@@ -155,7 +155,7 @@ func (f FormFault) Findings(issue apitest.FormIssue, version int) []api.SpecForm
 			},
 		}
 	}
-	findings := []api.SpecFormFindingForTest{finding(specform.Rule(f.Rule), f.Detail)}
+	findings := []core.SpecFormFindingForTest{finding(specform.Rule(f.Rule), f.Detail)}
 	if f.SteLong != "" {
 		findings = append(findings, finding("ste100-long-sentence", f.SteLong))
 	}

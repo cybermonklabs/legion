@@ -12,13 +12,13 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func (contract *tourContract) HoldRefusal(t *testing.T, route api.ApiRouteForTest, tour *RouteTour, request TourRequest, want apicode.Code) {
+func (contract *tourContract) HoldRefusal(t *testing.T, route core.ApiRouteForTest, tour *RouteTour, request TourRequest, want apicode.Code) {
 	t.Helper()
 	response := tour.Send(t, route, request, "")
 	code, words := RefusalOf(t, response)

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -73,7 +73,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader.ID)
 		if trees {
-			request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		if rewrite != nil {
 			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
@@ -143,7 +143,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			request.Header.Set("Authorization", "Bearer agent-token")
 		}
 		if trees {
-			request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		if rewrite != nil {
 			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))

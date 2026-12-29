@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -102,7 +103,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 					if test.closed {
 						closeRequest()
 					}
-					api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), w, r, test.err)
+					api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), w, r, test.err)
 				}), nil)
 				request := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil).WithContext(ctx)
 				if encoding != "" {
@@ -263,7 +264,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 			logs := &logtest.Recorder{}
 			logtest.SetDefault(t, logs)
 			table := testserver.ReadOnlyTable()
-			index := slices.IndexFunc(table, func(route api.ApiRouteForTest) bool {
+			index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool {
 				return route.Method == sent.method && route.Pattern == sent.pattern
 			})
 			if index < 0 {
@@ -288,7 +289,7 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				case "status key":
 					api.ServerRefuseStatusChangeKeyForTest(served, w, r, failure, nil)
 				case "keyed":
-					api.ServerRefuseKeyedForTest(served, w, r, api.KeyedRouteForTest{}, failure, nil)
+					api.ServerRefuseKeyedForTest(served, w, r, core.KeyedRouteForTest{}, failure, nil)
 				case "keyed status":
 					api.ServerRefuseKeyedForTest(served, w, r, api.ServerStatusChangeKeyedRouteForTest(served), failure, nil)
 				}
@@ -344,7 +345,7 @@ func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
 	if !errors.Is(refusal, pmdoc.ErrUnknownElement) || !strings.Contains(refusal.Error(), address) {
 		t.Fatalf("parse = %v, want a refusal quoting the stored value", refusal)
 	}
-	if parsed := api.FootnoteParseOfForTest(markdown, "privacy-footnotes", true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
+	if parsed := core.FootnoteParseOfForTest(markdown, "privacy-footnotes", true); parsed.Read || len(parsed.Called) != 0 || len(parsed.Nested) != 0 {
 		t.Fatalf("the refused footnote read returned %+v, want no parsed document", parsed)
 	}
 	if logged := logs.String(); strings.Contains(logged, address) {

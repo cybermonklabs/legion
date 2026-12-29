@@ -15,7 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -215,7 +216,7 @@ func removeAsAnEarlierBuild(t *testing.T, database *store.Store, artifactID stri
 
 func earlierBuildRemoval(ctx context.Context, database *store.Store, artifactID string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		artifact, err := api.LoadArtifactRowByIDForTest(ctx, tx, artifactID)
+		artifact, err := core.LoadArtifactRowByIDForTest(ctx, tx, artifactID)
 		if err != nil {
 			return fmt.Errorf("read document %s: %w", artifactID, err)
 		}
@@ -281,7 +282,7 @@ func removeBesideASettlement(t *testing.T, database *store.Store, issue, artifac
 
 func clearAndDeleteArtifact(t *testing.T, ctx context.Context, tx pgx.Tx, artifactID string) {
 	t.Helper()
-	artifact, err := api.LoadArtifactRowByIDForTest(ctx, tx, artifactID)
+	artifact, err := core.LoadArtifactRowByIDForTest(ctx, tx, artifactID)
 	if err != nil {
 		t.Fatalf("read document %s: %v", artifactID, err)
 	}

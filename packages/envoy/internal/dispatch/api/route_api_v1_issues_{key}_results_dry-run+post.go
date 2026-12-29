@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/results/dry-run",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " The dry run does not test the record's write-time guards for a closed issue, a screenshot, or a check reworded during the write. " +
 		"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED." +
 		"\n\n" +
@@ -19,12 +21,14 @@ var _ = declareRoute(routeDecl{
 		"still holds different words after one retry, the dry run returns 409 BLOCK_INDEX_OWED.\n\n" +
 		"Dry run has its own path. A server that does not serve it returns 404. Do not send an unknown flag " +
 		"to the record route, which could ignore the flag and record the result.",
-	Handler:        (*server).dryRunCheckResult,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).dryRunCheckResult(arg0, arg1)
+	},
 	GoingExempt:    "a dry run writes nothing; dispatch_result's record row is the write",
-	Successor:      successorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
-	WriteClass:     scopeProject,
+	Successor:      core.SuccessorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
+	WriteClass:     core.ScopeProjectForAPI,
 	DelegationRead: true,
-	Shape: routeShape{
-		Status: http.StatusOK, Response: checkResultDryRun{}, Request: checkResultInput{},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: checkResultDryRun{}, Request: core.CheckResultInput{},
 	},
 })

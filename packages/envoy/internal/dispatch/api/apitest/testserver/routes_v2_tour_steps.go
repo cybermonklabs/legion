@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -130,7 +131,7 @@ func attestationWriteOf(issue apitest.TourIssue) TourRequest {
 	return TourRequest{
 		Path: map[string]string{"key": issue.Key, "generation": "1", "task": "default", "attester": "default", "place": "3"},
 		Body: map[string]any{
-			"actor": map[string]any{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue.Key)},
+			"actor": map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 			"step":  uuid.NewString(), "entry": 1, "attempt": 0, "source_head": apitest.HeadX, "read_head": apitest.HeadX, "verdict": "pass",
 		},
 		As: TourBearer("agent-token"),

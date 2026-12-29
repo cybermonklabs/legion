@@ -10,7 +10,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -19,7 +20,7 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo = "acme/widgets"
 	originalBase := strings.Repeat("b", 40)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, repo, originalBase); err != nil {
@@ -132,7 +133,7 @@ func TestFirstTaskLaunchKeepsItsConfirmedReportRoute(t *testing.T) {
 	} {
 		t.Run(first.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repository)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
 			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false})
 			team := uuid.NewString()
 			attempt := rig.Take(t, "work", team)

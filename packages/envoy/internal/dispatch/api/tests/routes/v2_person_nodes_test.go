@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
@@ -24,10 +24,10 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 		}
 	}
 	type pageV2 struct {
-		Items  []api.PersonNodeForTest `json:"items"`
-		Total  int                     `json:"total"`
-		Limit  int                     `json:"limit"`
-		Offset int                     `json:"offset"`
+		Items  []core.PersonNodeForTest `json:"items"`
+		Total  int                      `json:"total"`
+		Limit  int                      `json:"limit"`
+		Offset int                      `json:"offset"`
 	}
 	read := func(target string) pageV2 {
 		t.Helper()
@@ -91,7 +91,7 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 	if v1.Code != http.StatusOK || !strings.Contains(v1.Body.String(), `"rows"`) || strings.Contains(v1.Body.String(), `"items"`) {
 		t.Fatalf("bob's page on /api/v1: status=%d body=%s, want main's answer under rows", v1.Code, v1.Body.String())
 	}
-	if answer := apitest.DecodeBody[api.PersonNodesForTest](t, v1); answer.Person != "bob" || answer.Total != 2 || len(answer.Rows) != 2 {
+	if answer := apitest.DecodeBody[core.PersonNodesForTest](t, v1); answer.Person != "bob" || answer.Total != 2 || len(answer.Rows) != 2 {
 		t.Fatalf("bob's page on /api/v1 = %+v, want his two comments", answer)
 	}
 }

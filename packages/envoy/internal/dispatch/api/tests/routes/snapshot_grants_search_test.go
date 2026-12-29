@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -128,9 +128,9 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s as %s: %d %s, want 200", check.path, apitest.SnapshotReader, response.Code, response.Body.String())
 			}
-			if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Outcome != api.RelatedNoneForTest {
+			if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Outcome != core.RelatedNoneForTest {
 				t.Errorf("%s as %s answered outcome %q, want %q, a check made that offers nothing: %s",
-					check.path, apitest.SnapshotReader, made.Outcome, api.RelatedNoneForTest, response.Body.String())
+					check.path, apitest.SnapshotReader, made.Outcome, core.RelatedNoneForTest, response.Body.String())
 			}
 			for _, secret := range []string{taken, snapshotSearchSecret} {
 				if strings.Contains(response.Body.String(), secret) {

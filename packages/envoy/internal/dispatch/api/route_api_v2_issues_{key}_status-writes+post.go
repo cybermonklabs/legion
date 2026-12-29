@@ -3,19 +3,16 @@ package api
 import (
 	"net/http"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightPathForAPI,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
 			"any other write's. The body is {status, expected_sequence, write_id, actor}, a bearer naming its " +
@@ -42,21 +39,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"Closing the issue (status done) withdraws its open asks and " +
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
-			"route answers its router's 404 NO_ROUTE." + issueCloseChecksText,
-		Handler:     s.createIssueStatusWrite,
+			"route answers its router's 404 NO_ROUTE." + core.IssueCloseChecksText,
+		Handler:     (&server{Server: s}).createIssueStatusWrite,
 		GoingExempt: "the Legion daemon's marked status write, which no agent's command makes",
-		Resource:    "status-writes", Kind: kindCollection,
-		Body: requestBody{Kind: bodyJSON, Type: issueStatusWriteInput{}},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
-			Refusals: []routeAnswer{
-				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
-				{Status: http.StatusServiceUnavailable, Body: errorBody{}},
+		Resource:    "status-writes", Kind: core.KindCollectionForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueStatusWriteInput{}},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: model.Issue{}, Advice: core.WriteAdvice{},
+			Refusals: []core.RouteAnswer{
+				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
+				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
 			},
 		},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: documentRefusals(
-			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, issueStatusInvalidRefusal,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Refusals: core.DocumentRefusals(
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.IssueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
@@ -82,49 +79,26 @@ type issueStatusWriteInput struct {
 func (input issueStatusWriteInput) refusal() error {
 	switch {
 	case input.Status == nil:
-		return errorf(apicode.StatusWriteInput, "status is required")
+		return core.Errorf(apicode.StatusWriteInput, "status is required")
 	case input.ExpectedSeq == nil:
-		return errorf(apicode.StatusWriteInput, "expected_sequence is required: the write is fenced at the sequence its caller read")
-	case !isWriteID(input.WriteID):
-		return errorf(apicode.StatusWriteInput, "write_id must be a UUID: 36 characters, of version 1 to 8 and the RFC 9562 variant")
+		return core.Errorf(apicode.StatusWriteInput, "expected_sequence is required: the write is fenced at the sequence its caller read")
+	case !core.IsWriteID(input.WriteID):
+		return core.Errorf(apicode.StatusWriteInput, "write_id must be a UUID: 36 characters, of version 1 to 8 and the RFC 9562 variant")
 	}
 	return nil
 }
 
-func isWriteID(value string) bool {
-	parsed, err := uuid.Parse(value)
-	return err == nil && len(value) == 36 && parsed.Version() >= 1 && parsed.Version() <= 8 &&
-		parsed.Variant() == uuid.RFC4122
-}
-
-const writeIDsKey = "event_write_ids_pkey"
-
-func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
-	return queueExec(ledger, `
-		insert into event_write_ids (write_id, event_id, issue_key) values ($1, `+store.LatestEventID+`, $2)
-	`, writeID, key)
-}
-
-func writeIDTaken(err error, writeID string) error {
-	state := store.ReadSQLState(err)
-	if state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == writeIDsKey {
-		return errorf(apicode.WriteIDTaken, "write_id %s is carried by an event already, on this issue or another: "+
-			"Dispatch stores a UUID on at most one event, so this write wrote nothing", writeID)
-	}
-	return err
-}
-
 func (s *server) createIssueStatusWrite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[issueStatusWriteInput](r)
+	body := core.V2Body[issueStatusWriteInput](r)
 	if err := body.refusal(); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, issueWriteCall{
-		fields:  updateIssueInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, Actor: body.Actor},
-		writeID: body.WriteID,
+	s.answerIssueWrite(w, r, core.IssueWriteCall{
+		Fields:  core.UpdateIssueInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, Actor: body.Actor},
+		WriteID: body.WriteID,
 	})
 }
