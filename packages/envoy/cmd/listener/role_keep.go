@@ -363,7 +363,7 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, bus.ErrCursorMoved) {
+	if errors.Is(err, bus.ErrCursorMoved) || errors.Is(err, bus.ErrUnreadableSubject) {
 		return err
 	}
 	stored, _, readErr := c.cfg.client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, c.role), c.subject, after, bus.KeptSearch{})
@@ -604,6 +604,10 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 	return kept, nil
 }
 
+const keptAgainMark = ":after:"
+
+var errRepeatTooLarge = errors.New("the stream already knew this message, and its copy was handed over or has ended")
+
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
@@ -617,7 +621,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		switch {
 		case known && errors.Is(err, bus.ErrTooLarge):
-			err = fmt.Errorf("the stream already knew this message, and its copy was handed over or has ended: %w", err)
+			err = fmt.Errorf("%w: %w", errRepeatTooLarge, err)
 		case known:
 			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 		}
@@ -647,7 +651,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			held.repeat = !ownSend || held.item.EventID != item.EventID
 			return held, nil
 		}
-		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
+		msgID = first + keptAgainMark + strconv.FormatUint(ack.Sequence, 10)
 	}
 }
 
@@ -1081,9 +1085,8 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		frame.HolderEpoch, frame.IssuedAt = forward.HolderEpoch, cfg.now().UnixMilli()
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		keep := bus.ForwardKeep(walked.Origin, stored.Keep)
-		keep.OriginDropped = walked.OriginDropped
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+		walked = keepPastWithdrawn(cfg, originCopyDrain, walked, stored)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), walked)
 		if err != nil || !ack.Duplicate {
 			return err
 		}
@@ -1236,7 +1239,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		age := at.Sub(keptCopyStart(stored))
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
-		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder})
+		return endDrop(report, rolenotice.Drop{Reason: rolenotice.Expired, Holder: holder != ""})
 	}
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
@@ -1247,7 +1250,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, untold)
-		judged := endDrop(report, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Holder: holder, Mode: verdict.mode, Unreadable: verdict.kind == forwardModeUnreadable})
+		judged := endDrop(report, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: verdict.mode, Unreadable: verdict.kind == forwardModeUnreadable})
 		judged.publishes = true
 		return judged
 	default:
@@ -1367,6 +1370,9 @@ const deadLetterKeyPrefix = rolenotice.KeyPrefix
 
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string) {
 	reportTo, _ := daemonReports(item, stored.Keep)
+	_, _, taken := markedKeptMsgID(stored.MsgID, role, keptFrameMark)
+	_, _, again := markedKeptMsgID(stored.MsgID, role, keptAgainMark)
+	drop.Former = taken || again
 	drop.KeepFor = stored.Keep.For
 	return rolenotice.ListenerDeadLetter(rolenotice.Notice{
 		Role:      role,

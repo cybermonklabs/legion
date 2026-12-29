@@ -1342,6 +1342,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 func TestAStaleUpperLayerAboveALowerThatConflictsWithMainIsNotJudged(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	h.GitHub.ServePullReads()
 	root := h.Origin.SHA("main")
 	oldLower := h.Commit(root, "old lower adds old", map[string]string{"old-lower.txt": "old\n"})
@@ -1628,6 +1629,7 @@ func TestAPeersOwedLinkReadWritesOneRunAtAHeadThatConflictsWithMain(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.Evaluator.FactWait = -1
 			h.GitHub.ServePullReads()
 			base := h.Origin.SHA("main")
 			q := h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
@@ -1800,6 +1802,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 	t.Run("through the reconcile", func(t *testing.T) {
 		reconciled := func(t *testing.T, pFile string) *pair {
 			x := newPairWith(t, pFile, false)
+			x.h.Evaluator.FactWait = -1
 			x.h.GitHub.SetPull(mergewindowtest.Pull{Number: 1, Head: x.p, HeadRef: "b1", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: x.p, WriteAccess: true}}})
 			x.h.GitHub.SetPull(mergewindowtest.Pull{Number: 2, Head: x.q, HeadRef: "b2", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "bob", Commit: x.q, WriteAccess: true}}})
 			return x
@@ -1824,13 +1827,14 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.Reconcile()
 			x.h.Pass()
 			x.w.require(t, "a record with nothing failed", retitle(x.p, "Held by #2"), create(x.q, "success", freeTitle(2)))
+			x.h.Evaluator.FactWait = 0
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "the peer record expired but the published hold stays", create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "the record expired but both published runs stay")
 			x.h.Settle(2, x.q)
 			x.h.Pass()
-			x.w.require(t, "the peer settled before the hold had to be rewritten", create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "settled before either run had to be rewritten")
 		})
 		t.Run("no record yet", func(t *testing.T) {
 			x := reconciled(t, "s.txt")
@@ -1912,6 +1916,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		t.Parallel()
 		requireDatabaseInCI(t)
 		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
 		x.h.Approve(2, x.q)
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
 			t.Fatal(err)
@@ -1939,6 +1944,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		t.Parallel()
 		requireDatabaseInCI(t)
 		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
 		x.h.Approve(2, x.q)
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
 			t.Fatal(err)
@@ -2026,6 +2032,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Run("after the last complete read", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
 		x.h.Approve(2, x.q)
 		read := time.Now().UTC().Truncate(time.Second)
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, read); err != nil {
@@ -2050,6 +2057,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Run("before any complete read", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
 		x.h.Approve(2, x.q)
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
 			t.Fatal(err)
@@ -2076,6 +2084,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Run("a repository whose judgement fails", func(t *testing.T) {
 		t.Parallel()
 		h := mergewindowtest.NewHarness(t, storetest.Open(t))
+		h.Evaluator.FactWait = -1
 		start := time.Now().UTC().Truncate(time.Second)
 		h.Clock = clocktest.New(start)
 		h.Evaluator.Clock = h.Clock
