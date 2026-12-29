@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -60,6 +61,154 @@ func TestClosingAWaitingIssueReleasesItsAdmissionSlot(t *testing.T) {
 
 func TestNativeReturnWithEarlierRankWinsAdmission(t *testing.T) {
 	testReturnedTaskCapacity(t, returnBeforeFresh)
+}
+
+func TestReturnedTaskBriefUsesPlanSelectedWhileWaitingForCapacity(t *testing.T) {
+	const (
+		task = "build"
+		one  = "Keep the first version of the work."
+		two  = "Use the revised implementation instructions."
+		docs = "docs/returning-work.md"
+	)
+	ctx := t.Context()
+	nats := workflowNATS(t)
+	proof := newLiveProofOn(t, nats)
+	r := newTasksPodRig(t, &proof, false)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 2, config.Project{}, nil)
+	r.cfg.AdmissionCap = 1
+	r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = true, ""
+	client := typedPlanDispatchClient(t, r.cfg)
+	returned, holder := r.issues[0].key, r.issues[1].key
+	r.on(returned)
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.ReleaseSlot(ctx, tx, holder)
+	}); err != nil {
+		t.Fatalf("give the initial slot to %s: %v", returned, err)
+	}
+	r.boot()
+
+	planText := func(text string) string {
+		return ":::plan_task{#build role=\"implementer\" merges=\"false\"}\n" + text + "\n\nDocs: " + docs + "\n:::\n"
+	}
+	artifact := r.document("plan.md", planText(one))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("select plan version 1: %d %s", status, body)
+	}
+	approveTypedPlan(r)
+	stableKey := typedPlanSlot(t, readTypedPlan(t, client, returned), task).Key
+	if stableKey == "" {
+		t.Fatalf("Dispatch returned no task key for %s of %s", task, returned)
+	}
+	wantHeading := "Work on task " + stableKey + " of " + returned + " as implementer."
+	takeBrief := func(previous *stepClaimant) (*stepClaimant, reportTaskIdentity, string) {
+		t.Helper()
+		var agent *stepClaimant
+		testwait.Eventually(t, "the implementer's next process to launch", func() bool {
+			for _, call := range r.rt.Calls() {
+				if (call.Method != "Spawn" && call.Method != "Resume") || call.Spec.Issue != returned ||
+					call.Spec.Role != claim.RoleImplementer {
+					continue
+				}
+				if previous != nil && (call.Spec.Claim != previous.token || call.Spec.BootToken == previous.bootToken) {
+					continue
+				}
+				agent = r.agentOf(call.Spec)
+				return true
+			}
+			return false
+		})
+		prompt := agent.receive()
+		if previous != nil && (supervise.Delivery{ID: prompt.DeliveryID}).Relaunch() {
+			agent.waitState(supervise.StateWorking)
+			agent.endTurn()
+			prompt = agent.receive()
+		}
+		var identity reportTaskIdentity
+		message, encoded, ok := strings.Cut(prompt.Message, "\n\nTask report identity: ")
+		if !ok || !slices.Contains(strings.Split(message, "\n"), wantHeading) ||
+			json.Unmarshal([]byte(encoded), &identity) != nil || identity.Run == "" || identity.Launch == 0 ||
+			identity.BindingID == "" || identity.BindingID != prompt.DeliveryID {
+			t.Fatalf("implementer prompt = %q, want %q and report identity for delivery %q", prompt.Message, wantHeading, prompt.DeliveryID)
+		}
+		return agent, identity, prompt.Message
+	}
+	worker, first, brief := takeBrief(nil)
+	if first.Launch != 1 {
+		t.Fatalf("first task brief identifies %+v, want launch 1 of %s", first, stableKey)
+	}
+	if !strings.Contains(brief, one) || strings.Contains(brief, two) {
+		t.Fatalf("first task brief = %q, want %q and no %q", brief, one, two)
+	}
+	worker.waitState(supervise.StateWorking)
+	worker.endTurn()
+	worker.waitState(supervise.StateIdle)
+	process := r.d.claim(worker.token).Locator
+	if process == nil {
+		t.Fatal("the implementer that received version 1 has no process")
+	}
+	if err := store.TransactScoped(ctx, r.built.store.Pool(), "seat the competing issue in the only slot", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.ReleaseSlot(ctx, tx, returned); err != nil {
+			return err
+		}
+		return r.records.PutSlot(ctx, tx, record.Slot{Issue: holder, Index: 0, AdmittedAt: time.Now()})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.rt.Stop(ctx, *process); err != nil {
+		t.Fatal(err)
+	}
+	r.rt.Emit(runtime.Observation{Locator: *process, Kind: runtime.Gone})
+	testwait.Eventually(t, "the daemon to record the end of the first implementer process", func() bool {
+		current, found, err := r.built.store.ReadClaim(ctx, worker.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && current.ProcessEnded.Incarnation == process.Incarnation && !current.ProcessEndedAt().IsZero()
+	})
+	worker.closeConn()
+	assertHeld := func() {
+		t.Helper()
+		state := r.d.state()
+		if state.Admission.Cap != 1 || !slices.Equal(state.Admission.Active, []string{holder}) ||
+			state.Issues[returned].Slot != nil {
+			t.Fatalf("only %s must hold the single slot while %s returns: %+v", holder, returned, state.Admission)
+		}
+		if calls := launchesOf(r.rt, worker.token); len(calls) != 1 {
+			t.Fatalf("the implementer launched %d times while %s held the slot, want only its original launch", len(calls), holder)
+		}
+		select {
+		case prompt := <-worker.prompts:
+			t.Fatalf("the implementer received another prompt while %s held the slot: %q", holder, prompt.Message)
+		default:
+		}
+	}
+	assertHeld()
+
+	updateTypedPlan(r, artifact, 2, planText(two), http.StatusOK)
+	selected := readTypedPlan(t, client, returned)
+	slot := typedPlanSlot(t, selected, task)
+	old, found := taskAttemptOf(selected, first.Run)
+	if selected.Plan == nil || selected.Plan.Version == nil || *selected.Plan.Version != 2 ||
+		slot.Key != stableKey || slot.Attempt != first.Run || !slot.LaunchReady || !found || old.PlanVersion != 1 ||
+		!strings.Contains(old.Definition.Text, one) || len(old.Launches) != 1 {
+		t.Fatalf("version 2 must leave the original attempt and its version 1 launch ready to return: plan %+v, slot %+v, attempt %+v",
+			selected.Plan, slot, old)
+	}
+	assertHeld()
+
+	setDispatchStatus(t, board.base, holder, "backlog")
+	_, resumed, brief := takeBrief(worker)
+	if resumed.Run != first.Run || resumed.Launch != first.Launch+1 {
+		t.Fatalf("first resumed brief identifies %+v, want attempt %s launch %d", resumed, first.Run, first.Launch+1)
+	}
+	if !strings.Contains(brief, two) || strings.Contains(brief, one) ||
+		!strings.Contains(brief, "### Docs\n\n"+docs) {
+		t.Fatalf("first resumed task brief = %q, want %q and docs guidance %q without %q", brief, two, docs, one)
+	}
+	if active := r.d.state().Admission.Active; !slices.Equal(active, []string{returned}) {
+		t.Fatalf("after delivery, active slots = %v, want the returned issue %s", active, returned)
+	}
 }
 
 func TestHigherRankedFreshChildWinsAdmission(t *testing.T) {
