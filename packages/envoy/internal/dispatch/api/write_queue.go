@@ -10,29 +10,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func queueExec(ledger *docs.Ledger, sql string, args ...any) error {
-	return ledger.Queue(func(b *store.WriteBatch) error {
+type writeQueue interface {
+	Queue(step writequeue.Step) error
+	ReadContext(ctx context.Context) context.Context
+}
+
+func queueExec(queue writeQueue, sql string, args ...any) error {
+	return queue.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", sql, args...)
 		return nil
 	})
 }
 
-func (s *server) queueEvent(ledger *docs.Ledger, event model.Event) (*model.Event, error) {
-	return s.queueStampedEvent(ledger, event, "", "")
+func (s *server) queueEvent(queue writeQueue, event model.Event) (*model.Event, error) {
+	return s.queueStampedEvent(queue, event, "", "")
 }
 
-func (s *server) queueStampedEvent(ledger *docs.Ledger, event model.Event, fromKind, fromID string) (*model.Event, error) {
-	return s.queueLoggedEvent(ledger, event, nil, fromKind, fromID)
+func (s *server) queueStampedEvent(queue writeQueue, event model.Event, fromKind, fromID string) (*model.Event, error) {
+	return s.queueLoggedEvent(queue, event, nil, fromKind, fromID)
 }
 
-func (s *server) queueLoggedEvent(ledger *docs.Ledger, event model.Event, logins *events.Logins, fromKind, fromID string) (*model.Event, error) {
+func (s *server) queueLoggedEvent(queue writeQueue, event model.Event, logins *events.Logins, fromKind, fromID string) (*model.Event, error) {
 	appended := new(model.Event)
-	return appended, ledger.Queue(func(b *store.WriteBatch) error {
+	return appended, queue.Queue(func(b *store.WriteBatch) error {
 		return s.queueLoggedEventOn(b, event, logins, fromKind, fromID, func(written model.Event) { *appended = written })
 	})
 }
@@ -69,43 +75,43 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 	return s.queueAskParts(ctx, ledger, ask, indexed, document, ask.CreatedAt, true, changes)
 }
 
-func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {
-	ctx = ledger.ReadContext(ctx)
+func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, queue writeQueue, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {
+	ctx = queue.ReadContext(ctx)
 	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.Origins).Mentions(body))
 	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found))
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return changes, queueReplacement(ledger, replacement)
+	return changes, queueReplacement(queue, replacement)
 }
 
-func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, cites bool, read *itemReads) (model.ReferenceChanges, error) {
-	ctx = ledger.ReadContext(ctx)
+func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, queue writeQueue, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, cites bool, read *itemReads) (model.ReferenceChanges, error) {
+	ctx = queue.ReadContext(ctx)
 	changes, write, err := s.planPendingItem(ctx, tx, writer, kind, itemID, body, source, at, cites, read)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return changes, ledger.Queue(write)
+	return changes, queue.Queue(write)
 }
 
 func (s *server) planPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
 	source refs.PendingSource, at time.Time, cites bool, read *itemReads,
-) (model.ReferenceChanges, docs.WriteStep, error) {
+) (model.ReferenceChanges, writequeue.Step, error) {
 	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil, read)
 }
 
-func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit) (model.ReferenceChanges, error) {
-	changes, write, err := s.planEditedItem(ledger.ReadContext(ctx), tx, writer, kind, itemID, previous, body, at, carried)
+func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, queue writeQueue, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit) (model.ReferenceChanges, error) {
+	changes, write, err := s.planEditedItem(queue.ReadContext(ctx), tx, writer, kind, itemID, previous, body, at, carried)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return changes, ledger.Queue(write)
+	return changes, queue.Queue(write)
 }
 
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
-) (model.ReferenceChanges, docs.WriteStep, error) {
+) (model.ReferenceChanges, writequeue.Step, error) {
 	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
 		return refs.EditedTargets(previous, body, s.deps.Origins, found)
 	}, nil)
@@ -123,7 +129,7 @@ func (s *server) planItemWrite(
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
 	read *itemReads,
-) (model.ReferenceChanges, docs.WriteStep, error) {
+) (model.ReferenceChanges, writequeue.Step, error) {
 	index, err := read.itemIndex(ctx, tx, kind, itemID)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
@@ -184,8 +190,8 @@ func (r *itemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID
 	return refs.HeldTargets(ctx, tx, fromKind, fromID)
 }
 
-func queueReplacement(ledger *docs.Ledger, replacement refs.Replacement) error {
-	return ledger.Queue(func(b *store.WriteBatch) error {
+func queueReplacement(queue writeQueue, replacement refs.Replacement) error {
+	return queue.Queue(func(b *store.WriteBatch) error {
 		replacement.Queue(b)
 		return nil
 	})

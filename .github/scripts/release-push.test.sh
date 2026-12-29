@@ -1871,8 +1871,6 @@ YAML
 fi
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
-# The graph-selected fold-orphans check runs over .github/changelog-packages, so a fragment no
-# release renders is caught before it reaches main.
 # packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
 git init -q -b main "$ot"

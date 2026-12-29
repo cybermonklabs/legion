@@ -6,12 +6,12 @@ import (
 )
 
 // DispatchEventRelationships selects what the event routes of Dispatch hide: the issues outside the reader's projects that the
-// event of an issue, a check result or a comment names. The listener applies DispatchEventProjection, which covers more kinds and
-// hides agents too.
+// event of an issue, a check result, a comment or a plan names, and the agents of such projects in the event of a document. The
+// listener applies DispatchEventProjection, which covers more kinds and more names.
 type DispatchEventRelationships string
 
 func ProjectableDispatchRelationships(kind string) DispatchEventRelationships {
-	if IsDispatchIssueEvent(kind) || IsDispatchResultEvent(kind) ||
+	if IsDispatchIssueEvent(kind) || IsDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
 		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") {
 		return DispatchEventRelationships(kind)
 	}
@@ -20,11 +20,17 @@ func ProjectableDispatchRelationships(kind string) DispatchEventRelationships {
 
 func (relationships DispatchEventRelationships) Needed() bool { return relationships != "" }
 
+// NeedsPayload reports whether the payload can name something hidden. Of the other events only the actor can.
+func (relationships DispatchEventRelationships) NeedsPayload() bool {
+	kind := string(relationships)
+	return kind == dispatchPlanRecorded || dispatchArtifactAttributionEvent(kind) || relationships.Needed() && !DispatchWorkflowActorScoped(kind)
+}
+
 // Apply returns a replacement only when the event has details outside the reader's projects.
 // It may change the decoded fields, not stored, the JSON they were decoded from, whose member
 // order the replacement keeps.
-func (relationships DispatchEventRelationships) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
-	if !relationships.Needed() {
+func (relationships DispatchEventRelationships) Apply(stored json.RawMessage, payload map[string]json.RawMessage, source string, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
+	if !relationships.NeedsPayload() {
 		return nil, nil
 	}
 	kind, namesHidden := string(relationships), false
@@ -38,6 +44,14 @@ func (relationships DispatchEventRelationships) Apply(stored json.RawMessage, pa
 		if changed = hiddenDispatchIssueKey(payload["issue"], sees); changed {
 			delete(payload, "issue")
 		}
+	case kind == dispatchPlanRecorded:
+		changed, err = projectDispatchPlanEvent(payload, sees)
+	case dispatchArtifactAttributionEvent(kind):
+		shown, hidden, err := RedactDispatchActors(stored, source, sees, func(string) bool { return true })
+		if err != nil || !hidden {
+			return nil, err
+		}
+		return shown, nil
 	default:
 		var author struct{ Kind, ID string }
 		if json.Unmarshal(payload["author"], &author) == nil && IsDispatchStatusCommentActor(author.Kind, author.ID) {

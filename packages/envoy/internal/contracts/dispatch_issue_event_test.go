@@ -19,6 +19,21 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				`"forced":{"reason":"kept","past":["PUB-2"],"by":"alice"},"ancestors":[]}`,
 		},
 		{
+			name: "issue with hidden blockers", kind: "issue.eligibility_changed",
+			hidden:    `{"key":"PUB-1","unmet_blockers":["PRIV-2","PUB-2"],"eligible":false}`,
+			untouched: `{"key":"PUB-1","unmet_blockers":["PUB-2"],"eligible":false}`,
+		},
+		{
+			name: "issue that a hidden one stopped", kind: "issue.stopped",
+			hidden:    `{"by":"PRIV-2","cause":"cancelled","by_seq":41}`,
+			untouched: `{"cause":"cancelled"}`,
+		},
+		{
+			name: "issue folded into a hidden one", kind: "issue.closed",
+			hidden:    `{"key":"PUB-1","close":{"kind":"folded","folded_into":"PRIV-2","reason":"PRIV-2 has it"},"status":"done"}`,
+			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
+		},
+		{
 			name: "comment", kind: "comment.created",
 			hidden:    `{"id":"1","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"},"body":"A reply"}`,
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,

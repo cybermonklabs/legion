@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -109,7 +110,7 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 		"comment.delivery": reflect.TypeFor[model.CommentDeliveryEventPayload](), "controller.feed": reflect.TypeFor[model.ControllerFeedEventPayload](),
 		"document.retired": reflect.TypeFor[model.DocumentRetiredEventPayload](), "github_repository.invalidated": reflect.TypeFor[model.GitHubRepositoryInvalidatedEventPayload](),
 		"handoff.recorded": reflect.TypeFor[model.HandoffRecordedEventPayload](), "issue.claimed": reflect.TypeFor[model.IssueClaimEventPayload](),
-		"issue.closed": issue, "issue.created": issue, "issue.updated": issue,
+		"issue.closed": issue, "issue.created": issue, "issue.updated": issue, "issue.eligibility_changed": reflect.TypeFor[model.IssueEligibilityChangedEventPayload](),
 		"message.accepted": reflect.TypeFor[model.MessageAcceptedEventPayload](), "message.answered": message, "message.created": message, "message.deleted": message,
 		"message.delivery": reflect.TypeFor[model.MessageDeliveryEventPayload](), "message.edited": message, "message.withdrawn": reflect.TypeFor[model.MessageWithdrawnEventPayload](),
 		"plan.recorded": reflect.TypeFor[model.PlanRecordedEventPayload](), "priority.updated": reflect.TypeFor[model.PriorityEventPayload](),
@@ -118,7 +119,8 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 		"result.retracted": reflect.TypeFor[model.CheckResultRetractedEventPayload](), "role.undelivered": reflect.TypeFor[model.RoleUndeliveredEventPayload](),
 		"step.recorded": reflect.TypeFor[model.StepRecordedEventPayload](), "thread.follower_added": reflect.TypeFor[model.ThreadFollowerEventPayload](),
 		"thread.follower_removed": reflect.TypeFor[model.ThreadFollowerEventPayload](), "user_agent_state.updated": reflect.TypeFor[model.UserAgentStateEventPayload](),
-		"user_thread_state.updated": reflect.TypeFor[model.UserThreadStateEventPayload](),
+		"user_thread_state.updated": reflect.TypeFor[model.UserThreadStateEventPayload](), "workflow.report.accepted": reflect.TypeFor[report.Wake](),
+		"workflow.task.changed": reflect.TypeFor[report.TaskChanged](), "workflow.task.github_readiness.changed": reflect.TypeFor[report.TaskGitHubReadinessWake](),
 	}
 	const recipient = `{"session_id":"` + foreignSession + `","by":` + personJSON + `,"topics":[]}`
 	written := map[string]string{
@@ -129,9 +131,9 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 	namesNone := []string{
 		"architecture.sync_failed", "architecture.synced", "artifact.created", "artifact.removed", "artifact.renamed", "artifact.restored", "artifact.version",
 		"child.added", "child.removed", "child.status", "decision.kept", "deploy.recorded", "deploy.written", "issue.deployed",
-		"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "merge_bot.group_recorded", "merge_window.stack_lending_changed",
-		"project.updated", "settings.architecture_source.updated", "settings.project_default_assignee.updated", "settings.repo_project.updated",
-		"settings.spec_source.updated", "user_state.updated", "workflow.report.accepted",
+		"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.stopped", "merge_bot.group_recorded", "merge_window.stack_lending_changed",
+		"project.updated", "pull_request.finalized", "result.superseded", "settings.architecture_source.updated", "settings.project_default_assignee.updated", "settings.repo_project.updated",
+		"settings.spec_source.updated", "user_state.updated", "workflow.wait.acknowledged", "workflow.wait.declared",
 	}
 	stays := map[string]string{
 		"user_agent_state.updated session_id": "a person's own mark has no project, so no session that a token holds to projects gets it",
@@ -170,7 +172,7 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 	}
 }
 
-func TestTheControllerTheStepAndTheRoleHoldersNameOnlyTheReadersOwnSession(t *testing.T) {
+func TestTheControllerTheStepTheRoleHoldersAndAStopNameNothingHidden(t *testing.T) {
 	t.Parallel()
 	rig := publicSessionRig(t)
 	const (
@@ -183,6 +185,8 @@ func TestTheControllerTheStepAndTheRoleHoldersNameOnlyTheReadersOwnSession(t *te
 		{"the reader takes over from a hidden controller", "project.controller_changed", `{"previous_session":"` + foreignSession + `","session":"ses_v"}`, `{"previous_session":"","session":"ses_v"}`},
 		{"the step of another", "step.recorded", `{"role":"tester","session":"` + foreignSession + `"}`, `{"role":"tester","session":""}`},
 		{"the reader's own step", "step.recorded", `{"role":"tester","session":"ses_v"}`, `{"role":"tester","session":"ses_v"}`},
+		{"an issue that a hidden one stopped", "issue.stopped", `{"by":"PRIV-2","cause":"cancelled","by_seq":41}`, `{"cause":"cancelled"}`},
+		{"an issue that a visible one stopped", "issue.stopped", `{"by":"PUB-2","cause":"cancelled","by_seq":41}`, `{"by":"PUB-2","cause":"cancelled","by_seq":41}`},
 		{"a hidden holder comes", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + foreign + `],"previous_holders":[]}`, `{"key":"PUB-1","previous_holders":[]}`},
 		{"a hidden holder goes", "issue.role_holders_changed", `{"key":"PUB-1","holders":[],"previous_holders":[` + foreign + `]}`, `{"key":"PUB-1","holders":[]}`},
 		{"the reader replaces a hidden holder", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + own + `],"previous_holders":[` + foreign + `]}`, `{"key":"PUB-1","holders":[` + own + `]}`},

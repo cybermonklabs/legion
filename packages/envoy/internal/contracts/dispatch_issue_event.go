@@ -36,24 +36,20 @@ const (
 
 func dispatchArtifactAttributionEvent(kind string) bool {
 	switch kind {
-	case "artifact.created", "artifact.renamed", "artifact.removed", "artifact.approved", "artifact.changes_requested", "document.retired", dispatchArtifactVersion:
+	case "artifact.created", "artifact.renamed", "artifact.removed", dispatchArtifactVersion:
 		return true
 	default:
 		return false
 	}
 }
 
-func dispatchAskFollowerEvent(kind string) bool {
-	return kind == "ask.follower_added" || kind == "ask.follower_removed"
-}
-
 // DispatchWorkflowActorScoped reports whether an event can name a foreign project actor.
 func DispatchWorkflowActorScoped(kind string) bool {
 	switch kind {
-	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", "step.recorded", dispatchPlanRecorded:
+	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", dispatchPlanRecorded:
 		return true
 	default:
-		return dispatchArtifactAttributionEvent(kind) || dispatchAskFollowerEvent(kind)
+		return dispatchArtifactAttributionEvent(kind)
 	}
 }
 
@@ -99,7 +95,7 @@ func ProjectableDispatchEvent(kind string) DispatchEventProjection {
 	if IsDispatchIssueEvent(kind) || DispatchWorkflowActorScoped(kind) ||
 		strings.HasPrefix(kind, "ask.") || strings.HasPrefix(kind, "artifact.") ||
 		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") ||
-		strings.HasPrefix(kind, "message.") || kind == "references.published" {
+		strings.HasPrefix(kind, "message.") || kind == "references.published" || kind == "step.recorded" || kind == "document.retired" {
 		return DispatchEventProjection(kind)
 	}
 	return ""
@@ -128,7 +124,9 @@ func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload 
 func (projection DispatchEventProjection) redactDetails(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownReplySource func() bool) (bool, error) {
 	switch kind := string(projection); {
 	case IsDispatchIssueEvent(kind):
-		return redactDispatchIssueEvent(kind, payload, sees)
+		stopHidden := kind == DispatchIssueStopped && hideStoppingIssue(payload, sees)
+		changed, err := redactDispatchIssueEvent(kind, payload, sees)
+		return changed || stopHidden, err
 	case kind == dispatchPlanRecorded:
 		return projectDispatchPlanEvent(payload, sees)
 	case kind == "artifact.approved", kind == "artifact.changes_requested":
@@ -141,6 +139,15 @@ func (projection DispatchEventProjection) redactDetails(payload map[string]json.
 		return projectDispatchCommentEvent(payload, sees, seesUnknownReplySource)
 	}
 	return false, nil
+}
+
+func hideStoppingIssue(payload map[string]json.RawMessage, sees func(string) bool) bool {
+	if !hiddenDispatchIssueKey(payload[DispatchStopByField], sees) {
+		return false
+	}
+	delete(payload, DispatchStopByField)
+	delete(payload, DispatchStopBySeqField)
+	return true
 }
 
 // EncodeInStoredOrder encodes members in the order of stored, the object they were decoded from,
@@ -279,7 +286,7 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 		nullKey("from")
 		nullKey("to")
 	}
-	for _, field := range [...]string{"ancestors", "blocked_by", "needs"} {
+	for _, field := range [...]string{"ancestors", "blocked_by", "needs", "unmet_blockers"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed
 	}
 	if raw := payload["cause"]; len(raw) != 0 {
@@ -288,6 +295,20 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 			delete(payload, "cause")
 			changed = true
 		}
+	}
+	if kind == "issue.closed" {
+		folded, err := rewriteObject(payload, "close", func(closed map[string]json.RawMessage) (bool, error) {
+			if !hiddenKey(closed["folded_into"]) {
+				return false, nil
+			}
+			delete(closed, "folded_into")
+			delete(closed, "reason")
+			return true, nil
+		})
+		if err != nil {
+			return false, err
+		}
+		changed = changed || folded
 	}
 	if raw := payload["forced"]; len(raw) != 0 {
 		var forced map[string]json.RawMessage
@@ -368,42 +389,67 @@ func projectDispatchPlanEvent(payload map[string]json.RawMessage, sees func(stri
 	})
 }
 
+// RetainDispatchPlanList encodes a typed subsequence with the original JSON values.
+func RetainDispatchPlanList[T comparable](stored json.RawMessage, kept []T) (json.RawMessage, error) {
+	var elements []json.RawMessage
+	if err := json.Unmarshal(stored, &elements); err != nil {
+		return nil, err
+	}
+	retained := elements[:0]
+	for _, element := range elements {
+		if len(retained) == len(kept) {
+			break
+		}
+		var value T
+		if err := json.Unmarshal(element, &value); err != nil {
+			return nil, err
+		}
+		if value == kept[len(retained)] {
+			retained = append(retained, element)
+		}
+	}
+	if len(retained) != len(kept) {
+		return nil, fmt.Errorf("projected plan references are not a subsequence of the stored list")
+	}
+	return json.Marshal(retained)
+}
+
 func projectDispatchPlanTask(task map[string]json.RawMessage, sees func(string) bool) (bool, error) {
 	changed := hiddenDispatchIssueKey(task["child_issue"], sees)
 	if changed {
 		delete(task, "child_issue")
 	}
 	hiddenNeeds := make(map[string]bool)
-	for _, field := range [...]string{"qualified_needs", "dependency_inputs"} {
+	for _, field := range []string{"qualified_needs", "dependency_inputs"} {
 		raw, present := task[field]
 		if !present {
 			continue
 		}
-		var references []json.RawMessage
+		var references []struct {
+			Issue     string `json:"issue"`
+			Reference string `json:"reference"`
+		}
 		if err := json.Unmarshal(raw, &references); err != nil {
 			return false, err
 		}
 		kept := references[:0]
-		for _, item := range references {
-			var target struct {
-				Issue     string `json:"issue"`
-				Reference string `json:"reference"`
-			}
-			if err := json.Unmarshal(item, &target); err != nil {
-				return false, err
-			}
+		for _, target := range references {
 			project, known := IssueProject(target.Issue)
 			if !known || field == "qualified_needs" && target.Reference == "" {
 				return false, fmt.Errorf("unreadable plan target in %s", field)
 			}
 			if sees(project) {
-				kept = append(kept, item)
+				kept = append(kept, target)
 			} else if field == "qualified_needs" {
 				hiddenNeeds[target.Reference] = true
 			}
 		}
 		if len(kept) != len(references) {
-			task[field], _ = json.Marshal(kept)
+			retained, err := RetainDispatchPlanList(raw, kept)
+			if err != nil {
+				return false, err
+			}
+			task[field] = retained
 			changed = true
 		}
 	}
@@ -422,7 +468,11 @@ func projectDispatchPlanTask(task map[string]json.RawMessage, sees func(string) 
 			return qualified && (dispatch || document) && !sees(project)
 		})
 		if len(kept) != len(needs) {
-			task["needs"], _ = json.Marshal(kept)
+			retained, err := RetainDispatchPlanList(raw, kept)
+			if err != nil {
+				return false, err
+			}
+			task["needs"] = retained
 			changed = true
 		}
 	}

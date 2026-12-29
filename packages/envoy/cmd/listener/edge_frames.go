@@ -29,6 +29,8 @@ const withheldDispatchProjectUnread = "dispatch_project_unread"
 
 const withheldAnotherSessionForm = "another_session_form"
 
+const withheldSessionList = "session_list"
+
 const withheldShownFormSubject = "shown_form_subject"
 
 func frameUnread(err error) frameVerdict {
