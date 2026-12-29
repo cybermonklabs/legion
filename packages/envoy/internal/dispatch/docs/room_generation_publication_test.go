@@ -37,7 +37,7 @@ func TestAReplacementGenerationDoesNotReportStoredTextLost(t *testing.T) {
 	if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 		t.Fatalf("snapshot the edit on the replacement: %v", err)
 	}
-	if err := edit.ledger.commit(testwait.Context(t)); err != nil {
+	if err := edit.ledger.writes.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
 	edit.ledger.publish()

@@ -768,7 +768,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 					t.Fatalf("apply the write while the room loads: %v", err)
 				}
 				committed := make(chan error, 1)
-				go func() { committed <- ledger.commit(ctx) }()
+				go func() { committed <- ledger.writes.Commit(ctx) }()
 				if !commits {
 					failure.failTheWaitingCommit(t)
 				}
