@@ -58,7 +58,7 @@ func codeRanges(body string) []CodeRange {
 }
 
 func readCodeRanges(text string, tail LinkTail) []CodeRange {
-	blocks, breaks, quoted := codeBlocks(text)
+	blocks, breaks, quoted, _ := codeBlocks(text)
 	html := newHTMLReader(text, quoted)
 	if len(blocks) == 0 {
 		return appendCodeSpans(nil, &html, 0, len(text), breaks, tail)
@@ -77,7 +77,7 @@ func readCodeRanges(text string, tail LinkTail) []CodeRange {
 
 func CodeBlockLines(body string) (code, opens []bool) {
 	unmarked, _ := WithoutLeadingMark(body)
-	blocks, _, _ := codeBlocks(unmarked)
+	blocks, _, _, _ := codeBlocks(unmarked)
 	blocks = slices.DeleteFunc(blocks, func(block CodeRange) bool { return !block.Block })
 	lines := strings.Count(unmarked, "\n") + 1
 	code, opens = make([]bool, 0, lines), make([]bool, 0, lines)
@@ -92,6 +92,26 @@ func CodeBlockLines(body string) (code, opens []bool) {
 		}
 		start += end + 1
 	}
+}
+
+// Fence is one fenced code block, the lines text[Start:End]. Info is what its opening line says after the marker. Body is the lines
+// between its fences, each with the markers of the containers that hold the block. Open tells a block that no fence closes: it ends
+// where its container does, or the text.
+type Fence struct {
+	Start, End int
+	Info, Body string
+	Open       bool
+}
+
+// Fences reports the fenced code blocks of text in their order.
+func Fences(text string) []Fence {
+	unmarked, mark := WithoutLeadingMark(text)
+	_, _, _, fences := codeBlocks(unmarked)
+	for index := range fences {
+		fences[index].Start += mark
+		fences[index].End += mark
+	}
+	return fences
 }
 
 const ByteOrderMark = "\ufeff"
@@ -153,12 +173,13 @@ type blockReader struct {
 	}
 }
 
-func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
+func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine, fences []Fence) {
 	var reader blockReader
 	leaf := noLeaf
 	start, last := 0, 0
 	var fenceChar byte
-	fenceWidth := 0
+	fenceWidth, content := 0, 0
+	info := ""
 	var html HTMLBlockKind
 	from, unclosed := frontMatterEnd(body)
 	if from > 0 {
@@ -178,12 +199,14 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			if open {
 				if width <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
 					blocks = append(blocks, CodeRange{Start: start, End: next, Block: true})
+					fences = append(fences, Fence{Start: start, End: next, Info: info, Body: body[content:at]})
 					leaf = noLeaf
 				}
 				at = next
 				continue
 			}
 			blocks = append(blocks, CodeRange{Start: start, End: at, Block: true})
+			fences = append(fences, Fence{Start: start, End: at, Info: info, Body: body[content:at], Open: true})
 			leaf = noLeaf
 		case htmlLeaf:
 			if open {
@@ -322,6 +345,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			switch {
 			case ok:
 				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, run
+				info, content = strings.Trim(body[indent+run:end], " \t"), next
 			case isATXHeading(body, indent, end):
 				ends, heading = true, true
 			case html != NoHTMLBlock:
@@ -378,10 +402,11 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
 	case fencedLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: len(body), Block: true})
+		fences = append(fences, Fence{Start: start, End: len(body), Info: info, Body: body[content:], Open: true})
 	case indentedLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: last, Block: true})
 	}
-	return blocks, breaks, quoted
+	return blocks, breaks, quoted, fences
 }
 
 // FrontMatterEnd is where the text after body's front matter starts, and 0 for a body that opens with

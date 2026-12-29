@@ -46,7 +46,7 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 
 func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
-	blocks, _, _ := codeBlocks(body)
+	blocks, _, _, _ := codeBlocks(body)
 	ranges := codeRanges(body)
 	exported := CodeRanges(body)
 	if len(exported) != len(ranges) || len(ranges) != 5 {

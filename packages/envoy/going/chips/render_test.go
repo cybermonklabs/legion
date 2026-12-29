@@ -72,6 +72,42 @@ func TestDropCodeBlocksTakesOutTheBlocksItIsToldTo(t *testing.T) {
 	if got, want := DropCodeBlocks(unclosed, drawOnly), "Here it is:\n"; got != want {
 		t.Errorf("DropCodeBlocks(%q) = %q, want %q", unclosed, got, want)
 	}
+	for _, c := range []struct{ name, answer, want string }{
+		{
+			"left open in a list item, a paragraph after the list",
+			"Open work:\n\n1. By status:\n   ```draw\n   {\"kind\":\"chart\"}\n\nDEMO-4 is the oldest.\n\nAsk Ana first.",
+			"Open work:\n\n1. By status:\n\nDEMO-4 is the oldest.\n\nAsk Ana first.",
+		},
+		{
+			"left open in a list item, a line right under it",
+			"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\nDEMO-4 is the oldest.",
+			"- By status:\n\nDEMO-4 is the oldest.",
+		},
+		{
+			"left open in the first of two items",
+			"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\n- DEMO-4 is the oldest.",
+			"- By status:\n\n- DEMO-4 is the oldest.",
+		},
+		{
+			"left open in a quote",
+			"> By status:\n> ```draw\n> {\"kind\":\"chart\"}\nDEMO-4 is the oldest.",
+			"> By status:\n\nDEMO-4 is the oldest.",
+		},
+		{
+			"closed in a list item",
+			"- By status:\n  ```draw\n  {\"kind\":\"chart\"}\n  ```\n  DEMO-4 is the oldest.",
+			"- By status:\n  DEMO-4 is the oldest.",
+		},
+		{
+			"the whole of a list item",
+			"By status:\n\n- ```draw\n  {\"kind\":\"chart\"}\n  ```\n- DEMO-4 is the oldest.",
+			"By status:\n\n- DEMO-4 is the oldest.",
+		},
+	} {
+		if got := DropCodeBlocks(c.answer, drawOnly); got != c.want {
+			t.Errorf("%s: DropCodeBlocks(%q)\n= %q\nwant %q", c.name, c.answer, got, c.want)
+		}
+	}
 	const kept = "Run it:\n\n```sh\nmake test\n```\nand `draw` it."
 	if got := DropCodeBlocks(kept, drawOnly); got != kept {
 		t.Errorf("DropCodeBlocks(%q) = %q, want it as it came", kept, got)

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A finished answer of an agent run keeps the text after a `draw` block that a list item or a quote leaves open. Dispatch takes
+  each `draw` block out of the answer that it stores. It read one with no closing fence to the end of the answer, and the sentences
+  after the list went with it. It now ends the block where the page's own parser does, at the end of the list item. A `draw` block
+  that opens on the line of a list marker, or inside a quote, goes out of the answer too.
+time: 2026-12-29T00:10:00Z
+custom:
+  Issue: INFRA-7366

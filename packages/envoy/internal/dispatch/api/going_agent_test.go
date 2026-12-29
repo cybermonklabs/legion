@@ -272,14 +272,15 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	if _, err := client.Step(ctx, step); err != nil {
 		t.Fatal(err)
 	}
-	reply, _ := json.Marshal(map[string]string{"text": read + " was returned; " + unread + " was not; UTF-8 is not an issue."})
+	reply, _ := json.Marshal(map[string]string{"text": read + " was returned; " + unread + " was not; UTF-8 is not an issue.\n\n" +
+		"1. By status:\n   ```draw\n   {\"kind\":\"chart\"}\n\nThat is all of it."})
 	step.Step, step.Kind, step.Body = 2, agentwire.StepModel, json.RawMessage(`{}`)
 	step.Frames = []agentwire.Frame{{Name: "reply", Data: reply}}
 	if _, err := client.Step(ctx, step); err != nil {
 		t.Fatal(err)
 	}
 	var text string
-	want := "[" + read + "](dispatch://" + read + ") was returned; " + unread + " was not; UTF-8 is not an issue."
+	want := "[" + read + "](dispatch://" + read + ") was returned; " + unread + " was not; UTF-8 is not an issue.\n\n1. By status:\n\nThat is all of it."
 	if err := db.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = 'reply'`, id).Scan(&text); err != nil || text != want {
 		t.Fatalf("stored reply = %q, %v; want %q", text, err, want)
 	}
