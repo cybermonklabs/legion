@@ -1339,6 +1339,15 @@ describe("what a caller broke", () => {
     expect(rules(other.service)).toEqual([]);
   });
 
+  test("a refused message is finished under each number that it has", async () => {
+    const { service, clock, program } = await opened();
+    await program.refuse(2);
+    service.copyAgain(SESSION, digest(2));
+    await clock.runUntil(clock.now());
+    await program.receipt({ place: at(5, 3) });
+    expect(rules(service)).toEqual([]);
+  });
+
   test("a copy that ended while the host has it open still holds the place", async () => {
     const { service, program } = await opened();
     service.loseCopy(SESSION, 2n);
@@ -1415,6 +1424,24 @@ describe("what a caller broke", () => {
     expect(service.broken).toHaveLength(before);
   });
 
+  test("a wait that a page names ends with that page's mailbox, and one of the service does not", async () => {
+    const { service, clock, program } = await opened();
+    service.hold(2n, 3_000);
+    await program.page();
+    const { mailboxes } = service.moment();
+    service.restore({ mailboxes }, { mailboxes: "mailbox-2" });
+    await program.known();
+    await program.mail();
+    expect(rules(service)).toEqual([]);
+    service.plan("mail", { answer: { tryAgain: 3_000 } });
+    await program.mail();
+    service.restore({ mailboxes }, { mailboxes: "mailbox-3" });
+    await clock.runUntil(clock.now() + 1_000);
+    await program.known();
+    await program.mail();
+    expect(rules(service)).toEqual(["before_wait"]);
+  });
+
   test("a second call of its kind while one is open, and one at once after a bad request", async () => {
     const { service, program, pass } = await opened();
     service.plan("mail", { answer: "lost" });
@@ -1430,6 +1457,44 @@ describe("what a caller broke", () => {
     await program.beat();
     await program.mail();
     expect(rules(service)).toEqual(["one_at_a_time", "after_bad_request"]);
+  });
+
+  test("the answer to an older call leaves a newer one of its kind under way", async () => {
+    const { service, program, pass } = await opened();
+    service.plan("mail", { answer: { lateBy: 6_000 } }, { answer: "lost" });
+    program.send("mail", program.mailBody());
+    await pass(5_000);
+    program.send("mail", program.mailBody());
+    const answers = program.answers().length;
+    await pass(1_000);
+    expect(program.answers()).toHaveLength(answers + 1);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+    await pass(5_000);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+  });
+
+  test("an answer with the id of another request changes nothing", async () => {
+    const { service, program, pass } = await opened();
+    const refusal = { code: "unavailable", retry_after_ms: 60_000 };
+    const raw = JSON.stringify({ request_id: "f".repeat(32), refusal });
+    service.plan("mail", { answer: { raw } });
+    program.send("mail", program.mailBody());
+    await pass(4_999);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+    await pass(5_000);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+  });
+
+  test("a call without its rights is a fault also where the request is lost", async () => {
+    const { service, program, pass } = await opened();
+    service.plan("mail", { request: "lost" });
+    program.send("mail", program.mailBody(), { headers: [] });
+    await pass(0);
+    expect(service.broken).toMatchObject([{ rule: "authority", verb: "mail" }]);
   });
 
   test("lists: a change before the sign-in, `whole` that nobody asked for, `new_session` after `stored`", async () => {

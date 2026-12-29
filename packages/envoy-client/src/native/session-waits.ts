@@ -5,7 +5,13 @@ export interface Pace {
   readonly blockedAt?: number;
 }
 
-export function sent(before: Pace, call: number, now: number, random: () => number, most = 30_000): Pace {
+export function sent(
+  before: Pace,
+  call: number,
+  now: number,
+  random: () => number,
+  most = 30_000
+): Pace {
   return { wait: ask(call, now, random, before.wait, most) };
 }
 
@@ -13,18 +19,8 @@ export function named(before: Pace, ms: number, now: number, random: () => numbe
   return { wait: pause(ms, now, random, before.wait) };
 }
 
-export function unanswered(before: Pace): Pace {
-  if (before.wait === undefined) return before;
-  const { call, ...wait } = before.wait;
-  return { ...before, wait };
-}
-
-export function answered(): Pace {
-  return {};
-}
-
 export function blocked(before: Pace, now: number): Pace {
-  return { ...unanswered(before), blockedAt: before.blockedAt ?? now };
+  return { ...before, blockedAt: before.blockedAt ?? now };
 }
 
 export function regular(before: Pace, now: number): Pace {

@@ -21,12 +21,12 @@ export interface Mailbox {
   readonly version: number;
   readonly number: Spot;
   readonly copies: readonly SessionCopyId[];
+  readonly lastHandled?: SessionCopyId;
   readonly done: ReadonlyMap<string, { readonly byHost: boolean; readonly highest: bigint }>;
   readonly savedGaps: readonly SessionMailGap[];
   readonly reach: bigint;
   readonly rest: "none" | "more" | { readonly until: number };
   readonly answered?: Spot;
-  readonly confirmedInRead: readonly SessionMailGap[];
 }
 
 export interface LiveGate {
@@ -40,6 +40,7 @@ export interface LiveGate {
 export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
   readonly version: number;
   readonly otherStore?: string;
+  readonly confirmed?: readonly SessionMailGap[];
 }
 
 export interface Unfinished {
@@ -57,7 +58,6 @@ export function newMailbox(session: string): Mailbox {
     copies: [],
     done: new Map(),
     savedGaps: [],
-    confirmedInRead: [],
     reach: 0n,
     rest: "none",
   };
@@ -71,6 +71,10 @@ export function cut(state: Mailbox): Mailbox {
     number: { seq: 0n, log_seq: 0n, log_id: "" },
     rest: typeof state.rest === "object" ? state.rest : "none",
   };
+}
+
+export function outdateReads(state: Mailbox): Mailbox {
+  return { ...state, version: state.version + 1 };
 }
 
 export function reread(state: Mailbox): Mailbox {
@@ -215,7 +219,7 @@ export function takePage(
     after.version !== state.version ||
     (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
   ) {
-    return { kind: "stale", state, gaps: [], copies: [] };
+    return { kind: "stale", state: heldBack(state, page, now, random), gaps: [], copies: [] };
   }
   const through = page.through.get(state.session);
   const from = after.after.get(state.session);
@@ -230,7 +234,7 @@ export function takePage(
     return {
       kind: "page",
       state: { ...state, rest: { until: until ?? now } },
-      gaps: page.gaps.filter((gap) => !state.savedGaps.some((saved) => sameGap(saved, gap))),
+      gaps: newGaps(state, after, page),
       copies: [],
     };
   }
@@ -238,16 +242,19 @@ export function takePage(
     state.store !== undefined && state.store !== page.mailbox_id
       ? move(state, page.mailbox_id)
       : state;
-  if (
+  const { answered } = current;
+  const isOutdated =
     from === undefined &&
-    current.answered !== undefined &&
-    page.copies.some(
-      (copy) => copy.seq <= (current.answered?.seq ?? 0n) && !current.done.has(copy.message_id)
-    )
-  ) {
-    const { answered, ...unanswered } = current;
+    answered !== undefined &&
+    (through.seq < answered.seq ||
+      page.copies.some(
+        ({ seq, message_id }) => seq <= answered.seq && !current.done.has(message_id)
+      ));
+  if (isOutdated) {
+    const { answered: _, ...unanswered } = current;
     current = unanswered;
   }
+  const lastHandled = handled(current);
   const number = from === undefined || through.seq > current.number.seq ? through : current.number;
   const copies =
     from === undefined
@@ -278,19 +285,42 @@ export function takePage(
     reach: number.seq >= current.reach ? 0n : current.reach,
     copies,
     done,
-    confirmedInRead: [],
+    ...(lastHandled === null ? {} : { lastHandled }),
     rest: until !== undefined ? { until } : page.more ? ("more" as const) : ("none" as const),
   };
   return {
     kind: "page",
     state: retire(next),
     copies: fresh,
-    gaps: page.gaps.filter(
-      (gap) =>
-        !current.savedGaps.some((saved) => sameGap(saved, gap)) &&
-        !current.confirmedInRead.some((saved) => sameGap(saved, gap))
-    ),
+    gaps: newGaps(current, after, page),
   };
+}
+
+function newGaps(
+  { savedGaps }: Mailbox,
+  { confirmed = [] }: ReadCall,
+  page: SessionMailPage
+): readonly SessionMailGap[] {
+  const known = [...savedGaps, ...confirmed];
+  return page.gaps.filter((gap) => !known.some((saved) => sameGap(saved, gap)));
+}
+
+/** @internal A page can name a gap that was confirmed after the page was asked for. */
+export function confirmIn(read: ReadCall, gaps: readonly SessionMailGap[]): ReadCall {
+  return { ...read, confirmed: [...(read.confirmed ?? []), ...gaps] };
+}
+
+function heldBack(
+  state: Mailbox,
+  { mailbox_id, retry_after_ms }: SessionMailPage,
+  now: number,
+  random: () => number
+): Mailbox {
+  if (retry_after_ms === undefined || mailbox_id !== state.store) return state;
+  const { until } = pause(retry_after_ms, now, random);
+  return typeof state.rest === "object" && state.rest.until >= until
+    ? state
+    : { ...state, rest: { until } };
 }
 
 export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
@@ -303,33 +333,32 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
   return { ...state, done };
 }
 
-export function place(state: Mailbox): Spot | undefined {
+export function standingPlace(state: Mailbox): Spot | undefined {
   if (state.reading === "none") return undefined;
-  let previous: Spot | undefined;
-  for (const copy of state.copies) {
-    if (copy.seq > state.number.seq) break;
-    if (!state.done.has(copy.message_id)) {
-      return previous !== undefined &&
-        (state.answered === undefined || previous.seq > state.answered.seq)
-        ? previous
-        : undefined;
-    }
-    previous = { seq: copy.seq, log_seq: copy.log_seq, log_id: copy.log_id };
+  let at = state.answered;
+  for (const { seq, log_seq, log_id, message_id } of state.copies) {
+    if (seq > state.number.seq) break;
+    if (!state.done.has(message_id)) return at;
+    at = { seq, log_seq, log_id };
   }
-  return state.answered === undefined || state.number.seq > state.answered.seq
-    ? state.number
+  return at === undefined || state.number.seq > at.seq ? state.number : at;
+}
+
+export function place(state: Mailbox): Spot | undefined {
+  const at = standingPlace(state);
+  return at !== undefined && (state.answered === undefined || at.seq > state.answered.seq)
+    ? at
     : undefined;
 }
 
-export function handled(state: Mailbox, log: string): SessionCopyId | null {
-  let highest: SessionCopyId | null = null;
+export function handled(state: Mailbox): SessionCopyId | null {
+  let highest = state.lastHandled ?? null;
   for (const copy of state.copies) {
     if (!state.done.get(copy.message_id)?.byHost) continue;
-    if (
+    const isHigher =
       highest === null ||
-      (copy.log_id === highest.log_id ? copy.log_seq > highest.log_seq : copy.log_id === log)
-    )
-      highest = copy;
+      (copy.log_id === highest.log_id ? copy.log_seq > highest.log_seq : copy.seq > highest.seq);
+    if (isHigher) highest = copy;
   }
   return highest;
 }
@@ -346,7 +375,9 @@ export function isSafe(
   const own =
     candidate.seq === state.number.seq
       ? state.number
-      : state.copies.find((copy) => copy.seq === candidate.seq);
+      : candidate.seq === state.answered?.seq
+        ? state.answered
+        : state.copies.find((copy) => copy.seq === candidate.seq);
   if (own === undefined || own.log_seq !== candidate.log_seq || own.log_id !== candidate.log_id)
     return false;
   for (const copy of state.copies)
@@ -374,22 +405,22 @@ export function acknowledge(
   if (store !== state.store) return state;
   const next = {
     ...state,
-    answered:
-      state.answered !== undefined && state.answered.seq > answered.seq ? state.answered : answered,
+    answered,
     savedGaps: state.savedGaps.filter((saved) => !gaps.some((gap) => sameGap(saved, gap))),
-    confirmedInRead: readOpen ? [...state.confirmedInRead, ...gaps] : [],
   };
   return readOpen ? next : retire(next);
 }
 
 function retire(state: Mailbox): Mailbox {
   if (state.answered === undefined) return state;
+  const lastHandled = handled(state);
   const done = new Map(state.done);
   for (const [id, entry] of done)
     if (entry.highest > 0n && entry.highest <= state.answered.seq) done.delete(id);
   return {
     ...state,
     done,
+    ...(lastHandled === null ? {} : { lastHandled }),
     copies: state.copies.filter((copy) => copy.seq > (state.answered?.seq ?? 0n)),
   };
 }

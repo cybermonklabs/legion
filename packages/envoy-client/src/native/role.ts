@@ -31,7 +31,7 @@ import {
   takeFailure,
   takePage,
 } from "./hand-over";
-import type { RoleItem, RoleNotice, RoleWord } from "./host";
+import type { HostWord, RoleItem, RoleNotice } from "./host";
 import {
   asked,
   awaited,
@@ -118,7 +118,7 @@ export type RoleEvent =
   | { readonly kind: "take"; readonly seen?: bigint }
   | { readonly kind: "let-go"; readonly mode: RoleReleaseMode }
   | { readonly kind: "who"; readonly ask: number }
-  | { readonly kind: "word"; readonly call: number; readonly word: RoleWord }
+  | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "answer"; readonly call: number; readonly answer: RoleAnswer }
   | { readonly kind: "push"; readonly epoch: bigint }

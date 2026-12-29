@@ -53,6 +53,7 @@ export interface Call {
   readonly connection: string;
   readonly verb: Verb;
   readonly request: Frame;
+  refusal?: { readonly mailbox_id: string; readonly seq: bigint; readonly message_id?: string };
   readonly arrivals: number[];
   readonly answers: Delivery[];
 }
@@ -69,6 +70,8 @@ export interface Settings {
   canWritePresence: boolean;
   canNoteGaps: boolean;
   pageSize: number;
+  /** @internal How many calls the host may have open, 16 where it is not named. */
+  hostCalls?: number;
   seesUpTo?: bigint;
 }
 export type TopicRule =
@@ -78,12 +81,14 @@ export type TopicRule =
 
 export interface StoredList {
   list: SessionList;
+  readonly write_id: string;
+  readonly writtenLog: string;
   count: bigint;
   ended: boolean;
   writtenAt: number;
   context: string;
   scope: CanonicalScope;
-  waiting: Record<string, number>;
+  waiting: Map<string, number>;
 }
 export interface Message {
   readonly id: string;
@@ -94,6 +99,8 @@ export interface Message {
   readonly log_id: string;
   readonly log_seq: bigint;
   readonly isDamaged: boolean;
+  readonly origin_subject: string;
+  readonly publisher: string;
 }
 export interface CopyEntry extends SessionPlace {
   readonly type: "copy";
@@ -113,8 +120,8 @@ export type Entry = CopyEntry | GapEntry;
 export interface LogStore {
   id: string;
   last: bigint;
-  lists: Record<string, StoredList>;
-  messages: Record<string, Message>;
+  lists: Map<string, StoredList>;
+  messages: Map<string, Message>;
 }
 export interface SessionRecord {
   mailbox_id: string;
@@ -132,18 +139,23 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  whole_wanted?: { readonly above?: bigint; readonly since: number };
-  lostListNoted: boolean;
+  list_floor?: { readonly log_id: string; readonly list_seq: bigint };
+  whole_wanted?: {
+    readonly log_id: string;
+    readonly above?: bigint;
+    readonly below?: bigint;
+    readonly since: number;
+  };
 }
 export interface RecordStore {
   id: string;
-  sessions: Record<string, SessionRecord>;
-  lists: Record<string, StoredList>;
+  sessions: Map<string, SessionRecord>;
+  lists: Map<string, StoredList>;
 }
 export interface MailboxStore {
   id: string;
   last: bigint;
-  entries: Record<string, Entry[]>;
+  entries: Map<string, Entry[]>;
   recovery?: { readonly before: string; readonly through: bigint };
 }
 export interface Moment {
@@ -158,9 +170,13 @@ export interface Presence {
 }
 export interface ProgramState {
   started: boolean;
-  contexts: string[];
+  context?: string;
+  firstList?: { readonly log_id: string; readonly list_seq: bigint };
   whole: boolean;
   waits: Partial<Record<Verb, number>>;
+  pageWait?: { readonly mailbox: string; readonly until: number };
+  refused: string[];
+  refusing: { readonly mailbox_id: string; readonly seq: bigint; readonly message_id?: string }[];
   bad: Verb[];
 }
 export interface Connection {
@@ -170,10 +186,19 @@ export interface Connection {
   readonly context: string;
   up: boolean;
   mailbox?: string;
+  /** @internal The mailboxes that were there before. An id never comes again, so an answer that names one is old. */
+  left?: string[];
   firstPage: boolean;
+  /** @internal The open reads that are older than one that has its page. What theirs say is left says nothing any more. */
+  overtaken: number[];
+  pageRest: boolean;
+  /** @internal The open reads that went out before the last sign-in. */
+  openAtSignIn: number[];
   reading: bigint;
-  refused: bigint[];
-  outstanding: Partial<Record<Verb, number>>;
+  /** @internal A caller may use the page of a read that was open when it signed in again, and does not have to. So a
+   * receipt may go up to `reading`, and has to name what is handled up to here. */
+  owed: bigint;
+  outstanding: Partial<Record<Verb, Record<number, number>>>;
   liveAt: number;
 }
 export interface HostState {
@@ -204,9 +229,9 @@ export interface ServiceState extends Moment {
   mailboxes: MailboxStore;
   settings: Settings;
   connections: Record<string, Connection>;
-  programs: Record<string, ProgramState>;
-  presences: Record<string, Record<string, Presence>>;
-  hosts: Record<string, HostState>;
+  programs: Map<string, ProgramState>;
+  presences: Map<string, Map<string, Presence>>;
+  hosts: Map<string, HostState>;
   asked: Call[];
   broken: Broken[];
   output: Delivery[];
@@ -219,10 +244,11 @@ export interface ServiceState extends Moment {
     readonly reason: SessionRefuseReason;
     readonly notice: string;
   }[];
-  topicRules: Record<string, TopicRule>;
+  topicRules: Map<string, TopicRule>;
   holds: Record<string, number>;
   serial: number;
   connectionSerial: number;
   noticeSerial: number;
   order: number;
+  writeSerial: number;
 }

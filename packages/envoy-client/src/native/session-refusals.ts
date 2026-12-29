@@ -1,6 +1,6 @@
 import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
 import type { Spot } from "./mailbox";
-import { reconnect as reconnectPace, type Pace } from "./session-waits";
+import { type Pace, reconnect as reconnectPace } from "./session-waits";
 
 export interface Refusal extends Pace {
   readonly store: string;
@@ -13,10 +13,20 @@ export interface Refusals {
   readonly reasons: ReadonlyMap<string, SessionRefuseReason>;
 }
 
-export function remember(state: Refusals, id: string, store: string, spot: Spot, reason: SessionRefuseReason): Refusals {
+export function remember(
+  state: Refusals,
+  id: string,
+  store: string,
+  spot: Spot,
+  reason: SessionRefuseReason
+): Refusals {
   const pending = new Map(state.pending);
   const reasons = new Map(state.reasons);
-  pending.set(id, { store, spot, reason });
+  pending.set(id, {
+    store,
+    spot: { seq: spot.seq, log_seq: spot.log_seq, log_id: spot.log_id },
+    reason,
+  });
   reasons.set(id, reason);
   return { pending, reasons };
 }
@@ -35,9 +45,21 @@ export function answer(state: Refusals, id: string, store: string): Refusals {
 }
 
 export function restore(state: Refusals, store: string): Refusals {
-  return { ...state, pending: new Map([...state.pending].filter(([, refusal]) => refusal.store === store)) };
+  return {
+    ...state,
+    pending: new Map([...state.pending].filter(([, refusal]) => refusal.store === store)),
+  };
+}
+
+export function paced(state: Refusals, change: (pace: Refusal, id: string) => Pace): Refusals {
+  const pending = new Map<string, Refusal>();
+  for (const [id, refusal] of state.pending) {
+    const { store, spot, reason } = refusal;
+    pending.set(id, { store, spot, reason, ...change(refusal, id) });
+  }
+  return { ...state, pending };
 }
 
 export function reconnect(state: Refusals, now: number): Refusals {
-  return { ...state, pending: new Map([...state.pending].map(([id, refusal]) => [id, { ...refusal, ...reconnectPace(refusal, now) }])) };
+  return paced(state, (pace) => reconnectPace(pace, now));
 }

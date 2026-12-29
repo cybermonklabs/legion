@@ -1,6 +1,6 @@
 import type { Envelope } from "@legion/contracts";
 import type { RoleCatchupAnswer, RoleMailCopy } from "@legion/contracts/envoy-native";
-import type { RefusalReason, RoleItem, RoleWord } from "./host";
+import type { HostWord, RefusalReason, RoleItem } from "./host";
 import {
   EMPTY_ROW,
   type Entry,
@@ -221,7 +221,7 @@ export function giveNext(
 export function takeAnswer(
   state: HandOver,
   call: number,
-  word: RoleWord,
+  word: HostWord,
   now: number
 ): { readonly state: HandOver; readonly end?: Ending } {
   const { row, taken } = takeWord(state, call, word, now, isCopy);
@@ -253,9 +253,9 @@ export function takeAnswer(
           copy,
           seq,
           reason:
-            typeof word === "object"
-              ? { kind: "agent_input_refused", case: word.never }
-              : { kind: "host_refused" },
+            typeof word === "string"
+              ? { kind: "host_refused" }
+              : { kind: "agent_input_refused", case: word.never },
         };
   return { state: { ...answered, endings: [...state.endings, end] }, end };
 }
