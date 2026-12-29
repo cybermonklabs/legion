@@ -618,7 +618,7 @@ type searchStatements struct {
 	bm25ReadNames             [searchBM25Paths]bool
 	builtinRead               [searchSeveralProjects + 1][searchUntil + 1]string
 	builtinReadNames          bool
-	bm25Prefix                [searchSeveralProjects + 1][searchUntil + 1]string
+	bm25Prefix                [searchSeveralProjects + 1][searchUntil + 1]searchBM25PrefixStatements
 	bm25Count                 string
 	bm25CountSeveral          string
 	bm25CountUntil            string

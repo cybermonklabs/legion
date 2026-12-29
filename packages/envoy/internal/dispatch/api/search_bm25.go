@@ -65,16 +65,14 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 }
 
 func searchBM25FiltersOn(projects searchProjectScope, kinds searchKinds, p searchBM25Params, vector string) string {
-	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
-	filter := `
-     and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer)) + searchBM25KindFilter(kinds) + `
-     and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
-     and ($` + strconv.Itoa(p.author) + ` = '' or s.author->>'id' = $` + strconv.Itoa(p.author) + `)
-     and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
-	if p.until != 0 {
-		filter += `
-     and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
-	}
+	return searchBM25FiltersWith(searchBM25OwnerFilter(projects, searchParam(p.viewer)), kinds, p, vector)
+}
+
+// searchBM25FiltersWith is searchBM25FiltersOn with owner as the test that the reader may read
+// the row's own record: a read of issues alone passes searchBM25IssueOwner, whose plan is the
+// smaller.
+func searchBM25FiltersWith(owner string, kinds searchKinds, p searchBM25Params, vector string) string {
+	filter := "\n     and " + owner + searchBM25KindFilter(kinds) + searchBM25FieldFilters(p)
 	if vector != "" {
 		must := searchParam(p.must)
 		filter += "\n     and (" + must + " = '' or " + vector + " @@ " + must + "::tsquery)"
@@ -82,9 +80,23 @@ func searchBM25FiltersOn(projects searchProjectScope, kinds searchKinds, p searc
 	return filter + "\n     and " + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
+// searchBM25FieldFilters tests a row's status, author and time against the search's.
+func searchBM25FieldFilters(p searchBM25Params) string {
+	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
+	filter := `
+     and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
+     and ($` + strconv.Itoa(p.author) + ` = '' or s.author->>'id' = $` + strconv.Itoa(p.author) + `)
+     and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
+	if p.until != 0 {
+		filter += `
+     and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
+	}
+	return filter
+}
+
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	return `(case s.kind
-	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
+	  when 'issue' then ` + searchBM25IssueOwner(projects, viewer) + `
 	  when 'document' then exists (select from artifacts a
 	    join projects p on p.key = a.project_key
 	    join document_search d on d.artifact_id = a.id
@@ -102,6 +114,10 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	  when 'message' then exists (select from messages m join issues i on i.key = m.issue_key
 	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  else false end)`
+}
+
+func searchBM25IssueOwner(projects searchProjectScope, viewer string) string {
+	return `exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)`
 }
 
 func searchBM25KindFilter(kinds searchKinds) string {
@@ -972,19 +988,40 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 // readBM25Prefix adds to a search the issues whose titles start its last word
 // (searchBM25PrefixSQL), as hits of the title list. It reads nothing for a query with an
 // operator, for a last word of fewer than three characters or with a character that is not a
-// letter or a digit, or when a title holds every word already.
+// letter or a digit, when a title holds every word already, or when an item the reader can search
+// holds the last word. The read's own hits answer that last test where they can: each hit of a
+// one-word query holds its word, and one short statement asks whether a hit holds the last word
+// of a longer query and whether any item of a project the reader may read does. Only where such
+// an item does and no hit of the read does is the whole test made, in the read of the titles.
 func readBM25Prefix(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
 	window, words := searchSince, parameters.queryReading().words
 	if parameters.until != nil {
 		window = searchUntil
 	}
-	statement := parameters.statements().bm25Prefix[parameters.projectScope()][window]
-	if statement == "" || read.engine.conditions != "" || read.broadened ||
+	prefix := parameters.statements().bm25Prefix[parameters.projectScope()][window]
+	if prefix.read == "" || read.engine.conditions != "" || read.broadened ||
 		len(words) == 0 || slices.Contains(read.lists, searchListTitle) || !searchPrefixWord(words[len(words)-1]) {
 		return read, nil
 	}
+	last := words[len(words)-1]
+	if len(words) == 1 && len(read.ids) > 0 {
+		return read, nil
+	}
+	var held, maybe bool
+	arguments := []any{pgx.QueryExecModeSimpleProtocol, last, parameters.projectArgument(), string(access.VisibilityArgument(parameters.viewer)),
+		read.kinds, read.ids, parameters.status, parameters.author, parameters.since}
+	if parameters.until != nil {
+		arguments = append(arguments, parameters.until)
+	}
+	if err := tx.QueryRow(ctx, prefix.decide, arguments...).Scan(&held, &maybe); err != nil || held {
+		return read, err
+	}
+	statement := prefix.read
+	if maybe {
+		statement = prefix.checked
+	}
 	rows, err := tx.Query(ctx, statement, append(searchBM25ReadArguments(parameters, read.engine, false),
-		strings.Join(words[:len(words)-1], " "), words[len(words)-1])...)
+		strings.Join(words[:len(words)-1], " "), last)...)
 	if err != nil {
 		return read, err
 	}
@@ -1001,37 +1038,67 @@ func searchPrefixWord(word string) bool {
 	return utf8.RuneCountInString(word) >= 3 && !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
 
+// searchBM25PrefixStatements are readBM25Prefix's statements. decide answers whether a hit of
+// the read holds the last word, and whether an item might that is in a project the reader may
+// read and meets the search's kinds, status, author and times: one lookup in the GIN index
+// search_items_search, which the item's own record and its visibility do not narrow, or a word of
+// the text that hides an issue in a status comment (searchStatusProjectedBodySQL). Whatever the
+// first says, the second is true of every item the whole test admits. read reads the titles;
+// checked reads them only when no item the reader can search holds the last word, every filter of
+// the search applied.
+type searchBM25PrefixStatements struct {
+	decide, read, checked string
+}
+
 // searchBM25PrefixSQL reads up to contracts.SearchKindDepth issues whose titles hold every word
 // before the last one, common words aside, and a word that starts with the last word's stem or
 // its lower-case form: the shortest such word first, then the shortest title, then the newest.
-// It reads none when the last word is a common word, or when an item the reader can search
-// holds it, which one lookup in the GIN index search_items_search answers before any issue is
-// read. Its arguments are the read's, then the earlier words and the last word.
-func searchBM25PrefixSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) string {
+// The issue rows of search_items lead the primary key, so the read scans no row of another kind.
+// decide's arguments are the last word, the project argument, the viewer, the read's kinds and
+// ids, then the status, the author and the times; the reads' are the read's, then the earlier
+// words and the last word.
+func searchBM25PrefixSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) searchBM25PrefixStatements {
 	if kinds&(1<<searchIssueKind) != 0 || missing.Has(searchBM25CountIndex) {
-		return ""
+		return searchBM25PrefixStatements{}
 	}
 	p := searchBM25ReadParams(window)
 	earlier, last := searchParam(p.viewer+1), searchParam(p.viewer+2)
-	word, filters := `plainto_tsquery('english', `+last+`)`, searchBM25Filters(projects, kinds, p)
-	held := `select 1 from search_items s where ` + searchBM25Label(projects) + ` and s.search @@ ` + word + filters +
+	word, label := `plainto_tsquery('english', `+last+`)`, searchBM25Label(projects)
+	held := `select 1 from search_items s where ` + label + ` and s.search @@ ` + word + searchBM25Filters(projects, kinds, p) +
 		` and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)`
 	if kinds&(1<<searchCommentKind) == 0 {
 		held += "\n  union all\n  select 1 " + searchBM25ProjectedComments(projects, p, "true") + "\n  where projected.search @@ " + word
 	}
+	hidden := strings.Join([]string{contracts.DispatchStatusCommentHiddenRepair, contracts.DispatchStatusCommentHiddenMove,
+		contracts.DispatchStatusCommentHiddenUnlink, contracts.DispatchStatusCommentHiddenBullet}, " ")
+	fields := searchBM25Params{status: 6, author: 7, since: 8}
+	if window == searchUntil {
+		fields.until = 9
+	}
+	decide := `select exists (select 1 from unnest($4::text[], $5::text[]) as hit(kind, id)
+                 join search_items s on s.kind = hit.kind and s.id = hit.id
+                where s.search @@ plainto_tsquery('english', $1) and not ` + searchStatusCommentAuthorSQL("s.author") + `),
+       exists (select 1 from search_items s
+                where s.search @@ plainto_tsquery('english', $1) and ` + label + searchBM25KindFilter(kinds) + searchBM25FieldFilters(fields) + `
+                  and (s.project_key is null or ` + searchPlanNeutral(access.ProjectClause("s.project_key", "$3")) + `))
+       or to_tsvector('english', ` + store.QuoteLiteral(hidden) + `) @@ plainto_tsquery('english', $1)`
 	stem := `(select x.lexeme from unnest(to_tsvector('english', ` + last + `)) x limit 1)`
-	return fmt.Sprintf(`select %[1]s as list, s.kind, s.id, s.written_at
+	read := func(check string) string {
+		return fmt.Sprintf(`select %[1]s as list, s.kind, s.id, s.written_at
   from search_items s
-  join issues i on i.key = s.id
+ cross join lateral (select i.title from issues i where i.key = s.id offset 0) i
  cross join lateral (select min(length(w.word)) as length
                        from regexp_split_to_table(lower(i.title), '[^[:alnum:]]+') as w(word)
                       where starts_with(w.word, lower(%[2]s)) or starts_with(w.word, %[3]s)) fit
  where s.kind = 'issue' and (strpos(s.name, lower(%[2]s)) > 0 or strpos(s.name, %[3]s) > 0) and fit.length is not null
    and (numnode(plainto_tsquery('english', %[4]s)) = 0 or to_tsvector('english', i.title) @@ plainto_tsquery('english', %[4]s))
-   and numnode(plainto_tsquery('english', $1)) > 0 and numnode(%[5]s) > 0 and not exists (%[6]s)
-   and %[7]s%[8]s
+   and numnode(plainto_tsquery('english', $1)) > 0%[5]s
+   and %[6]s%[7]s
  order by fit.length, length(i.title), s.written_at desc, s.id
- limit %[9]d`, store.QuoteLiteral(searchListTitle), last, stem, earlier, word, held, searchBM25Label(projects), filters, contracts.SearchKindDepth)
+ limit %[8]d`, store.QuoteLiteral(searchListTitle), last, stem, earlier, check, label,
+			searchBM25FiltersWith(searchBM25IssueOwner(projects, searchParam(p.viewer)), kinds, p, "s.search"), contracts.SearchKindDepth)
+	}
+	return searchBM25PrefixStatements{decide: decide, read: read(""), checked: read(" and not exists (" + held + ")")}
 }
 
 const searchBM25BroadenedSavepoint = "search_broadened_read"
