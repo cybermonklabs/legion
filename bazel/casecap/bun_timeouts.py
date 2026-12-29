@@ -509,14 +509,14 @@ def action_sources(graph, target):
     return {label[2:].replace(":", "/", 1).lstrip("/") for label in graph.sources(graph.deps([target]))}
 
 
-def runtime_findings(receipts, commands, previous_graph, before_ids, after_ids, scanned):
+def runtime_findings(receipts, effective_commands, previous_graph, before_ids, after_ids, scanned):
     base, head = receipts
     for target, receipt in base.items():
         for path in sorted(set(receipt["entries"]) - action_sources(previous_graph, target)):
             yield f"UNKNOWN: {target} recorded undeclared base Bun test entry {path}"
     before_anchors, before_grants, before_hooks = source_evidence(before_ids, scanned)
     head_anchors, head_grants, head_hooks = source_evidence(after_ids, scanned)
-    for target, _, _, _, _, before, after, members, _, _ in commands:
+    for target, _, _, _, _, before, after, members in effective_commands:
         if target not in head:
             continue
         for path in head[target]["entries"]:
@@ -1000,7 +1000,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 if case in lost:
                     problems.append(f"{target} bun {json.dumps(case, ensure_ascii=False)}: stale row: remove it")
         if receipts is not None:
-            problems.extend(runtime_findings(receipts, file_commands, previous_graph, before_ids, after_ids, scanned))
+            problems.extend(runtime_findings(receipts, effective, previous_graph, before_ids, after_ids, scanned))
             print(f"Bun registrations: compared {len(receipts[0])} base and {len(receipts[1])} head receipts")
             if packages is not None:
                 print(f"Bun registrations: runtime capture scoped to {len(packages)} touched packages")

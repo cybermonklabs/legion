@@ -1,6 +1,7 @@
 """Small controls for the Bun syntax and comparison checks; no test bodies are run."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 from unittest import TestCase, main, mock
+from uuid import uuid4
 
 from bazel_patterns import RuleGraph
 from casecap.bun_timeouts import (
@@ -836,6 +838,106 @@ class BunTimeoutTest(TestCase):
             self.assertIn("test/worker-clock.ts:1: Bun default", errors)
             self.assertIn("timeout must be a positive integer literal, got bound", errors)
             self.assertIn("timeout rose from 50000 to 55000 ms", errors)
+
+    def test_replay_receipts_use_the_trusted_parallel_worker_default(self):
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        ).resolve()
+        package = "packages/pi-legion"
+        target = f"//{package}:bun_test_replay"
+        entry = "scripts/skill-scenarios/replay-writes.test.ts"
+        path = f"{package}/{entry}"
+        preload = f"{package}/test-timeout-preload.ts"
+        graph = RuleGraph([json.dumps({"type": "RULE", "rule": {
+            "name": target, "ruleClass": "sh_test", "ruleInput": [f"//{package}:{entry}"],
+            "attribute": [{"name": "args", "stringListValue": [
+                "$(rlocationpath @bun//:bun)", "members", package, "--junit", "--",
+                "bun", "test", "--parallel=4", entry,
+            ]}],
+        }})])
+        original = 'import {test} from "bun:test";\ntest("existing replay", () => {});\n'
+        recorder = {
+            "bazel/bun/registration-mode.sh": "#!/usr/bin/env bash\n",
+            "bazel/bun/registrations.ts": "export {};\n",
+        }
+        files = {
+            "bazel/casecap/bun_timeouts.py": "",
+            "bazel/test-case-exceptions.tsv": "",
+            f"{package}/bunfig.toml": '[test]\npreload = ["./test-timeout-preload.ts"]\n',
+            preload: (
+                'import {setDefaultTimeout} from "bun:test";\n'
+                'import {isParallelWorker} from "@legion/test-fixtures/deadline";\n'
+                'const GUARD_MS = 300_000;\nif (isParallelWorker()) setDefaultTimeout(GUARD_MS);\n'
+            ),
+            path: original,
+            **recorder,
+        }
+        recorder_digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
+        label_digest = hashlib.sha256(target.encode()).hexdigest()
+
+        def revision(ref):
+            return subprocess.check_output(["git", "rev-parse", ref], text=True).strip()
+
+        def commit():
+            subprocess.run(["git", "add", "--", *files], check=True)
+            subprocess.run([
+                "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "core.hooksPath=/dev/null", "commit", "-qm", "replay rows", "--no-gpg-sign",
+            ], check=True)
+
+        def bind(side, ref, rows):
+            relative = f"{side}/{label_digest}.json"
+            (bundle / side).mkdir(exist_ok=True)
+            records = [
+                {"entry": path, "kind": "row", "name": name, "suite": [], "occurrence": 1,
+                 "site": [path, line, 1], "caller": None, "operand": operand, "default": 300_000,
+                 "timeout": timeout, "preload": False}
+                for line, name, operand, timeout in rows
+            ]
+            content = json.dumps({"format": 1, "target": target, "bun": "1.4.4",
+                                  "entries": [path], "scopes": [], "rows": records}).encode()
+            (bundle / relative).write_bytes(content)
+            return {"snapshot": revision(f"{ref}^{{tree}}"), "side": side, "invocation": str(uuid4()),
+                    "recorder_digest": recorder_digest,
+                    "targets": {target: {"file": relative, "digest": hashlib.sha256(content).hexdigest()}}}
+
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+            bundle = Path(directory, "receipts")
+            bundle.mkdir()
+            local_compiler = Path("node_modules/typescript/lib/typescript.js")
+            local_compiler.parent.mkdir(parents=True)
+            local_compiler.symlink_to(compiler)
+            for name, text in files.items():
+                fixture = Path(name)
+                fixture.parent.mkdir(parents=True, exist_ok=True)
+                fixture.write_text(text)
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            commit()
+            base = revision("HEAD")
+            existing = (2, "existing replay", None, 300_000)
+            before = bind("base", base, [existing])
+            for argument, operand, timeout, expected in (
+                ("", None, 300_000, []),
+                (", 300_001", 300_001, 300_001,
+                 [f"{path}:3: Bun case new replay in {target}: timeout rose from 300000 to 300001 ms"]),
+            ):
+                with self.subTest(operand=operand):
+                    Path(path).write_text(original + f'test("new replay", () => {{}}{argument});\n')
+                    commit()
+                    after = bind("head", "HEAD", [existing, (3, "new replay", operand, timeout)])
+                    (bundle / "manifest.json").write_text(json.dumps({"format": 1, "base": before, "head": after}))
+                    problems = []
+                    output = io.StringIO()
+                    with mock.patch.dict(os.environ, {
+                        "GITHUB_ACTIONS": "false", "LEGION_BUN_RECEIPTS": str(bundle),
+                        "LEGION_BUN_RECEIPT_SIDE": "head",
+                    }), contextlib.redirect_stdout(output):
+                        os.environ.pop("LEGION_BUN_RECEIPT_PACKAGES", None)
+                        check(graph, base, graph, problems)
+                    self.assertIn("compared 1 base and 1 head receipts", output.getvalue(), problems)
+                    self.assertEqual(problems, expected)
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"
