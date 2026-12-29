@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -111,7 +112,7 @@ func TestPublishGenerationRereadsAfterIndexPreconditionAndKeepsWithdrawal(t *tes
 	engine := objectTestEngine()
 	indexName := objectTestIndexName()
 	var raceGeneration int64
-	concurrent, err := json.Marshal(Index{
+	concurrent, err := jsonv2.Marshal(Index{
 		Engine: engine, Withdrawn: []string{entry.Generation},
 		Retired: []RetiredEntry{{Generation: objectTestOtherGeneration, RunSequence: 1, LeftAt: entry.Created}},
 	})
@@ -305,7 +306,7 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 	entry.Generation = objectTestOtherGeneration
 	entry.PublishedAt = entry.Created.Add(time.Second)
 	indexName := objectTestIndexName()
-	concurrent, err := json.Marshal(Index{Engine: concurrentEngine, Entries: []Entry{entry}, Withdrawn: []string{entry.Generation}})
+	concurrent, err := jsonv2.Marshal(Index{Engine: concurrentEngine, Entries: []Entry{entry}, Withdrawn: []string{entry.Generation}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +335,7 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 func TestWithdrawStopsAfterFivePreconditionRetries(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	engine := objectTestEngine()
-	body, err := json.Marshal(Index{Engine: engine})
+	body, err := jsonv2.Marshal(Index{Engine: engine})
 	if err != nil {
 		t.Fatal(err)
 	}

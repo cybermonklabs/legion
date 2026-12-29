@@ -92,13 +92,12 @@ func TestPrepareBreaksEqualEstimatesByPublishedAt(t *testing.T) {
 	}
 }
 
-func TestReadIndexRejectsAliasedTimestampAndInvalidGeneration(t *testing.T) {
+func TestReadIndexRequiresCanonicalPublicationTimestamp(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	entry := readObjectGolden(t, "index")
 	for _, tc := range []struct{ name, from, to string }{
 		{"canonical", "", ""},
 		{"alias only", `"publishedAt"`, `"PublishedAt"`},
-		{"malformed generation", `"generation": "` + objectTestGeneration + `"`, `"generation": "../unrelated"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := string(entry)

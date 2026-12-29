@@ -29,7 +29,8 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 	}
 	var list struct {
 		codegraphbases.Sources
-		Test bool `json:"test"`
+		Test     bool   `json:"test"`
+		Revision *int64 `json:"revision"`
 	}
 	if err := readFixtureJSON(o.list, &list); err != nil {
 		return fmt.Errorf("read source list: %w", err)
@@ -37,6 +38,10 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 	if !list.Test {
 		return errors.New(`source list requires "test": true`)
 	}
+	if list.Revision == nil {
+		return errors.New("source list requires revision")
+	}
+	list.Sources.Revision = *list.Revision
 	var failures []error
 	for _, region := range consumer.Buckets.Regions() {
 		bucket := consumer.Buckets[region]
@@ -45,7 +50,7 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
 			continue
 		}
-		_, _ = fmt.Fprintf(out, "%s revision=%d updated=%t\n", region, list.Revision, updated)
+		_, _ = fmt.Fprintf(out, "%s revision=%d updated=%t\n", region, list.Sources.Revision, updated)
 	}
 	return errors.Join(failures...)
 }

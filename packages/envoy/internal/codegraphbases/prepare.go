@@ -306,7 +306,7 @@ func (c Consumer) remoteCandidates(ctx context.Context, bucket, repo string, rep
 	var result []candidate
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
-		if withdrawn[entry.Generation] {
+		if !ValidGeneration(entry.Generation) || withdrawn[entry.Generation] {
 			continue
 		}
 		if baseIsWithdrawn(filepath.Join(c.Root, engine, repo), entry.Generation) {

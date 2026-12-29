@@ -205,7 +205,9 @@ func TestPrepareTriesAllInvalidCandidatesBeforeInstallingGoodBase(t *testing.T) 
 	badCompressed.entry.Database.SHA256 = strings.Repeat("b", 64)
 	missing.entry.Database.ObjectGeneration = 999
 	badSize.entry.Database.Size++
-	index := Index{Engine: engine.index, Entries: []Entry{good.entry, badRaw.entry, badCompressed.entry, missing.entry, badSize.entry}}
+	badGeneration := seed(6).entry
+	badGeneration.Generation = "../outside-staging"
+	index := Index{Engine: engine.index, Entries: []Entry{good.entry, badRaw.entry, badCompressed.entry, missing.entry, badSize.entry, badGeneration}}
 	fake.putJSON(prepareContractIndexName(engine.index.Hash), index)
 	for _, entry := range index.Entries {
 		fake.put(entry.Manifest.Object, []byte("unlisted live manifest"))

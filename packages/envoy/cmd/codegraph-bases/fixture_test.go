@@ -216,11 +216,12 @@ func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
 	}
 }
 
-func TestPublishListRejectsAmbiguousTestFlag(t *testing.T) {
-	for _, test := range []struct{ name, flags string }{
-		{"case_variant", `"Test":true`},
-		{"case_variant_overrides_false", `"test":false,"TEST":true`},
-		{"duplicate_overrides_false", `"test":false,"test":true`},
+func TestPublishListRejectsAmbiguousTestAuthorization(t *testing.T) {
+	for _, test := range []struct{ name, flags, westMarker string }{
+		{name: "case_variant", flags: `"Test":true`},
+		{name: "case_variant_overrides_false", flags: `"test":false,"TEST":true`},
+		{name: "duplicate_overrides_false", flags: `"test":false,"test":true`},
+		{name: "ambiguous_bucket_marker", flags: `"test":true`, westMarker: `{"role":"production","role":"test"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := newCommandStorage(t)
@@ -236,16 +237,17 @@ func TestPublishListRejectsAmbiguousTestFlag(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake.mu.Lock()
+			fake.westMarker = test.westMarker
 			before := fake.writes
 			fake.mu.Unlock()
 			if out, err := fake.run(t, "publish", "--list", path); err == nil {
-				t.Errorf("accepted ambiguous declaration with %s: %s", test.flags, out)
+				t.Errorf("published with invalid fixture authorization: %s", out)
 			}
 			fake.mu.Lock()
 			writes := fake.writes - before
 			fake.mu.Unlock()
 			if writes != 0 {
-				t.Errorf("ambiguous declaration attempted %d writes", writes)
+				t.Errorf("invalid fixture authorization attempted %d writes", writes)
 			}
 			for _, bucket := range []string{fixtureWest, fixtureCentral} {
 				var got codegraphbases.Sources
@@ -264,11 +266,12 @@ type commandObject struct {
 }
 
 type commandStorage struct {
-	mu      sync.Mutex
-	markers map[string]bool
-	objects map[string]commandObject
-	next    int
-	writes  int
+	mu         sync.Mutex
+	markers    map[string]bool
+	westMarker string
+	objects    map[string]commandObject
+	next       int
+	writes     int
 }
 
 func newCommandStorage(t *testing.T) *commandStorage {
@@ -323,7 +326,11 @@ func (f *commandStorage) serve(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(objectPath, "/")
 	if r.Method == http.MethodGet && name == "v1/bucket-role.json" {
 		f.markers[bucket] = true
-		_, _ = io.WriteString(w, `{"role":"test"}`)
+		marker := `{"role":"test"}`
+		if bucket == fixtureWest && f.westMarker != "" {
+			marker = f.westMarker
+		}
+		_, _ = io.WriteString(w, marker)
 		return
 	}
 	if !f.markers[fixtureWest] || !f.markers[fixtureCentral] {
