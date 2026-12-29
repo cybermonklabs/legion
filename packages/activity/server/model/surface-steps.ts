@@ -1,5 +1,10 @@
 import { type Database, SQLiteError } from "bun:sqlite";
-import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import {
+  recoveryFailureSummary,
+  StoreIncompleteError,
+  StoreResponseError,
+  StoreUnavailableError,
+} from "../sources/store";
 import type { ReadCut } from "../sources/types";
 
 export type WriteGeneration = (db: Database, generation: string) => undefined;
@@ -83,6 +88,7 @@ export const surfaceStepBudgetMs = 60_000;
 /** Plain words for why a read failed. */
 export function readFailureCause(error: unknown) {
   if (error instanceof StoreUnavailableError) return "the store did not answer";
+  if (error instanceof StoreIncompleteError) return `the store's ${recoveryFailureSummary(error)}`;
   if (error instanceof StoreResponseError) {
     if (error.clickHouseCode === 241)
       return "the store refused the read because it ran out of memory (ClickHouse 241)";

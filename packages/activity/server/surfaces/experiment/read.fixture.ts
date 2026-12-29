@@ -1,0 +1,215 @@
+import { workTimeClassification } from "../../../shared/timeline";
+import { type Model, openModel } from "../../model";
+import { sessionSpans } from "../../model/session-spans";
+import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { iso, withSelection } from "../../selection";
+import type { StoreReader } from "../../sources/store";
+import type { Experiment } from "./contract";
+import { migrations } from "./index";
+import { mergeFactsSurface } from "./merges";
+import { experimentMessageRefresh, messageHoursSql } from "./message-presence";
+import { type ExperimentConfiguration, readExperiment } from "./read";
+
+export const hour = 3_600_000;
+export const at = (isoTime: string) => Date.parse(isoTime);
+export const fixtureProject = "FIREFLY";
+const configured: ExperimentConfiguration = { project: fixtureProject };
+
+export const day = { from: at("2026-12-26T00:00:00Z"), to: at("2026-12-27T00:00:00Z") };
+
+/**
+ * An in-memory read model of one generation `g` over `span`, with four members of `linux-exp-a`
+ * on two hosts and one of `linux-exp-b`: their roles, spans, work coverage, uncounted work and
+ * the hosts whose calls were read.
+ */
+export function experimentModel(span: { from: number; to: number } = day) {
+  const model = openModel(":memory:", migrations);
+  model.db.run(
+    `UPDATE generation SET id = 'g', start_at = ?1, end_at = ?2, observed_at = ?2 + 300000,
+      published_at = ?2 + 300000, session_spans_generation_id = 'g', work_sums_generation_id = 'g',
+      uncounted_work_generation_id = 'g'`,
+    [span.from, span.to]
+  );
+  const spans = sessionSpans(model.db, "g");
+  for (const [experiment, host, session, role, evidence] of [
+    ["linux-exp-a", "box-1", "measured", "prover", '["experiment_path"]'],
+    ["linux-exp-a", "box-1", "no-coverage", "prover", '["experiment_path"]'],
+    ["linux-exp-a", "box-2", "unmeasured", "prover", '["experiment_path"]'],
+    ["linux-exp-a", "box-2", "uncounted", "reviewer", '["experiment_path"]'],
+    ["linux-exp-b", "box-3", "elsewhere", "prover", '["experiment_repository"]'],
+  ] as const) {
+    model.db.run("INSERT INTO experiment_memberships VALUES (?, ?, ?, NULL, ?, ?, NULL, ?)", [
+      experiment,
+      host,
+      session,
+      role,
+      span.from,
+      evidence,
+    ]);
+    model.db.run(`INSERT INTO ${spans} VALUES (?, ?, ?, ?)`, [host, session, span.from, span.to]);
+  }
+  model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1'), ('box-2'), ('box-3')");
+  model.db.run(
+    "INSERT INTO coverage VALUES ('experiment membership', NULL, NULL, 'unknown', NULL, NULL)"
+  );
+  model.db.run(
+    `INSERT INTO coverage VALUES ('transcripts', 'box-1', ?1, 'complete', NULL, ?1),
+      ('transcripts', 'box-2', ?1, 'complete', NULL, ?1)`,
+    [span.to]
+  );
+  model.db.run(
+    "INSERT INTO session_work_coverage VALUES ('box-1', 'measured', ?1), ('box-2', 'uncounted', ?1)",
+    [span.to]
+  );
+  model.db.run(
+    "INSERT INTO uncounted_work VALUES ('box-2', 'uncounted', 'recovery_unavailable'), ('box-2', 'unmeasured', 'recovery_unavailable')"
+  );
+  return Object.assign(model, { [Symbol.dispose]: () => model.close() });
+}
+
+export const prepared = (
+  model: Model,
+  surface: string,
+  generation: string,
+  observedAt: number,
+  reason: string | null = null
+) =>
+  model.db.run("INSERT OR REPLACE INTO surface_preparations VALUES (?, ?, ?, NULL, NULL, ?)", [
+    surface,
+    generation,
+    observedAt,
+    reason,
+  ]);
+
+/** Publishes the store's committed message hours through the Experiment refresh step. */
+export async function publishMessages(
+  model: Model,
+  messages: readonly { host: string; sessionId: string; at: number; committedAt: number }[] = []
+) {
+  const cut = { ...day, observedAt: day.to + 300_000, previous: null };
+  const reader: StoreReader = async function* (sql, params, decode) {
+    if (sql !== messageHoursSql) throw new Error("Expected the first read of message hours.");
+    const hosts = params.hosts as string[];
+    const sessions = params.sessions as string[];
+    for (const message of messages)
+      if (
+        message.committedAt < Number(params.observedAt) &&
+        message.at >= Number(params.from) &&
+        hosts.some((host, i) => host === message.host && sessions[i] === message.sessionId)
+      )
+        yield decode({
+          host: message.host,
+          sessionId: message.sessionId,
+          hour: String(Math.floor(message.at / hour) * hour),
+        });
+  };
+  const budgetMs = 60_000;
+  const steps = await prepareSurfaces(
+    model.db,
+    [experimentMessageRefresh(reader)],
+    cut,
+    new AbortController().signal,
+    budgetMs
+  );
+  model.db.transaction(() => writeSurfaces(model.db, steps, "g", cut.observedAt, budgetMs))();
+}
+
+const readSince = day.from - 24 * hour;
+const segment = JSON.stringify([4001, "acme/linux-exp-a", "1"]);
+
+/** A consistent, covered merge facts read of `linux-exp-a` for the day, kept at `day.to + hour`. */
+export function mergesRead(model: Model) {
+  prepared(model, mergeFactsSurface(fixtureProject), "g", day.to + hour);
+  model.db.run(
+    `INSERT INTO experiment_merge_reads
+       (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)
+     VALUES ('linux-exp-a', ?1, ?2, 1, 'a-launch-1', 'v1', ?2, ?3)`,
+    [readSince, day.to + hour, fixtureProject]
+  );
+  model.db.run(
+    `INSERT INTO experiment_merge_coverage
+       (experiment_id, requested_since, segment, repository_id, repo, registration_version,
+        measure, covered_from, covered_until, extended_at, state, reason)
+     VALUES ('linux-exp-a', ?1, ?3, 4001, 'acme/linux-exp-a', '1', 'proofs', ?1, ?2, NULL,
+       'complete', NULL)`,
+    [readSince, day.to + hour, segment]
+  );
+}
+
+export function proofMerged(model: Model, number: number, mergedAt: number) {
+  model.db.run(
+    `INSERT INTO experiment_merge_facts
+       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
+        merged_at, attribution, evidence)
+     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 4001, 'acme/linux-exp-a', ?, ?, 'matched', 'complete')`,
+    [readSince, segment, `sha-${number}`, number, mergedAt]
+  );
+  model.db.run(
+    `INSERT INTO experiment_merge_files
+       (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
+        sorry_before, sorry_after, complete)
+     VALUES ('linux-exp-a', ?, ?, ?, 'merge', 'F/Proof.lean', 'F/Proof.lean', 'modified', 1, 0, 1)`,
+    [readSince, segment, `sha-${number}`]
+  );
+}
+
+/** The Experiment item read of `ids` over `window`, through the selection as the route reads it. */
+export const read = (
+  model: Model,
+  window: { from: number; to: number } = day,
+  ids: string[] = ["linux-exp-a"]
+) =>
+  withSelection(
+    model,
+    {
+      scope: { kind: "experiments", ids },
+      window: { from: iso(window.from), to: iso(window.to) },
+    },
+    (selected) => readExperiment(model.db, selected, configured)
+  );
+
+export const costHour = (
+  model: Model,
+  [host, session]: readonly [string, string],
+  start: number,
+  usd: number,
+  unpriced = 0
+) =>
+  model.db.run("INSERT INTO experiment_cost_hours VALUES (?, ?, ?, ?, ?)", [
+    host,
+    session,
+    start,
+    usd,
+    unpriced,
+  ]);
+export const toolHour = (model: Model, [host, session]: readonly [string, string], start: number) =>
+  model.db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'bash', 1000, 1)", [
+    host,
+    session,
+    start,
+  ]);
+export const workHour = (
+  model: Model,
+  [host, session]: readonly [string, string],
+  start: number,
+  ms = hour
+) =>
+  model.db.run("INSERT INTO work_hours VALUES (?, ?, ?, 'model', ?, ?, 0, NULL)", [
+    host,
+    session,
+    start,
+    workTimeClassification.classifierVersion,
+    ms,
+  ]);
+export const measured = ["box-1", "measured"] as const;
+export const noCoverage = ["box-1", "no-coverage"] as const;
+export const unmeasured = ["box-2", "unmeasured"] as const;
+export const uncounted = ["box-2", "uncounted"] as const;
+export const roleOf = (experiment: Experiment, role: string) =>
+  experiment.roles.find((entry) => entry.role === role);
+export const sessionOf = (experiment: Experiment, sessionId: string) =>
+  experiment.roles.flatMap((role) => role.top).find((session) => session.sessionId === sessionId);
+export const reasonKind = (reason: string | null | undefined) =>
+  reason === undefined ? "absent" : reason === null ? null : typeof reason;
+
+export const standalone = (n: number) => new RegExp(`(?<![\\w.,:-])${n}(?![\\w.,:-])`);

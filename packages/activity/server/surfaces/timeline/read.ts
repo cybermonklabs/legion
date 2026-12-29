@@ -17,6 +17,7 @@ import {
   transcriptCoverage,
   verifiedWorkCoverage,
   type Work,
+  workCutoffSql,
   workIncomplete,
 } from "../../model/work-sums";
 import {
@@ -309,6 +310,7 @@ export class TimelineRead {
   ): Map<string, Measures> {
     const base = `WITH RECURSIVE ${this.scoped}, population AS (${sql})`;
     const bindings = { ...this.bindings, ...values };
+    const cutoff = workCutoffSql(this.spans, idleHostMs);
     const result = new Map<string, Measures>();
     for (const {
       rowKey,
@@ -316,23 +318,9 @@ export class TimelineRead {
       partialWorkSessions,
       activityThrough,
     } of this.all<CoverageCounts>(
-      `${base}, ${workCoverageByHost(this.spans)}, idle_hosts AS MATERIALIZED (
-        -- An idle host (no record and no import in the last idleHostMs of the window) has
-        -- imports that find nothing newer, so its import time does not bound the row's
-        -- "measured through". A host that still imports is not idle, even if none of its new
-        -- records is linked to an issue. Only a host whose import is that old can be idle, so
-        -- only its records are read, once per host and apart from the scope's rows.
-        SELECT h.host FROM transcript_coverage h
-        WHERE CASE WHEN h.transcript_through < $to - ${idleHostMs}
-          THEN (SELECT max(sp.to_at) FROM ${this.spans} sp WHERE sp.host = h.host) < $to - ${idleHostMs}
-        END
-      )
+      `${base}, ${workCoverageByHost(this.spans)}, ${cutoff.idleHosts}
       SELECT rowKey, sum(sessions) AS sessions, sum(partialWorkSessions) AS partialWorkSessions,
-        -- When every host is idle, none bounds it: it is the window's end, and the page states no
-        -- lag. (Null means that a host has no confirmed cutoff.)
-        CASE WHEN count(*) = count(transcript_through)
-          THEN coalesce(min(transcript_through) FILTER (WHERE i.host IS NULL), $to)
-        END AS activityThrough
+        ${cutoff.activityThrough} AS activityThrough
       FROM work_coverage_by_host LEFT JOIN idle_hosts i USING (host)
       GROUP BY rowKey`,
       values

@@ -3,16 +3,17 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defineRoute } from "./http";
 import { runService, type ServiceEntry, start } from "./index";
+import { storeAnswer } from "./sources/store.fixture";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 
-/** The child processes of `pid` with their command lines, one per line. Reads /proc directly:
- * `pgrep` scans every process and takes seconds on a loaded box. */
+/** The child processes of `pid` with their command lines, one per line. Prefer the kernel's
+ * per-thread children lists. Kernels that omit those files use `ps` to find child PIDs. */
 export function childProcesses(pid: number): string {
   const read = (path: string) => {
     try {
       return readFileSync(path, "utf8");
     } catch {
-      return "";
+      return null;
     }
   };
   let tasks: string[] = [];
@@ -21,13 +22,18 @@ export function childProcesses(pid: number): string {
   } catch {
     return "";
   }
-  const children = new Set(
-    tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`).trim().split(/\s+/))
-  );
+  const perTask = tasks.flatMap((task) => read(`/proc/${pid}/task/${task}/children`) ?? []);
+  if (perTask.length === 0) {
+    const result = Bun.spawnSync(["ps", "--ppid", String(pid), "-o", "pid="]);
+    if (result.exitCode !== 0 && result.exitCode !== 1)
+      throw new Error(`Could not list the children of process ${pid}.`);
+    perTask.push(result.stdout.toString());
+  }
+  const children = new Set(perTask.join(" ").trim().split(/\s+/));
   return [...children]
     .filter(Boolean)
     .map((child) => {
-      const command = read(`/proc/${child}/cmdline`).split("\0").join(" ").trim();
+      const command = read(`/proc/${child}/cmdline`)?.split("\0").join(" ").trim();
       return command && `${child} ${command}`;
     })
     .filter(Boolean)
@@ -152,7 +158,7 @@ export async function serviceSettings(directory: string, store: URL) {
 
 /** Starts the service in this process, with a store that returns no rows. */
 export async function startService(directory: string, entry?: ServiceEntry) {
-  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
   const settings = await serviceSettings(directory, store.url);
   const service = await start(settings, entry ?? (await serviceEntry()));
   await service.ready;

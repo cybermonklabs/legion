@@ -15,6 +15,7 @@ import {
   UnreadIssuesError,
   UnreadSessionsError,
 } from "./store";
+import { storeAnswer } from "./store.fixture";
 import type { ReadCut, Sources } from "./types";
 
 const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
@@ -103,7 +104,7 @@ test("splits a memory-refused interval batch without dropping or repeating sessi
           status: 500,
           headers: { "X-ClickHouse-Exception-Code": "241" },
         });
-      return new Response(
+      return storeAnswer(
         ids
           .map((sessionId, index) =>
             JSON.stringify({
@@ -243,9 +244,9 @@ async function fixture(
       requests.push(form);
       const sql = String(form.get("query"));
       if (sql.replaceAll("\r\n", "\n") === queries.claimPeriodsColumn)
-        return new Response(`${JSON.stringify({ n: String(claimColumns) })}\n`);
+        return storeAnswer(`${JSON.stringify({ n: String(claimColumns) })}\n`);
       if (sql.replaceAll("\r\n", "\n") === queries.membersWithClaimPeriods)
-        return new Response(
+        return storeAnswer(
           `${JSON.stringify({
             issueKey: "DEMO-1",
             host,
@@ -262,28 +263,30 @@ async function fixture(
           })}\n`
         );
       if (sql.replaceAll("\r\n", "\n") === queries.issues)
-        return new Response(issues.map((row) => JSON.stringify(row)).join("\n"));
+        return storeAnswer(issues.map((row) => JSON.stringify(row)).join("\n"));
       if (
         sql.replaceAll("\r\n", "\n") === queries.selectedIntervalRevisions ||
         sql.replaceAll("\r\n", "\n") === queries.memberRangeIntervalRevisions
       )
-        return new Response(revisions.map((row) => JSON.stringify(row)).join("\n"));
+        return storeAnswer(revisions.map((row) => JSON.stringify(row)).join("\n"));
       if (sql.replaceAll("\r\n", "\n") === queries.intervalSizes)
-        return new Response(intervalSizes.map((row) => JSON.stringify(row)).join("\n"));
+        return storeAnswer(intervalSizes.map((row) => JSON.stringify(row)).join("\n"));
       if (sql.replaceAll("\r\n", "\n") === queries.intervals)
         return (
           intervals?.(form) ??
-          Response.json({
-            host,
-            sessionId,
-            from: cut.from,
-            to: cut.to,
-            state: "model",
-            classifier: "fixture",
-            revision: "19000000000000001",
-            classifiedFrom: cut.from - 5,
-            classifiedTo: cut.to,
-          })
+          storeAnswer(
+            JSON.stringify({
+              host,
+              sessionId,
+              from: cut.from,
+              to: cut.to,
+              state: "model",
+              classifier: "fixture",
+              revision: "19000000000000001",
+              classifiedFrom: cut.from - 5,
+              classifiedTo: cut.to,
+            })
+          )
         );
       const rows = sql.includes("events.session_intervals_cuts")
         ? [
@@ -355,7 +358,7 @@ async function fixture(
             : null;
       return rows === null
         ? new Response("Unexpected query", { status: 400 })
-        : new Response(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+        : storeAnswer(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
     },
   });
   try {
@@ -905,7 +908,7 @@ test.each(["proofs", "sizes", "payload"] as const)(
               headers: { "X-ClickHouse-Exception-Code": "241" },
             });
         }
-        return new Response(
+        return storeAnswer(
           ids
             .map((sessionId) => {
               const revision = sessionId === "session-0" ? "7" : "8";

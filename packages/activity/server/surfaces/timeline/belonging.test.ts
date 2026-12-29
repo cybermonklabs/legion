@@ -9,6 +9,7 @@ import { createHandler } from "../../http";
 import { type Model, migrate, openModel } from "../../model";
 import { createSources } from "../../sources";
 import { queries } from "../../sources/queries";
+import { storeAnswer } from "../../sources/store.fixture";
 import type { Evidence, ReadCut, Sources } from "../../sources/types";
 import { migrations, refresh, routes } from "./index";
 import { timelineBucketMs } from "./prepared-density";
@@ -1333,26 +1334,28 @@ test.each(["failed", "empty", "retry"] as const)(
         const form = await request.formData();
         const sql = String(form.get("query")).replaceAll("\r\n", "\n");
         if (sql === queries.intervalSizes)
-          return Response.json({ host, sessionId: "kept", intervals: "0" });
+          return storeAnswer(JSON.stringify({ host, sessionId: "kept", intervals: "0" }));
         expect(sql).toBe(queries.previousIntervals);
         historicalReads++;
-        if (outcome === "empty") return new Response("");
+        if (outcome === "empty") return storeAnswer("");
         if (historicalReads === 1)
           return new Response(null, {
             status: 500,
             headers: { "X-ClickHouse-Exception-Code": "241" },
           });
-        return Response.json({
-          host,
-          sessionId: "kept",
-          from: W + 15 * M,
-          to: W + 6 * H,
-          state: "model",
-          classifier: workTimeClassification.classifierVersion,
-          revision: "10",
-          classifiedFrom: W + 15 * M,
-          classifiedTo: W + 6 * H,
-        });
+        return storeAnswer(
+          JSON.stringify({
+            host,
+            sessionId: "kept",
+            from: W + 15 * M,
+            to: W + 6 * H,
+            state: "model",
+            classifier: workTimeClassification.classifierVersion,
+            revision: "10",
+            classifiedFrom: W + 15 * M,
+            classifiedTo: W + 6 * H,
+          })
+        );
       },
     });
     try {

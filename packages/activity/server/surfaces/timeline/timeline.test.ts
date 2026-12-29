@@ -21,6 +21,7 @@ import { idleHostDetail } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import { queries } from "../../sources/queries";
 import { StoreResponseError } from "../../sources/store";
+import { storeAnswer } from "../../sources/store.fixture";
 import type { Evidence, RecoverableWorkCut, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
 import { effortByKey, storedEffort, targetWork } from "./target-work";
@@ -1550,14 +1551,14 @@ test.each([
       async fetch(request) {
         const form = await request.formData();
         const sql = String(form.get("query")).replaceAll("\r\n", "\n");
-        if (sql === queries.intervalSizes) return new Response("");
+        if (sql === queries.intervalSizes) return storeAnswer("");
         if (
           sql === queries.recoverableWorkProofs &&
           !kind.startsWith("proof") &&
           phase === "failure"
         ) {
           const ids = String(form.get("param_sessions")).match(/saved|cold/g) ?? [];
-          return new Response(
+          return storeAnswer(
             ids
               .map((sessionId) =>
                 JSON.stringify({
@@ -1571,7 +1572,7 @@ test.each([
           );
         }
         expect([queries.recoverableWorkProofs, queries.recoverableWork]).toContain(sql);
-        if (phase !== "failure") return new Response("");
+        if (phase !== "failure") return storeAnswer("");
         refusals++;
         return new Response("Memory limit", {
           status: 500,
