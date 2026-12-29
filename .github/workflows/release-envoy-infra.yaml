@@ -273,6 +273,11 @@ jobs:
               --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
               --source-ref refs/heads/main --deny-self-hosted-runners; then
             echo 'signed=true' >> "$GITHUB_OUTPUT"
+          else
+            # As in publish: a refusal of the check above, a rate refusal or another, attests the
+            # fixture again, and the job passes; gh-read.sh cannot run here (python3), so the job's
+            # receipt says lost, and Dispatch's job-log reader reads gh's words in this step's output.
+            echo 'github-rate-refusal lost=signature-check' >> "$RUNNER_TEMP/github-rate-refusals.lost"
           fi
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: inputs.postgres_digest != '' && steps.postgres.outcome == 'success' && steps.postgres.outputs.held != 'true'
@@ -309,3 +314,30 @@ jobs:
         if: inputs.postgres_digest != ''
         run: |
           printf 'PostgreSQL fixture: `%s@%s`\n' "$POSTGRES_IMAGE" "$POSTGRES_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      # The job's refusal receipt, for Dispatch's job-log reader, which downloads the log of every
+      # failed job and of a job whose receipt counts a refusal, says lost or says unknown (a job
+      # cancelled before the count). The count prints the marks gh-read.sh kept of the GitHub rate
+      # refusals this job's scripts met, and any it could not keep; the receipt step's name, which
+      # GitHub expands once the count ran, carries the count.
+      - id: github_rate_refusals
+        name: Count the GitHub rate refusals this job's scripts marked
+        if: always()
+        run: |
+          marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+          if [ -e "$marks" ]; then
+            cat -- "$marks" || state=lost
+            count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+          fi
+          if [ -e "$marks.lost" ]; then
+            state=lost
+            cat -- "$marks.lost" || :
+          fi
+          if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+            state=lost
+            echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+          fi
+          { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+          echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+      - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
+        if: always()
+        run: 'true'
