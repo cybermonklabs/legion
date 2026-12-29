@@ -85,6 +85,82 @@ func TestBackgroundRoomEvictionRetriesAtTheCloseGate(t *testing.T) {
 	})
 }
 
+func TestARefusedRoomEvictionRearmsARestoredDocumentsSettlement(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, room, "Stored before the delete.\n")
+	waitForLandedAppends(t, service, room)
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		t.Fatalf("load the room before the delete: %v", err)
+	}
+	target := service.srv.LookupRoom(room)
+	instance := service.instanceOf(target.Doc())
+	if instance == nil {
+		t.Fatal("the document has no room to refuse")
+	}
+	markDocumentDeleted(t, service.store, "DOC-1", room)
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the document restore: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := restoreDocumentIn(ctx, tx, "DOC-1", room); err != nil {
+		t.Fatalf("clear the document's delete mark: %v", err)
+	}
+	documentCtx, ledger := service.Join(ctx, tx)
+	if err := service.SettleRestoredDocument(documentCtx, room); err != nil {
+		t.Fatalf("record the restored document's settlement: %v", err)
+	}
+	if err := ledger.Commit(documentCtx); err != nil {
+		t.Fatalf("commit the document restore: %v", err)
+	}
+	var owed bool
+	if err := service.store.Pool.QueryRow(ctx,
+		`select exists (select from doc_settlements_pending where artifact_id = $1)`, room,
+	).Scan(&owed); err != nil || !owed {
+		t.Fatalf("the restored document owes a settlement = %v (%v), want true", owed, err)
+	}
+	state := service.lockExistingState(room)
+	if state == nil {
+		t.Fatal("the restored document has no settlement state before the eviction")
+	}
+	before := state.settle
+	armed := service.isSettleTimerArmed(before)
+	service.unlockState(room, state)
+	if !armed {
+		t.Fatal("the restore did not arm its initial settlement")
+	}
+
+	if share, err := service.backgroundRoomShare(ctx, room); err != nil || share != nil {
+		t.Fatalf("share from the room that predates the restore = %d bytes, %v; want no share and no error", len(share), err)
+	}
+	if got := instance.refusedAppendClose.Load(); got != appendCloseDelete {
+		t.Fatalf("the stale room did not begin a delete-refused close: close kind = %d", got)
+	}
+	evicted := make(chan struct{})
+	go func() {
+		service.evictions.Wait()
+		close(evicted)
+	}()
+	if _, ok := testwait.Within(evicted, 5*time.Second); !ok {
+		t.Fatal("the refused room did not evict within five seconds")
+	}
+	if service.srv.LookupRoom(room) == target || service.isSettleTimerArmed(before) {
+		t.Fatal("the refused room or its old settlement survived eviction")
+	}
+	state = service.lockExistingState(room)
+	rearmed := false
+	if state != nil {
+		rearmed = service.isSettleTimerArmed(state.settle)
+		service.unlockState(room, state)
+	}
+	if !rearmed {
+		t.Fatal("the refused room's eviction did not rearm the restored document's settlement")
+	}
+}
+
 func testBackgroundRoomEviction(t *testing.T, start func(*testing.T, *Service, string, *roomInstance)) {
 	t.Helper()
 	service, room := newTestService(t)

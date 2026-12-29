@@ -775,10 +775,10 @@ const DocumentRebuiltCloseReason = "the document was rebuilt after this page loa
 // A lower count means the page read before a delete. A higher count names a count the document never
 // had. A missing count is treated as 0. The server sends the close before any sync when admission
 // finds a different count, before the token answer when the count has changed since admission, and
-// when a delete closes the socket's room or the delete fence refuses a stale room's append. In the
-// latter two cases, an earlier page gets DocumentAdmissionRevokedCloseCode. The capable page stops
-// the provider, drops its copy of the document and reads it again. Generated from
-// DOCUMENT_DELETED_CLOSE_CODE and DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the
+// when a delete closes the socket's room or the room closes after its append is refused because of
+// a delete. In those two room-level cases, an earlier page gets DocumentAdmissionRevokedCloseCode.
+// The capable page stops the provider, drops its copy of the document and reads it again. Generated
+// from DOCUMENT_DELETED_CLOSE_CODE and DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the
 // server's close and the dashboard's reading of it cannot drift apart.
 const DocumentDeletedCloseCode = 4410
 const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"

@@ -365,8 +365,8 @@ mock.module("./production-read", () => ({
       }
       if (fault === "changed-registry-pair") {
         return fixtureRegistrySample(runId, origin, productionReadIssue, phase, {
-          version: 25,
-          creatable: 25,
+          version: served.version + 1,
+          creatable: served.creatable,
         });
       }
     }

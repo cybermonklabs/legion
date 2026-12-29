@@ -488,12 +488,13 @@ test.each([
   } else if (fault === "early") {
     evidence.after.requestedAt = evidence.socket.observedAt - 1;
   } else {
+    const { version, creatable } = evidence.snapshot.served;
     evidence.after = fixtureRegistrySample(
       scenario.runId,
       scenario.origin,
       productionReadIssue,
       "page-step-1-after-auth",
-      { version: 25, creatable: 25 }
+      { version: version + 1, creatable }
     );
   }
   expect(() => readScenario(scenario)).toThrow(reason);
