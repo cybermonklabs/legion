@@ -46,10 +46,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"NODE_UNDER_ITSELF. A move also takes as node an ask or a root comment of the issue that every reader of the issue " +
 			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; no other " +
 			"op takes one (400 NODE_OPERATION_INPUT). Its under is the issue itself, dispatch://{key}, for the top of the tree, or " +
-			"a requirement or a check of the issue, or, for an ask, an ask, a comment or a message of the issue, each one that " +
-			"every reader sees, and no deleted comment or message; any other under is 400 UNDER_INPUT. A comment under an ask or " +
-			"a comment is a reply to it, which a saved comment does not become, so that under is 400 UNDER_INPUT too: write the " +
-			"words again as a reply. A move of a reply, or of an ask or a comment on a document's text, is 400 " +
+			"a requirement or a check of the issue, or an ask or a comment of the issue, and for an ask a message of it too, each " +
+			"one that every reader sees, and no deleted comment or message; any other under is 400 UNDER_INPUT, a comment under " +
+			"a message included. A comment written under an ask or a comment is a reply to it; a comment moved under one is only " +
+			"a place there: the move writes no reply, leaves its thread as it was, wakes nobody, and it moves out again. A move " +
+			"of a reply, or of an ask or a comment on a document's text, is 400 " +
 			"NODE_OPERATION_INPUT, of a deleted comment 409 NODE_GONE, and of a post that is not the issue's or that a reader " +
 			"cannot see 404 NOT_FOUND. The move changes no words, answer or thread of the post: its replies and the nodes under " +
 			"it stay under it, and any writer this route admits moves it. A root with no under stays where it is on a move under " +
@@ -89,7 +90,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodePostDeleted, Code: apicode.NodeGone},
 			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
-			{Condition: apicode.NodeMoveMakesReply, Code: apicode.UnderInput},
+			{Condition: apicode.NodeCommentUnderMessage, Code: apicode.UnderInput},
 			underRefusal,
 		},
 	}
