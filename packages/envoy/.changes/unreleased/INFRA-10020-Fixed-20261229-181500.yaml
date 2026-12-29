@@ -3,6 +3,13 @@ body: |-
   Dispatch lets the worker of an imported Legion task start when the import saved a pull request for
   the task and the task produces work. Before, the first confirmation of its launch stored GitHub's
   ids of that pull request, and every later one was refused with `409 RUN_REPORT_CONFLICT`.
+
+  Dispatch no longer stores the first launch of a task that produces work, imported or not, before the
+  identity of its repository and pull request is certain. It answers
+  `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` while GitHub's answers for the two contradict each other,
+  or while the launch has the pull request's id alone and GitHub gives no id for the repository, and
+  the daemon asks again. It answers `409 RUN_REPORT_CONFLICT` when GitHub names ids other than the
+  ones the import saved.
 time: 2026-12-29T18:15:00Z
 custom:
   Issue: INFRA-10020

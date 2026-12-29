@@ -1101,6 +1101,9 @@ type taskProcessPreparation struct{}
 
 var errTaskPreparation = runtime.ErrTaskPreparation
 
+// ErrHeldStartUnwritten joins the reason a start was held when the database did not take the claim back as queued.
+var ErrHeldStartUnwritten = errors.New("the claim of the held start was not written as queued")
+
 func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	prepare, _ := ctx.Value(taskProcessPreparation{}).(func(context.Context, uint64, string) error)
 	if prepare == nil {
@@ -1227,7 +1230,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	var missing runtime.MissingCheckout
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
-		return errors.Join(err, m.persist(starting))
+		if unwritten := m.persist(starting); unwritten != nil {
+			return errors.Join(err, ErrHeldStartUnwritten, unwritten)
+		}
+		return err
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {

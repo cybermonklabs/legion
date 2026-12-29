@@ -998,13 +998,15 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	if pending == nil || pending.ID != id || request.Claim != m.claim.Token || request.TaskLaunch == nil {
 		return ErrDeliveryPending
 	}
-	if pending.TaskLaunch != nil {
-		if *pending.TaskLaunch == *request.TaskLaunch && pending.TaskLaunchProof == request.TaskLaunchProof {
-			return nil
-		}
+	adopted := pending.TaskLaunch != nil
+	if adopted && (*pending.TaskLaunch != *request.TaskLaunch || pending.TaskLaunchProof != request.TaskLaunchProof) {
 		return ErrDeliveryPending
 	}
-	if !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult() {
+	sent := !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
+	if adopted && (sent || pending.Task == request.Task) {
+		return nil
+	}
+	if sent {
 		return ErrDeliveryPending
 	}
 	launch := *request.TaskLaunch

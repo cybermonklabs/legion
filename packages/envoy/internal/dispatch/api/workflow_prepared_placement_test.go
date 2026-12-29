@@ -485,28 +485,31 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 		WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": preparedPlacementNumber,
 			"base": map[string]any{"repo": map[string]any{"id": repositoryID + 1, "full_name": preparedFixtureRepo}}})
 	}
+	const conflicting, unconfirmed = "RUN_REPORT_CONFLICT", "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
+	statuses := map[string]int{conflicting: http.StatusConflict, unconfirmed: http.StatusServiceUnavailable}
 	for _, tc := range []struct {
 		name, role     string
 		imported, want identity
 		github         answers
-		deferred       int
+		deferred       string
 		refused        bool
 		reportWaits    bool
 	}{
 		{name: "GitHub answers both ids", want: whole},
 		{name: "GitHub answers the repository's id alone", github: answers{pullPath: failed}, want: repositoryAlone},
 		{name: "GitHub answers neither", github: answers{repositoryPath: failed}},
-		{name: "GitHub's two answers disagree", github: answers{pullPath: elsewhere}, deferred: http.StatusConflict, want: whole},
+		{name: "GitHub's two answers disagree", github: answers{pullPath: elsewhere}, deferred: unconfirmed, want: whole},
 		{name: "the import's repository id, and GitHub answers both", imported: repositoryAlone, want: whole},
 		{name: "the import's repository id, and GitHub answers neither", imported: repositoryAlone, github: answers{repositoryPath: failed}, want: repositoryAlone},
-		{name: "the import's repository id, and GitHub's two answers disagree", imported: repositoryAlone, github: answers{pullPath: elsewhere}, deferred: http.StatusConflict, want: whole},
-		{name: "the import's repository id, and its name leads to another repository", imported: repositoryAlone, github: answers{repositoryPath: redirected(repositoryID + 1)}, deferred: http.StatusConflict, want: whole},
+		{name: "the import's repository id, and GitHub's two answers disagree", imported: repositoryAlone, github: answers{pullPath: elsewhere}, deferred: unconfirmed, want: whole},
+		{name: "the import's repository id, and its name leads to another repository", imported: repositoryAlone, github: answers{repositoryPath: redirected(repositoryID + 1)}, deferred: conflicting, want: whole},
 		{name: "the import's repository id, and GitHub answers another", imported: identity{repository: repositoryID + 1}, refused: true},
 		{name: "both of the import's ids, and GitHub answers neither", imported: whole, github: answers{repositoryPath: failed}, want: whole},
 		{name: "both of the import's ids, and the repository has a new name", imported: whole, github: answers{repositoryPath: redirected(repositoryID)}, want: whole},
 		{name: "the import's pull id, and GitHub answers both", imported: pullAlone, want: whole},
 		{name: "the import's pull id, and GitHub answers the repository's alone", imported: pullAlone, github: answers{pullPath: failed}, want: whole, reportWaits: true},
-		{name: "the import's pull id, and GitHub answers neither", imported: pullAlone, github: answers{repositoryPath: failed}, deferred: http.StatusServiceUnavailable, want: whole},
+		{name: "the import's pull id, and GitHub answers neither", imported: pullAlone, github: answers{repositoryPath: failed}, deferred: unconfirmed, want: whole},
+		{name: "the import's pull id, and the repository has a new name", imported: pullAlone, github: answers{repositoryPath: redirected(repositoryID)}, deferred: unconfirmed, want: whole},
 		{name: "the import's pull id, and GitHub answers another", imported: identity{pull: pullID + 1}, refused: true},
 		{name: "a tester's import with the repository's id alone", role: "tester", imported: repositoryAlone, want: repositoryAlone},
 	} {
@@ -523,25 +526,25 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			f.queued["prepared_placement"] = prepared
 			f.importWorkflow(t, 1)
 			binding := f.binding(t)
+			ask := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1"+durableReportBind, f.daemon, binding)
+			}
 			confirm := func(step string, accepted bool) {
 				t.Helper()
-				status := cmp.Or(tc.deferred, http.StatusConflict)
-				if accepted {
-					status = http.StatusOK
-				}
-				response := wantStatus(t, step, f.call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1"+durableReportBind, f.daemon, binding), status)
 				if !accepted {
+					requireRefusedNaming(t, step, ask(), http.StatusConflict, conflicting)
 					return
 				}
+				response := wantStatus(t, step, ask(), http.StatusOK)
 				if got := decodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != want {
 					t.Fatalf("%s: launch placement = %+v, want %+v", step, got.Placement, want)
 				}
 				f.launchCount(t, 1)
 			}
-			if tc.deferred != 0 {
-				confirm("confirm before GitHub bears the import out", false)
+			if tc.deferred != "" {
+				requireRefused(t, ask(), statuses[tc.deferred], tc.deferred)
 				f.launchCount(t, 0)
-				tc.deferred = 0
 				f.serveTaskPullIdentity(preparedFixtureRepo, preparedPlacementNumber)
 			}
 			confirm("confirm before the session starts", !tc.refused)

@@ -906,15 +906,21 @@ func (write *runReportWrite) anchorTaskPlacement(placement *report.Placement) er
 		}
 		sent := report.ResultPullRequest{RepositoryID: placement.RepositoryID, PullID: placement.PullID}
 		repositoryID, pullID := cmp.Or(read.id.RepositoryID, sent.RepositoryID), cmp.Or(read.id.PullID, sent.PullID)
+		unconfirmed := ""
 		switch {
 		case read.conflict:
-			return conflictingReportPull(&pull, "GitHub's answers for the repository and the pull request name different repositories")
-		case !sent.MatchesIdentity(repositoryID, pullID) || read.redirectedTo != 0 && sent.RepositoryID != 0 && sent.RepositoryID != read.redirectedTo:
+			unconfirmed = "GitHub's answers for the repository and the pull request name different repositories"
+		case !sent.MatchesIdentity(cmp.Or(read.redirectedTo, repositoryID), pullID):
 			return conflictingReportPull(&pull, "GitHub names IDs that differ from the IDs this launch must match")
+		case repositoryID == 0 && pullID != 0 && read.redirectedTo != 0:
+			unconfirmed = "the launch has its pull ID without its repository ID, and GitHub answers for the repository under another name"
 		case repositoryID == 0 && pullID != 0:
+			unconfirmed = "the launch has its pull ID without its repository ID, and GitHub did not answer with one"
+		}
+		if unconfirmed != "" {
 			return errorf(apicode.RunReportPullIdentityUnavailable,
-				"Dispatch cannot confirm the identity of %s#%d yet: the launch has its pull ID without its repository ID, and GitHub did not answer with one. No launch is stored. Confirm it again.",
-				pull.Repository, pull.Number)
+				"Dispatch cannot confirm the identity of %s#%d yet: %s. No launch is stored. Confirm it again.",
+				pull.Repository, pull.Number, unconfirmed)
 		}
 		placement.RepositoryID, placement.PullID = repositoryID, pullID
 		return nil

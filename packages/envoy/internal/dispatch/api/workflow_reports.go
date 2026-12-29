@@ -270,8 +270,6 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 			return
 		}
 		answer, err := client.Repository(ctx, token, owner, repo)
-		// A launch records the repository its placement names now. A later report may follow GitHub's
-		// redirect, which names the same repository after a rename or a transfer.
 		if err != nil || answer.ID <= 0 {
 			return
 		}
