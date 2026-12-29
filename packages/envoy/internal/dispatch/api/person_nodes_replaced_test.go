@@ -193,7 +193,7 @@ func replacedPersonNodesHandler(t *testing.T, served *server) http.Handler {
 			writeError(w, r, apicode.NotFound, "not found")
 			return
 		}
-		personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
+		personNodeTitleTrees(r.Context(), read.Rows, wantsDisplayTrees(r))
 		if enveloped {
 			WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, page))
 			return
