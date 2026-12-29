@@ -106,6 +106,7 @@ type campaignConfig struct {
 	DryRun              bool              `json:"dry_run,omitempty"`
 	RecallOnly          bool              `json:"recall_only,omitempty"`
 	OneRecallCheck      bool              `json:"one_recall_check,omitempty"`
+	RecallHost          string            `json:"recall_host,omitempty"`
 	NoControls          bool              `json:"no_controls,omitempty"`
 	FirstAlone          string            `json:"first_alone,omitempty"`
 	LeaveInstance       string            `json:"leave_instance,omitempty"`
@@ -119,6 +120,7 @@ type campaignConfig struct {
 	BaseCommit          string            `json:"base_commit"`
 	JobDeadline         campaignDuration  `json:"job_deadline"`
 	CopyLife            campaignDuration  `json:"copy_life,omitempty"`
+	M1Life              campaignDuration  `json:"m1_life,omitempty"`
 	RunLife             campaignDuration  `json:"run_life,omitempty"`
 	UpArgs              []string          `json:"up_args"`
 	ReplayArgs          []string          `json:"replay_args"`
@@ -1551,7 +1553,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		}
 		hours := cfg.copyLife().Hours()
 		if cp.Role == campaignRolePrepare {
-			hours += campaignCloneLife.Hours()
+			hours += cfg.m1Life().Hours()
 		}
 		copies = append(copies, copyCost{Copy: cp.Key, Tier: cp.Tier, Hours: hours, USD: hours * usd / campaignMonthHours})
 	}
@@ -1584,7 +1586,13 @@ func (c *campaign) estimate(ctx context.Context) error {
 	snapshot := c.st.Dumps[0].Snapshot
 	ready := maxTime(c.now(), snapshot).Add(time.Duration(cfg.CopyTime))
 	recallCopy := func(shape string) string {
-		if s, ok := c.table.shape(shape); ok && cfg.RecallCommand != "" && !(cfg.OneRecallCheck && s.Copy == tableCopyDerived) {
+		if s, ok := c.table.shape(shape); ok && cfg.RecallCommand != "" && c.recallHostShape(shape) {
+			if cfg.OneRecallCheck && s.Copy == tableCopyDerived {
+				if cfg.RecallHost == shape {
+					return tableCopyPrepared
+				}
+				return ""
+			}
 			return s.Copy
 		}
 		return ""
@@ -1605,7 +1613,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD           float64    `json:"usd"`
 		Basis         string     `json:"basis"`
 	}{Plan: c.path("estimate-plan.json"), ShapesMonthly: monthly, Copies: copies,
-		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for its %s", cfg.copyLife(), campaignCloneLife)}
+		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s", cfg.copyLife(), cfg.m1Life())}
 	est.Runs.InstanceHours, est.Runs.USD = plan.InstanceHours, plan.InstanceUSD
 	if plan.InstanceUSD == nil {
 		return errors.New("campaign-plan priced no instance-hours, though -price named every run")
@@ -2124,7 +2132,8 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	if held, err := c.cloning(ctx, cp.Instance); err != nil || held {
 		return false, err
 	}
-	args, sessions, step4, err := c.shapeArgs(d, *j.Planned, j.Wave, store, c.pausesForCheck(d, cp, j.Kind))
+	args, sessions, step4, err := c.shapeArgs(d, *j.Planned, j.Wave, store,
+		c.pausesForCheck(d, cp, j.Kind) && c.recallHostRun(j))
 	if err != nil {
 		return false, err
 	}
@@ -2707,7 +2716,7 @@ func (c *campaign) copyOf(d *campaignDump, shape string) (*campaignCopy, *campai
 	return serving, prepared
 }
 
-var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", "--delete-after", "--tier", "--edition", "--zonal",
+var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", "--delete-after", "--m1-life", "--tier", "--edition", "--zonal",
 	"--regional", "--zone", "--storage-type", "--storage-gb", "--iops", "--throughput", "--data-cache", "--no-data-cache",
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
@@ -2735,6 +2744,10 @@ func (c *campaign) scratchToolArgs() []string {
 // deleted.
 func (cfg campaignConfig) copyLife() time.Duration {
 	return cmp.Or(time.Duration(cfg.CopyLife), campaignDeleteAfter)
+}
+
+func (cfg campaignConfig) m1Life() time.Duration {
+	return min(cmp.Or(time.Duration(cfg.M1Life), campaignCloneLife), cfg.copyLife())
 }
 
 func (cfg campaignConfig) runLife(shape tableShape) time.Duration {
@@ -2769,6 +2782,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		return append(args, cfg.UpArgs...), nil
 	}
 	args := []string{campaignRolePrepare, "--namespace", cfg.Namespace, "--instance-part", cp.Job, "--delete-after", c.deleteAfter(cfg.copyLife()),
+		"--m1-life", strconv.FormatInt(int64(cmp.Or(time.Duration(cfg.M1Life), campaignCloneLife)/time.Minute), 10) + "m",
 		"--tier", cp.Tier, "--edition", tableEditionEnterprise, "--zonal", "--storage-type", cp.DiskType,
 		"--storage-gb", strconv.FormatInt(cfg.CopyStorageGB, 10)}
 	args = append(args, diskArgs(cp.DiskType, c.copyIOPS(cp), c.copyThroughput(cp))...)
@@ -2975,16 +2989,16 @@ func (c *campaign) pause(ctx context.Context, j *campaignJob) (*campaignJob, err
 		j.PausedAt = &at
 	}
 	d := c.st.Dumps[j.Dump-1]
-	cp, _ := c.copyOf(d, j.Shape)
+	cp := c.recallHostCopy(d, j.Shape)
 	rc := c.recallOf(d, cp)
 	if n := len(rc.Attempts); n > 0 && rc.Attempts[n-1].Host == j.Name && rc.Attempts[n-1].Failure == "" && (rc.File == "" || !c.job(rc.Attempts[n-1].Job).Fetched) {
 		return nil, nil
 	}
-	if c.waitsForHost(d, cp) && !hosted(rc, j) && c.versionWaits() && rc.WaitHost == "" {
+	if c.recallHostRun(j) && c.waitsForHost(d, cp) && !hosted(rc, j) && c.versionWaits() && rc.WaitHost == "" {
 		rc.WaitHost = j.Name
 		c.say("dump %d: the run %s keeps its instance for the copy %s's check, which waits for its version's dry run", j.Dump, j.Name, cp.Key)
 	}
-	if c.waitsForHost(d, cp) && !hosted(rc, j) && !c.versionWaits() {
+	if c.recallHostRun(j) && c.waitsForHost(d, cp) && !hosted(rc, j) && !c.versionWaits() {
 		inst, err := readCampaignInstance(j.Dir)
 		if err != nil {
 			return nil, fmt.Errorf("the recall check's host %s: %w", j.Name, err)
@@ -3163,6 +3177,9 @@ func (c *campaign) recallCollection() time.Duration {
 func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
 	need := 2*(time.Duration(t)+campaignRecallMargin+c.readyMax()+c.recallStop()+c.recallCollection()) + campaignRecallStart
 	for _, s := range c.table.Shapes {
+		if !c.recallHostShape(s.Name) {
+			continue
+		}
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
 			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
 				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, c.st.Config.runLife(s), campaignLifeMargin)
@@ -3797,7 +3814,8 @@ func (c *campaign) loseHosts(d *campaignDump) error {
 		}
 		waiting, left, runs := false, false, false
 		for _, j := range c.st.Jobs {
-			if serving, _ := c.copyOf(d, j.Shape); j.Role != campaignRoleShape || j.Dump != d.Index || j.Kind == shapeKindControl || serving != cp {
+			if j.Role != campaignRoleShape || j.Dump != d.Index || j.Kind == shapeKindControl ||
+				c.recallHostCopy(d, j.Shape) != cp || !c.recallHostRun(j) {
 				continue
 			}
 			runs = true
@@ -3813,6 +3831,9 @@ func (c *campaign) loseHosts(d *campaignDump) error {
 		}
 		if c.st.Config.DryRun {
 			fault := fmt.Errorf("the dry run's recall check of dump %d's copy %s did not run: no run of the copy at the head's build is left to host it", d.Index, cp.Key)
+			if host := c.st.Config.RecallHost; host != "" && cp.Key == tableCopyPrepared {
+				fault = fmt.Errorf("the dry run's recall check of dump %d's copy %s is still owed: -recall-host %s's first run ended without its pause; no other run hosts it", d.Index, cp.Key, host)
+			}
 			if err := c.dryRunCheckFailed(cp, nil, "", fault); err != nil {
 				return err
 			}
@@ -3945,8 +3966,8 @@ func (c *campaign) holdsBound(host *campaignJob) bool {
 
 func (c *campaign) hostLeft(d *campaignDump, cp *campaignCopy) bool {
 	return slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
-		serving, _ := c.copyOf(d, j.Shape)
-		return j.Role == campaignRoleShape && j.Dump == d.Index && j.Kind != shapeKindControl && serving == cp &&
+		return j.Role == campaignRoleShape && j.Dump == d.Index && j.Kind != shapeKindControl &&
+			c.recallHostCopy(d, j.Shape) == cp && c.recallHostRun(j) &&
 			(j.State == jobQueued || j.State == jobCreating || (j.State == jobRunning && !j.Resumed && slices.Contains(j.Args, "--pause-after-measured") && !hosted(cp.Recall, j)))
 	})
 }
@@ -4097,7 +4118,7 @@ func (c *campaign) leavesInstance(shape string, kind shapeRunKind) bool {
 
 func (c *campaign) keptForFix(j *campaignJob) bool {
 	d := c.st.Dumps[j.Dump-1]
-	cp, _ := c.copyOf(d, j.Shape)
+	cp := c.recallHostCopy(d, j.Shape)
 	rc := cp.Recall
 	if rc == nil {
 		return false
@@ -4401,8 +4422,42 @@ func (c *campaign) record(j *campaignJob) (*campaignJob, error) {
 	return j, c.save()
 }
 
+func (c *campaign) recallHostCopy(d *campaignDump, shape string) *campaignCopy {
+	serving, _ := c.copyOf(d, shape)
+	if c.st.Config.RecallHost != "" {
+		return c.checkedCopy(d, serving)
+	}
+	return serving
+}
+
+func (c *campaign) recallHostShape(shape string) bool {
+	if c.st.Config.RecallHost == "" || c.st.Config.RecallHost == shape {
+		return true
+	}
+	s, err := c.shapeOf(shape)
+	return err == nil && s.Copy == tableCopyAPrime
+}
+
+func (c *campaign) recallHostRun(j *campaignJob) bool {
+	if c.st.Config.RecallHost == "" || c.recallHostCopy(c.st.Dumps[j.Dump-1], j.Shape).Key != tableCopyPrepared {
+		return true
+	}
+	if j.Shape != c.st.Config.RecallHost || j.Kind != shapeKindFirst {
+		return false
+	}
+	for _, other := range c.st.Jobs {
+		if other.Role == campaignRoleShape && other.Dump == j.Dump && other.Shape == j.Shape && other.Kind == shapeKindFirst {
+			return other == j
+		}
+	}
+	return true
+}
+
 func (c *campaign) pausesForCheck(d *campaignDump, cp *campaignCopy, kind shapeRunKind) bool {
 	rc := c.recallOf(d, cp)
+	if c.st.Config.RecallHost != "" {
+		rc = c.recallOf(d, c.checkedCopy(d, cp))
+	}
 	return kind != shapeKindControl && rc.NotRun == "" && rc.HostLost == "" && (rc.File == "" || rc.FixWaits != "" || waitsForFix(rc))
 }
 
@@ -4446,6 +4501,9 @@ func (c *campaign) checkedCopy(d *campaignDump, cp *campaignCopy) *campaignCopy 
 // checkClonesAlone gives a clone its own recall check on a dump where the copy that it is a clone
 // of has no run to host one, or that check would never start and the clone's runs would wait for it.
 func (c *campaign) checkClonesAlone(d *campaignDump, runs []campaignPlannedRun) {
+	if c.st.Config.RecallHost != "" {
+		return
+	}
 	served := map[*campaignCopy]bool{}
 	serve := func(shape string, kind shapeRunKind) {
 		if kind != shapeKindControl {
@@ -6042,7 +6100,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	}
 	c.checkClonesAlone(d, runs)
 	hostOf := func(shape string) string {
-		if serving, _ := c.copyOf(d, shape); c.waitsForHost(d, serving) {
+		if serving := c.recallHostCopy(d, shape); (serving.Key != tableCopyPrepared || c.recallHostShape(shape)) && c.waitsForHost(d, serving) {
 			return serving.Key
 		}
 		return ""
@@ -7471,7 +7529,11 @@ func campaignCommand(ctx context.Context, args []string, deps campaignDeps) erro
 administration of its own: every copy, clone, instance step and replay is a Job in -namespace that
 cluster.sh run-job --create --own-names makes, named <campaign>-d<dump>-c<copy> or
 <campaign>-d<dump>-w<wave>-r<run>, at most 30 characters, which is also the run id its framed files
-carry. In order:
+carry.
+Before each copy or run Job, the campaign creates its <job>-end cleanup Job and waits up to ten minutes for one ready pod and a log announcing that run's exact name and cleanup time.
+The same wait applies to a cleanup Job found after a crash between the two creates.
+If that wait fails, the cleanup Job is deleted and no run Job is made.
+In order:
   1. At its start, the catalog snapshot pair, from -catalog-store gs://BUCKET[/PREFIX] with this
      pod's own Google identity (Cloud Storage's JSON API: the objects snapshots/<start>.json under
      it, read from the newest backwards until the pair is read) or from -catalog-snapshots DIR, one
@@ -7550,6 +7612,9 @@ carry. In order:
      -neighbour-tier (the file shapes-report takes as -alone-extra), the first runs timed by
      campaign-plan with -price,
      and each copy until the sweeper deletes it.
+     Preparation's 1x clone is priced for -m1-life, capped at the copy's life.
+     Its default is 12h, and prepare records its delete time in prepare.json.
+     A meaning-graph build still running five minutes before that time stops preparation.
   2. On each dump, before its first restore, the copy's check for tables with no rule
      (copyTablesWithNoRule) on -rules-seed-dsn-file, a seed the run's build migrated, and
      -harness-loadgen's meaning-bounds -repo -commit at -server-commit, whose bounds by kind (and
@@ -7692,6 +7757,9 @@ carry. In order:
      and keeps its instance (--keep-instance) for a fix of the check; the campaign reads
      /work/steps/paused each poll, and deletes each kept instance with a Job of cluster.sh
      instance delete once its run ended and no fix of its copy's check can run on it.
+     With -dry-run -one-recall-check -recall-host SHAPE, only that shape's first run hosts the prepared copy's shared check, reserves two attempts and pauses for it.
+     A derived shape may host that shared check; A' and other copies keep their own checks and pauses.
+     A pinned host that never reaches its pause leaves the named check owed, without transfer to another run.
   4. The first such run of a copy on a dump to pause hosts the copy's check, bounded at the check
      version's time, which is also the check's own limit (--check-limit), 30 minutes, the 60-second
      stop after that limit (--check-stop) and the 5-minute session bound (--deadline), and
@@ -7914,6 +7982,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	rehearsal := fs.String("rehearsal", "", "with -dry-run, why this dry run is a rehearsal: it runs with no -schedule, and its result and shapes reports say so, so none of its records is the dry run's")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	oneRecallCheck := fs.Bool("one-recall-check", false, "a copy derived from the prepared copy, a clone of it with the same rows and graphs, runs no recall check of its own: the prepared copy's decides its runs (default: each copy runs its own)")
+	recallHost := fs.String("recall-host", "", "with -dry-run -one-recall-check, only this table shape's first run hosts the prepared copy's shared check, reserves two attempts and pauses for it; a host lost before its pause leaves that check owed without transfer, while other copies keep their own checks")
 	noControls := fs.Bool("no-controls", false, "plan each second run alone, without its two controls (default: each with both)")
 	firstAlone := fs.String("first-alone", "", "the shape on the prepared copy whose first run goes alone, or several with a comma between them: no other run starts and no copy is moved until -first-passed")
 	leaveInstance := fs.String("leave-instance", "", "the shape, or several with a comma between them, whose first run leaves its instance up when it ends well, for a test of the operator's; it is deleted at its delete-after unless the operator deletes it sooner")
@@ -7924,6 +7993,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	baseCommit := fs.String("base-commit", "", "the main commit the head's build merged, as the storage change's post names it, whose image the base's control serves: the full commit, which must be git merge-base -server-commit origin/main in -repo (required)")
 	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast an instance's life (-copy-life, -run-life)")
 	copyLife := fs.Duration("copy-life", campaignDeleteAfter, "how long after its create a copy's instance is deleted: what a copy costs at most is this time at its price; its runs must have cloned it by then")
+	m1Life := fs.Duration("m1-life", campaignCloneLife, "the preparation's 1x clone's life, in whole minutes or hours from 30m, capped at the copy's delete time; a graph build still running five minutes before that time stops preparation")
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required)")
@@ -8416,9 +8486,9 @@ check, or beside a server-code fix, with the version flags of the check their co
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
-				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
+				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, RecallHost: *recallHost, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
-				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), RunLife: campaignDuration(*runLife),
+				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), M1Life: campaignDuration(*m1Life), RunLife: campaignDuration(*runLife),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), MemorySplit: *memorySplit, PrewarmDuration: campaignDuration(*prewarmDuration),
@@ -8602,6 +8672,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.Window <= 0 || cfg.JobDeadline <= 0 {
 		return fmt.Errorf("-window %s and -job-deadline %s must be above 0", time.Duration(cfg.Window), time.Duration(cfg.JobDeadline))
 	}
+	if cfg.M1Life < campaignDuration(30*time.Minute) || cfg.M1Life%campaignDuration(time.Minute) != 0 {
+		return fmt.Errorf("-m1-life %s must be whole minutes or hours, at least 30m", time.Duration(cfg.M1Life))
+	}
 	lives := map[string]time.Duration{"-copy-life": cfg.copyLife(), "-run-life": cfg.runLife(tableShape{})}
 	for _, s := range table.Shapes {
 		lives[s.Name+"'s run_life"] = cfg.runLife(s)
@@ -8622,6 +8695,20 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	if cfg.Warmup > campaignDuration(campaignMaxWarmup) {
 		return fmt.Errorf("-warmup %s is over the warm-up's 2-hour bound", time.Duration(cfg.Warmup))
+	}
+	if cfg.RecallHost != "" {
+		switch {
+		case !cfg.DryRun || !cfg.OneRecallCheck || cfg.RecallOnly:
+			return fmt.Errorf("-recall-host %s requires -dry-run -one-recall-check and shape runs", cfg.RecallHost)
+		}
+		host, ok := table.shape(cfg.RecallHost)
+		if !ok {
+			return fmt.Errorf("-recall-host %s is no shape of the table", cfg.RecallHost)
+		}
+		if host.Copy == tableCopyAPrime || cfg.RecallCommand == "" {
+			return fmt.Errorf("-recall-host %s cannot pause to host copy %s's shared check: its copy is %s and a recall command is required",
+				cfg.RecallHost, tableCopyPrepared, host.Copy)
+		}
 	}
 	if err := cfg.ScopeBytes.check(table, "the copy's bytes in the prewarm scope"); err != nil {
 		return err
@@ -9155,10 +9242,8 @@ const (
 	campaignEndRunRetries = 5
 )
 
-// createEndRun makes the Job that ends what is left of name's run once its instance's life is over.
-// It comes before the run's own Job. A create that follows a crash between the two finds it running
-// for this very time and keeps it; any other Job of its name is of an earlier run, and ends nothing of
-// this one, so it goes first.
+var campaignEndRunWait = 10 * time.Minute
+
 func (k kubeCampaignCluster) createEndRun(ctx context.Context, name string, args []string) error {
 	deleteAfter := argAfterFlag(args, "--delete-after")
 	if deleteAfter == "" {
@@ -9194,13 +9279,41 @@ func (k kubeCampaignCluster) createEndRun(ctx context.Context, name string, args
 			return fmt.Errorf("the Job %s: %w", end, err)
 		}
 		if c := made.Spec.Template.Spec.Containers; s.State == jobRunning && len(c) == 1 && slices.Equal(c[0].Args, endArgs) {
-			return nil
+			return k.waitEndRun(ctx, name, at)
 		}
 		if _, err := k.kubectl(ctx, "delete", "job", end, "--ignore-not-found", "--cascade=foreground"); err != nil {
 			return err
 		}
 	}
-	return k.runJob(ctx, end, time.Until(at)+campaignEndRunSpare, []string{"--retries", strconv.Itoa(campaignEndRunRetries)}, endArgs)
+	if err := k.runJob(ctx, end, time.Until(at)+campaignEndRunSpare, []string{"--retries", strconv.Itoa(campaignEndRunRetries)}, endArgs); err != nil {
+		return err
+	}
+	return k.waitEndRun(ctx, name, at)
+}
+
+func (k kubeCampaignCluster) waitEndRun(ctx context.Context, name string, at time.Time) error {
+	end := name + "-end"
+	want := fmt.Sprintf("end-run: deletes what is left of %s's run at %s", name, stampUTC(at))
+	bound, stop := context.WithTimeout(ctx, campaignEndRunWait)
+	defer stop()
+	var ready, logs string
+	for {
+		var readyErr, logErr error
+		ready, readyErr = k.kubectl(bound, "get", "job", end, "-o", "jsonpath={.status.ready}")
+		logs, logErr = k.kubectl(bound, "logs", "job/"+end, "--pod-running-timeout=1s")
+		if readyErr == nil && logErr == nil && ready == "1" &&
+			(strings.Contains(logs+"\n", want+"\n") || strings.Contains(logs, want+";")) {
+			return nil
+		}
+		if !sleepUntil(bound, time.Now().Add(5*time.Second)) {
+			break
+		}
+	}
+	remove, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	_, err := k.kubectl(remove, "delete", "job", end, "--ignore-not-found", "--cascade=foreground", "--wait=false")
+	return errors.Join(fmt.Errorf("the cleanup Job %s did not have one ready pod and announce %q within %s; cleanup deletion was requested and no run Job %s was made (last ready %q)",
+		end, want, campaignEndRunWait, name, ready), err)
 }
 
 func (k kubeCampaignCluster) runJob(ctx context.Context, name string, deadline time.Duration, flags, args []string) error {

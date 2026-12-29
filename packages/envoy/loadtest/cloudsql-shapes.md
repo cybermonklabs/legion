@@ -234,10 +234,17 @@ The campaign therefore starts a run only when each run before it that cloned the
 `loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory and off its pod before its create, so that `-resume` after a replaced or lost pod makes none twice ([The campaign's records](#the-campaigns-records-off-its-pod)).
 No deadline ends the pods that a run brings up: its Dispatch, listeners, hub and stand-ins stand until something deletes them, which is the run's own end while its Job lives.
 So the campaign makes a second Job for each copy and each run, `<name>-end`, before the first (`cluster.sh end-run`): at a time fixed at its create, 20 minutes after the instance's `--delete-after`, it deletes the run's Job where that still runs, and then what is left of the run.
+The campaign waits at most ten minutes for that cleanup Job to have one ready pod and log its run's exact name and deletion time before it creates the run Job.
+If that wait fails, it requests deletion of the cleanup Job and creates no run Job.
+After a crash between those creates, it applies the same wait to the matching cleanup Job it finds.
 It fails, naming them, where parts named as the run's carry no run label, and ends early once the run has ended and cleared itself.
 It never deletes recall evidence, the campaign's records or a part of another run.
 A copy's and a run's instance is deleted `-copy-life` and `-run-life` after its create, 35 hours where they are not given, so each at its price is the most that a copy or a run costs.
 A run reads its own clone, and so does the recall check that it hosts, so a copy needs to live only until its last run has cloned it.
+Preparation gives its clone at multiple 1 a separate life with `-m1-life`, passed as `prepare --m1-life`.
+It defaults to 12h, accepts whole minutes or hours from 30m, and never ends after the prepared copy's `--delete-after`.
+Preparation prints that clone's delete time and records it as `m1_delete_after` in `prepare.json`.
+If its meaning-graph build reaches five minutes before that time, preparation stops and names `--m1-life`, the time and the unfinished build.
 The campaign refuses a `-run-life` that ends before a shape's planned steps do.
 For a run that `run-job` starts by hand, start its `end-run` Job with it.
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
@@ -330,6 +337,24 @@ It counts the runs of a copy whose check was stopped at its limit with no form b
 With `-recall-not-gating`, which a dry run gives it, no recall check gates a verdict and no shape is chosen: SHAPES.md's first lines and its decision say so, with how each check ended, and shapes.json's `named` is only the shape at which the rule ended.
 `campaign-plan` clones each run once a place is free and its copy is ready (`-copy`), recording `copy_fits` and `clone_fits`, takes n4-48's move as `-move COPY=NAME[,NAME...]@END` (the move holds no place, and its runs' window runs from the prepared copy's ready time), puts the first runs ahead of other runs among runs that can start (`-wave NAME:KIND`), plans an owed run on its steps alone, and holds each copy's recall check after its host run (`-recall-time`, `-recall-copy`).
 With `-one-recall-check`, the prepared copy's check decides the runs of its clones; a clone runs its own check on a dump where no run of the prepared copy is left to host one.
+With `-dry-run -one-recall-check -recall-host seed-shared`, only `seed-shared`'s first run pauses for the copy's check and reserves two recall attempts in its instance life.
+A run on a derived copy may host the prepared copy's shared check.
+Other copies, including A', keep their own checks and pauses.
+The named shape must be in the table and share the prepared copy's check; an impossible host or a counted campaign refuses `-recall-host` before creating a Job.
+If the pinned run ends before its pause, the check stays owed by name and no other run hosts it.
+A pinned run that reaches its pause hosts the check regardless of its own window's verdict, and a later failure of that run does not invalidate the completed check.
+Without `-recall-host`, the existing first-pausing-run rule and each shape's recall reservation remain unchanged.
+
+For a seed pair with a 45m recall limit, use `-copy-life 6h -m1-life 1h -one-recall-check -recall-host seed-shared`.
+Give `seed-shared` the table setting `"run_life": "11h"` and `ep-32-cache` `"run_life": "10h"`.
+Those examples keep `-clone 30m -warmup 30m -window 15m -headroom 1.2 -headroom-duration 15m -prewarm-duration 1h -prewarm-at 50m -recall-time 45m`.
+The campaign reserves up to 2h for the initial warm-up of every shape.
+At those settings, `seed-shared`'s structural minimum is 10h28m: 5h30m for its planned steps and final free hour, plus 4h58m for two recall attempts and their start.
+Without a recall reservation, `ep-32-cache` needs more than 7h30m, so the shortest accepted whole-minute life is 7h31m.
+That consists of a 30m clone, a 2h initial warm-up, a 15m window, a 45m headroom step, three hours of restart steps and the final free hour.
+This structural minimum is not an elapsed-time forecast: the observed steps with a 2h warm-up needed 9h13m12s, so the supported example uses 10h.
+Without pinning, `ep-32-cache` also reserves 4h58m and its structural minimum is 12h28m.
+
 With `-after-hour D` it puts item 2's time between the measured hour and step 3 of each run but the base's control, so the waves and the headroom steps' fit to each later replay's start-by count it. The campaign gives it item 2's bound (`-after-hour-bound`, default 20m, recorded in the state; a higher one needs INFRA-7170's architect) plus the dry run's times of the collection and the restart (`-after-hour-collection`, `-after-hour-restart`, each required but with `-dry-run`), and each run at the head's build `--after-hour-bound`.
 With `-connection-memory-split NAME=DURATION` it adds the split's step after the headroom steps of that run's first run, and of no other; the campaign's flag of that name takes the shape alone and works out the time.
 Once a run's files are in, the campaign posts item 2's times and how long the related-terms pass waited after the first restarted pod started, or that item 2 was lost or did not run and why; a dry run fails on a mark at the bound. shapes-result.md posts, for each run, item 1's count (seconds counted, the largest, missed and failed, to its end), item 2's counts before the restart and at the first ready pod, its two reads with any mark and its times, and item 4's lines, size, each pod's coverage and each write taken after a restart with both times, each or that it was lost and why; none of them changes a verdict or the named shape.
