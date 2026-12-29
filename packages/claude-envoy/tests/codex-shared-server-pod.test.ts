@@ -141,6 +141,7 @@ test("a Pod's Cipher token admits its NATS connection and Envoy registration, an
   expect(new Set(podRegistrations.map(({ dir }) => dir))).toEqual(
     new Set([join(run.root, "alpha")]),
   )
+  expect(run.hub.openSubscribers(deliverSubject(POD_SESSION))).toHaveLength(1)
   const alpha = podRegistrations[0]?.instance
   if (alpha === undefined) throw new Error("thread A's POD_SESSION registration has no instance")
   run.send(POD_SESSION, 1, "for alpha", "_INBOX.pod_alpha")
@@ -168,6 +169,44 @@ test("a Pod's Cipher token admits its NATS connection and Envoy registration, an
       .queued()
       .map((args) => args[2])
       .sort(),
+  ).toEqual([A, B])
+})
+
+test("a pod session activates one thread at a time: the second starts only after the first ends", async () => {
+  const { preload, scannedBy } = observeTwoLoadedThreads()
+  const run = await startSharedAppServer(1, { podSession: POD_SESSION, preload })
+  await run.record(A, "alpha")
+  await run.until("thread A registers", () => run.live(POD_SESSION))
+  await run.record(B, "beta")
+  await run.until("both threads scanned", () => scannedBy().length > 0)
+
+  const relay = deliverSubject(POD_SESSION)
+  expect(run.hub.openSubscribers(relay)).toHaveLength(1)
+  expect([...new Set(run.registrations.map(({ dir }) => dir))]).toEqual([
+    join(run.root, "alpha"),
+  ])
+
+  await expect(
+    run.settled("thread B rejects before A ends", threadWhoami(run, B)),
+  ).rejects.toThrow("Envoy is not ready")
+
+  run.send(POD_SESSION, 1, "only for A", "_INBOX.single")
+  await run.until("message queued to A", () => run.queued().length === 1)
+  expect(run.queued().map((args) => args[2])).toEqual([A])
+  expect(run.hub.openSubscribers(relay)).toHaveLength(1)
+
+  await run.end(A)
+  await run.until("thread B takes over after A ends", () =>
+    run.registrations.some(({ dir }) => dir === join(run.root, "beta")),
+  )
+  expect(run.hub.openSubscribers(relay)).toHaveLength(1)
+
+  run.send(POD_SESSION, 2, "only for B", "_INBOX.transfer")
+  await run.until("message queued to B", () =>
+    run.queued().some((args) => args[2] === B),
+  )
+  expect(
+    run.queued().map((args) => args[2]).sort(),
   ).toEqual([A, B])
 })
 
@@ -204,15 +243,11 @@ test("the replacement pod owner keeps the previously registered thread", async (
   }).toEqual({
     owner: successor,
     scannedAlphaFirst: true,
-    directories: [join(run.root, "alpha"), join(run.root, "beta")].sort(),
+    directories: [join(run.root, "beta")],
   })
-  try {
-    const aAnswer = await run.settled("thread A's answer after takeover", threadWhoami(run, A))
-    expect(aAnswer).toBeDefined()
-  } catch (err: unknown) {
-    expect(err).toBeInstanceOf(Error)
-    expect((err as Error).message).toContain("Envoy is not ready")
-  }
+  await expect(
+    run.settled("thread A's answer after takeover", threadWhoami(run, A)),
+  ).rejects.toThrow("Envoy is not ready")
 })
 
 test("a pod side question forks the Codex thread, not the recorded session", async () => {

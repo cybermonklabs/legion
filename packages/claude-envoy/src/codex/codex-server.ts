@@ -1319,7 +1319,12 @@ async function runSharedCodexOwner(
         const ready = state.live
           .entries()
           .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
+        const podActive =
+          options.podSession !== undefined &&
+          options.markerFile === undefined &&
+          threads.size > 0
         for (const [thread, record] of ready) {
+          if (podActive) break
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
           const slot = { generation: record.generation, runtime }
