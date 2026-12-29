@@ -498,12 +498,16 @@ impl Today {
             if seen.insert(question) {
                 let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
                 next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
-                let layers = [(asker, question), (None, question)].map(|key| self.layers.get(&key));
-                let notes = layers.into_iter().flatten().flat_map(|layer| layer.notes.iter());
+                let notes = self.layers_of(asker, question).flat_map(|layer| layer.notes.iter());
                 next.extend(notes.map(|note| facts.notes.get(*note).question));
             }
         }
         false
+    }
+
+    /// The layers that have the answer to a question: the one for this asker, and the one for all.
+    pub fn layers_of(&self, asker: Option<AskerNo>, question: QuestionNo) -> impl Iterator<Item = &Layer> {
+        [(asker, question), (None, question)].into_iter().filter_map(|key| self.layers.get(&key))
     }
 
     /// The answer for this asker. What nobody found is not known.

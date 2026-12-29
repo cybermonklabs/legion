@@ -1053,7 +1053,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether this unit may have seen something else than what is there now at some path where one of these others makes
-    /// something, by the record that it was kept for or that its run made.
+    /// something, by the record that it was kept for or that its run made. What an answer of the plug-in rests on counts too.
     pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> bool {
         if self.held.get(unit).is_some_and(|held| held.moved) {
             return true;
@@ -1066,12 +1066,31 @@ impl<'a> Engine<'a> {
                 |makers: &Makers, place: &Path| makers.around(place).into_iter().any(|unit| others.contains(unit));
             places.any(|(place, _)| around(&self.made, place) || around(&self.touched, place))
         };
+        let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut ways = Ways::new(&self.world);
-        let mut notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
-        notes.any(|note| {
-            let question = self.store.facts.questions.get(note.question);
-            ways.of(question).is_some_and(is_theirs) && self.world.answer(question).as_ref() != Some(&note.answer)
-        })
+        let mut next: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
+        let mut seen: Set<NoteNo> = Set::default();
+        while let Some(number) = next.pop() {
+            if !seen.insert(number) {
+                continue;
+            }
+            let note = facts.notes.get(number);
+            let question = facts.questions.get(note.question);
+            if let Some(at) = ways.of(question) {
+                if is_theirs(at) && self.world.answer(question).as_ref() != Some(&note.answer) {
+                    return true;
+                }
+                continue;
+            }
+            for layer in self.today.layers_of(asker, note.question) {
+                // Another unit was decided since, and got another answer.
+                if !layer.found.by_asker && layer.found.answer != note.answer {
+                    return true;
+                }
+                next.extend(&layer.notes);
+            }
+        }
+        false
     }
 
     /// Looks at everything anew, because another run worked in this project since these units were decided: drops every
