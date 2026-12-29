@@ -37,6 +37,19 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
+The ask card's rewrite states are laid against each other in
+`e2e/ask-card-state-pictures.e2e.ts`, which runs in the `chromium` project on the real stack and
+which `//packages/dispatch:e2e_full_shard_1001` owns. It seeds one ask and walks it through four
+states at 1280 px and 390 px: a rewrite the stand-in model holds, the rewrite it then lands, a
+rewrite the server refuses because it renames an option, and the reader's answer held in the
+browser. In each state it takes a picture of the card and a picture of the head band, attaches
+both to the run, and reads them against each other: the head keeps the size of its picture and
+its place in the card, the card keeps the size of its picture, and the question, the words of
+the question and the first option keep their x and their width. Where two states draw the same
+words above the question, the question, its words and the first option must stand in the same
+whole box. Every picture comes from the same browser in the same run, so the spec needs no
+approved file and no font setup.
+
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
@@ -50,6 +63,24 @@ cd packages/dispatch
 DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
   bun run e2e:multiprocess
 ```
+
+### Supplied server builds
+
+Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
+The previous-release floor remains `legion-envoy-v56.2.3`.
+`run-server.sh` passes only the `DISPATCH_TEST_*` settings the server lists, retaining `DISPATCH_TEST_HOOKS=1` while a supported build needs that runtime switch, whether or not it has the Go tag `testhooks`.
+The IAP test executable is not probed because asking it for settings would run its tests.
+Only the known exit-2 unknown-`settings` response permits the legacy fallback; other probe failures stop the launch with their diagnostic.
+The launcher passes the extracted test-setting names to its final filter, not the full settings document, which can exceed the kernel's limit on one argument.
+The launcher supplies RUM and generated model settings as complete groups and preserves a complete caller-owned Rewrite model group when it omits unsupported generated settings.
+
+For a build that lists no test-hook settings, select `DISPATCH_E2E_NO_TEST_HOOKS=1` and an explicit safe embedder mode: `DISPATCH_E2E_EMBEDDER=1` with dev sign-in, or `DISPATCH_E2E_EMBEDDER=fake` with its local stand-in.
+OIDC and IAP do not gain dev sign-in from the embedder setting.
+Managed listeners refuse a hooks-reset expectation for a build that lists no hooks; a standalone shell launch has no managed expectation unless its caller supplies one.
+The hookless reset stops the server before SQL and restarts it on its held port with its signing key, rather than ignoring a missing quiesce hook.
+Stopping first prevents a document room from writing into emptied tables; keeping the signing key preserves cookies cached across resets.
+`acceptance/release-smoke.sh` already selects this mode and the local development embedder.
+The one-server control refuses a `binary` override before stopping the running server; ordinary restart retains its original executable, and two-server replacement remains available.
 
 ### The c-doc-links driver
 
