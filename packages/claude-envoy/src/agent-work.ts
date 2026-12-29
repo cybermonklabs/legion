@@ -192,7 +192,11 @@ export class Subagents {
   run(id: string, at: number | undefined, record?: SubagentRecord): boolean {
     const child = this.#rows.get(id)
     const live = this.#live(at)
-    if (child === undefined || !newer(child, record) || !(live || record?.own)) return false
+    if (child === undefined || !newer(child, record)) return false
+    if (!(live || record?.own)) {
+      this.note(id, record)
+      return false
+    }
     const { endedAt: _endedAt, ...rest } = child.row
     const running = child.row.state === "running"
     const row: AgentStreamSubagent = running
@@ -227,6 +231,12 @@ export class Subagents {
     if (!this.#put(id, recorded(next, child, record), child)) return false
     if (!repeated) this.#endedNow(id)
     return true
+  }
+
+  note(id: string, record?: SubagentRecord): void {
+    const child = this.#rows.get(id)
+    if (child === undefined || !newer(child, record)) return
+    this.#rows.set(id, recorded(child.row, child, record))
   }
 
   queued(id: string): void {

@@ -192,8 +192,9 @@ export class CodexWork {
     }
     if (item.type === "result") {
       const id = this.#paths.get(item.path)
-      if (id !== undefined && !this.#subagents.ended(id))
-        this.#report(id, item.status, ended, record)
+      if (id === undefined) return
+      if (this.#subagents.ended(id)) this.#subagents.note(id, record)
+      else this.#report(id, item.status, ended, record)
       return
     }
     if (item.tool === "spawn_agent" && !item.failed) {
@@ -255,9 +256,8 @@ export class CodexWork {
     const state = REPORTED[status]
     if (state === "running") this.#mark(this.#subagents.run(id, at, record))
     else if (state === "shutdown") {
-      if (!this.#subagents.ended(id)) {
-        this.#mark(this.#subagents.end(id, "incomplete", at, {}, record))
-      }
+      if (this.#subagents.ended(id)) this.#subagents.note(id, record)
+      else this.#mark(this.#subagents.end(id, "incomplete", at, {}, record))
     } else if (state !== undefined) this.#mark(this.#subagents.end(id, state, at, {}, record))
   }
 }

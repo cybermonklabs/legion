@@ -273,6 +273,30 @@ const CASES: readonly (readonly [string, number, readonly Step[]])[] = [
     ],
   ],
   [
+    "a shutdown notice or a final answer after the child's recorded end keeps that end against older turns of the child read late",
+    BEFORE,
+    [
+      [activity(1, "started"), "running"],
+      [activity(2, "completed"), "completed@2"],
+      [notice(4, "shutdown"), "completed@2"],
+      [[begun(1.1), ended(2.1), begun(3)], "completed@2"],
+      [final(5, "Agent errored: the model refused"), "completed@2"],
+      [[ended(3.5), begun(4.5)], "completed@2"],
+    ],
+  ],
+  [
+    "after a host restart, a task given before the start keeps an older turn of the child read late from changing the end",
+    AFTER,
+    [
+      [activity(1, "started"), "incomplete"],
+      [activity(2, "completed"), "completed@2"],
+      [followup(3), "completed@2"],
+      [begun(2.5), "completed@2"],
+      [begun(3.1), "incomplete"],
+      [ended(3_610), "completed@3610"],
+    ],
+  ],
+  [
     "after a host restart, a recorded end stays and an older end of the child's changes nothing",
     AFTER,
     [
