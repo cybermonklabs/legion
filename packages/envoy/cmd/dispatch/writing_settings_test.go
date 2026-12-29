@@ -70,7 +70,7 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 		refusedWith(t, azureGroup(prefix, map[string]string{prefix + field: ""}), prefix+field+" missing")
 		refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + field: " "}), prefix+field+" missing")
 	}
-	refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "KEY_FILE": ""}), prefix+"KEY_FILE missing")
+	refusedWith(t, mapWithout(anthropicGroup(prefix, nil), prefix+"KEY_FILE"), prefix+"KEY_FILE missing")
 	refusedWith(t, map[string]string{prefix + "DEPLOYMENT": "grok-4.7"},
 		prefix+"DEPLOYMENT set, but "+prefix+"KIND, "+prefix+"ENDPOINT, "+prefix+"TOKENS_PER_MINUTE missing")
 }
@@ -86,7 +86,9 @@ func testModelsEnv(overrides map[string]string) map[string]string {
 	}, azureFederated), overrides)
 }
 
-var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
+func withoutAzureSignIn(env map[string]string) map[string]string {
+	return mapWithout(env, "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+}
 
 func leastCharged(t *testing.T) (least, bound int) {
 	t.Helper()

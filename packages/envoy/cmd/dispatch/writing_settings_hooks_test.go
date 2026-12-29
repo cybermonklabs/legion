@@ -83,7 +83,7 @@ func TestTheTestModels(t *testing.T) {
 	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}),
 		"set beside DISPATCH_TEST_MODEL_URL")
 
-	refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
+	refusedWith(t, withoutAzureSignIn(testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
 		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT, DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE set, but DISPATCH_TEST_MODELS names no azure model")
 	refusedWith(t, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure"},
 		"DISPATCH_TEST_MODELS names an azure model, but no DISPATCH_TEST_MODELS_AZURE_* setting is set")

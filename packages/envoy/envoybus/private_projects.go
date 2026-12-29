@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 var ErrRefused error = bus.ErrPublishDenied
@@ -18,16 +19,16 @@ type PrivateProjectsSync struct {
 	Put, Deleted []string
 }
 
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
-	writer, err := bus.ConnectPrivateProjects(urls, connectOptions(name, environment)...)
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential) (*PrivateProjects, error) {
+	option, keeper, err := credential.Option()
+	if err != nil {
+		return nil, err
+	}
+	writer, err := bus.ConnectPrivateProjects(urls, append(connectOptions(name, environment), bus.WithCredential(option, keeper))...)
 	if err != nil {
 		return nil, err
 	}
 	return &PrivateProjects{writer: writer}, nil
-}
-
-func ConnectsAsStaticUser(environment func(string) (string, bool)) bool {
-	return bus.ConnectsAsStaticUser(environment)
 }
 
 func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }

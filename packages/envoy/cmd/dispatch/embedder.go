@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -78,7 +77,7 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 func refuseAzureEmbedValues(env settingValues, problems *settingProblems) {
 	_, err := azureEmbedEndpoint(env)
 	problems.invalid(azureEmbedEndpointSetting, err)
-	_, err = tokensPerMinute(env, azureEmbedQuotaSetting)
+	_, _, err = integerSetting(env, azureEmbedQuotaSetting)
 	problems.invalid(azureEmbedQuotaSetting, err)
 	if key, set := azureEmbedKey(env); set {
 		if signIn := readAzureSignIn(env); len(signIn.set) > 0 {
@@ -89,7 +88,7 @@ func refuseAzureEmbedValues(env settingValues, problems *settingProblems) {
 
 func azureEmbedKey(env settingValues) (string, bool) {
 	const name = "DISPATCH_AZURE_EMBED_KEY"
-	key, err := fileSetting(env, name)
+	key, _, err := fileSetting(env, name)
 	if strings.TrimSpace(env.get(name+"_FILE")) != "" {
 		return name + "_FILE", err == nil || strings.TrimSpace(env.get(name)) != ""
 	}
@@ -108,18 +107,6 @@ func azureEmbedEndpoint(env settingValues) (string, error) {
 		return "", fmt.Errorf("DISPATCH_AZURE_EMBED_ENDPOINT=%q (expected an absolute https URL with a host and no query or fragment, the base URL the embeddings route is appended to)", redact.URL(endpoint))
 	}
 	return endpoint, nil
-}
-
-func tokensPerMinute(env settingValues, name string) (int, error) {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("%s=%q (expected a positive integer, the deployment's tokens-per-minute quota)", name, raw)
-	}
-	return n, nil
 }
 
 func settingsSet(env settingValues, prefix string) []string {
@@ -185,19 +172,19 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 	}
 	cfg.AzureEndpoint = endpoint
 	cfg.AzureDeployment = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_DEPLOYMENT")), defaultAzureDeployment)
-	quota, err := tokensPerMinute(env, azureEmbedQuotaSetting)
+	quota, set, err := integerSetting(env, azureEmbedQuotaSetting)
 	switch {
 	case err != nil:
 		problems.invalid(azureEmbedQuotaSetting, err)
-	case quota == 0:
+	case !set:
 		problems.add(azureEmbedQuotaSetting, "required", errors.New("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure: the deployment's tokens-per-minute quota"))
 	}
-	cfg.AzureTokensPerMinute = quota
+	cfg.AzureTokensPerMinute = int(quota)
 
 	if problems.stop() {
 		return cfg
 	}
-	key, keyErr := fileSetting(env, keySetting)
+	key, _, keyErr := fileSetting(env, keySetting)
 	if keyErr != nil {
 		problems.file(keyErr)
 		if _, keySet := azureEmbedKey(env); keySet {

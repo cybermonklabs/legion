@@ -41,7 +41,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("TestModels = %v", got)
 		}
 		for _, bad := range []string{"grok-4.7", "grok-4.7=openai", "=azure"} {
-			refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": bad})), "DISPATCH_TEST_MODELS names "+`"`+bad+`"`)
+			refusedWith(t, withoutAzureSignIn(testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": bad})), "DISPATCH_TEST_MODELS names "+`"`+bad+`"`)
 		}
 		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure,grok-4.7=azure"}), "DISPATCH_TEST_MODELS names grok-4.7 twice")
 	},
@@ -61,7 +61,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_AZURE_SCOPE": " https://ai.azure.com/.default "})).Writing.TestModels["grok-4.7"].Scope; got != "https://ai.azure.com/.default" {
 			t.Errorf("Scope = %q", got)
 		}
-		refusedWith(t, testModelsEnv(noAzureSignIn), "needs the keyless Azure sign-in")
+		refusedWith(t, withoutAzureSignIn(testModelsEnv(nil)), "needs the keyless Azure sign-in")
 	},
 	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": func(t *testing.T) {
 		if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": " 90000 "})).Writing.TestModels["grok-4.7"].TokensPerMinute; got != 90000 {
@@ -80,7 +80,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": " /keys/gateway "})).Writing.TestModels["claude-haiku-5-5"].KeyFile; got != "/keys/gateway" {
 			t.Errorf("KeyFile = %q", got)
 		}
-		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": ""}), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE missing")
+		refusedWith(t, mapWithout(testModelsEnv(nil), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE"), "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE missing")
 	},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": func(t *testing.T) {
 		if got := resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": " 90000 "})).Writing.TestModels["claude-haiku-5-5"].TokensPerMinute; got != 90000 {

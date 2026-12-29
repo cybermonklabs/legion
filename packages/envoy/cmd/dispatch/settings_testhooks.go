@@ -5,9 +5,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -71,7 +71,7 @@ var testSettingRows = []setting{
 		Description: "How long a test process's sender keeps trying a listener that is being replaced before a send to a session that is gone settles failed; a positive Go duration."},
 	{Name: "DISPATCH_TEST_DEFINE_BOUND", Default: "`2m30s`", Required: "no",
 		Description: "Shortens the 150-second bound from starting a Define to finishing it, including any recovered attempt; a positive Go duration of at most `2m30s`."},
-	{Name: "DISPATCH_TEST_GOING_FROZEN_SEARCH", Required: "no",
+	{Name: "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE", Required: "no",
 		Description: "Path of a file of frozen answers of production's search, one JSON line a question (`project`, `words` and `reads`, each read's `answer` the whole JSON `GET /api/v1/search/results` answered), for the card harness (`packages/envoy/scripts/card-questions.sh`) alone and never a real deployment. A card's seeding search, its first search with the question's own words, of a question the file holds takes the question's next read in turn, the n-th such search taking read ((n - 1) mod the question's reads) + 1, answers only after that read's `took_ms`, and logs which read it served the run; a seeding search of a question it does not hold fails the run, and every other search, a later one with the same words included, is the local one. A line with no words or no read, a degraded read, a read whose `took_ms` is below zero and a question named twice are refused at boot."},
 	{Name: "DISPATCH_TEST_HORIZON_STALL_AFTER", Default: "`5s`", Required: "no",
 		Description: "How long a test process's pending event-horizon observation waits before the process logs its stall warning, in place of the five seconds a deployment waits; a positive Go duration, for an end-to-end test whose wait names the horizon's holder when it gives up."},
@@ -136,6 +136,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", Default: "`1m`", Required: "no",
 		Description: "How long a test process's suggestion outcome sweep leaves an event or a suggestion to settle, and the least time between two of its passes, in place of the minute a deployment uses for each. A positive Go duration."},
 	{Name: "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", Default: "the server's `autovacuum_freeze_max_age` minus 50000000", Required: "no",
+		Integer:     &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive int64 age"},
 		Description: "Absolute transaction-ID age above which a test process freezes an HNSW heap. A positive int64, never in a deployment."},
 	{Name: "DISPATCH_TEST_HNSW_FREEZE_INTERVAL", Default: "`1h`", Required: "no",
 		Description: "Fixed cadence of a test process's HNSW freeze pass, with its first tick at startup. A positive Go duration at most `1h`, never in a deployment."},
@@ -154,6 +155,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_DELIVERY_COMMIT", Default: "every delivery write commits", Required: "no",
 		Description: "What a test process does inside the transaction of every write that makes a delivery - a comment with a mention, the edit that adds one, a message to a target, a broadcast, either Retry - after its write batch and before its commit: `hold` logs one line `test hold: delivery write held before commit` naming the post and blocks until the request ends, so an end-to-end run can kill the process between its delivery intents and its commit; `rollback` fails there, so the write rolls back. Unset, every such write commits. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_POOL_BUDGET", Required: "no",
+		Integer:     &integerRule{Min: int64(store.MinBudget()), Max: math.MaxInt, Expected: fmt.Sprintf("a whole number of connections, at least store.MinBudget's %d", store.MinBudget())},
 		Description: fmt.Sprintf("How many connections a test process may open to Postgres in all, the test hooks' own listener among them: its pools are scaled to fit, each scaled down toward, never below, the smallest size that still serves its callers, so the processes a test suite starts fit a test server too small for production's pool sizes. A whole number, at least %d, the budget with every pool at its smallest; unset keeps production's sizes, which a deployment never changes.", store.MinBudget())},
 	{Name: "DISPATCH_TEST_POOL_IDLE", Default: "`DATABASE_URL`'s, else pgxpool's `30m` idle and `1m` health check", Required: "no",
 		Description: "How long a test process keeps an idle Postgres connection open before its pool closes it, applied to the shared pool and every separate pool copied from its configuration (`MaxConnIdleTime`), with `HealthCheckPeriod` set to the larger of a fifth of it and `1s`. A positive Go duration, for an end-to-end test process only and never a real deployment; unset keeps `DATABASE_URL`'s idle time and health-check period, else pgxpool's `30m` and `1m`."},
@@ -191,13 +193,13 @@ var testSettingRows = []setting{
 		Description: "The `api-version` query value of each `azure` test model's requests; unset, a request sends none."},
 	{Name: "DISPATCH_TEST_MODELS_AZURE_SCOPE", Default: "`" + embed.DefaultEntraScope + "`, the scope the embedder asks for", Required: "no",
 		Description: "The token scope the `azure` test models' sign-in asks for. Refused beside `DISPATCH_TEST_MODEL_URL`."},
-	{Name: "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE", Required: "when `DISPATCH_TEST_MODELS` names an `azure` model",
+	{Name: "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE", Required: "when `DISPATCH_TEST_MODELS` names an `azure` model", Integer: positiveInteger,
 		Description: "Each `azure` test model's ceiling on its share of its deployment's quota, a positive integer, as a model group's `_TOKENS_PER_MINUTE` is. The test models serve Rewrite and Define's rewrites and definitions, so a ceiling not more than the least any of those calls is charged (" + testModelsLeastCharge + " tokens under the default rule sets) refuses startup, and so does a quota not more than it that `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for a test model's deployment."},
 	{Name: "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT", Required: "when `DISPATCH_TEST_MODELS` names an `anthropic` model and `DISPATCH_TEST_MODEL_URL` is unset",
 		Description: "The base URL `/v1/messages` is appended to for each `anthropic` test model, such as the model gateway's: an absolute https URL with a host and no query or fragment, or an http one to a host inside the cluster, as `DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT` says. Refused beside `DISPATCH_TEST_MODEL_URL`, whose stand-in every test model then calls."},
 	{Name: "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE", Required: "when `DISPATCH_TEST_MODELS` names an `anthropic` model and `DISPATCH_TEST_MODEL_URL` is unset",
 		Description: "The file holding the key the `anthropic` test models present, read on each call. Refused beside `DISPATCH_TEST_MODEL_URL`."},
-	{Name: "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE", Required: "when `DISPATCH_TEST_MODELS` names an `anthropic` model",
+	{Name: "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE", Required: "when `DISPATCH_TEST_MODELS` names an `anthropic` model", Integer: positiveInteger,
 		Description: "Each `anthropic` test model's ceiling on its share of its deployment's quota, a positive integer, as a model group's `_TOKENS_PER_MINUTE` is, with the floor `DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE` says for the `azure` test models."},
 	{Name: "DISPATCH_TEST_BROKER_IAM_URL", Required: "no",
 		Description: "Origin of a stand-in for Google's IAM Credentials, where a test process mints its purpose account's identity token for the broker in place of `https://iamcredentials.googleapis.com`, for an end-to-end test only and never a real deployment: an absolute http(s) URL with a host and no query or fragment. Read only beside `DISPATCH_BROKER_URL`."},
@@ -268,13 +270,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
-		if value, err := strconv.ParseInt(raw, 10, 64); err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
-			problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw))
-		} else {
-			boot.HNSWFreezeThreshold = value
-		}
-	}
+	threshold, _, err := integerSetting(env, "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
+	problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", err)
+	boot.HNSWFreezeThreshold = threshold
 	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", &boot.DeliveryReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", &boot.CIReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_INTAKE_TAKE_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", &boot.IntakeTakeDeadline))
@@ -330,9 +328,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_OIDC_DISCOVERY_RETRY", fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound))
 	}
-	budget, err := testHookPoolBudget(env)
+	budget, _, err := integerSetting(env, "DISPATCH_TEST_POOL_BUDGET")
 	problems.invalid("DISPATCH_TEST_POOL_BUDGET", err)
-	boot.PoolBudget = budget
+	boot.PoolBudget = int(budget)
 	const cutoverHold = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
 	if dir := env.get(cutoverHold); dir != "" {
 		if !filepath.IsAbs(dir) {
@@ -341,9 +339,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.TestCutoverHoldDirectory = dir
 		}
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE")); raw != "" {
 		if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
-			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err))
+			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=%q: %w", raw, err))
 		} else {
 			boot.GoingFrozenSearch = search
 		}
@@ -453,19 +451,6 @@ func testHookDeliveryCommit(env settingValues, target *string) error {
 	}
 	*target = raw
 	return nil
-}
-
-func testHookPoolBudget(env settingValues) (int, error) {
-	const name = "DISPATCH_TEST_POOL_BUDGET"
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return 0, nil
-	}
-	budget, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
-		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
-	}
-	return budget, nil
 }
 
 func testHookURL(env settingValues, name string, target *string) error {
