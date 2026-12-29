@@ -2477,6 +2477,7 @@ func newRefusedWriteRig(t *testing.T) *refusedWriteRig {
 	rig.resume = sync.OnceFunc(func() { close(resume) })
 	rig.fenceRig = newFenceRigOn(t, testServerOptions{
 		settle: time.Hour, documentSocket: true, documentLogger: slog.New(slog.NewTextHandler(rig.logs, nil)),
+		documentTestHooks: true,
 		afterSettleVersionWrite: func(room string) error {
 			if watched := rig.watched.Load(); watched != nil && *watched == room && rig.watched.CompareAndSwap(watched, nil) {
 				rig.atVersion <- struct{}{}
