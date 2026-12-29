@@ -1,6 +1,6 @@
-import { dlopen, FFIType } from "bun:ffi"
+import { dlopen, FFIType, toArrayBuffer } from "bun:ffi"
 import { createHash } from "node:crypto"
-import { closeSync, openSync, realpathSync } from "node:fs"
+import { closeSync, constants as fsConstants, openSync, realpathSync } from "node:fs"
 import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { platform } from "node:os"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -85,24 +85,35 @@ async function acquireGuard(): Promise<void> {
   }
 
   // Darwin (or any non-Linux): flock on a lockfile.
-  // libSystem.B.dylib is Darwin's libc; flock constants match POSIX.
-  const lib = dlopen("libSystem.B.dylib", {
+  // O_CREAT|O_RDWR creates the file if absent; O_NOFOLLOW refuses symlinks.
+  // No O_TRUNC: the file is an empty lock marker, never read.
+  const libName = isLinux ? "libc.so.6" : "libSystem.B.dylib"
+  const errnoFn = isLinux ? "__errno_location" : "__error"
+  const lib = dlopen(libName, {
     flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    [errnoFn]: { args: [], returns: FFIType.ptr },
   })
   const LOCK_EX = 2
   const LOCK_NB = 4
+  const EWOULDBLOCK = isLinux ? 11 : 35
   const lockPath = `/tmp/fallback-guard-${pathHash.slice(0, 24)}`
-  const fd = openSync(lockPath, "w")
+  const fd = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_RDWR | fsConstants.O_NOFOLLOW, 0o600)
   const result = lib.symbols.flock(fd, LOCK_EX | LOCK_NB)
-  lib.close()
   if (result === 0) {
+    lib.close()
     guardFd = fd
     return
   }
-  // flock returned -1 (EWOULDBLOCK): another reader holds the lock
+  // flock failed — read errno to distinguish contention from other errors
+  const errnoPtr = lib.symbols[errnoFn]!()
+  const errnoVal = new Int32Array(toArrayBuffer(errnoPtr, 0, 4))[0]
+  lib.close()
   closeSync(fd)
-  process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
-  process.exit(5)
+  if (errnoVal === EWOULDBLOCK) {
+    process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
+    process.exit(5)
+  }
+  throw new Error(`guard flock failed: errno ${errnoVal}`)
 }
 
 function releaseGuard(): void {

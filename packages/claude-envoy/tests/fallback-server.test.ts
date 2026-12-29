@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { once } from "node:events"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -1325,15 +1325,25 @@ describe("FallbackReader", () => {
     const t1 = await launcher.nextRequest("turn")
     launcher.answer(t1.id, { state: "refused", code: "not-open" })
 
-    // The reader should wait for a conversation change
-    // Check the delivery hasn't resolved yet with a brief sentinel
-    const sentinel = Promise.resolve("pending" as const)
-    const race = await Promise.race([delivering, sentinel])
-    expect(race).toBe("pending")
+    // Count turn requests BEFORE waiting. t1 is the only one so far.
+    const turnsBefore = launcher.requests.filter((r) => r.kind === "turn").length
+    expect(turnsBefore).toBe(1)
+
+    // Yield several event loop ticks — enough for a premature retry to fire if
+    // waitForConversationChange were replaced with an immediate resolve.
+    for (let i = 0; i < 10; i++) {
+      await new Promise<void>((r) => setTimeout(r, 0))
+    }
+
+    // The reader must NOT have sent another turn request while holding the
+    // same conversation. If the await is an immediate resolve, the loop retries
+    // immediately and this count would be 2.
+    const turnsAfter = launcher.requests.filter((r) => r.kind === "turn").length
+    expect(turnsAfter).toBe(1)
 
     // Now send a conversation change — the stale conversation is gone
     launcher.sendConversationUpdate({ state: "not-open" })
-    await Promise.resolve()
+    await new Promise<void>((r) => setTimeout(r, 0))
     launcher.sendConversationUpdate({
       state: "open",
       conversation: "conv-reopened",
@@ -3103,6 +3113,56 @@ describe("real server process", () => {
     try {
       procD.stdin.end()
     } catch {}
+  })
+
+  test("guard path alias: symlink to launcher socket shares the same guard", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    // Create a symlink to the launcher socket
+    const symlinkPath = join(dir, "launcher-alias.sock")
+    symlinkSync(launcher.socketPath, symlinkPath)
+
+    // Process A: start with the real socket path
+    const procA = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
+      env: {
+        ...process.env,
+        ENVOY_LAUNCHER_SOCKET: launcher.socketPath,
+        ENVOY_PRIMARY_PLUGIN: "",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    cleanups.push(() => {
+      try {
+        procA.kill("SIGKILL")
+      } catch {}
+    })
+
+    // A connects to the launcher
+    await launcher.nextRequest("conversation")
+
+    // Process B: start with the SYMLINK path — same physical socket,
+    // so realpathSync resolves to the same path and the same guard.
+    const procB = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
+      env: {
+        ...process.env,
+        ENVOY_LAUNCHER_SOCKET: symlinkPath,
+        ENVOY_PRIMARY_PLUGIN: "",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const exitB = await procB.exited
+    expect(exitB).toBe(5)
+    const stderrB = await new Response(procB.stderr).text()
+    expect(stderrB).toContain("another reader")
+
+    procA.kill("SIGTERM")
+    await procA.exited
   })
 })
 
