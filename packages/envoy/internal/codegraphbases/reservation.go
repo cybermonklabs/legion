@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -273,7 +274,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	if err != nil {
 		return Prepared{}, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded), err
 	}
-	index, _, err := c.Objects.ReadIndex(ctx, best.bucket, repo, repositoryID, engine)
+	index, _, err := c.Objects.readCandidateIndex(ctx, best.bucket, repo, repositoryID, engine)
 	if err != nil {
 		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, err)
 	}
@@ -282,6 +283,9 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	}
 	if indexWithdraws(index, best.id) || baseIsWithdrawn(repoDir, best.id) {
 		return Prepared{}, true, fmt.Errorf("%s: %w", best.id, errWithdrawnDuringDownload)
+	}
+	if !slices.ContainsFunc(index.Entries, func(entry Entry) bool { return entry.Generation == best.id }) {
+		return Prepared{}, true, fmt.Errorf("%w: generation %s no longer listed in %s", ErrObjectIntegrity, best.id, best.bucket)
 	}
 	if err := c.register(checkout, repo, engine, best.id); err != nil {
 		return Prepared{}, false, err
@@ -386,7 +390,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	defer lock.Close()
 	var failures []error
 	for _, bucket := range order {
-		index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, source.RepositoryID, engine)
+		index, _, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
 		if err != nil {
 			failures = append(failures, err)
 			continue

@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 type publicationTimestampEntry struct {
 	Entry
 	PublishedAt string `json:"publishedAt"`
+	Alias       string `json:"PublishedAt,omitempty"`
 }
 
 type publicationTimestampIndex struct {
@@ -26,9 +28,12 @@ func TestPrepareBreaksEqualEstimatesByPublishedAt(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		separateBuckets bool
+		alias           bool
 	}{
 		{name: "one_bucket"},
 		{name: "both_buckets", separateBuckets: true},
+		{name: "one_bucket_wrong_case_alias", alias: true},
+		{name: "both_buckets_wrong_case_alias", separateBuckets: true, alias: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			primary, objects := newObjectTestStore(t)
@@ -51,6 +56,9 @@ func TestPrepareBreaksEqualEstimatesByPublishedAt(t *testing.T) {
 			earlier := publicationTimestampEntry{
 				Entry:       seedPrepareContractBase(t, primary, engine, 1, secondCommit, []byte("published earlier")).entry,
 				PublishedAt: "2027-01-05T11:00:00Z",
+			}
+			if tc.alias {
+				earlier.Alias = "2027-01-05T13:00:00Z"
 			}
 			later.RunSequence, earlier.RunSequence = 1, 2
 			later.Created = time.Date(2027, 1, 5, 9, 0, 0, 0, time.UTC)
@@ -79,6 +87,34 @@ func TestPrepareBreaksEqualEstimatesByPublishedAt(t *testing.T) {
 			source, err := os.ReadFile(filepath.Join(base, "source-bucket"))
 			if err != nil || strings.TrimSpace(string(source)) != laterBucket {
 				t.Fatalf("installed source-bucket = %q, %v, want %q", source, err, laterBucket)
+			}
+		})
+	}
+}
+
+func TestReadIndexRequiresCanonicalPublicationTimestamp(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	entry := readObjectGolden(t, "index")
+	for _, tc := range []struct{ name, from, to string }{
+		{"canonical", "", ""},
+		{"alias only", `"publishedAt"`, `"PublishedAt"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := string(entry)
+			if tc.from != "" {
+				body = strings.Replace(body, tc.from, tc.to, 1)
+				if body == string(entry) {
+					t.Fatal("control did not change the index")
+				}
+			}
+			fake.put(objectTestIndexName(), []byte(body))
+			index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+			if tc.from != "" {
+				if !errors.Is(err, ErrObjectIntegrity) {
+					t.Fatalf("ReadIndex returned %+v, %v, want an integrity failure", index.Entries, err)
+				}
+			} else if err != nil || len(index.Entries) != 2 {
+				t.Fatalf("ReadIndex returned %+v, %v, want two canonical entries", index.Entries, err)
 			}
 		})
 	}

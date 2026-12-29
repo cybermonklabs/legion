@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -246,7 +247,7 @@ func readJSONFile[T any](filename string) (T, error) {
 	if err != nil {
 		return value, err
 	}
-	err = json.Unmarshal(body, &value)
+	err = jsonv2.Unmarshal(body, &value)
 	return value, err
 }
 

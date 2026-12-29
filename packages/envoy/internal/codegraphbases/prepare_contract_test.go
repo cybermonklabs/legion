@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -205,8 +206,27 @@ func TestPrepareTriesAllInvalidCandidatesBeforeInstallingGoodBase(t *testing.T) 
 	badCompressed.entry.Database.SHA256 = strings.Repeat("b", 64)
 	missing.entry.Database.ObjectGeneration = 999
 	badSize.entry.Database.Size++
-	index := Index{Engine: engine.index, Entries: []Entry{good.entry, badRaw.entry, badCompressed.entry, missing.entry, badSize.entry}}
-	fake.putJSON(prepareContractIndexName(engine.index.Hash), index)
+	badGeneration := seed(6).entry
+	badGeneration.Generation = "../outside-staging"
+	nullGeneration, numericGeneration := seed(7).entry, seed(8).entry
+	index := Index{Engine: engine.index, Entries: []Entry{
+		good.entry, badRaw.entry, badCompressed.entry, missing.entry, badSize.entry, badGeneration, nullGeneration, numericGeneration,
+	}}
+	body, err := jsonv2.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []struct{ id, value string }{
+		{nullGeneration.Generation, `null`},
+		{numericGeneration.Generation, `42`},
+	} {
+		name := []byte(`"generation":"` + field.id + `"`)
+		if !bytes.Contains(body, name) {
+			t.Fatalf("fixture omitted generation %s", field.id)
+		}
+		body = bytes.Replace(body, name, []byte(`"generation":`+field.value), 1)
+	}
+	fake.put(prepareContractIndexName(engine.index.Hash), body)
 	for _, entry := range index.Entries {
 		fake.put(entry.Manifest.Object, []byte("unlisted live manifest"))
 		fake.put(entry.Database.Object, []byte("unlisted live database"))

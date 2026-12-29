@@ -108,7 +108,7 @@ func (c Consumer) removeRetiredStore(ctx context.Context, engine string) error {
 	}
 	defer lock.Close()
 	dir := filepath.Join(c.Root, engine)
-	repos, err := engineRepos(dir)
+	repos, err := engineRepoDirs(dir)
 	if err != nil {
 		return err
 	}
@@ -132,6 +132,11 @@ func (c Consumer) storeEngines() ([]string, error) {
 }
 
 func engineRepos(engineDir string) ([]string, error) {
+	repos, err := engineRepoDirs(engineDir)
+	return slices.DeleteFunc(repos, func(repo string) bool { return !ValidRepo(repo) }), err
+}
+
+func engineRepoDirs(engineDir string) ([]string, error) {
 	hosts, err := listDirs(engineDir)
 	if err != nil {
 		return nil, err
@@ -148,10 +153,7 @@ func engineRepos(engineDir string) ([]string, error) {
 				return nil, err
 			}
 			for _, name := range names {
-				repo := host + "/" + owner + "/" + name
-				if ValidRepo(repo) {
-					repos = append(repos, repo)
-				}
+				repos = append(repos, host+"/"+owner+"/"+name)
 			}
 		}
 	}
