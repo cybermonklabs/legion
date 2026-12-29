@@ -289,7 +289,11 @@ test("words to post read as a sentence, with the words in full and a question an
   expect(shown(reply).sentence).toBe("Reply to a comment on “Footnotes in documents” DEMO-1");
   const answer = planRow(0, {
     ...BOARD,
-    after: { body: "Each person keeps their own order.", options: ["For each person"], state: "answered" },
+    after: {
+      body: "Each person keeps their own order.",
+      options: ["For each person"],
+      state: "answered",
+    },
     before: { question: "Is the order saved for each person?", state: "open" },
     class: "text",
     fields: ["answer"],

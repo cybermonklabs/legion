@@ -30,12 +30,16 @@ export function setTick(rows: readonly PlanRow[], ticks: Ticks, row: number, tic
   return next;
 }
 
-function waitingRows(rows: readonly PlanRow[]): readonly PlanRow[] {
-  return rows.filter((row) => row.state === "waiting");
+export function inReview(row: PlanRow): boolean {
+  return row.state === "waiting" || row.state === "approved";
+}
+
+function reviewRows(rows: readonly PlanRow[]): readonly PlanRow[] {
+  return rows.filter(inReview);
 }
 
 export function tickedCount(rows: readonly PlanRow[], ticks: Ticks): number {
-  return waitingRows(rows).filter((row) => isTicked(ticks, row.row)).length;
+  return reviewRows(rows).filter((row) => isTicked(ticks, row.row)).length;
 }
 
 export function approveWords(rows: readonly PlanRow[], ticks: Ticks): string {
@@ -65,7 +69,7 @@ export function approveHeld(
   ticks: Ticks,
   edits: Readonly<Record<number, string>>
 ): string | undefined {
-  const ticked = waitingRows(rows).filter((row) => isTicked(ticks, row.row));
+  const ticked = reviewRows(rows).filter((row) => isTicked(ticks, row.row));
   if (ticked.length === 0) return "No change is ticked.";
   const emptied = ticked.find((row) => edits[row.row]?.trim() === "");
   return emptied === undefined ? undefined : EDITED[emptied.class]?.empty;
@@ -79,7 +83,7 @@ export function reviewOf(
   return {
     decision: "approve",
     plan: plan.plan,
-    rows: waitingRows(plan.rows ?? []).map((row) => {
+    rows: reviewRows(plan.rows ?? []).map((row) => {
       const tick = isTicked(ticks, row.row);
       const values = tick ? editedValues(row, edits) : undefined;
       return values === undefined ? { row: row.row, tick } : { row: row.row, tick, values };

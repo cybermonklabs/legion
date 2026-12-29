@@ -1,4 +1,5 @@
 import { deliveryMode, MODE_LABELS } from "../../conversation/delivery";
+import { inheritedPriorityWords } from "../../issue/issue-priority";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel, statusText } from "../../project/board-model";
 import type { ChangePlan, PlanRow } from "./run-api";
@@ -70,6 +71,10 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   status: PROPERTY_LABELS.status,
   title: PROPERTY_LABELS.title,
 };
+
+export function fieldLabel(field: string): string {
+  return FIELD_LABELS[field] ?? field;
+}
 
 const NEW_ISSUE_FIELDS = [
   "parent",
@@ -186,6 +191,21 @@ class RowReader {
     }
   }
 
+  valueBefore(field: string, before: Values): readonly Part[] {
+    const level = before.resolved_priority;
+    const from = before.priority_from;
+    if (
+      field === "priority" &&
+      (before.priority === null || before.priority === undefined) &&
+      typeof level === "number" &&
+      [0, 1, 2, 3].includes(level) &&
+      typeof from === "string"
+    ) {
+      return [{ kind: "text", text: inheritedPriorityWords(level as 0 | 1 | 2 | 3, from) }];
+    }
+    return this.value(field, before[field]);
+  }
+
   listParts(field: string, items: readonly string[]): readonly Part[] {
     return LIST_FIELDS[field] === "issue"
       ? items.map((item) => this.issue(item))
@@ -215,7 +235,7 @@ class RowReader {
     if (shownAfter.length === 0) return undefined;
     return {
       after: shownAfter,
-      before: before === null ? [] : this.value(field, before[field]),
+      before: before === null ? [] : this.valueBefore(field, before),
       field,
       label,
     };
