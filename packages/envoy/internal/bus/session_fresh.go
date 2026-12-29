@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,7 +37,31 @@ type keyRefusal struct {
 type clientRequester struct{ client *Client }
 
 func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return r.client.requestConfirmedMsg(ctx, msg)
+	reply, err := r.client.requestConfirmedMsg(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.client.selectionFull(msg, reply); err != nil {
+		return nil, err
+	}
+	return reply, nil
+}
+
+func (c *Client) selectionFull(msg, reply *nats.Msg) error {
+	if !strings.HasPrefix(msg.Subject, "$KV.") {
+		return nil
+	}
+	var ack struct {
+		Error *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &ack); err != nil || ack.Error == nil || !storeFullAnswer(ack.Error) {
+		return nil
+	}
+	method := storeWriteUpdate
+	if msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader) == "0" {
+		method = storeWriteCreate
+	}
+	return c.bucketFull(consumernames.SessionBucket, method, ack.Error)
 }
 
 func (r clientRequester) CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -50,6 +51,8 @@ func TestTheStoreFullCounterServesEachDeclaredStoreAtZero(t *testing.T) {
 		storeFullLabels(Stream, storeWritePublish),
 		storeFullLabels(Stream, storeWriteWindowRequest),
 		storeFullLabels("KV_"+SessionBucket, storeWriteDelete),
+		storeFullLabels("KV_"+consumernames.SessionBucket, storeWriteCreate),
+		storeFullLabels("KV_"+consumernames.SessionBucket, storeWriteUpdate),
 	} {
 		if count, served := series[want]; !served || count != 0 {
 			t.Fatalf("%s{%s} = %d, served %t; want it served at 0", StoreFullRefusalsMetric, want, count, served)
@@ -174,6 +177,65 @@ func TestEachWriteAFullStoreRefusesIsCountedOnceUnderItsStoreAndMethod(t *testin
 				}
 			}
 		})
+	}
+}
+
+func TestEachSelectionWriteAFullBucketRefusesIsCountedOnce(t *testing.T) {
+	t.Parallel()
+	const store, held = "KV_" + consumernames.SessionBucket, "ses_full_selection_held"
+	uri := testnats.URL(t)
+	registry := metrics.New()
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithStoreFullRefusals(RegisterStoreFullRefusals(registry)))...)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	ctx := testwait.Context(t)
+	if _, err := consumernames.CreateSessionBucket(ctx, client.Conn, ConnRequester{Conn: client.Conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("make the selection bucket: %v", err)
+	}
+	selections := client.SelectionStore()
+	record := consumernames.Record{Current: "session~AAAAAAAAAAAAAAAAAAAAAA", Start: 1}
+	revision, err := selections.Write(ctx, held, record, 0)
+	if err != nil {
+		t.Fatalf("control: the bucket with room refused the first record: %v", err)
+	}
+	info, err := client.JS().StreamInfo(store)
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	config := info.Config
+	config.MaxBytes = int64(info.State.Bytes)
+	testnats.UpdateStream(t, client.JS(), config)
+
+	longer := record
+	longer.Retired = []string{"session~BBBBBBBBBBBBBBBBBBBBBB", "session~CCCCCCCCCCCCCCCCCCCCCC"}
+	for _, row := range []struct {
+		method, key string
+		record      consumernames.Record
+		revision    uint64
+	}{
+		{storeWriteCreate, "ses_full_selection_new", record, 0},
+		{storeWriteUpdate, held, longer, revision},
+	} {
+		before := storeFullSeries(t, registry)
+		_, err := selections.Write(ctx, row.key, row.record, row.revision)
+		if name, full := FullStoreName(err); !full || name != store || errors.Is(err, consumernames.ErrConflict) {
+			t.Fatalf("the %s of %s in the full bucket = %v, want ErrStoreFull naming %s and no conflict", row.method, row.key, err, store)
+		}
+		counted := storeFullLabels(store, row.method)
+		for labels, value := range storeFullSeries(t, registry) {
+			want := before[labels]
+			if labels == counted {
+				want++
+			}
+			if value != want {
+				t.Errorf("after the %s, %s{%s} = %d, want %d: one count under its store and method, and no other", row.method, StoreFullRefusalsMetric, labels, value, want)
+			}
+		}
+	}
+	if stands, at, err := selections.Read(ctx, held); err != nil || at != revision || len(stands.Retired) != 0 {
+		t.Fatalf("after the refused writes %s reads %+v at revision %d, %v; want the first record at revision %d", held, stands, at, err, revision)
 	}
 }
 

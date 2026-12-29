@@ -2799,8 +2799,8 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // is the plan's, the interest row's or the session entry's, the last as a
 // sessionEntryWriteError with no registration beside it. It is also the error of a consumer call
 // that brought no answer because NATS is reconnecting or its request was lost with the
-// connection (deliveryRefusal.unanswered): the bus did not answer that call, as it does not
-// answer store work in the same outage, and the route answers the two alike (writeStoreError).
+// connection, or of one whose selection record a full bucket refused (deliveryRefusal.unanswered):
+// store work fails the same ways, and the route answers the two alike (writeStoreError).
 //
 // A registration that is not answered leaves the filter of its last pass on the session's
 // consumer, and no entry of its own behind for the repair that judges that filter
