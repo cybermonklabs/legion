@@ -131,6 +131,12 @@ class CaseTimes(unittest.TestCase):
                 # Go writes a test's PAUSE after its RUN
                 ("a plain pause before the test's RUN", "=== PAUSE TestSlow\n\x16=== RUN   TestSlow\n", 1),
                 ("a framed pause of a test that never ran", "\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 1),
+                # and before the report that ends its test
+                ("a plain pause after its test passed", "=== RUN   TestSlow\n--- PASS: TestSlow (70.00s)\n=== PAUSE TestSlow\n", 1),
+                ("a framed pause after its test failed",
+                 "\x16=== RUN   TestSlow\n\x16--- FAIL: TestSlow (70.00s)\n\x16=== PAUSE TestSlow\n", 1),
+                ("a framed pause before its test passed", "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n"
+                 "\x16=== CONT  TestSlow\n\x16--- PASS: TestSlow (70.00s)\n", 0),
                 # test2json reads a line longer than its 4096-byte buffer as output
                 ("a framed pause in a line over 4096 bytes",
                  "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow" + " " * 4096 + "\n", 1),
@@ -164,9 +170,10 @@ class CaseTimes(unittest.TestCase):
             return (f'<testsuites><testsuite name="{suite}" tests="2" time="62.000">'
                     f'<testcase classname="{classname}" name="{names[0]}" time="{first}"/>'
                     f'<testcase classname="{classname}" name="{names[1]}" time="{second}"/></testsuite></testsuites>')
-        go_beside_pytest = go_report(82.902, ("TestSlow", 59.07)).replace(
-            "</testsuites>", '<testsuite name="pytest" tests="1" time="1"><testcase classname="t" name="test_other" '
-            'time="1"/></testsuite></testsuites>')
+        def go_beside_pytest(go_suite, go_case, other):  # no runner writes both: each suite is read by its kind
+            return go_report(go_suite, ("TestSlow", go_case)).replace(
+                "</testsuites>", f'<testsuite name="pytest" tests="1" time="{other}"><testcase classname="t" '
+                f'name="test_other" time="{other}"/></testsuite></testsuites>')
         listed = LISTED + "//pkg:py_test\ttest_first\t75\tslow\n"
         ids = ("test_lookup[zone/us]", "test_lookup[zone/eu]")  # one name before the first /, but two tests
         for name, report, rows, expected, line in (
@@ -189,9 +196,15 @@ class CaseTimes(unittest.TestCase):
                 ("a test and its subtests of a class that rules_go does not give, one slow",
                  pytest(1, 61, ("TestLookup", "TestLookup/zone/eu"), "com.acme.TestLookup", "com.acme.TestLookup"),
                  LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "TestLookup/zone/eu took 61.0 s"),
-                # no runner writes a suite of rules_go's beside another's, so neither reading of it can be trusted
-                ("a rules_go suite beside another runner's", go_beside_pytest, LISTED, 2,
-                 "holds suites that rules_go writes and suites that it does not"),
+                ("a serial Go test beside another runner's suite", go_beside_pytest(82.902, 59.07, 1), LISTED, 1,
+                 "//pkg:py_test TestSlow took 82.9 s"),
+                ("another runner's slow case beside a Go test", go_beside_pytest(1, 1, 61), LISTED, 1,
+                 "//pkg:py_test pytest > test_other took 61.0 s"),
+                ("a Go test beside another runner's suite, all under 60 s", go_beside_pytest(1, 1, 1), LISTED, 0, None),
+                ("a Go test with its row beside another runner's suite", go_report(62, ("TestSlow", 1), ("TestSlow/a", 61))
+                 .replace("</testsuites>", '<testsuite name="pytest" tests="1" time="1"><testcase classname="t" '
+                          'name="test_other" time="1"/></testsuite></testsuites>'),
+                 LISTED + "//pkg:py_test\tTestSlow\t75\tslow\n", 0, None),
                 # a test and its subtests in a suite that rules_go would name example.com/pkg.TestX
                 ("a test and its subtests in a suite named for no test",
                  pytest(31, 31, ("TestX", "TestX/a"), classname="pytest"), LISTED, 0, None),

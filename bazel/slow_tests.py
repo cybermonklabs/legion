@@ -14,18 +14,19 @@ failed, an attempt that failed itself is named, not judged. Exit status:
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
      holds no case or gives a time that is no finite number of seconds; an attempt that ran and left
      no test.xml; a target that timed out with Bazel's own report alone; a build event file without
-     Bazel's last event; a test.xml with suites that rules_go writes beside others; or no test.xml.
+     Bazel's last event; or no test.xml at all.
 
 A test.xml is rules_go's where its root is a bare <testsuites> and each <testsuite> is one rules_go
 writes: named <package>.<test> for a top-level test named as Go names a test function, holding that
 test's own case and its subtests', of class path.Base(<package>). Another report (pytest's, say) is
-read case by case. A Go
+read case by case; in one that holds both kinds of suite, which no runner writes, each is read by its
+kind. A Go
 top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included) when it
 never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait, so its
 time is the longest <testcase time> in its suite. test.log is read as Go's test2json cuts and reads
 it: once a line of Go's own framing (=== RUN and the like) comes framed with ^V (the -test.v=test2json
 that rules_go passes), only framed lines are Go's, since a test's own output can print the same text;
-and a pause counts only after its test's RUN, in its last run. A top-level test that calls t.Parallel()
+and a pause counts only while its test runs, in its last run. A top-level test that calls t.Parallel()
 is so timed by its longest subtest, not by the wall time its parallel subtests take together. ci
 keeps no test.log of a passing attempt, and a log can be lost. Without it, no pause can be read, so
 the test keeps its suite time: no reading of the report alone tells a pause from time a serial test
@@ -144,10 +145,10 @@ def seconds(element):
     return value
 
 
-def go_times(root, log, threshold=LIMIT):
-    """(case, seconds, how) for each top-level test of a stock rules_go test.xml."""
+def go_times(suites, log, threshold=LIMIT):
+    """(case, seconds, how) for each top-level test of the suites of a stock rules_go test.xml."""
     paused, read = None, False
-    for suite in root.iter("testsuite"):
+    for suite in suites:
         cases = [case for case in suite.findall("testcase")  # a skipped case with no time did not run
                  if not (case.get("time") is None and case.find("skipped") is not None)]
         if not cases:
@@ -269,11 +270,11 @@ def read_paused(log):
     """The top-level tests that test.log shows paused, as Go's test2json splits and reads it, or None
     without the log. Once a framing line comes framed with ^V (Go writes its own lines so under
     -test.v=test2json), a line without ^V is the test's own output; before that, a plain framing line is
-    Go's, as in `go test -v` output. A pause counts only after its test's RUN, as Go writes them, and only
-    in its last run, the one rules_go's report times."""
+    Go's, as in `go test -v` output. A pause counts only between its test's RUN and its report (--- PASS
+    and the like), as Go writes them, and only in its last run, the one rules_go's report times."""
     if not log.is_file():
         return None
-    names, ran, framed = set(), set(), False
+    names, running, framed = set(), set(), False
     for raw, whole in go_lines(log.read_bytes()):
         mark = raw.startswith(b"\x16")
         if not whole or (framed and not mark):
@@ -284,10 +285,12 @@ def read_paused(log):
         framed |= mark
         action, _, name = line[len("=== "):].partition(" ") if line.startswith("=== ") else ("", "", "")
         if action == "RUN":  # under -test.count, the report holds the last run of a test: so does names
-            ran.add(name.strip())
+            running.add(name.strip())
             names.discard(name.strip())
-        elif action == "PAUSE" and name.strip() in ran:
+        elif action == "PAUSE" and name.strip() in running:
             names.add(name.strip())
+        elif (report := line.lstrip(" ")).startswith(GO_REPORTS[:3]):  # --- PASS: <test> (<seconds>s) ends it
+            running.discard(report[len("--- PASS: "):].partition(" (")[0].strip())
     return names
 
 
@@ -303,9 +306,9 @@ def suite_cases(start):
             yield path, element
 
 
-def bun_times(start):
+def bun_times(start, skip=frozenset()):
     for path, case in suite_cases(start):
-        if case.get("time") is None and case.find("skipped") is not None:
+        if id(case) in skip or case.get("time") is None and case.find("skipped") is not None:
             continue  # a skipped case with no time did not run
         name = " > ".join((*path, case.get("name", "")))
         try:
@@ -354,13 +357,19 @@ def case_times(xml, threshold=LIMIT):
             and cases[0].get("name") == suites[0].get("name")):
         return "bazel", []  # Bazel's own report for a runner that writes none: one case named as its suite.
     kinds = {rules_go_suite(suite) for suite in root.iter("testsuite")} - {None}
-    if root.tag == "testsuites" and not root.attrib and kinds == {True, False}:
-        raise ValueError(f"{xml} holds suites that rules_go writes and suites that it does not; no runner writes "
-                         "both, so how to time its cases is unknown")
-    if root.tag != "testsuites" or root.attrib or False in kinds:
+    if root.tag != "testsuites" or root.attrib or kinds == {False}:
         return "other", list(bun_times([root] if root.tag == "testsuite" else root))  # Playwright's or pytest's, say
     log = xml.with_suffix(".log") if xml.name != "test.xml" else xml.with_name("test.log")
-    return "go", list(go_times(root, log, threshold))
+    if kinds == {True, False}:  # no runner writes both: each suite is read as its own runner's
+        suites, cases = rules_go_part(root)
+        return "mixed", [*go_times(suites, log, threshold), *bun_times(root, cases)]
+    return "go", list(go_times(root.iter("testsuite"), log, threshold))
+
+
+def rules_go_part(root):
+    """The suites of a report that rules_go writes, and the ids of their cases."""
+    suites = [suite for suite in root.iter("testsuite") if rules_go_suite(suite)]
+    return suites, {id(case) for suite in suites for case in suite.findall("testcase")}
 
 
 def failed_cases(xml, kind):
@@ -378,8 +387,11 @@ def failed_cases(xml, kind):
     if kind == "go":  # each testcase of each testsuite, at any depth, as go_times reads them
         return [case.get("name", "") for suite in root.iter("testsuite") for case in suite.findall("testcase")
                 if failed(case)]
-    start = root if kind == "bun" or root.tag != "testsuite" else [root]  # where case_times starts bun_times
-    return [" > ".join((*path, case.get("name", ""))) for path, case in suite_cases(start) if failed(case)]
+    suites, cases = rules_go_part(root) if kind == "mixed" else ([], set())
+    start = root if kind in ("bun", "mixed") or root.tag != "testsuite" else [root]  # where case_times starts bun_times
+    return ([case.get("name", "") for suite in suites for case in suite.findall("testcase") if failed(case)]
+            + [" > ".join((*path, case.get("name", ""))) for path, case in suite_cases(start)
+               if id(case) not in cases and failed(case)])
 
 
 def found_reports(dirs, bep=None, targets=None):
@@ -806,7 +818,7 @@ def judge(dirs, rows, bep=None):
     if never:
         print(f"slow tests: {len(never)} test(s) never started, so none is judged: {', '.join(never[:10])}")
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
-          f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
+          f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other'] + kinds['mixed']}; not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
           f"{unknown} without test.log (a Go test whose suite took over {LIMIT} s and over its longest case, timed "
           "by its suite time); "
