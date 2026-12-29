@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -193,6 +194,12 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // failure: another sender holds its attempt, such as one that claimed it after a lapse, or a later
 // release took the attempt (LeftToLaterRelease).
 type IntentOutcome struct {
+	// Unsent is the no-send fact of an outcome that carries no error: the relay answered it before
+	// it sent anything, to the listener or on Dispatch's own queue for a session the listener does
+	// not know, as ErrRelayUnsent says of an error. A relay that made either call leaves it false,
+	// whatever the call answered.
+	Unsent bool
+
 	// LeftToLaterRelease is true where a later release took the attempt after the outbox read the
 	// intent: that release sends it, and no later read of this build's gives the intent again. It is
 	// true too where the attempt changed hands between the relay's claim and its send, whoever took
@@ -274,9 +281,22 @@ type SendTurn struct {
 	sent     bool
 }
 
+// ErrRelayUnsent marks an error a relay (RelayFunc) answers before it sent anything, to the
+// listener or on Dispatch's own queue: the relay made no send.
+var ErrRelayUnsent = errors.New("delivery intent relay: no send was made")
+
+// RelayUnsent is err marked ErrRelayUnsent, the answer of a relay that made no send; an err that
+// carries the mark already is returned as it is.
+func RelayUnsent(err error) error {
+	if errors.Is(err, ErrRelayUnsent) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrRelayUnsent, err)
+}
+
 // ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
-// sent: the relay behind it makes no send.
-var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on its chain did not send, so this one did not either")
+// sent: the relay behind it makes no send (ErrRelayUnsent).
+var ErrSendTurnStopped = RelayUnsent(errors.New("an earlier intent on its chain did not send, so this one did not either"))
 
 // NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before
 // it, nil for the first intent of the chain.
