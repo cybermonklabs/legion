@@ -280,9 +280,11 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
         const pane = page.getByTestId("inbox-pane");
         await expect(pane).toContainText("Local testing workflow");
-        await expect(
-          pane.locator("[data-dispatch-ask-block] article[data-testid^=ask-]")
-        ).toBeVisible();
+        await expect(pane.locator("[data-ask-card-head]")).toContainText("CORE-1");
+        await expect(pane.locator("article[data-testid^=ask-]")).toBeVisible();
+        await expect(pane.locator("[data-dispatch-ask-block]")).toContainText(
+          "Which sign-in path?"
+        );
       },
     },
     {
