@@ -286,12 +286,13 @@ func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, cal
 		}
 		refusal.Error = message
 	}
-	name, status := refusalPair(r, code)
-	refusal.Code = name
-	if status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
+	if code.Status() == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 		w.Header().Set("Retry-After", brokerErr.RetryAfter)
 	}
-	WriteJSON(w, status, refusal)
+	writeBody(w, r, code, 0, func(name string) any {
+		refusal.Code = name
+		return refusal
+	})
 }
 
 func writeBrokerPage[Answer, Item any](s *server, w http.ResponseWriter, r *http.Request, body json.RawMessage, err error, call brokerCall, items func(Answer) []Item) {

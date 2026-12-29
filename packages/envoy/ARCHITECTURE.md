@@ -105,6 +105,10 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/app` composes the API from its module list.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
+- Package `api`'s refusal writers (`writeError`, `writeErrorAt`, `writeBody`), and the router's answer to a request no route serves and its refusal of a cookie write from another origin, write through `internal/dispatch/apirefusal`, in the form the route's declaration states (`RefusalForm`): `{code, error}`, or an RFC 9457 problem.
+  Every `/api/v2` route takes the plain form from its module's defaults until its declaration states the problem form, and only a row the rules of `/api/v2` bind may state it.
+  The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form, so no list of switched routes exists.
+
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
   Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry, and the code rule `internal/lint/callerreads` holds that: it names each function that may resolve the caller, the gate, a layer before or around it, or the one read of what the admitted caller does not carry, and the functions that may call it.

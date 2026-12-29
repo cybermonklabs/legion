@@ -419,7 +419,25 @@ func (s *server) routes() []apiRoute {
 	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
 		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
+	if faults := applyRefusalForms(routes, s.registries()); len(faults) > 0 {
+		panic("api: the route table's refusal forms are invalid: " + strings.Join(faults, "; "))
+	}
 	return routes
+}
+
+func applyRefusalForms(routes []apiRoute, registries routeRegistries) []string {
+	var faults []string
+	for index := range routes {
+		route := &routes[index]
+		if route.columns && route.RefusalForm == 0 {
+			route.RefusalForm = registries.of(route.ref.module).defaults.RefusalForm
+		}
+		if route.RefusalForm == RefusalProblem && !route.decoded() {
+			faults = append(faults, fmt.Sprintf("%s %s states the problem form, which only a row the rules of /api/v2 bind answers in",
+				route.Method, route.Pattern))
+		}
+	}
+	return faults
 }
 
 type registeredDecl struct {

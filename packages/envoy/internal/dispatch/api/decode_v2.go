@@ -278,8 +278,9 @@ type QueryKeyUnknownBody struct {
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
-		name, status := refusalPair(r, apicode.QueryKeyUnknown)
-		WriteJSON(w, status, QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
+		writeBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
+			return QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
+		})
 		return
 	}
 	s.writeHandlerError(w, r, err)

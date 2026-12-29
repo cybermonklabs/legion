@@ -3,7 +3,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -117,7 +117,7 @@ func (mount callerMount) refusesAlicesBrowser(base func(string) (callerAnswer, b
 }
 
 func (mount callerMount) codeName(code apicode.Code) string {
-	name, _, _ := codePair(cmp.Or(mount.route.Version, apiV1), code)
+	name, _, _ := apirefusal.VersionPair(mount.route.refusalForm(), code)
 	return name
 }
 

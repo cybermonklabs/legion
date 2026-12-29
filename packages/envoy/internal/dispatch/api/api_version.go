@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 type apiVersion int
@@ -15,15 +17,30 @@ const (
 type mountKey struct{}
 
 type mount struct {
-	version apiVersion
-	route   *apiRoute
-	name    string
-	loneCRs loneCRWarner
+	version   apiVersion
+	route     *apiRoute
+	name      string
+	loneCRs   loneCRWarner
+	policy    *apirefusal.RoutePolicy
+	planWrite *apirefusal.RoutePolicy
 }
 
 func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, handler)
+	policy := route.refusalPolicy()
+	mounted := withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs,
+		policy: policy, planWrite: route.planWritePolicy(policy)}, handler)
+	hold := heldV2Answers
+	if hold == nil || route.refusalForm() != apirefusal.V2Problem {
+		return mounted
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		held, end := hold(w, r, route)
+		defer end()
+		mounted(held, r)
+	}
 }
+
+var heldV2Answers func(w http.ResponseWriter, r *http.Request, route apiRoute) (http.ResponseWriter, func())
 
 func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFunc {
 	return withMount(&mount{version: version}, handler)
@@ -31,7 +48,12 @@ func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFu
 
 func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(context.WithValue(r.Context(), mountKey{}, served)))
+		ctx := context.WithValue(r.Context(), mountKey{}, served)
+		chosen := served.policy
+		if goingMutation(ctx) != nil {
+			chosen = served.planWrite
+		}
+		handler(w, r.WithContext(apirefusal.WithRoutePolicy(ctx, chosen)))
 	}
 }
 
@@ -47,6 +69,32 @@ func contextAPIVersion(ctx context.Context) apiVersion {
 		return served.version
 	}
 	return apiV1
+}
+
+func (route apiRoute) refusalForm() apirefusal.Form {
+	switch {
+	case route.Version != apiV2:
+		return apirefusal.V1
+	case route.RefusalForm == RefusalProblem:
+		return apirefusal.V2Problem
+	}
+	return apirefusal.V2
+}
+
+func requestRefusalForm(r *http.Request) apirefusal.Form {
+	if r == nil {
+		return apirefusal.V1
+	}
+	served, ok := r.Context().Value(mountKey{}).(*mount)
+	switch {
+	case !ok:
+		return apirefusal.V1
+	case served.route != nil:
+		return served.route.refusalForm()
+	case served.version == apiV2:
+		return apirefusal.V2
+	}
+	return apirefusal.V1
 }
 
 func mountedRoute(ctx context.Context) (*apiRoute, bool) {

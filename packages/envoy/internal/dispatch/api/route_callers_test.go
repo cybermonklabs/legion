@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -788,7 +789,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				if code.IsZero() {
 					code, _ = identity.Refusal(identity.ErrNoIdentity)
 				}
-				name, status := renderCode(route.Version, code, 0)
+				name, status, _, _ := apirefusal.RenderCode(route.refusalForm(), code, 0)
 				if body.Code != name || response.Code != status {
 					t.Fatalf("the refusal is %d %s, want %d %s: %s", response.Code, body.Code, status, name, response.Body.String())
 				}

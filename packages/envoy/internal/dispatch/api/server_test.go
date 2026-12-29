@@ -94,8 +94,18 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
-// (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
+// run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
+// (routePolicyReport). DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the
+// tests (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's. It then
+// fails the binary if any request of a test wrote a refusal code its route does not declare,
+// listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
+// does, still fails the run. It also holds the body of each refusal a route in the problem form
+// answers (a status of 400 or more, or an application/problem+json answer) to the schema the
+// committed /api/v2 document declares for its operation at that status (heldV2Answers,
+// holdV2Answers): a request only keeps its body, and once the tests end each distinct body is
+// checked once, so no case's time pays for the check. It prints how many bodies it held and how
+// long the checks took, and fails the binary on a body that holds to none, naming its operation,
+// its status and its code (takeHeldV2Refusals).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -106,12 +116,23 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
+	routePolicyReport = recordRoutePolicyViolation
+	heldV2Answers = holdV2Answers
 	filled, from, err := eagerIssueListCorpora()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
+	if violations := leftRoutePolicyViolations(); len(violations) > 0 {
+		fmt.Fprint(os.Stderr, formatRoutePolicyViolations(violations))
+		code = max(code, 1)
+	}
+	report, failed := takeHeldV2Refusals()
+	fmt.Fprint(os.Stderr, report)
+	if failed {
+		code = max(code, 1)
+	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))

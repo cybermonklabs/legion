@@ -70,14 +70,17 @@ type ErrorBody struct {
 }
 
 // CodeRecorder is a response writer that keeps the refusal written to it as the code and the
-// call status the writer rendered (RenderCode). The recording follows transparent Unwrap layers to
-// the first recorder, stopping at a part, a refusal holder or an opaque writer before the
-// refusal's first byte.
+// call status the writer rendered (RenderCode), so a layer that answers the refusal again, as the
+// status-change route's does, writes the same code at the same status without reading the code's
+// name back from the body. The recording follows transparent Unwrap layers to the first recorder,
+// stopping at a part, a refusal holder or an opaque writer before the refusal's first byte.
 type CodeRecorder interface {
 	RecordRefusalCode(code apicode.Code, callStatus int)
 }
 
-func recordCode(w http.ResponseWriter, code apicode.Code, callStatus int) {
+// RecordCode hands code and callStatus to the first CodeRecorder among w and the writers it
+// wraps, as the writers do for each refusal they write, for a CodeRecorder that wraps another.
+func RecordCode(w http.ResponseWriter, code apicode.Code, callStatus int) {
 	for {
 		switch layer := w.(type) {
 		case CodeRecorder:
@@ -167,7 +170,7 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 	}
 	checkDeclared(r, rendered)
 	accesslog.NoteRefusal(w, name)
-	recordCode(w, rendered, renderedCallStatus)
+	RecordCode(w, rendered, renderedCallStatus)
 	w.Header().Set("Content-Type", form.ContentType())
 	w.WriteHeader(status)
 	if _, err := w.Write(sent); err != nil {

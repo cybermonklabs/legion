@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -788,6 +789,20 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 	return filePickerUpload{artifactID: values[0], version: version}
 }
 
+const storedProblemRepresentation = storedSuccessorValue + "problem representation"
+
+func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
+	values, marked := headers[storedProblemRepresentation]
+	delete(headers, storedProblemRepresentation)
+	if !marked {
+		return nil, nil
+	}
+	if len(values) != 2 || !apicode.IsValidCodeShape(values[0]) {
+		return nil, errors.New("the kept problem representation is malformed")
+	}
+	return &apirefusal.ProblemRepresentation{Name: values[0], Title: values[1]}, nil
+}
+
 type heldRequestKey struct {
 	digest           string
 	method           string
@@ -799,6 +814,7 @@ type heldRequestKey struct {
 	filePickerUpload filePickerUpload
 	recipients       *model.WriteRecipients
 	response         []byte
+	problem          *apirefusal.ProblemRepresentation
 	kept             bool
 	recovery         json.RawMessage
 	finished         bool
@@ -825,6 +841,8 @@ func (held heldRequestKey) state(digest string, route keyedRoute) keyState {
 		return keyExpired
 	case held.digest != digest:
 		return keyReused
+	case held.problem != nil && held.status != nil && *held.status >= 200 && *held.status <= 299:
+		return keyAnswered
 	case route.resumes:
 		return held.resumedState()
 	case held.recovery != nil && route.replay != nil && (held.status != nil || held.lapsed):
@@ -856,7 +874,7 @@ func (held heldRequestKey) resumedState() keyState {
 }
 
 func (held heldRequestKey) storedSuccess() []byte {
-	if held.status == nil || *held.status < 200 || *held.status > 299 || !held.kept {
+	if held.status == nil || *held.status < 200 || *held.status > 299 || !held.kept || held.problem != nil {
 		return nil
 	}
 	return held.response
@@ -996,6 +1014,18 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
+	held.problem, err = takeProblemRepresentation(held.headers)
+	if err != nil {
+		return held, false, err
+	}
+	if held.problem != nil && (!held.kept || held.status == nil) {
+		return held, false, errors.New("the kept problem representation has no answer")
+	}
+	if held.problem != nil {
+		if err := held.problem.Validate(*held.status, held.response); err != nil {
+			return held, false, fmt.Errorf("read a kept problem: %w", err)
+		}
+	}
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
@@ -1048,7 +1078,7 @@ func (s *server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.replay(recoveryReplayAnswer{ResponseWriter: w, version: requestAPIVersion(r)}, r, held, stored)
+		route.replay(recoveryReplayAnswer{ResponseWriter: w}, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case keyInFlight:
@@ -1063,16 +1093,13 @@ func (s *server) answerHeldKey(
 
 type recoveryReplayAnswer struct {
 	http.ResponseWriter
-	version apiVersion
 }
 
-func (a recoveryReplayAnswer) writeJSON(status int, body any) {
-	if refusal, ok := body.(errorBody); ok {
-		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
-			a.Header().Del(contracts.IdempotencyReplayedHeader)
-		}
+func (a recoveryReplayAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
+	if code == apicode.RecoveryUnreadable {
+		a.Header().Del(contracts.IdempotencyReplayedHeader)
 	}
-	WriteJSON(a.ResponseWriter, status, body)
+	apirefusal.RecordCode(a.ResponseWriter, code, callStatus)
 }
 
 // Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
@@ -1197,7 +1224,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
 	if held.kept && !ended {
-		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
+		if route.authorizeStoredSuccess != nil && held.problem == nil && *held.status >= 200 && *held.status < 300 &&
 			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
@@ -1212,6 +1239,25 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Content-Length")
 		}
 		body = s.refreshWriteRecipients(r.Context(), body)
+		if held.problem == nil {
+			if replayed := replayedBody(requestRefusalForm(r), *held.status, body); !bytes.Equal(replayed, body) {
+				headers = headers.Clone()
+				headers.Del("Content-Length")
+				headers.Set("Content-Type", apirefusal.ProblemContentType)
+				body = replayed
+			}
+			noteStoredRefusal(w, *held.status, body)
+		} else {
+			body, err = held.problem.Restore(*held.status, body)
+			if err != nil {
+				s.writeHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
+				return
+			}
+			headers = headers.Clone()
+			headers.Del("Content-Length")
+			headers.Set("Content-Type", apirefusal.ProblemContentType)
+			apirefusal.NoteBodyCode(w, body)
+		}
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
@@ -1235,6 +1281,13 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	}
 	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.status, cause, contracts.IdempotencyKeyHeader)
 	s.refuseAnswerNotKept(w, r, route, held, message)
+}
+
+func noteStoredRefusal(w http.ResponseWriter, status int, body []byte) {
+	if status/100 == 2 {
+		return
+	}
+	apirefusal.NoteBodyCode(w, body)
 }
 
 func (s *server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, message string) {
@@ -1369,16 +1422,26 @@ func (s *server) settleRequestKey(
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
-	var response []byte
-	if !answer.passed {
-		response = append([]byte{}, answer.body.Bytes()...)
-	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
 	delete(headers, tokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
+	var response []byte
+	if !answer.passed {
+		if headers.Get("Content-Type") == apirefusal.ProblemContentType {
+			if canonical, representation, err := apirefusal.SplitProblem(status, answer.body.Bytes()); err == nil {
+				response = canonical
+				headers.Set("Content-Type", "application/json")
+				headers.Del("Content-Length")
+				headers[storedProblemRepresentation] = []string{representation.Name, representation.Title}
+			}
+		}
+		if response == nil {
+			response = append([]byte{}, answer.body.Bytes()...)
+		}
+	}
 	if response != nil {
 		if answer.recipients != nil {
 			encoded, err := json.Marshal(answer.recipients)
@@ -1551,6 +1614,17 @@ type keyedAnswer struct {
 	body       bytes.Buffer
 	passed     bool
 	recipients *model.WriteRecipients
+	refusal    string
+}
+
+// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
+// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out.
+func (a *keyedAnswer) HoldRefusal(name string) { a.refusal = name }
+
+func (a *keyedAnswer) noteRefusal() {
+	if a.refusal != "" {
+		accesslog.NoteRefusal(a.w, a.refusal)
+	}
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1577,6 +1651,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	a.noteRefusal()
 	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
@@ -1613,6 +1688,7 @@ func (a *keyedAnswer) deliver() {
 	if a.passed {
 		return
 	}
+	a.noteRefusal()
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 

@@ -321,7 +321,10 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 		t.Fatalf("%s %s answered the refusal %s %s, and declares neither a response at %s nor a default JSON one",
 			route.Method, route.Pattern, status, code, status)
 	}
-	schema := contract.schemaAt(t, "paths", route.Pattern, method, "responses", "default", "content", "application/json", "schema")
+	schema, err := contract.compileAt("paths", route.Pattern, method, "responses", "default", "content", "application/json", "schema")
+	if err != nil {
+		t.Fatal(err)
+	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(response.Body.Bytes()))
 	if err != nil {
 		t.Fatalf("answered %s %s, which is no JSON: %v", status, response.Body.String(), err)

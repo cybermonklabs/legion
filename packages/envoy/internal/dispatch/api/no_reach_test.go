@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -428,7 +429,7 @@ func threeBadRequests(t *testing.T, table []apiRoute) {
 			answered++
 		}
 		if route.decoded() {
-			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
+			code, _, _ := apirefusal.VersionPair(route.refusalForm(), apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)

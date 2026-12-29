@@ -81,11 +81,12 @@ type issueClaimedError struct {
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.IssueClaimed)
-		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
-			Code:  code,
-			Error: conflict.Error(),
+		writeBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
+			return issueClaimedError{
+				Claim: &conflict.claim,
+				Code:  name,
+				Error: conflict.Error(),
+			}
 		})
 		return
 	}
@@ -499,11 +500,12 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	code, status := refusalPair(r, apicode.ClaimContended)
-	WriteJSON(w, status, issueClaimedError{
-		Claim: current,
-		Code:  code,
-		Error: message,
+	writeBody(w, r, apicode.ClaimContended, 0, func(name string) any {
+		return issueClaimedError{
+			Claim: current,
+			Code:  name,
+			Error: message,
+		}
 	})
 }
 

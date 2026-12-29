@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The access-log line of a request that Dispatch's API refuses names the refusal's code in its
+  `code` field, on `/api/v1` and `/api/v2` alike. So does the line of two of the router's own
+  refusals on every path: the answer to a request no route serves (`NOT_FOUND`, or `NO_ROUTE` under
+  `/api/v2`) and the refusal of a cookie write from another origin (`ORIGIN_REFUSED`). The router's
+  other refusals, such as those of `/auth`, the static files and the GitHub proxy, do not name it
+  yet. No answer changes.
+time: 2026-12-28T23:00:00Z
+custom:
+    Issue: refusal-code-access-log

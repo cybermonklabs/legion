@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -77,7 +78,7 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 }
 
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRoute) string {
-	code, _ := renderCode(route.Version, route.Caller.refusalCode(), 0)
+	code, _, _, _ := apirefusal.RenderCode(route.refusalForm(), route.Caller.refusalCode(), 0)
 	return notTheGatesRefusal(response, code, "")
 }
 

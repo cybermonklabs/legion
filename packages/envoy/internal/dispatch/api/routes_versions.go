@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -218,11 +219,12 @@ type routeRow struct {
 	Position     positionField
 	CrossProject bool
 
-	Query    any
-	Body     requestBody
-	Shape    routeShape
-	Refusals []apicode.Refusal
-	List     listBounds
+	Query       any
+	Body        requestBody
+	Shape       routeShape
+	Refusals    []apicode.Refusal
+	RefusalForm RefusalForm
+	List        listBounds
 
 	Authorities             []authorityRule
 	CreatesCredential       bool
@@ -312,6 +314,9 @@ func (route apiRoute) shape() routeShape {
 	}
 	if !route.columns {
 		return shape
+	}
+	if route.refusalForm() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
+		shape.Refusals = append(slices.Clone(shape.Refusals), routeAnswer{Status: apicode.ArtifactDeleted.Status(), Body: artifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {
