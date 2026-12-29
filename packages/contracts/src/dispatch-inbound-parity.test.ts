@@ -660,7 +660,6 @@ const RECORDED: readonly Sample[] = [
       references_changed: [{ kind: "issue", id: "CORE-1" }],
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["artifact"],
-      references_changed_truncated_projects: { artifact: { CORE: 101 } },
     },
   },
   {
