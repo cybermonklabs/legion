@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { usePaletteMark } from "./PaletteScope";
 
 interface TabsState {
   readonly selected: string;
@@ -89,6 +90,7 @@ export function TabList({ className, lineBelow = true, onKeyDown, ...props }: Ta
   return (
     <div
       {...props}
+      {...usePaletteMark()}
       className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
       onKeyDown={(event) => {
         onKeyDown?.(event);
@@ -113,6 +115,7 @@ export function Tab({ className, id, onClick, onKeyDown, value, ...props }: TabP
     <button
       aria-controls={active ? panelId : undefined}
       {...props}
+      {...usePaletteMark()}
       aria-selected={active}
       className={`${CONTROL_FACE} ${CONTROL_TARGET} inline-flex min-w-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 border-transparent px-2 text-sm text-text-muted aria-selected:border-focus aria-selected:font-semibold aria-selected:text-primary dark:aria-selected:text-accent ${className ?? ""}`}
       data-design-focus=""
@@ -147,6 +150,7 @@ export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
     <div
       aria-labelledby={tabId}
       {...props}
+      {...usePaletteMark()}
       className={`text-sm text-text ${className ?? ""}`}
       data-design-focus=""
       id={panelId}
