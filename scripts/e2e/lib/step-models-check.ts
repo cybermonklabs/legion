@@ -189,12 +189,25 @@ function agentTranscript(agent: Agent): Transcript {
   return { responses, held };
 }
 
+function transcriptSessions(path: string): Set<string> {
+  const named = new Set<string>();
+  for (const [, entry] of transcriptLines(path, "the transcript")) {
+    const id = (entry as { sessionId?: unknown }).sessionId;
+    if (typeof id === "string" && id !== "") named.add(id);
+  }
+  return named;
+}
+
 function sessionTranscript(agent: Agent, session: string): Transcript | undefined {
   const files = agent.transcripts ?? [agent.transcript];
-  const sessions = agent.sessions ?? [];
-  const at = sessions.indexOf(session);
-  if (session === "" || at < 0 || at >= files.length) return undefined;
-  return transcriptOf(files[at], agent.harness);
+  if (session === "") return undefined;
+  const named = files.map(transcriptSessions);
+  const of = files.filter((_, i) => named[i].has(session));
+  if (of.length === 1) return transcriptOf(of[0], agent.harness);
+  if (of.length > 1) return undefined;
+  if (named.some((ids) => ids.size > 0)) return undefined;
+  const at = (agent.sessions ?? []).indexOf(session);
+  return at < 0 || at >= files.length ? undefined : transcriptOf(files[at], agent.harness);
 }
 
 export function transcriptResponses(path: string, harness: Harness): Response[] {
@@ -409,6 +422,19 @@ function observationsOf(path: string): Observation[] {
         `the observations file ${path} holds an observation without a kind, a claim and its two times`,
       ]);
     }
+    if (
+      held.kind === "launch" &&
+      (typeof held.attempt !== "string" ||
+        held.attempt === "" ||
+        typeof held.launch !== "number" ||
+        held.launch < 1 ||
+        typeof held.ordinal !== "number" ||
+        held.ordinal < 1)
+    ) {
+      throw new Unknown([
+        `the observations file ${path} holds a launch observation without an attempt, a launch number and an ordinal`,
+      ]);
+    }
     seen.push({
       kind: held.kind,
       issue: typeof held.issue === "string" ? held.issue : "",
@@ -485,10 +511,26 @@ function agentsOf(path: string): Map<string, Agent> {
       Array.isArray(agent.sessions) && agent.sessions.every((value) => typeof value === "string")
         ? (agent.sessions as string[])
         : undefined;
-    if (sessions !== undefined && sessions.length !== (transcripts ?? [agent.transcript]).length) {
-      throw new Unknown([
-        `the agents file ${path} gives ${claim} ${sessions.length} sessions and ${(transcripts ?? [agent.transcript]).length} transcripts`,
-      ]);
+    const files = transcripts ?? [located(agent.transcript)];
+    if (sessions !== undefined) {
+      if (sessions.length !== files.length) {
+        throw new Unknown([
+          `the agents file ${path} gives ${claim} ${sessions.length} sessions and ${files.length} transcripts`,
+        ]);
+      }
+      for (const session of sessions) {
+        if (sessions.indexOf(session) !== sessions.lastIndexOf(session)) {
+          throw new Unknown([`the agents file ${path} names the session ${session} of ${claim} twice`]);
+        }
+      }
+      for (const [at, file] of files.entries()) {
+        const named = transcriptSessions(file);
+        if (named.size > 0 && !named.has(sessions[at])) {
+          throw new Unknown([
+            `the agents file ${path} gives ${claim} the session ${sessions[at]} for ${file}, whose own lines name ${[...named].join(", ")}`,
+          ]);
+        }
+      }
     }
     agents.set(claim, {
       harness: agent.harness,
@@ -961,6 +1003,11 @@ function judgeNativeStop(
   if (ofSession === undefined) {
     return [
       `live-at-both-reads: UNKNOWN: ${stepName(step)} ran in session ${first.session}, and no transcript of ${step.agent} is of it`,
+    ];
+  }
+  if (step.startedAt === null || step.endedAt === null || first.at < step.startedAt || last.at > step.endedAt) {
+    return [
+      `FAIL: ${head}: its two live observations stand at ${first.at} and ${last.at}, outside the run its record gives, ${step.startedAt ?? "-"} to ${step.endedAt ?? "-"}`,
     ];
   }
   const between = ofSession.responses.filter(
