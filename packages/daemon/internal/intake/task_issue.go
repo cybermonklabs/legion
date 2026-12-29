@@ -1012,7 +1012,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	return hint, true, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
 		return false
@@ -1026,7 +1026,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 		return true
@@ -1041,7 +1041,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}
@@ -1056,7 +1056,7 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 type taskStreamGaps struct {
@@ -1139,7 +1139,8 @@ func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
 		}
 	} else {
 		tail := stream.CachedInfo().State.LastSeq
-		for _, lane := range c.lanes {
+		for i := range c.lanes {
+			lane := &c.lanes[i]
 			if !lane.dispatch {
 				continue
 			}
@@ -1197,11 +1198,11 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 
 func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
 	if r.spec.HandoffIssue == nil {
-		return acknowledged(ctx, message, metadata, r, failed, true)
+		return acknowledged(message, metadata, r, failed)
 	}
 	hint := r.sourceIssueHint(decoded.Fact)
 	if !projectIssueKey(hint.Issue, r.spec.Project) {
-		return acknowledged(ctx, message, metadata, r, failed, true)
+		return acknowledged(message, metadata, r, failed)
 	}
 	if !r.spec.HandoffIssue(ctx, hint, func(err error) {
 		if ctx.Err() != nil {
@@ -1211,7 +1212,7 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			r.returnTaskSource(message, metadata, err)
 			return
 		}
-		acknowledged(ctx, message, metadata, r, failed, true)
+		acknowledged(message, metadata, r, failed)
 	}) {
 		r.returnTaskSource(message, metadata, nil)
 	}
@@ -1237,5 +1238,5 @@ func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }

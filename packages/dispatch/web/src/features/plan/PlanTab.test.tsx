@@ -206,6 +206,37 @@ test("a plan task shows the requirements it serves and the tasks it needs", asyn
   );
 });
 
+test("a role's task keeps its needed tasks beside a whole issue and a default task", async () => {
+  const issue = "dispatch://HIDE-1";
+  const task = "dispatch://CORE-1/artifact/plan-md#b-t0";
+  const defaultTask = "dispatch://HIDE-1/tasks/default/change";
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [
+        { kind: "string", name: "role", value: "implementer" },
+        { kind: "block[]", name: "needs", value: `${issue} ${task} ${defaultTask}` },
+      ],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+
+  const needs = within(await screen.findByTestId("plan-task-needs"));
+  expect((await needs.findByRole("link", { name: "Add the routes." })).getAttribute("href")).toBe(
+    "/issues/CORE-1/artifacts/plan-md#b-t0"
+  );
+  expect(needs.getAllByRole("link").map((link) => link.getAttribute("href"))).toContain(
+    "/issues/HIDE-1"
+  );
+  expect(needs.getByText(defaultTask)).toBeTruthy();
+  expect(names.mock.calls.flat(2)).toContain(issue);
+  expect(names.mock.calls.flat(2)).not.toContain(defaultTask);
+});
+
 test("a task that serves and needs nothing says so", async () => {
   renderTab(plan(), [
     {

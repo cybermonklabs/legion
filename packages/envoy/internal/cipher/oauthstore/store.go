@@ -48,43 +48,35 @@ var sweepMaxBatches = 10
 // sweepStatements lists the per-table expiry deletes that Sweep runs before its separate
 // refresh-token pass. Each selects its batch by primary key through 0016's, 0018's, 0021's, 0042's
 // or 0070's *_expires index, 0046's approve_grants_expires or 0052's result_grants_expires, on the
-// predicate it sweeps by, oldest first, so a table of mostly live rows is never read whole. The
-// outer delete repeats the expiry predicate so PostgreSQL tests the updated row's expiry if another
-// transaction renews it while the delete waits for the row lock.
-var sweepStatements = []struct{ what, sql string }{
-	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
-		where expires_at < now() - interval '1 hour' order by expires_at limit $1)
-		and expires_at < now() - interval '1 hour'`},
-	{"DPoP proofs", `delete from oauth_dpop_proofs where (jti, htu) in (select jti, htu from oauth_dpop_proofs
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"DPoP nonces", `delete from oauth_dpop_nonces where nonce in (select nonce from oauth_dpop_nonces
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"access tokens", `delete from oauth_access_tokens where signature in (select signature from oauth_access_tokens
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"narrowed access tokens", `delete from oauth_narrowed_access_tokens where signature in (select signature from oauth_narrowed_access_tokens
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"session bindings", `delete from oauth_session_bindings where session in (select session from oauth_session_bindings
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"exchanged JWT ids", `delete from oauth_exchange_jtis where jti in (select jti from oauth_exchange_jtis
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"pane session registrations", `delete from oauth_pane_sessions where (machine, session) in (select machine, session from oauth_pane_sessions
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"result grants", `delete from result_grants where id in (select id from result_grants
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
-	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
-		where expires_at <= now() order by expires_at limit $1)
-		and expires_at <= now()`},
+// predicate it sweeps by, oldest first, so PostgreSQL can read the expired rows from that index
+// rather than a whole table of mostly live rows.
+var sweepStatements = []sweepStatement{
+	sweepDelete("device codes", "oauth_device_codes", "signature", "expires_at < now() - interval '1 hour'"),
+	sweepDelete("DPoP proofs", "oauth_dpop_proofs", "jti, htu", "expires_at <= now()"),
+	sweepDelete("DPoP nonces", "oauth_dpop_nonces", "nonce", "expires_at <= now()"),
+	sweepDelete("access tokens", "oauth_access_tokens", "signature", "expires_at <= now()"),
+	sweepDelete("narrowed access tokens", "oauth_narrowed_access_tokens", "signature", "expires_at <= now()"),
+	sweepDelete("session bindings", "oauth_session_bindings", "session", "expires_at <= now()"),
+	sweepDelete("exchanged JWT ids", "oauth_exchange_jtis", "jti", "expires_at <= now()"),
+	sweepDelete("pod session registrations", "oauth_pod_sessions", "pod_uid, session", "expires_at <= now()"),
+	sweepDelete("pane session registrations", "oauth_pane_sessions", "machine, session", "expires_at <= now()"),
+	sweepDelete("result grants", "result_grants", "id", "expires_at <= now()"),
+	sweepDelete("approve grants", "approve_grants", "id", "expires_at <= now()"),
+}
+
+type sweepStatement struct{ what, sql string }
+
+// sweepDelete builds the statement that deletes the batch of table's rows that expired selects by
+// key. The statement tests expired again in the outer delete, so PostgreSQL tests the updated row's
+// expiry if another transaction renews it while the delete waits for the row lock.
+func sweepDelete(what, table, key, expired string) sweepStatement {
+	match := key
+	if strings.Contains(key, ",") {
+		match = "(" + key + ")"
+	}
+	return sweepStatement{what, fmt.Sprintf(`delete from %[1]s where %[2]s in (select %[3]s from %[1]s
+		where %[4]s order by expires_at limit $1)
+		and %[4]s`, table, match, key, expired)}
 }
 
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens

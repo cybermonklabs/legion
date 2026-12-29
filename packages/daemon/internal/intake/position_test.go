@@ -674,7 +674,44 @@ func laneNamed(t *testing.T, consumers *Consumers, name string) intakeLane {
 	return intakeLane{}
 }
 
-func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
+// The two calls share one NATS connection, whose locks order most of their passes, so the race
+// detector sees a race between them only in some of many passes.
+func TestACheckOfTheDispatchPositionMayRunBesideAChangeOfTheRankProjects(t *testing.T) {
+	t.Parallel()
+	const changes = 200
+	ctx := testwait.Context(t)
+	js, _ := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.HandoffIssue = func(_ context.Context, _ IssueHint, done func(error)) bool {
+		done(nil)
+		return true
+	}
+	var checks atomic.Int64
+	spec.DispatchGap = func() { checks.Add(1) }
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	var changed atomic.Bool
+	var group errgroup.Group
+	group.Go(func() error {
+		defer changed.Store(true)
+		for i := range changes {
+			if err := consumers.SetRankProjects(ctx, [][]string{{"ACME"}, nil}[i%2]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	for !changed.Load() {
+		consumers.checkTaskDispatchPosition(ctx)
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatalf("SetRankProjects beside the check: %v", err)
+	}
+	if checks.Load() == 0 {
+		t.Fatalf("no check ran beside %d changes of the rank projects", changes)
+	}
+}
+
+func TestAReadOfTheStreamsInfoBesideALagReadLeavesBothAnswersRight(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)

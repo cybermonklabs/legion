@@ -1,19 +1,13 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
-import {
-  colorRoles,
-  rolesReadIn,
-  ruleDeclarations,
-  topLevelBlocks,
-  withoutComments,
-} from "@legion/design/checks";
+import { colorRoles, rolesReadIn } from "@legion/design/checks";
+
+import { PAGE_PALETTE, rolesSetBy } from "./page-palette-fixture";
 
 const DESIGN_SRC = join(import.meta.dir, "../../../../design/src");
 const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
-const STYLES_CSS = readFileSync(join(import.meta.dir, "../styles.css"), "utf8");
 
-const MARKED = '[data-palette="page"]';
 const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus", "success"];
 
 function packageSources(): Map<string, string> {
@@ -40,21 +34,13 @@ function filesOfMarkedParts(sources: ReadonlyMap<string, string>): Set<string> {
   return found;
 }
 
-function rolesSetBy(prelude: string): string[] {
-  const block = topLevelBlocks(withoutComments(STYLES_CSS)).find(
-    (rule) => rule.prelude === prelude
-  );
-  if (block === undefined) throw new Error(`styles.css has no rule ${prelude}`);
-  return ruleDeclarations(block.body).map(({ property }) => property.replace("--color-", ""));
-}
-
 test("every colour role that a part with the palette's mark reads has a colour of the issue page, or is named here as the app's", () => {
   const sources = packageSources();
   const files = filesOfMarkedParts(sources);
   expect([...files]).toEqual(expect.arrayContaining(["Button.tsx", "control-size.ts"]));
   const roles = colorRoles(THEME_CSS);
   const read = new Set([...files].flatMap((file) => rolesReadIn(sources.get(file) ?? "", roles)));
-  const mapped = rolesSetBy(MARKED);
+  const mapped = rolesSetBy(PAGE_PALETTE);
   expect([...read].filter((role) => !mapped.includes(role)).sort()).toEqual(STAYS_THE_APPS);
   expect(
     mapped.filter((role) => !read.has(role)),
@@ -63,5 +49,5 @@ test("every colour role that a part with the palette's mark reads has a colour o
 });
 
 test("each role the palette sets goes back to the app's colour where the mark ends", () => {
-  expect(rolesSetBy(`${MARKED} > :not(${MARKED})`)).toEqual(rolesSetBy(MARKED));
+  expect(rolesSetBy(`${PAGE_PALETTE} > :not(${PAGE_PALETTE})`)).toEqual(rolesSetBy(PAGE_PALETTE));
 });

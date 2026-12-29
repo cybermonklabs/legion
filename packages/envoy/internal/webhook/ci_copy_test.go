@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -62,6 +63,23 @@ func bodyVariant(t *testing.T, body []byte, change func(map[string]any)) []byte 
 		t.Fatal(err)
 	}
 	return encoded
+}
+
+// projectedCopy is what the listener stores of a CI delivery of event whose body is body.
+func projectedCopy(t *testing.T, event string, body []byte) string {
+	t.Helper()
+	fields, err := githubbody.ProjectCICopy(event, body)
+	if err != nil {
+		t.Fatalf("project the %s copy: %v", event, err)
+	}
+	return fields
+}
+
+// oversizeCopy is body with a leading member named member, of n bytes, which the listener reads
+// past: of a member a body names twice, the last counts, and a copy keeps both. GitHub sends no
+// body whose copy outgrows the broker, since a copy holds only the bounded fields Dispatch reads.
+func oversizeCopy(body []byte, member string, n int) []byte {
+	return append([]byte(`{"`+member+`":"`+strings.Repeat("x", n)+`",`), body[1:]...)
 }
 
 func ciCopyDeliveries(t *testing.T) []ciCopyDelivery {
@@ -415,9 +433,7 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 			epoch = copyInfo.Created.UnixMicro()
 			body := recordedJob(t, "completed")
 			if oversize {
-				body = bodyVariant(t, body, func(b map[string]any) {
-					b["padding"] = strings.Repeat("x", int(rig.client.Conn.MaxPayload()))
-				})
+				body = oversizeCopy(body, "action", int(rig.client.Conn.MaxPayload()))
 			}
 			delivery := uuid.NewString()
 			for range 2 {
@@ -460,8 +476,8 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				}
 			}
 			if payload := envelopeOf(t, raw).Payload; !oversize {
-				if payload != string(body) {
-					t.Error("raw copy does not contain the signed webhook body")
+				if payload != projectedCopy(t, "workflow_job", body) {
+					t.Error("the copy does not hold the fields of the signed webhook body that Dispatch reads")
 				}
 			} else {
 				var marker contracts.GithubCIMarker
@@ -504,6 +520,19 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 		}
 		return info.State.Bytes
 	}
+	escaped := func(t *testing.T, payload string) uint64 {
+		t.Helper()
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uint64(len(encoded) - 2)
+	}
+	type sized struct {
+		event, action, fixture string
+		body                   []byte
+	}
+	var fixtures []sized
 	for _, family := range []struct {
 		event   string
 		actions []string
@@ -512,31 +541,44 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 		{"check_suite", []string{"completed", "requested"}},
 		{"workflow_job", []string{"queued", "in_progress", "waiting", "completed"}},
 		{"workflow_run", []string{"requested", "completed"}},
+		{"merge_group", []string{"checks_requested"}},
 	} {
 		for _, action := range family.actions {
-			t.Run(family.event+"/"+action, func(t *testing.T) {
-				var epoch int64
-				rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil))
-				epoch = addCopyStream(t, rig.js, 12*time.Hour)
-				body := githubFixtureBody(t, "recorded/"+family.event+"-"+action+".json")
-				post(t, rig, family.event, body)
-				messages := rig.streamMessages(t, copyStream)
-				if len(messages) != 1 || envelopeOf(t, messages[0]).Payload != string(body) {
-					t.Fatal("published record does not contain the original fixture bytes")
-				}
-				encoded, err := json.Marshal(string(body))
-				if err != nil {
-					t.Fatal(err)
-				}
-				escapedBodyBytes := uint64(len(encoded) - 2)
-				stored := streamBytes(t, rig, copyStream)
-				if stored <= escapedBodyBytes {
-					t.Fatalf("stored size %d does not include the encoded body of %d bytes", stored, escapedBodyBytes)
-				}
-				t.Logf("COPY_SIZE family=%s action=%s topic_bytes=%d raw_bytes=%d escaped_body_bytes=%d fixed_bytes=%d copy_stored_bytes=%d receipt_stored_bytes=%d",
-					family.event, action, len(messages[0].Subject), len(body), escapedBodyBytes, stored-escapedBodyBytes, stored, streamBytes(t, rig, receiptStream))
-			})
+			name := family.event + "-" + action
+			fixtures = append(fixtures, sized{family.event, action, name, githubFixtureBody(t, "recorded/"+name+".json")})
 		}
+	}
+	fixtures = append(fixtures, sized{"status", "success", "status-example", githubFixtureBody(t, "status-example.json")},
+		sized{"pull_request", "dequeued", "pull-request-dequeued", githubFixtureBody(t, "pull-request-dequeued.json")})
+	for _, row := range legionCIDeliveries(t) {
+		var named struct{ Action, State string }
+		if err := json.Unmarshal(row.body, &named); err != nil {
+			t.Fatal(err)
+		}
+		fixtures = append(fixtures, sized{row.event, named.Action + named.State, strings.ReplaceAll(row.name, " ", "-"), row.body})
+	}
+	for _, fixture := range fixtures {
+		t.Run(fixture.fixture, func(t *testing.T) {
+			var epoch int64
+			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil))
+			epoch = addCopyStream(t, rig.js, 12*time.Hour)
+			post(t, rig, fixture.event, fixture.body)
+			messages := rig.streamMessages(t, copyStream)
+			copied := projectedCopy(t, fixture.event, fixture.body)
+			if len(messages) != 1 || envelopeOf(t, messages[0]).Payload != copied {
+				t.Fatal("the stored record does not hold the fields of the fixture that Dispatch reads")
+			}
+			stored := streamBytes(t, rig, copyStream)
+			escapedCopy, escapedBody := escaped(t, copied), escaped(t, string(fixture.body))
+			if stored <= escapedCopy {
+				t.Fatalf("stored size %d does not include the encoded copy of %d bytes", stored, escapedCopy)
+			}
+			fixed := stored - escapedCopy
+			// A copy of the whole body, as the listener stored before, differs only in its payload.
+			t.Logf("COPY_SIZE family=%s action=%s fixture=%s topic_bytes=%d raw_bytes=%d copy_bytes=%d fixed_bytes=%d whole_stored_bytes=%d copy_stored_bytes=%d receipt_stored_bytes=%d",
+				fixture.event, fixture.action, fixture.fixture, len(messages[0].Subject), len(fixture.body), len(copied), fixed,
+				fixed+escapedBody, stored, streamBytes(t, rig, receiptStream))
+		})
 	}
 	for _, row := range ciCopyDeliveries(t) {
 		switch row.event {
@@ -555,7 +597,11 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 			if limit <= 0 {
 				t.Fatal("the broker did not report a payload limit")
 			}
-			body := bodyVariant(t, row.body, func(obj map[string]any) { obj["padding"] = strings.Repeat("p", int(limit)) })
+			member := "action"
+			if row.event == "status" {
+				member = "state"
+			}
+			body := oversizeCopy(row.body, member, int(limit))
 			post(t, rig, row.event, body)
 			raw := rig.streamMessages(t, copyStream)
 			if len(raw) != 1 {
@@ -636,7 +682,7 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 				msg := held[0]
 				rawSequence = msg.Sequence
 				item := envelopeOf(t, msg)
-				if item.Payload != string(row.body) || item.Topic != topic || item.Source != "github" ||
+				if item.Payload != projectedCopy(t, row.event, row.body) || item.Topic != topic || item.Source != "github" ||
 					item.SourceEventID != delivery || item.DedupeKey != "github-ci."+delivery ||
 					!strings.HasPrefix(msg.Header.Get(nats.MsgIdHdr), "ci-webhook.") || msg.Header.Get("Nats-TTL") != "" {
 					t.Fatalf("invalid stored copy on %s: %s", msg.Subject, msg.Header)
@@ -996,7 +1042,7 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 		huge      bool
 	}{
 		{name: "disabled"},
-		{name: "raw", provision: true},
+		{name: "copied", provision: true},
 		{name: "oversize stand-in", provision: true, huge: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1018,7 +1064,7 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 			rig.handler = GitHubHandler("s", "@legion", "", ghrename.Publishing(rig.client, renames, logging.New("test")), &mockRecorder{},
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI))
 			if row.huge {
-				body = append(body[:len(body)-1], []byte(`,"output":"`+strings.Repeat("z", int(rig.client.Conn.MaxPayload()))+`"}`)...)
+				body = oversizeCopy(body, "action", int(rig.client.Conn.MaxPayload()))
 			}
 			delivery := uuid.NewString()
 			wantCode := http.StatusServiceUnavailable
@@ -1095,8 +1141,8 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 				if err := json.Unmarshal([]byte(rawPayload), &marker); err != nil || marker.BodyBytes != len(body) || marker.Delivery != delivery || marker.BodyOmitted == "" {
 					t.Fatalf("the copy is not the oversized stand-in: %#v, %v", marker, err)
 				}
-			} else if rawPayload != string(body) {
-				t.Fatal("raw copy no longer holds the signed body")
+			} else if rawPayload != projectedCopy(t, "workflow_job", body) {
+				t.Fatal("the copy no longer holds the fields of the signed body that Dispatch reads")
 			}
 			receiptPayload := envelopeOf(t, receipt).Payload
 			want := fmt.Sprintf(`{"repository":{"full_name":"acme/widgets","id":900},"head_sha":%q,"kind":"workflow_job","object_id":612,"attempt":3,"raw_stream":"ENVOY_CI_COPIES","raw_sequence":%d,"raw_epoch":%d}`, sha, raw.Sequence, epoch)
