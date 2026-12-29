@@ -418,7 +418,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 		}
 		for _, written := range version.texts {
 			if _, err := database.Pool.Exec(ctx, `
-				insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
+				insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, $3, $4)
 			`, document, written.block, number, written.text); err != nil {
 				t.Fatalf("record block %s at version %d: %v", written.block, number, err)
 			}

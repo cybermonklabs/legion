@@ -57,7 +57,7 @@ func TestTheBlocksOfALargeDocumentAtACutArePickedOnce(t *testing.T) {
 	document := refstest.SeedBlockTexts(t, database)[0]
 	const large = 800
 	if _, err := database.Pool.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text)
+		insert into document_block_texts (artifact_id, block_id, version, kept_text)
 		select $1, 'large-' || n, version, case when n % 8 = 0 then ':::check{#large-' || n || ' when="before_merge"}' || E'\n' || version || E'\n:::'
 		                                        else 'Block ' || n || ' at version ' || version end
 		from generate_series(1, $2::int) n cross join generate_series(1, $3::int) version`,
@@ -265,7 +265,7 @@ func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.S
 	if err := tx.QueryRow(ctx, `update artifacts set issue_key = 'BHP-1' where id = $1 returning ref_key`, document.ID).Scan(&document.RefKey); err != nil {
 		t.Fatalf("place the document in its issue: %v", err)
 	}
-	exec("the check block", `insert into document_block_texts (artifact_id, block_id, version, text) values ($1, $2, 2, $3)`,
+	exec("the check block", `insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1, $2, 2, $3)`,
 		document.ID, textsCheck, textsCheckText)
 	kept := refstest.SeededItem(3)
 	exec("the meaning window", `

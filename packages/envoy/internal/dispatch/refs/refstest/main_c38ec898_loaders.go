@@ -9,9 +9,9 @@ import (
 //go:embed main-c38ec898-loaders/*.sql
 var mainC38ec898Loaders embed.FS
 
-// MainC38ec898LoaderStatements is the statement that each of five node loaders of refs sent at main
-// c38ec89851cb for a read that names no text's document, as that build rendered it. The artifact
-// loader's are those of a read by ref_key.
+// MainC38ec898LoaderStatements holds the five node-loader queries from main c38ec89851cb, with
+// storage relations adapted so the old and current loader shapes can share a database fixture.
+// The artifact loader's queries read by ref_key.
 type MainC38ec898LoaderStatements struct {
 	ArtifactOne, ArtifactMany    string
 	Issue, Comment, Message, Ask string

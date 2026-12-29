@@ -405,13 +405,7 @@ func blocksAtVersionLateral(version, prefix, visible string) string {
 }
 
 func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
-	candidate := blockNamed(blockID, document)
-	candidate.FirstLine, candidate.FirstLinePiece = firstLineOfPiece(body, origins), true
-	return candidate
-}
-
-func blockNamed(blockID string, document documentParent) Candidate {
-	candidate := Candidate{Kind: "block", ID: blockID}
+	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: firstLineOfPiece(body, origins), FirstLinePiece: true}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = BlockRef(parent.Ref, blockID)
 		if document.issueKey != nil {

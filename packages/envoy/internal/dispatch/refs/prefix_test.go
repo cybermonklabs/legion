@@ -110,7 +110,7 @@ func insertPrefixBlockText(t *testing.T, tx pgx.Tx, artifactID, blockID string, 
 	t.Helper()
 	ctx := context.Background()
 	if _, err := tx.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, $3, $4)
 	`, artifactID, blockID, version, body); err != nil {
 		t.Fatalf("record block %s at version %d: %v", blockID, version, err)
 	}
@@ -448,7 +448,8 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 		before.Candidates[1].FirstLine != "Withdrawn later." {
 		t.Fatalf("the two comments under one prefix before the marks = %v, want the second's first line", err)
 	}
-	if got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true, Projects: everyProject}); got.FirstLine != "Status?" {
+	requireShortIDAmbiguous(t, tx, "comment", Scope{}, "7a110000")
+	if got := resolvedPrefix(t, tx, "message", Scope{IssueKey: issueKey}, "7c330000", Viewer{Human: true, Projects: everyProject}); got.FirstLine != "Status?" {
 		t.Fatalf("the message before the marks = %#v, want its first line", got)
 	}
 
@@ -464,6 +465,7 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("two comments under one prefix = %v, want both listed", err)
 	}
+	requireShortIDAmbiguous(t, tx, "comment", Scope{}, "7a110000")
 	if got := ambiguous.Candidates[0]; got.ID != edited || got.FirstLine != "The first wording." ||
 		got.EditedAt == nil || !got.EditedAt.Equal(editedAt) || got.DeletedAt != nil || got.DeletedBy != nil {
 		t.Fatalf("the edited comment = %#v, want its first line and the edit at %s alone", got, editedAt)
@@ -479,7 +481,7 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	if got := resolvedPrefix(t, tx, "comment", Scope{}, "7b220000", Viewer{Human: true, Projects: everyProject}); got.EditedAt != nil || got.DeletedAt != nil || got.DeletedBy != nil {
 		t.Fatalf("the standing comment = %#v, want no mark", got)
 	}
-	got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true, Projects: everyProject})
+	got := resolvedPrefix(t, tx, "message", Scope{IssueKey: issueKey}, "7c330000", Viewer{Human: true, Projects: everyProject})
 	if got.ID != message || got.EditedAt == nil || !got.EditedAt.Equal(editedAt) ||
 		got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || !byAlice(got.DeletedBy) {
 		t.Fatalf("the edited and deleted message = %#v, want both marks", got)

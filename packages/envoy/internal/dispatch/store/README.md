@@ -228,6 +228,14 @@ In the release of that code, do not drop or rename a table or column, change a c
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
 
+- To rename a table or a column with no second column and no double write, first ship a plain view over the table that already has the new names (`20261229010500_document_block_text_store`).
+  Send every write through that view, and every read through a name that also stands after the rename: that view or another view of the table.
+  A later release renames the table's column in one transaction while keeping the view (`20261229071434_document_block_text_ranges`), and a server of the release before still reads and saves.
+  Set `security_invoker = on`, or the view judges the table's rights and row policies for its owner and not for the caller.
+  PostgreSQL refuses `COPY … FROM`, and so Go's `CopyFrom`, on a plain view: such a writer keeps the table's name and changes with the rename.
+  Begin the rename with one `lock table <views>, <table> in access exclusive mode nowait`: a rename that waits holds back later reads and writes, and it can deadlock with a save that read the table earlier in its transaction.
+  In the release that ships the view, add a test that applies the rename by hand and then runs each write and read of that build, since a text search misses SQL that a program puts together from parts.
+
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.
 

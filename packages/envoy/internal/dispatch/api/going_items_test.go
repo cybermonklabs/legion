@@ -56,7 +56,7 @@ func seedBlockDocument(t *testing.T, pool *store.Pool, markdown string, start, l
 	mustExecItemText(t, pool, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		values ($1::uuid, $2::text, $1::text || '#' || $2::text, 'paragraph', md5($3::text), left($3::text, 200), 2, now())`, seeded.document, seeded.block, seeded.blockText)
-	mustExecItemText(t, pool, `insert into document_block_texts (artifact_id, block_id, version, text) values ($1, $2, 2, $3)`,
+	mustExecItemText(t, pool, `insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1, $2, 2, $3)`,
 		seeded.document, seeded.block, seeded.blockText)
 	return seeded
 }

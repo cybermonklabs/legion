@@ -864,11 +864,23 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
   `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
-- A document block's text at a version is read only through the view `document_block_history`, and in a released server only the block index (`internal/dispatch/refs/blocks.go`) writes its table, `document_block_texts`.
-  That writer names the plain view `document_block_text_store`, with the text in `kept_text`, and never the table, since the table takes that name and that column in a later release while servers of this one still save.
-  The table keeps every past text whole, and its bound comes in a later release, which stores an old text as a range of its version's Markdown and redefines the view in the same migration.
-  A server that asks the view reads each text right on both sides of that migration; one that asks the table takes a block with such a text for removed.
-  That release computes `text` from the version, so a read takes it only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
+- A document block's text at a version is read only through the view `document_block_history`; the block index (`internal/dispatch/refs/blocks.go`) writes whole texts, and the pass (`internal/dispatch/refs/block_text_compaction.go`) replaces eligible past texts with ranges in `document_block_texts`.
+  Saves name the plain view `document_block_text_store`, with the text in `kept_text`, so the release before the column rename keeps saving and reading.
+  The table keeps its name and the column `kept_text` holds only whole texts.
+  A long past untyped text or plan task stands only in its version: its row holds the byte range, SHA-256, opening and version number instead.
+  The view cuts that range through `artifact_version_text` and refuses a read whose SHA-256 differs.
+  Every write of `kept_text`, a removal included, clears the mark in the same transaction, so a save or second indexing can replace a shortened text.
+  The pass in `internal/dispatch/docs` starts paused, shares the meaning vector fill's time and WAL controls, and takes only versions at least twelve hours old because the nightly export copies the two tables hours apart.
+  Every six hours it reads only the documents with a block text written after the last such pass began, less those twelve hours and one more for a write that was still open: a text becomes past when a later version arrives, when its own version turns old enough, or when an indexing writes a text at a version that is old already, and each of the three follows a write.
+  Each indexing that writes a text, and each new version, records the time in `document_block_versions.texts_written_at`, so a new writer of block texts goes through `BlockIndexing.Queue` or records it too.
+  Every seven days it reads the whole table, which finds the texts of a writer that records no such time and tries again what it skipped.
+  A save waits only for the update of a batch, which stays under a second and checks the key to `artifact_versions` itself, since no statement limit bounds a commit that waits for it; a batch of one version has five seconds to rebuild that version, since no smaller batch could shorten its texts.
+  The pass goes past a version that it cannot rebuild, for want of time or because its stored form is damaged, and past a single text whose row another transaction holds; each stays whole, and every other error stops the pass at its place until the next try.
+  The whole-table pass gives way to a due short pass between two batches, so its length does not delay a text that just became past.
+  `document_block_text_compaction` holds the pause, when each kind of pass is due and the place of each unfinished pass, which each batch writes in its own fenced transaction, so another process goes on where one stopped.
+  The place of the six-hourly pass is a document.
+  The next such pass counts from the time when this one first began, so it reads again each document that changed behind that place.
+  A read takes `text` only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
   `TestABlocksTextIsReadThroughItsView` in `internal/textcheck` refuses any other mention of the table in a string of the Go code and any read of it in the web app, a script or a SQL file, lists each exception with its reason, and skips the migrations and the test files.
 

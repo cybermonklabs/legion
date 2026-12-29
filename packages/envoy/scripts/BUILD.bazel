@@ -15,6 +15,42 @@ load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 tool_harness_test(
+    name = "rollback_block_texts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "rollback_block_texts_test",
+    ],
+    data = [
+        "README.md",
+        "rollback-block-texts.sh",
+        "rollback_block_texts_test.py",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+tool_harness_test(
+    name = "card_questions_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "card_questions_test",
+    ],
+    data = [
+        "card_questions.py",
+        "card_questions_test.py",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -1043,6 +1079,16 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+exports_files(
+    ["rollback-block-texts.sh"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+exports_files(
+    ["card_questions.py"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 filegroup(

@@ -961,6 +961,8 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 			select $1::uuid, t.id, t.version, t.text from unnest($2::text[], $3::text[], $4::int[]) as t (id, text, version)
 			on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
+		batch.Queue(fmt.Sprintf("record when block texts of %s were written", artifactID),
+			`update document_block_versions set texts_written_at = now() where artifact_id = $1`, artifactID)
 	}
 	b.queueBlockParents(batch)
 	b.queueBlockRefs(batch)

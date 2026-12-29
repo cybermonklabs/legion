@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  Dispatch can store a long past document block text once, in its document version. A worker pass,
+  which starts paused, replaces a matching past text of 4,096 bytes or more with its byte range,
+  SHA-256 and opening. `document_block_history` still returns the whole text. It refuses a text
+  whose version is missing or changed, instead of returning another text or reporting the block
+  removed. The table column is now `kept_text`. A save or second indexing through
+  `document_block_text_store` restores the row to a whole text.
+
+  Deploy a release that will apply the migration `20261229071434` outside the nightly export, which
+  runs from 00:00Z to 07:50Z at the latest: if its column rename commits during the export, that
+  night's export cannot be loaded.
+
+  Start the pass 12 hours or more after that deploy with `UPDATE
+  public.document_block_text_compaction SET paused = false WHERE singleton`, and pause it by setting
+  `paused = true`. It uses `DISPATCH_MEANING_FILL_DUTY` and
+  `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`. Worker logs name each version or text that the pass
+  leaves whole, and count the versions that ran out of time (`versions_skipped`) and those whose
+  stored form is damaged (`versions_damaged`). A short pass reads the documents with a recently
+  written version or text every six hours. A pass over the whole table runs every seven days. Each
+  pass goes on at its place after a restart.
+
+  `card-questions.sh load` writes each block's text to `document_block_text_store` where the
+  database has that name, and to `document_block_texts` where it has not.
+time: 2026-12-29T09:01:00Z
+custom:
+    Issue: INFRA-7288

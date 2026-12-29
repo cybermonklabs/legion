@@ -80,7 +80,7 @@ func TestAPassOverSeveralVersionsDatesATextChangeToTheVersionThatMadeIt(t *testi
 	var recorded int
 	var text string
 	if err := tx.QueryRow(ctx, `
-		select version, text from document_block_texts
+		select version, text from document_block_history
 		where artifact_id = $1::uuid and block_id = 'b1' and version <= 3
 		order by version desc limit 1
 	`, artifact).Scan(&recorded, &text); err != nil {

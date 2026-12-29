@@ -222,12 +222,18 @@ var blockTextViews = []struct {
 
 func withBlockTextViews(ctx context.Context, database *store.Store, fill func() error) (err error) {
 	var made []string
+	var madeColumn bool
 	defer func() {
 		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		for _, name := range made {
 			if _, dropErr := database.Pool.Exec(dropping, `drop view `+name); dropErr != nil {
 				err = errors.Join(err, fmt.Errorf("drop the seed's view %s: %w", name, dropErr))
+			}
+		}
+		if madeColumn {
+			if _, dropErr := database.Pool.Exec(dropping, `alter table document_block_versions drop column texts_written_at`); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's text timestamp: %w", dropErr))
 			}
 		}
 	}()
@@ -247,6 +253,17 @@ func withBlockTextViews(ctx context.Context, database *store.Store, fill func() 
 			return fmt.Errorf("make the view %s for the seed: %w", view.name, err)
 		}
 		made = append(made, view.name)
+	}
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from information_schema.columns
+		where table_schema = 'public' and table_name = 'document_block_versions' and column_name = 'texts_written_at')`).Scan(&held); err != nil {
+		return err
+	}
+	if !held {
+		if _, err := database.Pool.Exec(ctx, `alter table document_block_versions add column texts_written_at timestamptz`); err != nil {
+			return fmt.Errorf("make the text timestamp for the seed: %w", err)
+		}
+		madeColumn = true
 	}
 	return fill()
 }

@@ -11,6 +11,126 @@ The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their clie
 They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
 `lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
+## Block text compaction
+
+Deploy a release that will apply the migration `20261229071434` outside the nightly export, which runs from 00:00Z to 07:50Z at the latest.
+If that migration's column rename commits during the export, that night's export has the old column name with the new list of migrations, and the loader cannot load it.
+
+### Start and pause the pass
+
+The pass starts paused and reads `public.document_block_text_compaction.paused` before each batch.
+Start it 12 hours or more after the deploy that applied the migration `20261229110500`: a version that was younger than that at the migration has no `texts_written_at`, so a pass started earlier leaves its texts whole until the next pass over the whole table, seven days later.
+Start or resume it with:
+
+```sh
+psql -X --no-password -v ON_ERROR_STOP=1 -c \
+  'update public.document_block_text_compaction set paused = false where singleton'
+```
+
+Pause it at a batch boundary with:
+
+```sh
+psql -X --no-password -v ON_ERROR_STOP=1 -c \
+  'update public.document_block_text_compaction set paused = true where singleton'
+```
+
+The statement waits for a running batch, at most about six seconds, and no batch shortens a text once it returns.
+A batch takes that long only for one large version whose text is slow to rebuild, and no read or save waits for that part of it.
+While the pass is paused, or a rollback holds its advisory lock, it checks again about once a minute.
+
+One server process at a time runs two kinds of pass:
+
+- A short pass reads only the documents with a block text written after the last short pass began, less 13 hours (`document_block_versions.texts_written_at`).
+  A past text is shortened once its version is 12 hours old, and the 13th hour covers a write that was still open when that pass began.
+  The next one is due six hours after the last one began, or went on after a restart.
+
+- A pass over the whole table is due about seven days after the last one.
+  It finds the past texts that no short pass is told of, such as those that an earlier release wrote, tries skipped versions and texts again, and lets a due short pass go first between two batches.
+  While the list for a short pass fails, that list is asked for again a minute after the pause that follows it, and the pass over the whole table goes on.
+
+The same row of `document_block_text_compaction` says when each kind is due (`changed_due_at`, `whole_due_at`).
+It also names the last text that an unfinished pass over the whole table read (`whole_artifact`, `whole_block`, `whole_version`), and the last document that an unfinished short pass finished (`changed_artifact`), with the time when that pass began (`changed_began`).
+After a restart, a pause or a move to another process, each pass goes on from there.
+A document before the place of a short pass that changes in the meantime belongs to the next one.
+
+The pass shares `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152`) with the existing fill workers.
+Dispatch reads these settings at startup.
+Restart Dispatch to apply a setting change.
+
+Every 30 seconds and at the end of a pass, the progress log reports `pass`, `shortened`, `rows_skipped`, `versions_skipped`, `versions_damaged`, `scanned`, `artifact`, `block` and `version`.
+The line at the end of a pass adds `took`.
+The pass goes past what it cannot shorten, and names the document (`skipped_document`) and the version each time:
+
+- A version whose rebuild ran out of time keeps all its texts whole and counts in `versions_skipped`.
+
+- A version that the server cannot rebuild, because its stored form is damaged, keeps all its texts whole and counts in `versions_damaged`.
+  Its line is an error and holds the server's own error: recover that version from a backup.
+
+- A text whose update ran out of time, because another transaction held its row, stays whole alone, and the line names its block (`skipped_block`).
+
+### Roll back to the earlier schema
+
+Run `packages/envoy/scripts/rollback-block-texts.sh` before rolling Dispatch back past the release that writes through `document_block_text_store`.
+It restores shortened block texts from their versions, checks each SHA-256, renames `kept_text` back to `text`, and removes the records of the range migrations that were applied.
+A later upgrade applies those migrations again.
+
+Use a checkout that holds the script and its migration files.
+Connect with libpq's `PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER`, and supply the password through `PGPASSFILE` or `PGPASSWORD`.
+The database role must own the affected tables and views.
+
+1. Pause the pass:
+
+   ```sh
+   psql -X --no-password -v ON_ERROR_STOP=1 -c \
+     'update public.document_block_text_compaction set paused = true where singleton'
+   ```
+
+2. Restore the texts and undo the schema change:
+
+   ```sh
+   packages/envoy/scripts/rollback-block-texts.sh --batch-size 100
+   ```
+
+3. Right before the deploy, check that the table has the column `text`:
+
+   ```sh
+   psql -X --no-password -v ON_ERROR_STOP=1 -At -c \
+     "select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'document_block_texts' and column_name = 'text'"
+   ```
+
+   Where this prints `0`, a server of this release restarted after step 2 and applied the migrations again, and the earlier release cannot read the table.
+   Run step 2 again: the pass is paused after those migrations too.
+
+4. Deploy the earlier release.
+
+The script holds the pass's advisory lock across its restore batches.
+Each batch commits independently, and each progress notice follows that commit.
+Restart the same command after an interruption.
+A repeated run after success reports that the original column already exists.
+The batch size defaults to 100 and accepts an integer from 1 to 999999.
+
+A missing version, a changed slice or a remaining mark fails the command before the rename.
+Earlier committed batches remain restored.
+Read the failing row's version with `select artifact_version_text(artifact_id, shortened_version)` from `document_block_texts`, selecting that row by its artifact, block and version.
+The row's `shortened_offset` and `shortened_length` select bytes of that version's UTF-8 Markdown, starting at byte one.
+Its `shortened_sha256` identifies the exact block text to recover from a backup.
+Recover the version text that reproduces that slice and digest before restarting.
+The final schema changes acquire their locks without waiting and release all acquired locks between attempts.
+A busy database can make that step fail after 30 seconds.
+Restart the command when the locks are available.
+Validation scans for remaining marks before the final exclusive lock, while reads and saves can continue.
+
+To give up a rollback and stay on this release, drop the constraint that a failed run can leave on the table, and only then start the pass again:
+
+```sh
+psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction -c "set lock_timeout = '5s'" -c \
+  'alter table public.document_block_texts drop constraint if exists document_block_texts_rollback_whole' -c \
+  'update public.document_block_text_compaction set whole_due_at = null, whole_artifact = null, whole_block = null, whole_version = null where singleton'
+```
+
+While that constraint stands, every batch that shortens a text fails.
+Clearing `whole_due_at` and the pass's place makes a pass over the whole table start at once at its first row, so it shortens every restored text again.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
@@ -2261,7 +2381,7 @@ where no model can be called, and production's embedder does not answer a develo
   with a form row holding the schema version its text needs; a binary with no such command is
   UNKNOWN there. Where it has none, as a database a build from before the accessor migrated has
   none, `card_questions.py plan-sql` writes the plan as SQL with each version a whole row, the one
-  form such a build stores, so the harness still loads a corpus for such a build, unless it is older than migration `20261211023000`, whose queue the plan clears. It also takes the loaded documents out of nine of the server's re-index queues, but not out of `refs_one_source_owed`, to which each delete from `refs_forms_owed` adds the document and whose drain still indexes the document with no blocks and writes production's as deleted. It records each as indexed and stated at its version: the server's block and references passes would otherwise cut each
+  form such a build stores, so the harness still loads a corpus for such a build, unless it is older than migration `20261211023000`, whose queue the plan clears. A block's text goes to the view `document_block_text_store`, or to its table `document_block_texts` where the build's migrations made no such view. It also takes the loaded documents out of the server's re-index queues, clearing `refs_one_source_owed` where it exists after the delete from `refs_forms_owed` relays into it. It records each as indexed and stated at its version: the server's block and references passes would otherwise cut each
   document again from a tree the slice does not hold, give its unnamed blocks new ids and write
   production's as deleted. Each block's stored text is checked against the database's own rows
   once the server has run, not read back through it: the card reads those rows, no route serves

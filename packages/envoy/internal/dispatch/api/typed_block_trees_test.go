@@ -295,45 +295,6 @@ func TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T
 		treeAt(t, handler, target, "checks.1.text_tree"))
 }
 
-// TestTheResultsReadAtAPastTimeDrawsEachChecksTextAtThatTime: a check's tree at a past time is the
-// one its read gave then, for a check at the top of the document and for one in a quote, whose
-// stored text holds the quote's marks, although both checks say something else now.
-func TestTheResultsReadAtAPastTimeDrawsEachChecksTextAtThatTime(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "TBP", "Checks at a past time", twoRequirements)
-	save := func(word string) {
-		t.Helper()
-		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-			":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\nThe **"+word+"** server answers.\n\nThen the "+word+" client reads.\n:::\n\n"+
-				"> :::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n> The quoted **"+word+"** server answers.\n>\n> Then the quoted "+word+" client reads.\n> :::\n")
-	}
-	target := "/api/v1/issues/" + issue.Key + "/results"
-	paths := []string{"checks.0.text_tree", "checks.1.text_tree"}
-	drawn := func(target string) []string {
-		t.Helper()
-		trees := make([]string, len(paths))
-		for index, path := range paths {
-			trees[index] = string(sameShape(t, treeAt(t, handler, target, path)))
-		}
-		return trees
-	}
-
-	save("earlier")
-	then := drawn(target)
-	cut := settledResultsCut(t, database, served)
-	save("later")
-	now, past := drawn(target), drawn(withAsOf(t, target, cut))
-	for index, path := range paths {
-		if !strings.Contains(then[index], "earlier") || !strings.Contains(now[index], "later") {
-			t.Errorf("%s was\n\t%s\nand is\n\t%s\nwant the earlier text and then the later one", path, then[index], now[index])
-		}
-		if past[index] != then[index] {
-			t.Errorf("%s at the past time is\n\t%s\nwant the tree the read gave then\n\t%s", path, past[index], then[index])
-		}
-	}
-}
-
 func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

@@ -161,7 +161,7 @@ func blockTextsOf(t *testing.T, database *store.Store, document string) []string
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select format('%s at version %s: %s', block_id, version, coalesce(quote_literal(text), 'null'))
-		from document_block_texts where artifact_id = $1 order by block_id, version
+		from document_block_history where artifact_id = $1 order by block_id, version
 	`, document)
 	if err != nil {
 		t.Fatalf("read the block texts: %v", err)
@@ -1132,7 +1132,7 @@ func pinnedReads(t *testing.T, database *store.Store, document string, blocks ma
 func rowsHolding(t *testing.T, database *store.Store, document, text string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'block text ' || block_id || ' at version ' || version from document_block_texts
+		select 'block text ' || block_id || ' at version ' || version from document_block_history
 		where artifact_id = $1::uuid and strpos(text, $2) > 0
 		union all
 		select 'block row ' || block_id from document_blocks

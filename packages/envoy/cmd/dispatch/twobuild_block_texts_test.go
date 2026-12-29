@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -83,19 +86,23 @@ func (h *blockHistory) requireRead(t *testing.T, p *dispatchProcess, reader stri
 	}
 }
 
-// TestTwoBuildsSaveTheBlocksOfADocumentInTurn: the previous release writes a block's text to the
-// table and this build writes it through document_block_text_store. Each build saves, changes,
-// removes and restores the block after the other, and both read each version's text. Then the table
-// takes the view's name and column, as a later release gives it, and this build still saves.
+// Both builds must keep reading and saving while the storage migration changes the base column.
 func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
+	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 2)
 	env := map[string]string{blockIndexWakeSetting: "1"}
-	previous, current := builds.startPrevious(t, env), builds.startCurrent(t, env)
-	servers := []*dispatchProcess{previous, current}
+	previous := builds.startPrevious(t, env)
 	project := uniqueProjectKey(t, "BT")
 	previous.createProject(t, project, "Blocks saved in turn")
+	var before blockHistory
+	before.save(t, previous, builds.database, project, "Saved before the range migration.")
+	builds.migrateLane(t, builds.executable)
+	current := builds.startCurrent(t, env)
+	for _, reader := range []*dispatchProcess{previous, current} {
+		before.requireRead(t, reader, builds.buildName(reader), 1)
+	}
+	servers := []*dispatchProcess{previous, current}
 
 	const documents, saves = 20, 10
 	t.Run("in turn", func(t *testing.T) {
@@ -120,14 +127,6 @@ func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 
 	previous.Terminate(t)
 	previous.WaitExit(t, "SIGTERM")
-	if _, err := builds.database.Pool.Exec(testwait.Context(t), `
-		begin;
-		drop view document_block_text_store;
-		alter table document_block_texts rename to document_block_text_store;
-		alter table document_block_text_store rename column text to kept_text;
-		commit`); err != nil {
-		t.Fatalf("give the table the name and the column of the view: %v", err)
-	}
 	var history blockHistory
 	for _, words := range []string{"Saved after the rename.", "Changed after the rename.", removedBlock, "Restored after the rename."} {
 		history.save(t, current, builds.database, project, words)
@@ -137,5 +136,67 @@ func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 	history.texts[len(history.texts)-1] = savedBlockText("Cut after the rename.")
 	for version := range history.texts {
 		history.requireRead(t, current, builds.currentName(), version+1)
+	}
+}
+
+// Rolling back beyond the write view needs the actual operator script: every shortened byte must
+// become a stored text again before an earlier build can use the old column.
+func TestTheBlockTextRollbackRestoresThePreviousBuildsReadsAndWrites(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
+	env := map[string]string{blockIndexWakeSetting: "1"}
+	previous := builds.startPrevious(t, env)
+	project := uniqueProjectKey(t, "BR")
+	previous.createProject(t, project, "Block text rollback")
+	var history blockHistory
+	history.save(t, previous, builds.database, project, "Before the range migration.")
+	history.save(t, previous, builds.database, project, strings.Repeat("écrit before migration.\n", 250))
+	builds.migrateLane(t, builds.executable)
+	current := builds.startCurrent(t, env)
+	history.save(t, current, builds.database, project, strings.Repeat("二番目 after migration.\n", 250))
+	history.save(t, previous, builds.database, project, "The head stays whole.")
+	for _, reader := range []*dispatchProcess{previous, current} {
+		for version := range history.texts {
+			history.requireRead(t, reader, builds.buildName(reader), version+1)
+		}
+	}
+	tag, err := builds.database.Pool.Exec(t.Context(), `
+		update document_block_texts t set
+		  shortened_offset = position(convert_to(t.kept_text, 'UTF8') in
+		    convert_to(artifact_version_text(t.artifact_id, t.version), 'UTF8')),
+		  shortened_length = octet_length(t.kept_text),
+		  shortened_sha256 = encode(sha256(convert_to(t.kept_text, 'UTF8')), 'hex'),
+		  shortened_opening = left(t.kept_text, 300), shortened_version = t.version, kept_text = null
+		where t.artifact_id = $1 and t.block_id = $2 and t.version < 4
+		  and octet_length(t.kept_text) >= 4096 and t.shortened_version is null`, history.artifact, savedBlock)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("shorten the two past block texts: %d rows, %v", tag.RowsAffected(), err)
+	}
+	for _, reader := range []*dispatchProcess{previous, current} {
+		history.requireRead(t, reader, builds.buildName(reader), 2)
+		history.requireRead(t, reader, builds.buildName(reader), 3)
+	}
+	current.Terminate(t)
+	current.WaitExit(t, "SIGTERM")
+	config := builds.database.Pool.Config().ConnConfig
+	command := exec.CommandContext(t.Context(), "bash", filepath.Join("..", "..", "scripts", "rollback-block-texts.sh"), "--batch-size", "1")
+	command.Env = append(os.Environ(), "PGHOST="+config.Host, fmt.Sprintf("PGPORT=%d", config.Port),
+		"PGDATABASE="+config.Database, "PGUSER="+config.User, "PGPASSWORD="+config.Password, "PGSSLMODE=disable")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("restore block texts with the operator script: %v\n%s", err, output)
+	}
+	for version, want := range history.texts {
+		var kept string
+		if err := builds.database.Pool.QueryRow(t.Context(),
+			`select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3`,
+			history.artifact, savedBlock, version+1).Scan(&kept); err != nil || kept != want {
+			t.Fatalf("restored version %d = %q, %v; want %q", version+1, kept, err, want)
+		}
+		history.requireRead(t, previous, builds.previousName(), version+1)
+	}
+	history.save(t, previous, builds.database, project, "Saved after rollback.")
+	for version := range history.texts {
+		history.requireRead(t, previous, builds.previousName(), version+1)
 	}
 }

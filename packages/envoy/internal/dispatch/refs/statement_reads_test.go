@@ -150,6 +150,9 @@ func setUserTriggers(t testing.TB, tx pgx.Tx, on bool, tables ...string) {
 	action, state := "disable", "off"
 	if on {
 		action, state = "enable", "on"
+		if _, err := tx.Exec(context.Background(), "set constraints all immediate"); err != nil {
+			t.Fatalf("check the deferred keys of the rows, which ALTER TABLE would refuse to leave pending: %v", err)
+		}
 	}
 	for _, table := range tables {
 		if _, err := tx.Exec(context.Background(), "alter table "+table+" "+action+" trigger user"); err != nil {

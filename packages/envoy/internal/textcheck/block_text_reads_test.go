@@ -30,8 +30,24 @@ var blockTextsUses = map[string][]tableUse{
 	"packages/envoy/internal/dispatch/refs/refstest/block_texts.go": {
 		{"document_block_texts", "the table their plans must read by its key"},
 	},
-	"packages/envoy/internal/dispatch/refs/refstest/main-c38ec898-loaders/ask.sql": {
-		{"from document_block_texts", "the statement of a release before the view, which a test runs beside this one's"},
+	"packages/envoy/internal/dispatch/refs/block_text_compaction.go": {
+		{"document_block_texts", "the writer scans the physical rows to find whole past texts"},
+		{"document_block_texts", "the writer checks for the later row that makes a text past"},
+		{"document_block_texts", "the writer reads the bytes that it will replace with a range"},
+		{"document_block_texts", "the writer replaces a verified whole text with its range"},
+		{"document_block_texts", "the writer rechecks that a later row still makes the text past"},
+	},
+	"packages/envoy/scripts/rollback-block-texts.sh": {
+		{"from public.document_block_texts", "rollback scans and locks marked rows before restoring their texts"},
+		{"from public.document_block_texts", "rollback refuses the rename while any part of a mark remains"},
+	},
+	"packages/envoy/scripts/rollback_block_texts_test.py": {
+		{"from document_block_texts", "the fixture checks that rollback restores the physical texts"},
+		{"from document_block_texts", "the fixture checks a save after another upgrade"},
+		{"from document_block_texts", "the fixture checks that a corrupt version leaves both marks"},
+		{"from document_block_texts", "the fixture checks that a stopped rollback committed one batch"},
+		{"from document_block_texts", "the fixture checks that an unpaused pass prevents rollback"},
+		{"from document_block_texts", "the fixture checks that a bad batch size changes no row"},
 	},
 	"packages/envoy/cmd/dispatch-seed/report.go": {
 		{"document_block_texts", "the tables whose rows the seed counts"},

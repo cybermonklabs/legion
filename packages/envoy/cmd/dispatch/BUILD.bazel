@@ -426,6 +426,22 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 # keep
 _DISPATCH_TEST_PARTS = [
     dict(
+        cases = ["TestLoadCardCorpusExplainsTheGeneratedDocumentPlan"],
+        rule = dict(
+            name = "dispatch_card_corpus_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                "//packages/envoy/scripts:card_questions.py",
+                "//scripts/e2e/lib:dispatch_log_line.py",
+            ],
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
             name = "event_store_refused_boot_test",
@@ -1272,6 +1288,7 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+        "//packages/envoy/scripts:rollback-block-texts.sh",
     ],
     gotags = _TWOBUILD_GOTAGS,
 )
@@ -1453,7 +1470,10 @@ dispatch_build_test(
         "release-comparison",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"

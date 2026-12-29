@@ -973,7 +973,7 @@ func deltaDocumentSearchRows(t *testing.T, database *store.Store, ids []string) 
 func deltaNewestBlock(t *testing.T, database *store.Store, artifact *deltaArtifact) string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select distinct on (block_id) block_id, coalesce(text, '') from document_block_texts
+		select distinct on (block_id) block_id, coalesce(text, '') from document_block_history
 		 where artifact_id = $1::uuid order by block_id, version desc`, artifact.id)
 	if err != nil {
 		t.Fatalf("read the block texts of %s: %v", artifact.row, err)

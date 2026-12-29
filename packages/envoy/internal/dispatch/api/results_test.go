@@ -3358,8 +3358,8 @@ func respellVerification(t *testing.T, database *store.Store, artifactID string,
 	ctx := context.Background()
 	var written, paragraph string
 	if err := database.Pool.QueryRow(ctx, `
-		select (select text from document_block_texts where artifact_id = $1 and block_id = 'k1' and version = $2),
-		       (select block_id from document_block_texts where artifact_id = $1 and version = $2 and text = $3)
+		select (select text from document_block_history where artifact_id = $1 and block_id = 'k1' and version = $2),
+		       (select block_id from document_block_history where artifact_id = $1 and version = $2 and text = $3)
 	`, artifactID, number, checkParagraph).Scan(&written, &paragraph); err != nil {
 		t.Fatalf("read check k1 and its paragraph at version %d: %v", number, err)
 	}
@@ -3377,7 +3377,7 @@ func respellVerification(t *testing.T, database *store.Store, artifactID string,
 			t.Fatalf("index block %s as %q at version %d: %d rows (%v)", id, body, number, indexed.RowsAffected(), err)
 		}
 		recorded, err := database.Pool.Exec(ctx, `
-			update document_block_texts set text = $3 where artifact_id = $1 and block_id = $2 and version = $4
+			update document_block_texts set kept_text = $3 where artifact_id = $1 and block_id = $2 and version = $4
 		`, artifactID, id, body, number)
 		if err != nil || recorded.RowsAffected() != 1 {
 			t.Fatalf("record block %s as %q at version %d: %d rows (%v)", id, body, number, recorded.RowsAffected(), err)

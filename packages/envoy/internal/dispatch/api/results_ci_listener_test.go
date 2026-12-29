@@ -669,7 +669,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 						t.Fatal(err)
 					}
 					if !row.unindexed {
-						if _, err := database.Pool.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, text)
+						if _, err := database.Pool.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, kept_text)
 							values ($1::uuid, 'fixture', 3, $2)`, current.ArtifactID, markedText); err != nil {
 							t.Fatal(err)
 						}

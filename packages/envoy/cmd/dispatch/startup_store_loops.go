@@ -95,6 +95,9 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
 	})
+	runner.startJob(jobBlockTextCompaction, func() {
+		documentService.RunBlockTextCompaction(ctx, leases.jobs[jobBlockTextCompaction], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
+	})
 	if runner.allows(jobDisplayTreeFill) {
 		if boot.TextTreeFillOff {
 			slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")

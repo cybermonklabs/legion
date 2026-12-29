@@ -700,11 +700,24 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates, or one of handMadeTables.
+// name it finds is a table or a view the set itself creates, or one of handMadeTables.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations", handMadeTables...); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheTouchedTablesCheckRefusesAViewNoEarlierMigrationCreates(t *testing.T) {
+	t.Parallel()
+	create := &fstest.MapFile{Data: []byte("create table things (id integer); create or replace view public.things_seen as select id from things;")}
+	lock := &fstest.MapFile{Data: []byte("lock table public.things_seen in access exclusive mode nowait;")}
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_create.up.sql": create, "migrations/0002_lock.up.sql": lock}, "migrations"); err != nil {
+		t.Errorf("a migration that locks a view of an earlier one: %v", err)
+	}
+	err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_lock.up.sql": lock, "migrations/0002_create.up.sql": create}, "migrations")
+	if err == nil || !strings.Contains(err.Error(), `0001_lock.up.sql touches "things_seen"`) {
+		t.Errorf("a migration that locks a view before one creates it: %v, want a refusal that names both", err)
 	}
 }
 

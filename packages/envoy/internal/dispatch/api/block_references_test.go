@@ -113,7 +113,7 @@ func readIndexedBlocks(t *testing.T, database *store.Store, artifactID string) (
 func readBlockTexts(t *testing.T, database *store.Store, artifactID string, version int) map[string]*string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id, text from document_block_texts where artifact_id = $1 and version = $2
+		select block_id, text from document_block_history where artifact_id = $1 and version = $2
 	`, artifactID, version)
 	if err != nil {
 		t.Fatalf("read document_block_texts: %v", err)
