@@ -223,7 +223,7 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int)
 	clear(t.busy)
 	for _, lock := range locks {
 		q.learn(t, lock, mode, ask)
-		if q.blocks(t, lock, t.known[lock]) {
+		if t.claims[lock] < t.known[lock] && q.blocks(t, lock, t.known[lock]) {
 			t.busy[lock] = true
 		}
 	}
