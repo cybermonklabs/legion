@@ -72,8 +72,8 @@ func readCopiedAskSources(
 		if err != nil {
 			return nil, fmt.Errorf("scan copied ask source: %w", err)
 		}
-		if ledger := queueFor(ctx, tx); ledger != nil && ask.BlockArtifactID != nil {
-			if pending, queued := ledger.askBlocks[*ask.BlockArtifactID][*ask.BlockID]; queued && pending.ID == ask.ID {
+		if ask.BlockArtifactID != nil {
+			if pending, queued := unsentAsks(ctx, tx).Blocks(*ask.BlockArtifactID)[*ask.BlockID]; queued && pending.ID == ask.ID {
 				ask = pending
 			}
 		}
@@ -88,7 +88,7 @@ func readCopiedAskSources(
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		for document, pending := range ledger.askBlocks {
+		for document, pending := range ledger.Asks.NewBlocks() {
 			if document == artifactID {
 				continue
 			}
@@ -98,9 +98,7 @@ func readCopiedAskSources(
 					!slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
 					continue
 				}
-				if _, created := ledger.newAsks[ask.ID]; created {
-					eligible = append(eligible, ask)
-				}
+				eligible = append(eligible, ask)
 			}
 			if len(eligible) == 0 {
 				continue

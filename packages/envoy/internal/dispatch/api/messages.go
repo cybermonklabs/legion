@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -317,7 +317,7 @@ type storedMessagePlan struct {
 	message  model.Message
 	advice   *writeAdvice
 	delivery string
-	queue    docs.WriteStep
+	queue    writequeue.Step
 	event    model.Event
 	attempt  model.MessageDelivery
 	intents  []string
@@ -466,7 +466,7 @@ func (s *server) prepareStoredMessage(
 	}
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
-	var indexWrite docs.WriteStep
+	var indexWrite writequeue.Step
 	if !cites && input.InReplyTo == nil && chosenID == "" {
 		plan, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil)
 		if err != nil {
