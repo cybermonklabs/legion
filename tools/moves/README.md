@@ -70,110 +70,7 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
-- `writes` names every path the whole map changes, those of its patches included; the map test refuses a change outside it.
-  In `writes` and `non_go_targets`, a pattern with `*`, `?` or `[` is a Git `:(glob)` pathspec, and any other pattern is a path that covers everything under it.
-
-### A `module_merge` map
-
-```json
-{
-  "id": "20261210120000-root-module",
-  "kind": "module_merge",
-  "sources": ["packages/envoy", "packages/daemon", "packages/envoy/infra", "tools", "scripts/nats-census"],
-  "module": "github.com/cybermonklabs/legion",
-  "replace": ["github.com/gorilla/websocket=github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4"],
-  "ignore": ["./packages/envoy-client/test/fixtures", "./packages/pi-legion/scripts/skill-scenarios", "./docs/research/internet-of-cognition", "node_modules"],
-  "non_go_targets": ["**/BUILD.bazel", "**/*.bzl"],
-  "patches": ["diffs/configuration.diff"],
-  "patches_base": "e1d913cca477f8dc94e99aa99fec09691b0d4e78",
-  "bazel_format": true,
-  "writes": [
-    "**/*.go", "**/BUILD.bazel", "**/*.bzl",
-    "**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum",
-    "go.mod", "go.sum", "go.work", "go.work.sum", "MODULE.bazel"
-  ]
-}
-```
-
-This example fits one pinned tree, the preparation commit that "Test bazel_format", below, uses, and not current `main`.
-That commit is not in `main`'s history, so the map test refuses it as the `patches_base` of a registered map.
-A new fold lists the modules, replacements and ignored directories of its own tree, and its `patches_base` is a commit of `main`.
-
-The fold deletes `go.work`, so `diffs/configuration.diff` must make native Bazel read the new root `go.mod` before `bazel_format` runs Gazelle.
-In `MODULE.bazel` it changes `go_sdk.from_file` and `go_deps.from_file` from `go_work = "//:go.work"` to `go_mod = "//:go.mod"`.
-In the root `BUILD.bazel` it sets the `srcs` of `//:go_work` to `["go.mod", "go.sum"]`.
-
-- `sources` lists the root directory of each module to fold; a module inside another one's directory is listed too.
-  Files stay in their directories, and Go imports get the new prefix: module `example.com/old` in `a` becomes `example.com/root/a`.
-
-- `module` is the path of the new module at the repository root.
-  A `module_merge` has no `destinations`.
-
-- `replace` and `ignore` are optional, and take the arguments of `go mod edit -replace` and `go mod edit -ignore`.
-  The fold keeps the folded modules' replacements that name a version and drops those that name a directory.
-  It refuses two that disagree unless `replace` gives the final one.
-
-- `non_go_targets` selects the other files whose text names a folded module, such as the `importpath` of a BUILD file.
-
-- `writes` must cover the deleted and written module and workspace files, the rewritten Go and Bazel files, and every path its patches change.
-
-The fold deletes the module and workspace files of each source and the root `go.work` and `go.work.sum`.
-It then writes the root `go.mod` and `go.sum` with `go mod edit` and `go mod tidy`, which use the module cache and proxy settings of your environment.
-The root module takes the highest folded Go and toolchain versions, the maximum required version of each outside dependency, and no requirement of a folded module.
-While a source still has its `go.mod`, a root `go.mod` that is already there is refused.
-
 ### Patches after a kind transform
-
-A map of any kind may add `patches` and `patches_base`, for edits that its kind cannot make:
-
-- `patches` lists diffs in the order they apply, each as a path relative to the map's registry directory.
-
-- `patches_base` is the full ID of the commit of `main` against whose kind-transformed tree the diffs were made.
-  The map test refuses a commit that `main` does not reach, such as one of the move's own branch, and the carry refuses one that its target does not reach.
-
-The kind transform runs first, then each patch in order, then `bazel_format`.
-Each file section of a diff needs exactly one `index` line with full object IDs.
-Record the diffs with `git diff --full-index --binary` so binary sections include their content.
-Without `--binary`, a map that patches a binary file can apply in your checkout, which still holds the content, and be refused in a fresh clone.
-
-Make the diffs in a Git checkout, against a temporary map with its kind fields alone: no `patches`, `patches_base`, `bazel_format` or `bazel_renames`.
-Run these commands from the repository root:
-
-```bash
-base=$(git rev-parse origin/main)
-git switch -c <branch> "$base"
-# Write and commit the kind-only manifest.
-legion-carry apply <id>
-kind_tree=$(git write-tree)
-mkdir -p tools/moves/registry/<id>/diffs
-# Edit, add or delete the files that the kind cannot express.
-git add -- <changed-paths>
-git diff --cached --full-index --binary "$kind_tree" -- <changed-paths> > tools/moves/registry/<id>/diffs/configuration.diff
-```
-
-Stage edited, new and deleted files before you record the diff, which holds only what is staged.
-Omit paths already staged by `git rm` from the `git add` command, but keep them in the `git diff` command.
-For each further diff, run `kind_tree=$(git write-tree)` again before editing, and write the diff to a new file.
-List the files in `patches` in the order you recorded them.
-A rename with no content change has no `index` line; record that diff with `--no-renames` so the carry accepts it as a deletion and an addition.
-A diff section that changes only a file's mode is also refused.
-
-Then replace the temporary map and its result with the complete map:
-
-```bash
-git restore --source=HEAD --staged --worktree .
-# Add patches, patches_base (the value of $base), and optional bazel_format and bazel_renames to the manifest.
-git add -- tools/moves/registry/<id>
-git commit
-legion-carry apply <id>
-```
-
-Leave the diff files unstaged until after the restore, which deletes a new file that is staged.
-The restore takes the checkout back to the kind-only map's commit, so this one `apply` runs the kind, the patches and `bazel_format` once each.
-Commit its result as "Make a move", below, says.
-
-A patch that does not apply cleanly to its kind-transformed `patches_base` makes the map invalid (`bad-move-map`): make the diff again with `git diff --full-index --binary`.
-A conflict with the transformed merge base also stops the carry before it writes anything.
 
 To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
 In Git, stage the real file with `git add` (or its intended deletion with `git rm`), remove only the named companion with `git rm`, and commit with `git commit --no-edit`.
@@ -199,31 +96,6 @@ List every library, binary and test whose name follows a changed last path eleme
 
 For each moved package whose last path element changed, the carry then compares its Go rules with those that Gazelle writes in a fresh file.
 It refuses the map as `bad-move-map` where they differ, which shows a name that `bazel_renames` lacks or gets wrong.
-
-This `file_rename` map formats a package of the commit that "Test bazel_format", below, pins:
-
-```json
-{
-  "id": "20261210130000-stream",
-  "kind": "file_rename",
-  "sources": ["packages/envoy/cmd/listener"],
-  "destinations": ["packages/envoy/cmd/stream"],
-  "non_go_targets": ["**/BUILD.bazel", "**/*.bzl"],
-  "bazel_format": true,
-  "bazel_renames": {
-    "//packages/envoy/cmd/stream:listener_lib": "stream_lib",
-    "//packages/envoy/cmd/stream:listener": "stream",
-    "//packages/envoy/cmd/stream:listener_test": "stream_test"
-  },
-  "writes": [
-    "packages/envoy/cmd/listener", "packages/envoy/cmd/stream",
-    "**/*.go", "**/BUILD.bazel", "**/*.bzl"
-  ]
-}
-```
-
-`non_go_targets` selects the BUILD and `.bzl` files, so that the rename rewrites their package labels and `importpath` before the formatter runs; add any other non-Go file that names the package.
-`writes` covers both directories, since the package also holds test data, and each Go, BUILD and `.bzl` file that the rename or the formatter rewrites elsewhere.
 
 ### Formatting left pending by a patch conflict
 
@@ -284,13 +156,7 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI runs it as three Bazel targets, and exactly one of them checks each map:
-
-- `//tools/moves/registry:registry_format_test` checks every map that sets `bazel_format`.
-
-- `//tools/moves/registry:registry_fold_test` checks every other `module_merge` map.
-
-- `//tools/moves/registry:registry_test` checks all remaining maps, and that no map `main` has merged was edited.
+CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test` for all remaining maps and to check that no map `main` has merged was edited.
 
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
