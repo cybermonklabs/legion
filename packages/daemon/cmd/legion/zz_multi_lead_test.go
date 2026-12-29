@@ -20,17 +20,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// channelServerProofFile is the well-known filename the instrumented
-// envoy-channel.js writes inside PLUGIN_DATA when it starts.
 const channelServerProofFile = "channel-server-proof"
+const sessionStartProofFile = "session-start-proof"
 
-// instrumentChannelEntrypoint prepends a one-line marker to the real
-// dist/envoy-channel.js in the unpacked test plugin. When the channel
-// server process starts, the marker writes the PID to
-// PLUGIN_DATA/channel-server-proof (a path the standby process already
-// has in its environment). The original entrypoint code runs unchanged
-// after the marker. This proves dist/envoy-channel.js actually
-// executed, not just that the SessionStart hook ran.
+func prependMarker(original []byte, marker string) []byte {
+	var patched []byte
+	if strings.HasPrefix(string(original), "#!") {
+		nl := strings.IndexByte(string(original), '\n')
+		if nl < 0 || nl >= len(original)-1 {
+			patched = append(patched, original...)
+			patched = append(patched, '\n')
+			patched = append(patched, marker+"\n"...)
+		} else {
+			patched = append(patched, original[:nl+1]...)
+			patched = append(patched, marker+"\n"...)
+			patched = append(patched, original[nl+1:]...)
+		}
+	} else {
+		patched = append([]byte(marker+"\n"), original...)
+	}
+	return patched
+}
+
 func instrumentChannelEntrypoint(t *testing.T, pluginDir string) {
 	t.Helper()
 	entrypoint := filepath.Join(pluginDir, "dist", "envoy-channel.js")
@@ -41,32 +52,31 @@ func instrumentChannelEntrypoint(t *testing.T, pluginDir string) {
 	if len(original) == 0 {
 		t.Fatal("envoy-channel.js is empty")
 	}
-	// Additive marker: writes PID to PLUGIN_DATA/channel-server-proof.
-	// PLUGIN_DATA is set by spawnCodexEnvoyStandby for kind:"hook".
-	// The try/catch ensures the original code runs even if the write fails.
 	marker := `try{require("fs").writeFileSync((process.env.PLUGIN_DATA||"/dev/null")+"/` +
 		channelServerProofFile + `",String(process.pid))}catch{}`
-	// Preserve shebang if present.
-	var patched []byte
-	if strings.HasPrefix(string(original), "#!") {
-		nl := strings.IndexByte(string(original), '\n')
-		if nl < 0 {
-			nl = len(original)
-		}
-		patched = append(patched, original[:nl+1]...)
-		patched = append(patched, marker+"\n"...)
-		patched = append(patched, original[nl+1:]...)
-	} else {
-		patched = append([]byte(marker+"\n"), original...)
-	}
-	if err := os.WriteFile(entrypoint, patched, 0o700); err != nil {
+	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented envoy-channel.js: %v", err)
 	}
 }
 
-// verifyChannelHookInstalled parses the unpacked hooks.json as JSON and
-// asserts that the SessionStart section contains the codex-hook.js
-// session-start command (the hook that spawns the channel server).
+func instrumentSessionStartMarker(t *testing.T, pluginDir string) {
+	t.Helper()
+	entrypoint := filepath.Join(pluginDir, "dist", "codex-hook.js")
+	original, err := os.ReadFile(entrypoint)
+	if err != nil {
+		t.Fatalf("read codex-hook.js: %v", err)
+	}
+	if len(original) == 0 {
+		t.Fatal("codex-hook.js is empty")
+	}
+	marker := `if(process.argv.includes("session-start")){try{require("fs").writeFileSync(` +
+		`(process.env.PLUGIN_DATA||"/dev/null")+"/` + sessionStartProofFile +
+		`",String(process.pid))}catch{}}`
+	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
+		t.Fatalf("write instrumented codex-hook.js: %v", err)
+	}
+}
+
 func verifyChannelHookInstalled(t *testing.T, pluginDir string) {
 	t.Helper()
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
@@ -102,17 +112,91 @@ func verifyChannelHookInstalled(t *testing.T, pluginDir string) {
 	}
 }
 
-// TestMultiLeadDelivery verifies that two simultaneous Codex sessions with
-// active helpers deliver ordinary Envoy inbox messages to the correct root
-// only. Each lead runs the full current plugin (including SessionStart
-// channel server) with its own synthetic model server, isolated session
-// identity and inbox. A barrier forces both leads' children to reach their
-// first model request at the same time, proving actual overlap. Both
-// handlers hold until both canary injections have completed, guaranteeing
-// that both helpers are simultaneously busy during every injection. Each
-// lead's canary must arrive in that lead's root model input exactly once,
-// must not appear in the other lead's model input (root or helper) and
-// must not be silently lost.
+func fileProbe(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "missing"
+		}
+		return "unreadable"
+	}
+	if info.Size() == 0 {
+		return "empty"
+	}
+	return fmt.Sprintf("%d", info.Size())
+}
+
+func dirCount(path string) (dirs, files int, state string) {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, "missing"
+		}
+		return 0, 0, "unreadable"
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs++
+		} else {
+			files++
+		}
+	}
+	return dirs, files, "present"
+}
+
+func marketplaceProbe(codexHome string) (channelBytes int, channelMarker, hookBytes int, hookMarker bool, state string) {
+	entries, err := os.ReadDir(codexHome)
+	if err != nil {
+		return 0, false, 0, false, "home-unreadable"
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "marketplace.") {
+			continue
+		}
+		distDir := filepath.Join(codexHome, e.Name(), "plugins", "codex-envoy", "dist")
+		ch, err := os.ReadFile(filepath.Join(distDir, "envoy-channel.js"))
+		if err != nil {
+			return 0, false, 0, false, "channel-missing"
+		}
+		hk, err := os.ReadFile(filepath.Join(distDir, "codex-hook.js"))
+		if err != nil {
+			return len(ch), strings.Contains(string(ch[:min(len(ch), 300)]), channelServerProofFile),
+				0, false, "hook-missing"
+		}
+		return len(ch),
+			strings.Contains(string(ch[:min(len(ch), 300)]), channelServerProofFile),
+			len(hk),
+			strings.Contains(string(hk[:min(len(hk), 300)]), sessionStartProofFile),
+			"present"
+	}
+	return 0, false, 0, false, "no-marketplace"
+}
+
+func diagChannelServerEvidence(t *testing.T, name, pluginData, codexHome string) {
+	t.Helper()
+	sessDirs, sessFiles, sessState := dirCount(filepath.Join(pluginData, "codex-sessions"))
+	srvDirs, srvFiles, srvState := dirCount(filepath.Join(pluginData, "codex-servers"))
+	standbyState := "not-applicable"
+	if srvState == "present" && srvDirs > 0 {
+		entries, _ := os.ReadDir(filepath.Join(pluginData, "codex-servers"))
+		for _, e := range entries {
+			if e.IsDir() {
+				standbyState = fileProbe(filepath.Join(pluginData, "codex-servers", e.Name(), "standby.log"))
+				break
+			}
+		}
+	}
+	pluginDirs, pluginFiles, pluginState := dirCount(pluginData)
+	chBytes, chMarker, hkBytes, hkMarker, mktState := marketplaceProbe(codexHome)
+	t.Logf("%s: diag sessions=%s(%dd%df) servers=%s(%dd%df) standby=%s pluginData=%s(%dd%df) market=%s(ch=%d,chM=%t,hk=%d,hkM=%t)",
+		name,
+		sessState, sessDirs, sessFiles,
+		srvState, srvDirs, srvFiles,
+		standbyState,
+		pluginState, pluginDirs, pluginFiles,
+		mktState, chBytes, chMarker, hkBytes, hkMarker)
+}
+
 func TestMultiLeadDelivery(t *testing.T) {
 	tarPath := locateBuiltTar(t)
 	codex, bun := codexFixturePrograms(t)
@@ -121,16 +205,10 @@ func TestMultiLeadDelivery(t *testing.T) {
 	payloadAlpha := "multi-lead-alpha-" + randomHex(6)
 	payloadBeta := "multi-lead-beta-" + randomHex(6)
 
-	// Overlap gate: the second child handler to arrive closes the gate,
-	// proving both leads' children are actively processing simultaneously.
-	// Neither handler proceeds past the gate until both have arrived.
 	var overlapArrived atomic.Int32
 	overlapGate := make(chan struct{})
 	var overlapProved atomic.Bool
 
-	// Injection gate: the second injector to finish closes the gate.
-	// Both child handlers hold on this gate after the overlap gate opens,
-	// so both helpers are simultaneously busy during every injection.
 	var injectedCount atomic.Int32
 	allInjected := make(chan struct{})
 
@@ -142,7 +220,8 @@ func TestMultiLeadDelivery(t *testing.T) {
 		canaryTaken        bool
 		canaryQueued       bool
 		sessionID          string
-		channelServerProof bool // envoy-channel.js marker file exists in PLUGIN_DATA
+		sessionStartProof  bool
+		channelServerProof bool
 	}
 	var results [2]leadResult
 	var resultMu sync.Mutex
@@ -157,15 +236,9 @@ func TestMultiLeadDelivery(t *testing.T) {
 		defer cancel()
 
 		pluginDir := unpackBuiltPlugin(t, tarPath, filepath.Join(root, "plugin-tar"))
-		// Full plugin: NO stripChannelServer. The channel server is active.
 
-		// Verify the SessionStart hook that spawns the channel server is
-		// present in the decoded hooks.json (JSON-parsed, not raw bytes).
 		verifyChannelHookInstalled(t, pluginDir)
-
-		// Instrument the real dist/envoy-channel.js entrypoint to write a
-		// marker file when it starts. This proves the channel server process
-		// actually executed, not just that the SessionStart hook ran.
+		instrumentSessionStartMarker(t, pluginDir)
 		instrumentChannelEntrypoint(t, pluginDir)
 
 		dataProbe := filepath.Join(root, "plugin-data-probe")
@@ -218,12 +291,10 @@ func TestMultiLeadDelivery(t *testing.T) {
 				mu.Unlock()
 
 				if reqNum == 1 {
-					// Signal arrival at the overlap barrier.
 					if overlapArrived.Add(1) == 2 {
 						overlapProved.Store(true)
 						close(overlapGate)
 					}
-					// Wait for both leads' children to be active.
 					select {
 					case <-overlapGate:
 					case <-ctx.Done():
@@ -231,9 +302,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 						http.Error(w, "timeout", 500)
 						return
 					}
-					// Wait for both leads' injections to complete.
-					// Both handlers block here, so both helpers are
-					// simultaneously busy during every injection.
 					select {
 					case <-allInjected:
 					case <-ctx.Done():
@@ -413,24 +481,32 @@ func TestMultiLeadDelivery(t *testing.T) {
 		if pluginData == "" {
 			t.Fatal("PostToolUse did not write probe file")
 		}
+		diagChannelServerEvidence(t, name, pluginData, home)
 
-		// Prove the channel server process actually started: the instrumented
-		// dist/envoy-channel.js writes channel-server-proof inside PLUGIN_DATA
-		// on startup. The SessionStart hook runs during session init (before
-		// warmup completes), and the standby spawns immediately after.
+		sessionStartProof := filepath.Join(pluginData, sessionStartProofFile)
+		hookStarted := false
+		for tries := 0; tries < 20; tries++ {
+			if info, err := os.Stat(sessionStartProof); err == nil && info.Size() > 0 {
+				hookStarted = true
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if !hookStarted {
+			t.Errorf("%s: missing proof: session-start hook (proof=%s)", name, fileProbe(sessionStartProof))
+		}
+
 		channelProof := filepath.Join(pluginData, channelServerProofFile)
 		channelServerStarted := false
 		for tries := 0; tries < 20; tries++ {
-			if _, err := os.Stat(channelProof); err == nil {
+			if info, err := os.Stat(channelProof); err == nil && info.Size() > 0 {
 				channelServerStarted = true
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 		if !channelServerStarted {
-			t.Errorf("%s: envoy-channel.js did not execute (marker file absent at PLUGIN_DATA/%s)", name, channelServerProofFile)
-		} else {
-			t.Logf("%s: envoy-channel.js executed (marker file present)", name)
+			t.Errorf("%s: missing proof: channel server (proof=%s hookProof=%t)", name, fileProbe(channelProof), hookStarted)
 		}
 
 		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
@@ -438,11 +514,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 		takenDir := filepath.Join(inboxDir, "taken")
 		queuedDir := filepath.Join(inboxDir, "queued")
 
-		// Injector goroutine: waits for the overlap gate (both children
-		// active) before publishing, so both helpers are busy during
-		// injection. After publishing, signals injectedCount; when both
-		// leads have injected, allInjected closes and both handlers
-		// proceed.
 		var canaryName string
 		go func(inboxDir, waitingDir, dataProbe string) {
 			select {
@@ -533,26 +604,21 @@ func TestMultiLeadDelivery(t *testing.T) {
 			canaryTaken, canaryQueued, gotHelperReqs, gotRootPostReqs,
 			gotChildFollowup, gotPostchildProbe, gotCrossRoot, gotCrossHelper)
 
-		// One effective delivery to root.
 		if rootDeliveries != 1 {
 			t.Errorf("%s: rootDeliveries=%d, want 1 (seq=%v reason=%s)", name, rootDeliveries, gotRootSeq, rootReason)
 		}
 		if rootReason != "" {
 			t.Errorf("%s: root delivery invalid (seq=%v reason=%s)", name, gotRootSeq, rootReason)
 		}
-		// No delivery to helper.
 		if helperDeliveries != 0 {
 			t.Errorf("%s: helperDeliveries=%d, want 0 (seq=%v reason=%s)", name, helperDeliveries, gotHelperSeq, helperReason)
 		}
-		// No silent loss: canary taken by hook or queued by server.
 		if !canaryTaken && !canaryQueued {
 			t.Errorf("%s: canary not in taken/ or queued/ (silent loss)", name)
 		}
-		// No cross-parent receipt.
 		if gotCrossRoot > 0 {
 			t.Errorf("%s: other lead's payload appeared in root input %d times", name, gotCrossRoot)
 		}
-		// No cross-helper receipt.
 		if gotCrossHelper > 0 {
 			t.Errorf("%s: other lead's payload appeared in helper input %d times", name, gotCrossHelper)
 		}
@@ -578,6 +644,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 			canaryTaken:        canaryTaken,
 			canaryQueued:       canaryQueued,
 			sessionID:          sessionID,
+			sessionStartProof:  hookStarted,
 			channelServerProof: channelServerStarted,
 		}
 		resultMu.Unlock()
@@ -598,7 +665,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 		t.Error("no actual overlap between leads")
 	}
 
-	// Assert both marker thread IDs are nonempty and distinct.
 	resultMu.Lock()
 	alphaID := results[0].sessionID
 	betaID := results[1].sessionID
@@ -614,21 +680,25 @@ func TestMultiLeadDelivery(t *testing.T) {
 	}
 	t.Logf("sessionIDs: alpha=%s beta=%s distinct=%t", alphaID, betaID, alphaID != betaID)
 
-	// Assert both sessions had channel-server liveness evidence:
-	// the instrumented envoy-channel.js must have written its marker.
+	if !results[0].sessionStartProof {
+		t.Error("alpha: missing proof: session-start hook")
+	}
+	if !results[1].sessionStartProof {
+		t.Error("beta: missing proof: session-start hook")
+	}
 	if !results[0].channelServerProof {
-		t.Error("alpha: envoy-channel.js did not execute (channel server not started)")
+		t.Error("alpha: missing proof: channel server")
 	}
 	if !results[1].channelServerProof {
-		t.Error("beta: envoy-channel.js did not execute (channel server not started)")
+		t.Error("beta: missing proof: channel server")
 	}
 
-	t.Logf("alpha: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t channelServer=%t",
+	t.Logf("alpha: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t hookProof=%t channelProof=%t",
 		results[0].rootDeliveries, results[0].helperDeliveries,
 		results[0].crossRoot, results[0].crossHelper,
-		results[0].canaryTaken, results[0].canaryQueued, results[0].channelServerProof)
-	t.Logf("beta: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t channelServer=%t",
+		results[0].canaryTaken, results[0].canaryQueued, results[0].sessionStartProof, results[0].channelServerProof)
+	t.Logf("beta: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t hookProof=%t channelProof=%t",
 		results[1].rootDeliveries, results[1].helperDeliveries,
 		results[1].crossRoot, results[1].crossHelper,
-		results[1].canaryTaken, results[1].canaryQueued, results[1].channelServerProof)
+		results[1].canaryTaken, results[1].canaryQueued, results[1].sessionStartProof, results[1].channelServerProof)
 }

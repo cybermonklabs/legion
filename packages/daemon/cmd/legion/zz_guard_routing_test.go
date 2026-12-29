@@ -135,12 +135,6 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 	return pluginDir
 }
 
-// instrumentHooksForProbe wraps the PostToolUse hook command in hooks.json.
-// The wrapper captures PLUGIN_DATA to probePath, runs the real hook with its
-// original stdin/stdout/exit, and appends one JSON-parsed diagnostics line
-// per invocation to probePath+".diag". The diagnostic script at
-// probePath+".diag.js" must be written (see writeDiagScript) before the
-// first PostToolUse fires.
 func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	t.Helper()
 	repoRoot := testcheckout.RepositoryRoot(t)
@@ -157,12 +151,6 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	qp := q(probePath)
 	qd := q(probePath + ".diag")
 	qs := q(probePath + ".diag.js")
-	// Shell wrapper: save PLUGIN_DATA, capture stdin, run a bun pre-check
-	// for the specific canary before the hook, run the real hook, then run
-	// the full bun diagnostic after. All inbox path construction uses the
-	// production rules (encodeURIComponent, PLUGIN_DATA/CLAUDE_PLUGIN_DATA
-	// fallback). The canary filename is read from probePath+".canary" which
-	// the Go injection goroutine writes.
 	instrumentedCmd := strings.Join([]string{
 		`printf '%s' "$PLUGIN_DATA" > ` + qp + ` 2>/dev/null`,
 		`_in=` + qp + `.in.$$`,
@@ -170,15 +158,11 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 		`_err=` + qp + `.err.$$`,
 		`_pre=` + qp + `.pre.$$`,
 		`cat > "$_in"`,
-		// Pre-hook: bun probes inbox state for the specific canary file.
 		`bun ` + qs + ` pre "$_in" > "$_pre" 2>/dev/null`,
-		// Run the real hook.
 		originalCmd + ` < "$_in" > "$_out" 2>"$_err"`,
 		`_rc=$?`,
-		// Replay hook output.
 		`cat "$_out"`,
 		`cat "$_err" >&2`,
-		// Post-hook: full diagnostic with all captured data.
 		`bun ` + qs + ` post "$_in" "$_out" "$_err" "$_pre" "$_rc" >> ` + qd + ` 2>/dev/null`,
 		`rm -f "$_in" "$_out" "$_err" "$_pre"`,
 		`exit "$_rc"`,
@@ -200,11 +184,6 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	}
 }
 
-// stripChannelServer removes the SessionStart hook entry that spawns the
-// envoy-channel background server. This prevents the server taker from
-// racing with the PostToolUse hook for inbox items in the controlled
-// fixture. The entry is identified by the "codex-hook.js" session-start
-// command. Other SessionStart hooks (dispatch-first, answers) are kept.
 func stripChannelServer(t *testing.T, pluginDir string) {
 	t.Helper()
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
@@ -264,13 +243,6 @@ func stripChannelServer(t *testing.T, pluginDir string) {
 	}
 }
 
-// writeDiagScript creates a two-phase diagnostic bun script invoked by the
-// shell wrapper. The "pre" phase runs BEFORE the real hook and probes the
-// inbox for the specific canary file. The "post" phase runs AFTER and
-// collects the full diagnostic line. Both phases use production directory
-// rules: PLUGIN_DATA with CLAUDE_PLUGIN_DATA fallback, and
-// encodeURIComponent(session_id). The canary filename is read from
-// probePath+".canary" which the Go injection goroutine writes.
 func writeDiagScript(t *testing.T, probePath, sessionID, canary string) {
 	t.Helper()
 	sid, _ := json.Marshal(sessionID)
@@ -350,13 +322,11 @@ function rolloutThreadId(tp) {
 }
 
 if (phase === "pre") {
-  // Pre-hook: read input JSON, probe inbox, write result.
   const inp = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
   const sid = typeof inp.session_id === "string" ? inp.session_id : "";
   const result = probeInbox(sid);
   process.stdout.write(JSON.stringify(result) + "\n");
 } else {
-  // Post-hook: full diagnostic.
   const inp = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
   const out = fs.readFileSync(process.argv[4], "utf8");
   let hookStderr = "";
@@ -411,7 +381,6 @@ if (phase === "pre") {
 	}
 }
 
-// diagEntry represents one JSON line from the diagnostic extractor script.
 type diagEntry struct {
 	AgentIDNonempty    bool   `json:"agent_id_nonempty"`
 	SessionIsParent    bool   `json:"session_is_parent"`
@@ -457,14 +426,6 @@ func parseDiag(t *testing.T, probePath string) []diagEntry {
 	return entries
 }
 
-// validateDelivery checks a per-request payload count sequence for exactly
-// one clean delivery. Each element is the number of times the payload appears
-// across all input items in a single model request. A valid single delivery
-// is a sequence where exactly one request introduces the payload (count goes
-// from 0 to 1), subsequent requests carry it (count stays 1), and no request
-// ever contains more than one copy or loses a copy that was present before.
-//
-// Returns the number of valid deliveries (0 or 1) and a reason if rejected.
 func validateDelivery(seq []int) (int, string) {
 	if len(seq) == 0 {
 		return 0, ""
@@ -493,9 +454,7 @@ func validateDelivery(seq []int) (int, string) {
 		case prev == 1 && cur == 0:
 			return -1, fmt.Sprintf("request %d: payload disappeared", i)
 		case prev == 0 && cur == 0:
-			// Not yet delivered.
 		case prev == 1 && cur == 1:
-			// Carried history.
 		}
 	}
 	return deliveries, ""
@@ -563,10 +522,6 @@ func copyPlugin(t *testing.T, srcPlugin, destDir string) string {
 	return destDir
 }
 
-// createPreFixMutant removes both the agent_id guard and the transcript_path
-// guard, reproducing the hook behavior before the fix in 2c98ca0db. With both
-// guards removed, a child agent's PostToolUse can process the root's inbox
-// when the inbox path matches, delivering the canary to the wrong recipient.
 func createPreFixMutant(t *testing.T, srcPlugin, destRoot string) string {
 	t.Helper()
 	mutantDir := copyPlugin(t, srcPlugin, filepath.Join(destRoot, "prefix-plugins"))
@@ -731,9 +686,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			rootPostToolReqs++
 			rootPayloadSeq = append(rootPayloadSeq, countPayload(body))
 			mu.Unlock()
-			// A tool call in the postchild turn triggers PostToolUse after the
-			// canary has been injected. Without this, the hook never runs on a
-			// root turn that follows the injection.
 			out := body.output("postchild_probe")
 			if out != "" {
 				mu.Lock()
@@ -794,14 +746,8 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}))
 	defer model.Close()
 
-	// Instrument the plugin's hooks.json with an absolute probe path so
-	// that the PostToolUse hook records PLUGIN_DATA without depending on
-	// any forwarded environment variable.
 	dataProbe := filepath.Join(root, "plugin-data-probe")
 	instrumentHooksForProbe(t, pluginDir, dataProbe)
-	// Remove the SessionStart hook that spawns the envoy-channel background
-	// server. Without this, the server taker races the PostToolUse hook for
-	// inbox items (ordinary items without status:true).
 	stripChannelServer(t, pluginDir)
 
 	install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
@@ -859,9 +805,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	marker := readNativeBridgeMarker(t, filepath.Join(home, "thread-1.json"))
 	sessionID := marker["threadId"]
 
-	// The PostToolUse hook's managedParent function reads the role binding
-	// file (thread-1.json.role) beside the bridge marker. Without it, the
-	// hook throws ENOENT and exits 0 without processing the inbox.
 	roleBinding, _ := json.Marshal(map[string]string{
 		"threadId":   sessionID,
 		"claimToken": "guard-fixture-" + randomHex(8),
@@ -871,22 +814,14 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		t.Fatalf("write role binding: %v", err)
 	}
 
-	// Write the diagnostic extractor script now that session_id is known.
-	// This must exist before the first PostToolUse fires (tools phase).
 	writeDiagScript(t, dataProbe, sessionID, payload)
 
-	// A warm-up turn lets the Codex CLI finish starting MCP servers and
-	// discovering tools. Without this, the first model request may arrive
-	// before Code Mode or plugin tools are registered.
 	rig.start("warmup", "tv-warmup")
 	rig.end("warmup", "completed")
 
 	rig.start("tools", "tv-tools generation 1")
 	rig.end("tools", "completed")
 
-	// The instrumented PostToolUse hook writes PLUGIN_DATA to the probe file.
-	// The hook runs synchronously after each tool call, so the probe file
-	// appears once the first tool phase ends.
 	var pluginData string
 	for tries := 0; tries < 30; tries++ {
 		data, err := os.ReadFile(dataProbe)
@@ -895,7 +830,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			if pluginData != "" {
 				break
 			}
-			// File exists but is empty; PLUGIN_DATA was not set.
 			t.Fatal("PostToolUse hook ran but PLUGIN_DATA was empty")
 		}
 		if !os.IsNotExist(err) {
@@ -942,8 +876,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			close(messageInjected)
 			return
 		}
-		// Write the canary filename so the bun diagnostic can check for
-		// the specific file rather than just counting .json entries.
 		if err := os.WriteFile(dataProbe+".canary", []byte(canaryName), 0o600); err != nil {
 			t.Errorf("write canary name file: %v", err)
 		}
@@ -1005,7 +937,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	t.Logf("helperSeq=%v rootSeq=%v helperReqs=%d rootPostReqs=%d childFollowup=%t postchildProbe=%t canaryTaken=%t canaryQueued=%t takenCount=%d queuedCount=%d",
 		gotHelperSeq, gotRootSeq, gotHelperReqs, gotRootPostReqs, gotChildFollowupOutput, gotPostchildProbe, canaryTaken, canaryQueued, len(takenFiles), len(queuedFiles))
 
-	// Count inbox files without logging paths.
 	var inboxFileCount int
 	_ = filepath.WalkDir(inboxDir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -1018,7 +949,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	})
 	t.Logf("inboxFileCount=%d", inboxFileCount)
 
-	// Parse structured diagnostics from hook invocations.
 	diag := parseDiag(t, dataProbe)
 	t.Logf("diagEntries=%d", len(diag))
 	for i, e := range diag {
@@ -1032,12 +962,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			e.CanaryInTaken, e.CanaryInQueued, e.HasPluginData)
 	}
 
-	// Require that a parent Bash (agent_id_nonempty=false) appears AFTER a
-	// child Bash (agent_id_nonempty=true) in the diagnostic ordering. The
-	// entries are appended in hook invocation order, so the array index is
-	// the temporal sequence. The root_probe Bash fires before spawn, so it
-	// alone cannot satisfy this. Only the postchild_probe Bash (which runs
-	// after the child finishes) satisfies the ordering constraint.
 	lastChildBash := -1
 	lastParentBash := -1
 	for i, e := range diag {
@@ -1060,7 +984,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		t.Errorf("parent Bash at diag[%d] is not after child Bash at diag[%d]; postchild_probe may not have fired", lastParentBash, lastChildBash)
 	}
 
-	// Count hook emissions (canary_in_output) by scope.
 	parentHookEmissions := 0
 	helperHookEmissions := 0
 	for _, e := range diag {
@@ -1088,10 +1011,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}
 
 	if expectHelperSees {
-		// Pre-fix control: both guards removed (agent_id and transcript_path).
-		// The channel server is stripped so the hook is the only inbox
-		// consumer. Without guards, the child's PostToolUse processes the
-		// root's inbox and delivers the canary to the helper's model.
 		if helperDeliveries != 1 {
 			t.Errorf("pre-fix control: helperDeliveries=%d, want 1 (seq=%v reason=%s)", helperDeliveries, gotHelperSeq, helperReason)
 		}
@@ -1114,9 +1033,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			t.Error("pre-fix control: canary in queued/ (channel server should be stripped)")
 		}
 	} else {
-		// Current hook: both guards present. Only the root's PostToolUse
-		// processes the inbox. One parent hook output carries the canary.
-		// No helper hook output carries the canary.
 		if rootDeliveries != 1 {
 			t.Errorf("rootDeliveries=%d, want exactly 1 (seq=%v reason=%s)", rootDeliveries, gotRootSeq, rootReason)
 		}
