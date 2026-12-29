@@ -163,4 +163,5 @@ If a multi-file shell command fails, the result for each guide stays unknown.
 A bare file name match keeps a qualified offer out of the Not observed list, because the file read may refer to that offer.
 
 From `packages/activity`, run `bun test server/surfaces/timeline/skills.test.ts server/surfaces/timeline/skills-replacement.test.ts web/src/surfaces/timeline/inspector.test.tsx` to check the routes and tab.
+For the native replacement checks, set `ACTIVITY_SKILLS_CLICKHOUSE` to the ClickHouse executable and run `bun test --timeout=60000 server/surfaces/timeline/skills-replacement.test.ts`.
 Run `bun test server/skill-loads.test.ts server/skill-offers.test.ts` to check the grammar.

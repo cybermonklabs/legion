@@ -1082,7 +1082,7 @@ if (binary) {
       } finally {
         native.close();
       }
-    }, 60_000);
+    });
   }
 
   test("Skills replacement native: host overlap closes before the second check", async () => {
@@ -1182,7 +1182,7 @@ if (binary) {
     } finally {
       native.close();
     }
-  }, 60_000);
+  });
 
   test("Skills pinned coverage: a closed live load does not erase a pinned hold", async () => {
     const native = nativeFixture(binary);
@@ -1239,7 +1239,7 @@ if (binary) {
     } finally {
       native.close();
     }
-  }, 60_000);
+  });
 
   test("Skills reports an unknown count for a quiet transcript without selected-host coverage", async () => {
     const native = nativeFixture(binary);
@@ -1285,7 +1285,7 @@ if (binary) {
     } finally {
       native.close();
     }
-  }, 60_000);
+  });
 
   test("Workflow Skills cutoff: unproved visits report incomplete transcript coverage", async () => {
     const native = nativeFixture(binary);
@@ -1377,7 +1377,7 @@ if (binary) {
     } finally {
       native.close();
     }
-  }, 60_000);
+  });
 
   test("Workflow Skills reports a committed visit whose transcript start is unknown", async () => {
     const native = nativeFixture(binary);
@@ -1434,7 +1434,7 @@ if (binary) {
     } finally {
       native.close();
     }
-  }, 60_000);
+  });
 
   test.each(["open", "closed before recheck", "empty preflight"] as const)(
     "Workflow Skills host discovery: a late visit is covered when its load is %s",
@@ -1552,8 +1552,7 @@ if (binary) {
       } finally {
         native.close();
       }
-    },
-    60_000
+    }
   );
 
   if (record)
