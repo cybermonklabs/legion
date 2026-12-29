@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/pr
 import { dirname, join, resolve } from "node:path"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import pane from "../../contracts/fixtures/claude-pane/argv.json"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
 import {
   readSessionHandoff,
@@ -43,6 +44,7 @@ interface ClaudeRecording {
 
 interface Launch {
   readonly argv?: readonly string[]
+  readonly bridged?: string
   readonly pluginData?: string
   readonly pod?: string
 }
@@ -56,7 +58,7 @@ async function claudeHome(name: string) {
 
   const begin = async (
     start: ClaudeStart,
-    { argv, pluginData = join(home, "data"), pod }: Launch = {},
+    { argv, bridged, pluginData = join(home, "data"), pod }: Launch = {},
   ): Promise<void> => {
     const transcript = transcriptOf(start.session_id)
     const rows = transcripts[start.session_id] ?? []
@@ -73,6 +75,7 @@ async function claudeHome(name: string) {
       {
         ...env,
         CLAUDE_PLUGIN_DATA: pluginData,
+        ...(bridged === undefined ? {} : { LEGION_CLAUDE_BRIDGE_SESSION: bridged }),
         ...(pod === undefined ? {} : { ENVOY_SESSION_ID: pod }),
       },
       argv,
@@ -129,6 +132,23 @@ test.each(["2.1.311", "2.1.358"])(
     await expectStated(await serve(branch.session_id), branch.session_id, chain)
   },
 )
+
+test("the session that Legion's bridge started is known, and one that its agent starts there is not", async () => {
+  const { begin, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
+  const [first, other] = starts
+  const statedOf = (session: string) =>
+    statedSources(readKeptSourcesSync(transcriptOf(session)), session)
+  const own = { argv: pane.fresh.slice(1), bridged: first.session_id }
+
+  await begin(first, own)
+  expect(statedOf(first.session_id)).toEqual(NONE)
+
+  await begin({ ...first, source: "resume" }, { ...own, argv: pane.resumed.slice(1) })
+  expect(statedOf(first.session_id)).toEqual(NONE)
+
+  await begin({ ...other, rows: 0, source: "startup" }, own)
+  expect(statedOf(other.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+})
 
 test("a Claude Code fork whose parent nothing names, or whose parent this plugin did not see begin, cannot tell", async () => {
   const { begin, serve, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
@@ -452,6 +472,7 @@ async function claudePlace(place: ClaudePlace): Promise<TranscriptSources> {
       claudeSources({
         claudeSession: session,
         configDir,
+        inPane: false,
         kept,
         launch: () => launch,
         previous: servedAs(session === NEW ? place.served : undefined),
@@ -494,6 +515,7 @@ test("where only `ps` shows the arguments, a new Claude Code session is known an
       configDir: config,
       kept: undefined,
       launch: () => ({ line }),
+      inPane: false,
       previous: { kind: "nothing" },
       readUntil: Number.POSITIVE_INFINITY,
       source,
@@ -730,6 +752,7 @@ test.each<[string, string, ServedBefore, readonly string[], readonly object[], r
       claudeSources({
         claudeSession: NEW,
         configDir,
+        inPane: false,
         kept: undefined,
         launch: () => claude(...options),
         previous,
@@ -852,14 +875,19 @@ test("a list whose last line was cut off names what it holds, and is not whole",
   })
 })
 
-test("a kept list that cannot be read is no statement that nothing is missing", async () => {
+test("a kept list that is empty or cannot be read is no statement that nothing is missing", async () => {
   const { begin, config, starts, transcriptOf } = await claudeHome("claude/forks-2.1.358.json")
   const [{ argv, ...first }] = starts
   await begin({ argv, ...first }, { argv: argv.slice(1) })
   const stated = () => claudeTranscriptSources(config)(first.session_id, first.session_id)
   expect(stated()).toEqual({ kind: "none" })
 
-  await writeFile(keptOf(transcriptOf(first.session_id)), '{"complete":true,"sess')
+  for (const text of ['{"complete":true,"sess', ""]) {
+    await writeFile(keptOf(transcriptOf(first.session_id)), text)
+    expect(stated()).toEqual({ kind: "incomplete", sessions: [] })
+  }
+
+  await begin({ ...first, argv, source: "resume" }, { argv: ["--resume", first.session_id] })
   expect(stated()).toEqual({ kind: "incomplete", sessions: [] })
 })
 
