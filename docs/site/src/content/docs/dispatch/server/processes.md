@@ -172,7 +172,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
   Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
-  A previous build can accept the write after discarding those fields. Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
+  A previous build can accept the write after discarding those fields.
+  Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
