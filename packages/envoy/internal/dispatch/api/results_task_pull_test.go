@@ -15,12 +15,14 @@ import (
 
 func TestOnlyATasksOwnAgentRecordsAtItsHiddenPullRequest(t *testing.T) {
 	const (
-		own, other, linked, abroad  = settlementPull, settlementPull + 1, settlementPull + 2, 5
+		own, other, linked, also    = settlementPull, settlementPull + 1, settlementPull + 2, settlementPull + 3
+		abroad                      = 5
 		abroadRepo                  = "acme/gadgets"
 		tester, colleague, outsider = "session-hidden-tester", "session-hidden-colleague", "session-hidden-outsider"
 	)
-	former, otherHead, linkedHead, abroadHead := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("e", 40)
-	f := newTaskSettlementFixture(t, graphTask("work"), graphTask("second"), graphTask("third"))
+	former, otherHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	abroadHead, alsoHead := strings.Repeat("e", 40), strings.Repeat("f", 40)
+	f := newTaskSettlementFixture(t, graphTask("work"), graphTask("second"), graphTask("third"), graphTask("fourth"))
 	bind := func(t *testing.T, repo string, number int, head, task string) {
 		t.Helper()
 		writeHead(t, f.database, repo, number, head, "open", f.issue.Key)
@@ -47,6 +49,7 @@ func TestOnlyATasksOwnAgentRecordsAtItsHiddenPullRequest(t *testing.T) {
 	}
 
 	launch(t, f.daemon, f.take(t, "work", f.team), f.team, tester, settlementRepo, own, taskWorkflowHead)
+	launch(t, f.daemon, f.take(t, "fourth", f.team), f.team, tester, settlementRepo, also, alsoHead)
 	launch(t, f.daemon, f.take(t, "third", f.team), f.team, colleague, abroadRepo, abroad, abroadHead)
 	taker, team := activeTaskTeam(t, f.routeTour)
 	grant := decodeBody[taskTakeResult](t, wantStatus(t, "another project's team takes the second task", f.call(t, http.MethodPost, "/tasks/second/take",
@@ -59,6 +62,7 @@ func TestOnlyATasksOwnAgentRecordsAtItsHiddenPullRequest(t *testing.T) {
 	bind(t, settlementRepo, other, otherHead, "second")
 	bind(t, settlementRepo, linked, linkedHead, "")
 	bind(t, abroadRepo, abroad, abroadHead, "third")
+	bind(t, settlementRepo, also, alsoHead, "fourth")
 	seedExec(t, f.database, "an earlier head of the first task's pull request", `insert into pull_request_former_heads
 		(repo, number, head_sha, event_at) values ($1, $2, $3, now())`, settlementRepo, own, former)
 	publish(t, f.taskWorkflowRig, holder("tester", tester), holder("implementer", colleague), holder("reviewer", "session-hidden-idle"))
@@ -67,7 +71,7 @@ func TestOnlyATasksOwnAgentRecordsAtItsHiddenPullRequest(t *testing.T) {
 	pull := func(number int) workflowstore.PullReference {
 		return workflowstore.PullReference{Repository: settlementRepo, Number: number}
 	}
-	hidden := []workflowstore.PullReference{pull(own), pull(other), pull(linked), {Repository: abroadRepo, Number: abroad}}
+	hidden := []workflowstore.PullReference{pull(own), pull(other), pull(linked), pull(also), {Repository: abroadRepo, Number: abroad}}
 	sight := workflowPullSight{Hidden: hidden}
 	f.served.workflowPullVisibility = func(context.Context, store.Queryer, model.Viewer, []workflowstore.PullReference) (workflowPullSight, error) {
 		return sight, nil
@@ -86,7 +90,9 @@ func TestOnlyATasksOwnAgentRecordsAtItsHiddenPullRequest(t *testing.T) {
 	want(t, "the task's tester at an earlier head", proven(tester), settlementRepo, former)
 	want(t, "the task's tester carries a result", proven(tester), settlementRepo, former, taskWorkflowHead)
 	want(t, "the tester carries a result to another pull request", proven(tester), "", taskWorkflowHead, otherHead)
-	want(t, "the tester at the head of another task of the issue", proven(tester), "", abroadHead)
+	want(t, "the tester at the head of the other task that it was launched for", proven(tester), settlementRepo, alsoHead)
+	want(t, "the tester carries a result from one of its tasks to the other", proven(tester), "", taskWorkflowHead, alsoHead)
+	want(t, "the tester at the head of a third task of the issue", proven(tester), "", abroadHead)
 	want(t, "that task's agent at its head in another repository", proven(colleague), abroadRepo, abroadHead)
 	want(t, "that task's agent at the head of the first task", proven(colleague), "", taskWorkflowHead)
 	want(t, "an agent with a role on the issue and no launch", proven("session-hidden-idle"), "", taskWorkflowHead)
