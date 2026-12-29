@@ -203,9 +203,6 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	document := uploadDocument(t, request.handler, "/api/v1/projects/PRIV", "notes.md", "# Notes\n\nThe notes.\n").Artifact.ID
 	seedExec(t, database, "an open question on the project's document", `insert into asks (artifact_id, author, question)
 		values ($1, '{"kind":"user","id":"alice"}', 'Which way?')`, document)
-	for _, project := range []string{"PRIV", "ELSE"} {
-		makeProjectPrivateTo(t, database, request.served.deps.Events, project, "bob")
-	}
 	caller := newBrokerCaller(t)
 	session := liveNamedToken(caller.jkt)
 	session.Projects = []string{"PRIV"}
@@ -215,7 +212,11 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	}
 	bySession := tourCaller{Token: "the-listed-session", Broker: caller}
 	byDaemon := tourCaller{Token: "the-listed-daemon", Broker: caller}
-	bySettings := tourBearer(mintListedToken(t, database, brokerTestPerson, []string{"PRIV"}, model.ScopePerson, model.ScopeSettings))
+	requireTaken(t, "publish the session as the project's controller", request.sendAs(t, byDaemon, http.MethodPut, controllerAPIPath("PRIV"),
+		map[string]any{"session": brokerTestSession, "revision": 1}), http.StatusOK)
+	for _, project := range []string{"PRIV", "ELSE"} {
+		makeProjectPrivateTo(t, database, request.served.deps.Events, project, "bob")
+	}
 	steps := func(actor map[string]any, steps ...string) map[string]any {
 		return map[string]any{"gated_steps": steps, "actor": actor}
 	}
@@ -230,8 +231,8 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	}{
 		{"the gated steps by a session", http.MethodPatch, "/api/v2/projects/PRIV", bySession, steps(ofSession, "spec"), false, "{spec} f"},
 		{"the gated steps by the daemon", http.MethodPatch, "/api/v2/projects/PRIV", byDaemon, steps(daemonSessionOf("PRIV"), "criteria", "spec"), false, "{criteria,spec} f"},
-		{"the proven sessions on", http.MethodPut, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, false, "{} t"},
-		{"the proven sessions off", http.MethodDelete, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, true, "{} f"},
+		{"the proven sessions on, by the controller", http.MethodPut, "/api/v1/projects/PRIV/proven-sessions", bySession, map[string]any{"actor": ofSession}, false, "{} t"},
+		{"the proven sessions off, by the controller", http.MethodDelete, "/api/v1/projects/PRIV/proven-sessions", bySession, nil, true, "{} f"},
 	} {
 		send := func(tour *routeTour) (*httptest.ResponseRecorder, string) {
 			seedExec(t, database, "the settings before the write", `update projects set gated_steps = '{}', proven_sessions = $1 where key = 'PRIV'`, write.before)
