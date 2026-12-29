@@ -53,6 +53,10 @@ function time(ms: number) {
 const keptChars = 4000;
 const pathFirst = /^\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")/;
 const subscriptionAddress = /xd:\/\/envoy_(?:un)?subscribe\b/;
+const directEnvoyTools: readonly string[] = [
+  "mcp:envoy.envoy_subscribe",
+  "mcp__plugin_claude-envoy_envoy__envoy_subscribe",
+];
 
 function day(ms: number) {
   return new Date(ms).toISOString().slice(0, 10);
@@ -164,10 +168,7 @@ GROUP BY host, session_id`;
   calls(keys: readonly SessionKey[]) {
     const sessions = `(host, session_id) IN (${pairs(keys)})`;
     const cut = `lengthUTF8(ifNull(command, '')) >= ${keptChars}`;
-    // R6 also records direct targets from these MCP spellings. Their starts witness rule 6.
-    const envoyTools =
-      "'envoy_subscribe', 'envoy_unsubscribe', 'mcp:envoy.envoy_subscribe', " +
-      "'mcp__plugin_claude-envoy_envoy__envoy_subscribe'";
+    const envoyTools = list(["envoy_subscribe", "envoy_unsubscribe", ...directEnvoyTools]);
     return `SELECT host, session_id, call_id,
   any(tuple(toString(tool), toUnixTimestamp64Milli(assumeNotNull(started_at)), is_error,
     substringUTF8(ifNull(command, ''), 1, ${keptChars}), toBool(${cut}))) AS newest
@@ -528,6 +529,8 @@ export function callFromRow(
   | { unparsed: string }
   | null {
   const [tool, at, isError, command, atCut] = row.newest;
+  // R6 can cite these call starts for a direct target. They supply no subscription result here.
+  if (directEnvoyTools.includes(tool)) return null;
   if (isError === true && tool !== "eval") return null;
   const timing = {
     at,

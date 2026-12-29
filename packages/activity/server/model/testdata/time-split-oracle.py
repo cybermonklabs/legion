@@ -711,21 +711,27 @@ class Session:
             source = ('envoyCalls', key, defect)
             if op == 'wildcard':
                 wildcard.append(source)
-                states = {topic: dataclasses.replace(row, sources=ordered_sources([*row.sources, source]))
-                          for topic, row in states.items()}
+                for topic, attempts in states.items():
+                    states[topic] = [dataclasses.replace(row, sources=ordered_sources([*row.sources, source]))
+                                     for row in attempts]
             elif op == SUBSCRIBE:
                 for raw in value:
                     topic = topic_key(raw)
                     eligibility = self.filter_topic(raw, at)
-                    if defect is None:
-                        states[topic] = Subscription(at, key, raw, eligibility)
-                        if isinstance(eligibility, int):
-                            renewals[eligibility] = at
-                    elif topic not in states or (states[topic].eligibility is None and eligibility is not None):
-                        states[topic] = Subscription(at, key, raw, eligibility, (source,))
-                    elif states[topic].sources:
-                        row = states[topic]
-                        states[topic] = dataclasses.replace(row, sources=ordered_sources([*row.sources, source]))
+                    attempts = states.get(topic, [])
+                    attempt = Subscription(at, key, raw, eligibility, (source,) if defect else ())
+                    if defect is None or not attempts:
+                        states[topic] = [attempt]
+                    else:
+                        earlier = attempts[-1]
+                        if earlier.eligibility is None and eligibility is not None:
+                            states[topic] = [attempt]
+                        elif eligibility in self.prs and any(
+                                earlier.at < closed <= at for closed in self.prs[eligibility][3]):
+                            attempts.append(attempt)
+                        elif earlier.sources:
+                            attempts[-1] = dataclasses.replace(
+                                earlier, sources=ordered_sources([*earlier.sources, source]))
             elif op == UNSUBSCRIBE:
                 affected = tuple(map(topic_key, value)) if value else tuple(states)
                 if defect is None:
@@ -736,13 +742,20 @@ class Session:
                 else:
                     for topic in affected:
                         if topic in states:
-                            row = states[topic]
-                            states[topic] = dataclasses.replace(row, sources=ordered_sources([*row.sources, source]))
+                            states[topic] = [
+                                dataclasses.replace(row, sources=ordered_sources([*row.sources, source]))
+                                for row in states[topic]
+                            ]
             elif op == DECLARE and defect is None:
                 for pr in wait_prs(value, self.repository):
                     renewals[pr] = at
+        attempts = [row for topic in states.values() for row in topic]
+        for row in attempts:
+            pr = row.eligibility
+            if isinstance(pr, int) and not row.sources:
+                renewals[pr] = max(row.at, renewals.get(pr, row.at))
         decisions = [Decision('cause_unknown', 'gap', ordered_sources(wildcard), tuple(sorted(PR_PARTS)))] if wildcard else []
-        for row in states.values():
+        for row in attempts:
             renewed, sources = row.at, row.sources
             if row.eligibility is None:
                 unmatched.append(selector_source('envoyCalls', row.call_id, row.raw))

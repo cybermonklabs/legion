@@ -132,17 +132,32 @@ storeTest.each([
       ],
     },
   ]);
-  const call = (session: string, callId: string, tool: string, at: number | null) =>
+  const call = (
+    session: string,
+    callId: string,
+    tool: string,
+    at: number | null,
+    command = JSON.stringify({ topics: [raw] })
+  ) =>
     `(${quote(host)}, ${quote(session)}, ${quote(callId)}, ${quote(tool)}, ${
       at === null ? "NULL" : ts(at)
-    }, false, ${quote(JSON.stringify({ topics: [raw] }))}, 1, 1)`;
+    }, false, ${quote(command)}, 1, 1)`;
   const mcp = "mcp:envoy.envoy_subscribe";
+  const cutCommand = JSON.stringify({ topics: [`team.${"x".repeat(4013)}`] }).slice(0, 4000);
   const rows = inline(
     "host String, session_id String, call_id String, tool Nullable(String), " +
       "started_at Nullable(DateTime64(3, 'UTC')), is_error Nullable(Bool), command Nullable(String), rev Int64, batch Int32",
     [
       call(sessionId, id, tool, offset === null ? null : release + offset),
       call(sessionId, "example-unrelated", mcp, release + (offset === 0 ? -1 : 1)),
+      call(sessionId, "cut-mcp", mcp, release - 10, cutCommand),
+      call(
+        sessionId,
+        "cut-legacy-mcp",
+        "mcp__plugin_claude-envoy_envoy__envoy_subscribe",
+        release - 9,
+        cutCommand
+      ),
       call("outside-scope", id, mcp, release + 1),
     ]
   );
@@ -151,6 +166,8 @@ storeTest.each([
   })) as KeyedCallRow[];
   answers.calls = answer(calls);
   expect(input(answers).callStarts?.get(id)).toBe(offset === null ? undefined : release + offset);
+  expect(input(answers).callStarts?.get("cut-mcp")).toBe(release - 10);
+  expect(input(answers).callStarts?.get("cut-legacy-mcp")).toBe(release - 9);
   const split = splitSession(input(answers), answers.window);
   const sources =
     ruleId === "14"

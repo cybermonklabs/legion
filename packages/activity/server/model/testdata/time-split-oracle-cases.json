@@ -2118,6 +2118,49 @@
       ]
     },
     {
+      "id": "C-RETRY-witnessed-pr-close",
+      "rows": {
+        "kind": "other",
+        "window_ns": ["1000000000", "2000000000"],
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [["message_wait", 1000, 2000, "unknown", []]]
+        },
+        "calls": [
+          {
+            "call_id": "before-close",
+            "newest": [
+              "envoy_subscribe", 0, null,
+              "{\"topics\":[\"notifications.github.example.project.pr.7.checks\"]}", false
+            ]
+          },
+          {
+            "call_id": "after-close",
+            "newest": [
+              "envoy_subscribe", 900, null,
+              "{\"topics\":[\"notifications.github.example.project.pr.7.checks\"]}", false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7, "queue": [[900, 1700]], "close_occurred_ats": [400, 1700],
+            "close_received_ats": [450, 1750], "close_witnesses": [[400, 450], [1700, 1750]]
+          }
+        ]
+      },
+      "points": [
+        ["1000000000", "cause_unknown", "gap", [["envoyCalls", "after-close", "outcome_unknown"]]],
+        [
+          "1700000000", "cause_unknown", "14",
+          [["intervals", "message_wait [1000,2000)", "absent"]]
+        ]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "0" }
+    },
+    {
       "id": "C-UNICODE-word-order",
       "rows": {
         "kind": "other",

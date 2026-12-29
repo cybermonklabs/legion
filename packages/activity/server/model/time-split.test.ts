@@ -3848,6 +3848,50 @@ test("PR topic X01 subscription cannot renew a closed PR", () => {
   expect(split.sumsNs.cause_unknown).toBe(0n);
 });
 
+test.each(["ok", "unknown"] as const)(
+  "an uncertain retry after witnessed closure can re-subscribe after a %s earlier call",
+  (outcome) => {
+    const raw = "notifications.github.example.project.pr.7.checks";
+    const resumed = { from: 900, to: 1700 };
+    const session = recoveryInput([iv("message_wait", 1000, 2000)], {
+      repository: "example/project",
+      pullRequests: new Map([
+        [
+          7,
+          recoverPr({
+            queue: [resumed],
+            active: [resumed],
+            subscriptionCloses: [400, 1700],
+            closeReceipts: [450, 1750],
+          }),
+        ],
+      ]),
+      envoyCalls: [
+        { at: 0, callId: "before-close", op: "subscribe", topics: [raw], outcome },
+        { at: 900, callId: "after-close", op: "subscribe", topics: [raw], outcome: "unknown" },
+      ],
+    });
+    const split = splitSession(session, exact(1000, 2000));
+    expect(split.slices.map(topicSlice)).toEqual([
+      [
+        "cause_unknown",
+        1_000_000_000n,
+        1_700_000_000n,
+        "gap",
+        [source("envoyCalls", "after-close", "outcome_unknown")],
+      ],
+      [
+        "cause_unknown",
+        1_700_000_000n,
+        2_000_000_000n,
+        "14",
+        [source("intervals", "message_wait [1000,2000)", "absent")],
+      ],
+    ]);
+    expect(split.sumsNs.merge_queue_wait).toBe(0n);
+  }
+);
+
 test("recovery C-CUT1 and C-CUT2 preserve cut notes only on decided time", () => {
   const over = { kind: "worker", cutCalls: [{ at: 50, tool: "eval" }] } as const;
   const read = (legion: LegionRecords) =>
