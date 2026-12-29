@@ -31,6 +31,7 @@ type IssueHint struct {
 	Reload    bool
 	Labelled  bool
 	Lifecycle bool
+	Parent    bool
 	Priority  bool
 }
 
@@ -1007,6 +1008,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		}
 		hint.Labelled = payload.labelsTriageIssue()
 		hint.Lifecycle = payload.canChangeWork()
+		hint.Parent = slices.Contains(payload.Changed, "parent")
 		hint.Priority = payload.changesPriority()
 	}
 	return hint, true, nil

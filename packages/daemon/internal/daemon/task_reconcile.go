@@ -301,6 +301,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.applyApprovalHandover(ctx, hint); err != nil {
 		return errors.Join(err, foldErr)
 	}
+	if err := q.applyRootParent(ctx, snapshot, hint); err != nil {
+		return errors.Join(err, foldErr)
+	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
