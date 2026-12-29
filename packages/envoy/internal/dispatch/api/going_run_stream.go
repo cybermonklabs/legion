@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -374,6 +375,9 @@ func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if hidden && !told {
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: {\"blocks\":true}\n\n", question.FrameReplace); err != nil {
+				return false
+			}
 			if _, err := fmt.Fprintf(w, "event: %s\ndata: {\"text\":%q}\n\n", goingReplyFrame, goingWordsHidden); err != nil {
 				return false
 			}

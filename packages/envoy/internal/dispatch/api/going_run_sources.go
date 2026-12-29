@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -168,16 +169,29 @@ func (g goingSources) addRows(rows goingReadRows, items []any) {
 			kind, _ = row["kind"].(string)
 		}
 		id, _ := row[rows.id].(string)
-		switch kind {
-		case "document":
-			g.add(sourceDocument, id)
-		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourceSession:
-			g.add(kind, id)
+		if !rowDeleted(row) {
+			switch kind {
+			case "document":
+				g.add(sourceDocument, id)
+			case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourceSession:
+				g.add(kind, id)
+			}
 		}
 		if replies, _ := row["replies"].([]any); len(replies) != 0 {
 			g.addRows(goingReadRows{kind: cmp.Or(rows.replies, kind), id: rows.id}, replies)
 		}
 	}
+}
+
+// rowDeleted says whether a row the agent read is of a comment, a message or a document that was
+// already deleted when it read it. The answer cites no such row, so it is no source of the answer:
+// recorded as one, it would withhold the whole answer from a reader who lost nothing.
+func rowDeleted(row map[string]any) bool {
+	if deleted, isFlag := row["deleted"].(bool); isFlag && deleted {
+		return true
+	}
+	at, isText := row["deleted_at"].(string)
+	return isText && at != ""
 }
 
 func (g goingSources) addEvents(items []any) {
@@ -407,7 +421,85 @@ func (s *server) goingRunSights(ctx context.Context, reader model.Actor, runs []
 		}
 		sights[run] = sight
 	}
+	unlisted := slices.DeleteFunc(slices.Clone(runs), func(run string) bool { return sights[run].listed })
+	if len(unlisted) > 0 {
+		named, err := s.runWordsSights(ctx, reader, unlisted)
+		if err != nil {
+			return nil, err
+		}
+		for run, hidden := range named {
+			sights[run] = goingRunSight{madeFrom: make(goingSources), hidden: hidden}
+		}
+	}
 	return sights, nil
+}
+
+// runWordsSights judges a run that recorded no source, which every run made before the sources
+// were recorded did, and which a run that read nothing still does. The words it shows are
+// withheld when they name an issue or a project that the reader may not see.
+func (s *server) runWordsSights(ctx context.Context, reader model.Actor, runs []string) (map[string]bool, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select r.id::text, coalesce(r.words, ''),
+			coalesce((select string_agg(e.data::text, E'\n') from going_run_events e where e.run_id = r.id), '')
+		from going_runs r where r.id = any($1::uuid[])`, runs)
+	if err != nil {
+		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)
+	}
+	said := map[string][2]string{}
+	var run, words, written string
+	if _, err := pgx.ForEachRow(rows, []any{&run, &words, &written}, func() error {
+		said[run] = [2]string{words, written}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)
+	}
+	hidden := map[string]bool{}
+	for run, pair := range said {
+		shown, err := s.readableWords(ctx, reader, pair[1], pair[0])
+		if err != nil {
+			return nil, err
+		}
+		hidden[run] = !shown
+	}
+	return hidden, nil
+}
+
+var goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
+
+// readableWords says whether the words of a run may be shown to the reader when no source of them
+// was recorded. An issue key or a project key that the run wrote and the question does not name
+// must be one the reader may see; the person's own words are theirs whatever happens to the project.
+func (s *server) readableWords(ctx context.Context, reader model.Actor, reply, words string) (bool, error) {
+	if strings.TrimSpace(reply) == "" {
+		return true, nil
+	}
+	typed := strings.ToUpper(words)
+	typedIssues, typedProjects := goingWordsKey.FindAllString(typed, -1), goingWordsProject.FindAllString(typed, -1)
+	issues := slices.DeleteFunc(goingWordsKey.FindAllString(reply, -1), func(key string) bool { return slices.Contains(typedIssues, key) })
+	projects := slices.DeleteFunc(goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(reply, " "), -1),
+		func(key string) bool { return slices.Contains(typedProjects, key) })
+	if len(issues) == 0 && len(projects) == 0 {
+		return true, nil
+	}
+	viewer, err := s.viewerOf(ctx, reader)
+	if err != nil {
+		return false, err
+	}
+	visibility := access.VisibilityArgument(viewer)
+	var hidden bool
+	if len(issues) > 0 {
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select from unnest($1::text[]) wanted(key)
+			where not exists (select from issues i where i.key = wanted.key and `+access.IssueProjectClause("i.key", "$2")+`))`,
+			issues, visibility).Scan(&hidden); err != nil || hidden {
+			return false, err
+		}
+	}
+	if len(projects) > 0 {
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select from projects p where p.key = any($1::text[])
+			and not `+access.ProjectClause("p.key", "$2")+`)`, projects, visibility).Scan(&hidden); err != nil || hidden {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (s *server) hiddenSources(ctx context.Context, reader model.Actor, wanted goingSources) (goingSources, error) {
