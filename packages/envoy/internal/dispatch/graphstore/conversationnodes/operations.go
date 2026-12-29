@@ -660,22 +660,37 @@ func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[strin
 
 // place is the rank that stands key, under parent (under being the address the write named it by),
 // right after the node after names, first under parent where after names parent itself, or after
-// every node under parent where after is empty (graphstore.PlaceRank).
+// every node under parent where after is empty (graphstore.PlaceRank). A node after names that
+// not every reader of the issue sees, a post its author alone sees, is refused like one that does
+// not stand under parent.
 func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
+	refused := refuse(apicode.UnderInput, "%s", AfterRefused("a "+key.kind, under, after))
 	place := graphstore.TreePlace{ParentKind: parent.kind, ParentID: parent.id}
 	if after != "" {
 		named, ok := b.treeNode(after)
 		if !ok {
-			return "", refuse(apicode.UnderInput, "%s", AfterRefused("a "+key.kind, under, after))
+			return "", refused
 		}
 		place.AfterKind, place.AfterID = named.kind, named.id
+		if !place.First() {
+			var shown bool
+			if err := b.tx.QueryRow(ctx, `
+				select exists (select from graph_nodes n
+					where n.kind = $1 and n.id = $2 and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)
+			`, named.kind, named.id, graphstore.VisibilityProject).Scan(&shown); err != nil {
+				return "", fmt.Errorf("read who sees the %s %s: %w", named.kind, named.id, err)
+			}
+			if !shown {
+				return "", refused
+			}
+		}
 	}
 	position, found, err := graphstore.PlaceRank(ctx, b.tx, place, key.kind, key.id, b.at)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", refuse(apicode.UnderInput, "%s", AfterRefused("a "+key.kind, under, after))
+		return "", refused
 	}
 	return position, nil
 }
