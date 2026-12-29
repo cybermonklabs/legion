@@ -10,8 +10,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_BYTES = 64_000
 PINNED = re.compile(r"\./\.github/(?!.*\.\.).+|docker://.+@sha256:[0-9a-f]{64}|[^@:]+@[0-9a-f]{40}")
-ENV_FILE_WRITE = re.compile(r'(?:>|\btee\b[^\n]*)[ \t]*"?\$(?:GITHUB_ENV\b|\{GITHUB_ENV[}:])')
-BEP_DIR_WRITE = re.compile(r"\bBEP_DIR=.*" + ENV_FILE_WRITE.pattern)
+# A shell write to a file the runner reads after the step: GitHub applies a background step's
+# writes to these only at the wait that names it.
+RUNNER_FILE = r"GITHUB_(?:ENV|PATH|OUTPUT)"
+RUNNER_FILE_WRITE = re.compile(r'(?:>|\btee\b[^\n]*)[ \t]*"?\$(?:' + RUNNER_FILE + r'\b|\{' + RUNNER_FILE + r'[}:?])')
+BEP_DIR_WRITE = re.compile(r'\bBEP_DIR=.*(?:>|\btee\b[^\n]*)[ \t]*"?\$(?:GITHUB_ENV\b|\{GITHUB_ENV[}:?])')
 RULES = f"""
 Pin each action and reusable workflow to a full commit (owner/name@<40 hex characters>) and each
 image to its digest (docker://name@sha256:<64 hex characters>). A local path starts with ./.github/
@@ -155,7 +158,7 @@ class BackgroundStepsTest(unittest.TestCase):
             "a foreground step must write BEP_DIR to $GITHUB_ENV before request validation",
         )
 
-    def test_background_steps_have_ids_and_later_waits_and_do_not_write_github_env(self):
+    def test_background_steps_have_ids_and_later_waits_and_write_no_runner_file(self):
         for path in workflows(ROOT):
             jobs = yaml.safe_load(path.read_bytes())["jobs"]
             for job_id, job in jobs.items():
@@ -173,10 +176,10 @@ class BackgroundStepsTest(unittest.TestCase):
                                 wait == step_id or (isinstance(wait, list) and step_id in wait)
                                 for wait in waits
                             )
-                            or any(later.get("wait-all") is True for later in later_steps),
+                            or any("wait-all" in later and later["wait-all"] in (None, True) for later in later_steps),
                             f"background step {step_id} needs a later wait",
                         )
                         self.assertNotRegex(
-                            shell_run(step), ENV_FILE_WRITE,
-                            "background step must not write to $GITHUB_ENV",
+                            shell_run(step), RUNNER_FILE_WRITE,
+                            "background step must not write to $GITHUB_ENV, $GITHUB_PATH or $GITHUB_OUTPUT",
                         )
