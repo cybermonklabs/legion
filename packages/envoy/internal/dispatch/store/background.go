@@ -258,7 +258,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+	if w.queue.mayStand(w.turn, elsewhere) {
 		return true, nil
 	}
 	return false, w.pauseStep(ctx, elsewhere, time.Hour)
