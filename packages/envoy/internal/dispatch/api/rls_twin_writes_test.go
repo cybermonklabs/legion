@@ -17,10 +17,14 @@ import (
 )
 
 var twinNoise = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d(:\d\d)?)?`)
-var twinReadMS = regexp.MustCompile(`("read_ms"\s*:\s*)[0-9]+`)
+
+var twinMeasured = map[string][]string{
+	"near_copy_checks": {"read_ms"},
+	"related_checks":   {"keyword_ms", "meaning_ms", "total_ms"},
+}
 
 func twinScrub(text string) string {
-	return strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`).Replace(twinReadMS.ReplaceAllString(twinNoise.ReplaceAllString(text, "X"), "${1}0"))
+	return strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`).Replace(twinNoise.ReplaceAllString(text, "X"))
 }
 func twinStored(t *testing.T, database *store.Store) map[string][]string {
 	t.Helper()
@@ -31,8 +35,12 @@ func twinStored(t *testing.T, database *store.Store) map[string][]string {
 	}
 	all := map[string][]string{}
 	for _, table := range tables {
+		value := "to_jsonb(x)"
+		for _, measured := range twinMeasured[table] {
+			value = "case when x." + measured + " is null then " + value + " else jsonb_set(" + value + ", '{" + measured + "}', '0'::jsonb, false) end"
+		}
 		var rows []string
-		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(to_jsonb(x)::text), '{}') from `+table+` x`).Scan(&rows); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg((`+value+`)::text), '{}') from `+table+` x`).Scan(&rows); err != nil {
 			t.Fatalf("read %s: %v", table, err)
 		}
 		for index := range rows {

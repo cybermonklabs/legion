@@ -34,7 +34,7 @@ func TestAThreadReadItsReaderLeavesGivesItsConnectionBack(t *testing.T) {
 	}
 
 	var backend uint32
-	if err := served.deps.Store.Pool.QueryRow(store.WithSystemWork(t.Context()), `select pg_backend_pid()`).Scan(&backend); err != nil {
+	if err := served.deps.Store.Pool.QueryRow(store.WithViewer(t.Context(), store.Viewer{Open: true}), `select pg_backend_pid()`).Scan(&backend); err != nil {
 		t.Fatalf("read the one connection's backend: %v", err)
 	}
 	holder, err := database.Pool.Begin(t.Context())
