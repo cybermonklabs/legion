@@ -40,6 +40,7 @@ type releasePassEnv struct {
 const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
+	workflowStepOrderReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -71,6 +72,12 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
+		},
+	},
+	workflowStepOrderReleasePass: {
+		Name: readiness.PassWorkflowStepOrderFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowStepOrder(ctx)
 		},
 	},
 	decisionsReleasePass: {

@@ -74,45 +74,56 @@ type IssueFirstRuns struct {
 // answers them in the order they happened, as IssuesStepReads does, and the runs of a task it
 // leaves out all came after the ones it answers, so each attempt is the one IssuesStepReads gives.
 //
-// It reads the `part_of` tuples into the issues as readSteps does and each run's node row to rank
-// the runs, but the database ranks them and sends none past the limit. The rank orders starts as
-// the text StepWrite stores (moment: UTC, RFC 3339 to the nanosecond), its fraction padded to nine
-// digits so the text sorts as the time does, and ids byte by byte, as compareRuns orders both.
+// The order indexes bound each task's run read before it fetches the node payloads. Group counts,
+// the issue's exact total and the retained nodes come from one statement snapshot.
+// Decode borrowed node bytes before advancing the row iterator.
 func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, planned map[string][]string, limit int) (map[string]IssueFirstRuns, error) {
-	issues, tasks, places := []string{}, []string{}, []int{}
-	for issue, named := range planned {
-		for place, task := range named {
-			issues, tasks, places = append(issues, issue), append(tasks, task), append(places, place)
-		}
-	}
-	started := `n.attributes->>'` + AttributeStartedAt + `'`
 	rows, err := q.Query(ctx, `
-		with ran as (
-			select t.to_id as issue, n.id, coalesce(n.attributes->>'`+AttributeTask+`', '') as task,
-				row_number() over (partition by t.to_id order by
-					coalesce((n.attributes->>'`+AttributeGeneration+`')::bigint, 0),
-					left(`+started+`, 19) || rpad(split_part(split_part(`+started+`, '.', 2), 'Z', 1), 9, '0') collate "C" nulls first,
-					n.id collate "C") as happened
-			from workflow_tuples t
-			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-			where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
-				and t.from_kind = '`+KindStep+`' and t.asserted
-		), tasked as (
-			select ran.issue, ran.id, ran.happened, p.place as planned,
-				min(ran.happened) over (partition by ran.issue, ran.task) as first_run
-			from ran
-			left join unnest($2::text[], $3::text[], $4::int[]) as p(issue, task, place)
-				on p.issue = ran.issue and p.task = ran.task
-		), ranked as (
-			select issue, id, count(*) over (partition by issue) as runs,
-				row_number() over (partition by issue order by planned nulls last, first_run, happened) as place
-			from tasked
+		with selected as materialized (
+			select c.issue, c.runs, chosen.id
+			from workflow_step_counts c
+			cross join lateral (
+				with planned as materialized (
+					select task, max(place) as place
+					from jsonb_array_elements_text($2::jsonb->c.issue) with ordinality as p(task, place)
+					group by task
+				), planned_groups as materialized (
+					select g.*, p.place
+					from planned p cross join lateral (
+						select * from workflow_step_groups where issue = c.issue and task = p.task limit 1
+					) g
+				), unplanned_groups as (
+					select g.*, null::bigint as place
+					from workflow_step_groups g
+					where g.issue = c.issue and g.task <> all(array(select task from planned))
+					order by g.generation, g.started, g.id
+					limit greatest(0, $3::bigint - (select coalesce(sum(runs), 0) from planned_groups))
+				), ranked_groups as (
+					select task, $3::bigint - coalesce(sum(runs) over (
+						order by place nulls last, generation, started, id
+						rows between unbounded preceding and 1 preceding
+					), 0) as remaining
+					from (select * from planned_groups union all select * from unplanned_groups) groups
+				)
+				select r.id
+				from ranked_groups g
+				cross join lateral (
+					select o.id from workflow_step_order o where o.issue = c.issue and o.task = g.task
+					order by o.generation, o.started, o.id
+					limit greatest(0, g.remaining)
+				) r
+				where g.remaining > 0
+			) chosen
+			where c.issue = any($1)
 		)
 		select r.issue, n.id, n.attributes, n.made_by, n.made_at, r.runs
-		from ranked r
-		join workflow_nodes n on n.kind = '`+KindStep+`' and n.id = r.id
-		where r.place <= $5
-	`, keys, issues, tasks, places, limit)
+		from selected r
+		cross join lateral (
+			select id, attributes, made_by, made_at from workflow_nodes
+			where kind = '`+KindStep+`' and id = r.id collate "default"
+			limit 1
+		) n
+	`, keys, planned, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read the first steps of %d issues: %w", len(keys), err)
 	}
@@ -120,7 +131,7 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 	steps, runs := map[string][]Step{}, map[string]int{}
 	for rows.Next() {
 		var issue, id string
-		var attributes, madeBy []byte
+		var attributes, madeBy pgtype.DriverBytes
 		var madeAt time.Time
 		var count int
 		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt, &count); err != nil {

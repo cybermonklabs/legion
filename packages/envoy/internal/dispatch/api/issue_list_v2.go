@@ -84,7 +84,12 @@ func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := issuesFirstStepRecords(r.Context(), s.deps.Store.Pool, keys, maxListLimit)
+	var read map[string]firstStepRecords
+	err := s.inReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		var err error
+		read, err = issuesFirstStepRecords(r.Context(), tx, keys, maxListLimit)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the steps of the listed issues: %w", err))
 		return false

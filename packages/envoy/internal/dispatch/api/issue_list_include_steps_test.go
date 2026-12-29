@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type includedStepsRow struct {
@@ -414,6 +416,7 @@ type returnedRows struct {
 
 type returnedStatement struct {
 	sql  string
+	args []any
 	rows int64
 }
 
@@ -431,30 +434,33 @@ func (r *returnedRows) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 	if ctx.Value(countedRead{}) == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, returnedRowsSQL{}, data.SQL)
+	return context.WithValue(ctx, returnedRowsSQL{}, returnedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
 }
 
 func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	sql, counted := ctx.Value(returnedRowsSQL{}).(string)
+	statement, counted := ctx.Value(returnedRowsSQL{}).(returnedStatement)
 	if !counted {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.sent = append(r.sent, returnedStatement{sql: sql, rows: data.CommandTag.RowsAffected()})
+	statement.rows = data.CommandTag.RowsAffected()
+	r.sent = append(r.sent, statement)
 }
 
 func readsRunNodes(sql string) bool {
-	return strings.Contains(sql, "workflow_nodes") && strings.Contains(sql, "from_kind = '"+workflowstore.KindStep+"'")
+	return strings.Contains(sql, "workflow_nodes") &&
+		(strings.Contains(sql, "from_kind = '"+workflowstore.KindStep+"'") || strings.Contains(sql, "workflow_step_order"))
 }
 
 func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.T) {
 	t.Parallel()
 	counter := &returnedRows{}
-	handler, _, _ := newTestServer(t, testServerOptions{tracer: counter})
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: counter})
 	createTestProject(t, handler, "LEG")
+	const stepLimit = 200
 	ran := map[string]int{}
-	for index, runs := range []int{maxListLimit + 30, maxListLimit + 30, 3, 0} {
+	for index, runs := range []int{stepLimit + 30, stepLimit + 30, 3, 0} {
 		title := []string{"Rework the parser", "Profile the cache", "Fix the login form", "Plan the release"}[index]
 		issue := createProjectIssue(t, handler, "LEG", title, "")
 		ran[issue] = runs
@@ -464,7 +470,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 	}
 	sendable := 0
 	for _, runs := range ran {
-		sendable += min(runs, maxListLimit)
+		sendable += min(runs, stepLimit)
 	}
 
 	for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG"} {
@@ -472,7 +478,11 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 		if response := countedGet(t, handler, list); response.Code != http.StatusOK {
 			t.Fatalf("%s answered %d %s, want 200", list, response.Code, response.Body.String())
 		}
-		for _, statement := range counter.take() {
+		plainReads := counter.take()
+		if len(plainReads) == 0 {
+			t.Fatalf("%s, without include=steps, recorded no database statement", list)
+		}
+		for _, statement := range plainReads {
 			if readsRunNodes(statement.sql) {
 				t.Fatalf("%s, without include=steps, read the nodes of runs: %s", list, statement.sql)
 			}
@@ -493,8 +503,8 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 			t.Fatalf("%s answered %d rows, want %d", included, len(page.Items), len(ran))
 		}
 		for _, row := range page.Items {
-			if written := ran[row.Key]; row.Steps == nil || row.StepCount == nil || len(*row.Steps) != min(written, maxListLimit) || *row.StepCount != written {
-				t.Errorf("%s gives %s other steps or another step_count than the first %d of its %d runs", included, row.Key, min(written, maxListLimit), written)
+			if written := ran[row.Key]; row.Steps == nil || row.StepCount == nil || len(*row.Steps) != min(written, stepLimit) || *row.StepCount != written {
+				t.Errorf("%s gives %s other steps or another step_count than the first %d of its %d runs", included, row.Key, min(written, stepLimit), written)
 			}
 		}
 
@@ -507,8 +517,23 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 		if len(reads) != 1 {
 			t.Fatalf("%s sent %d statements that read the nodes of runs, want 1", included, len(reads))
 		}
-		if reads[0].rows > int64(sendable) {
-			t.Errorf("%s took %d runs from the database for the %d it sends, the first %d of each issue's runs: %s", included, reads[0].rows, sendable, maxListLimit, reads[0].sql)
+		if reads[0].rows != int64(sendable) {
+			t.Errorf("%s took %d runs from the database for the %d it sends, the first %d of each issue's runs: %s", included, reads[0].rows, sendable, stepLimit, reads[0].sql)
+		}
+		var plan []byte
+		statement := reads[0]
+		if err := database.Pool.QueryRow(t.Context(),
+			"explain (analyze, buffers, timing off, format json) "+statement.sql, statement.args...).Scan(&plan); err != nil {
+			t.Fatalf("%s: explain the mounted run query: %v", included, err)
+		}
+		var visits float64
+		for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, plan)) {
+			if node.Relation == "workflow_nodes" {
+				visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+			}
+		}
+		if visits != float64(sendable) {
+			t.Errorf("%s visited %.0f workflow node rows for the %d runs it sends:\n%s", included, visits, sendable, plan)
 		}
 	}
 }
@@ -567,6 +592,93 @@ func TestIssueListIncludeStepsSendsTheFirstRunsOfTheStepsRoutesOrderPastThePage(
 			t.Errorf("%s gives %s the runs %v, want the runs %v that %s answers: the newest plan's tasks y and x, then z and w in the order of their first runs, each task's runs by generation, then start, a run with no start first, then id", list, busy, runIDs(t, list, *row.Steps), runIDs(t, own, runs.Items), own)
 		}
 	}
+}
+
+func TestIssueListIncludeStepsStopsWithinTheUnplannedTasks(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestProject(t, handler, "LEG")
+	issue := createProjectIssue(t, handler, "LEG", "An issue crossing the cap in its unplanned tasks", "")
+	daemon := daemonSessionOf("LEG")
+	second := time.Date(0, time.January, 2, 3, 4, 5, 0, time.UTC)
+	write := func(task string, start any, state string) string {
+		t.Helper()
+		id := uuid.NewString()
+		record := map[string]any{
+			"actor": daemon, "task": task, "step": 1, "kind": "step", "role": "implementer", "generation": 1,
+		}
+		if state != "missing" {
+			record["started_at"] = start
+		}
+		putStepOK(t, handler, issue, id, record)
+		return id
+	}
+	later := write("fractional", second.Add(120*time.Millisecond), "stated")
+	earlier := write("fractional", second.Add(100*time.Millisecond), "stated")
+	missing := write("missing", nil, "missing")
+	null := write("null", nil, "stated")
+	undated := []string{missing, null}
+	slices.Sort(undated)
+	want := append(undated, earlier, later)
+	for i := range 202 {
+		id := write(fmt.Sprintf("task-%d", i), second.Add(time.Duration(i+1)*time.Second), "stated")
+		if i < 196 {
+			want = append(want, id)
+		}
+	}
+	for _, path := range []string{"/api/v2/projects/LEG/issues?include=steps", "/api/v2/issues?project=LEG&include=steps"} {
+		row := listedRows(t, handler, path)[issue]
+		if row.StepCount == nil || *row.StepCount != 206 || row.Steps == nil {
+			t.Fatalf("%s has no run list or an incorrect total for %s: %+v", path, issue, row)
+		}
+		if got := runIDs(t, path, *row.Steps); !slices.Equal(got, want) {
+			t.Errorf("%s gives %v runs starting %v and ending %v, want 200 starting %v and ending %s",
+				path, len(got), got[:min(len(got), 4)], got[max(0, len(got)-1):], want[:4], want[199])
+		}
+	}
+}
+
+func TestIssueListIncludeStepsKeepsThePlansSnapshot(t *testing.T) {
+	t.Parallel()
+	probe := &holdConversationStatement{prefix: "\n\t\twith selected as materialized ("}
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: probe})
+	createTestProject(t, handler, "LEG")
+	issue := createProjectIssue(t, handler, "LEG", "An issue with a newly ordered run", "")
+	plan, daemon := uuid.NewString(), daemonSessionOf("LEG")
+	writePlan := func(version int, first, second string) {
+		t.Helper()
+		putPlanRecordOK(t, handler, issue, plan, map[string]any{
+			"actor": daemon, "generation": 1, "source": "owner", "artifact_id": uuid.NewString(), "version": version,
+			"tasks": []map[string]any{
+				{"id": first, "steps": []string{"implementer"}, "needs": []string{}},
+				{"id": second, "steps": []string{"implementer"}, "needs": []string{}},
+			},
+		})
+	}
+	writePlan(1, "a", "b")
+	old := startRun(t, handler, "LEG", issue, "a", "implementer", 1, 1, stepStart)
+	var added string
+	write := func() {
+		writePlan(2, "b", "a")
+		added = startRun(t, handler, "LEG", issue, "b", "implementer", 1, 1, stepStart.Add(time.Minute))
+	}
+	probe.before.Store(&write)
+	path := "/api/v2/issues?key=" + issue + "&include=steps"
+	want := func(row includedStepsRow, ids ...string) {
+		t.Helper()
+		if row.StepCount == nil || *row.StepCount != len(ids) || row.Steps == nil {
+			t.Fatalf("the list must give exactly %d runs of %s, got %+v", len(ids), issue, row)
+		}
+		if got := runIDs(t, path, *row.Steps); !slices.Equal(ids, got) {
+			t.Errorf("runs = %v, want %v", got, ids)
+		}
+	}
+	during := listedRows(t, handler, path)[issue]
+	if added == "" {
+		t.Fatal("the writer did not run between the plan read and the run read")
+	}
+	want(during, old)
+	want(listedRows(t, handler, path)[issue], added, old)
 }
 
 func TestIssueListIncludeStepsPagesAreThePlainPagesWithEachRowsOwnSteps(t *testing.T) {
