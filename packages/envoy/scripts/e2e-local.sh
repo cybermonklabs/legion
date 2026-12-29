@@ -1329,7 +1329,14 @@ fi
 # message of theirs is the no-cursor session's; the window's own sleep runs beside them and is
 # waited for before its frames are read. The first session's render and its checks leave out the
 # one message the window sent, so they read the envelopes the run gave them before this overlap.
-nocursor_window_start_ms=$(($(date +%s%N) / 1000000))
+# Milliseconds since boot, from /proc/uptime in 10 ms steps: a step of the wall clock does not move
+# it, so the length printed for the window is the one its sleep waited.
+uptime_ms() {
+  local up
+  read -r up _ </proc/uptime
+  printf '%s\n' "$((${up%.*} * 1000 + 10#${up#*.} * 10))"
+}
+nocursor_window_start_ms=$(uptime_ms)
 sleep 5 &
 nocursor_window_sleep_pid=$!
 readonly nocursor_topic="notifications.agent.${nocursor_session_id}"
@@ -1620,7 +1627,7 @@ E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
   '
 
 wait "$nocursor_window_sleep_pid"
-nocursor_window_ms=$(($(date +%s%N) / 1000000 - nocursor_window_start_ms))
+nocursor_window_ms=$(($(uptime_ms) - nocursor_window_start_ms))
 printf 'no-cursor window: %s was watched for %s ms after its relaunch\n' "$nocursor_session_id" "$nocursor_window_ms"
 if [[ "$(wc -l <"$nocursor_frames_file")" != "1" ]]; then
   printf 'ERR: %s wrote %s frames after a registration carrying no resume, not the one this window pins: it took a message twice. A session writes a frame once, whatever the transport offers it.\n' \
