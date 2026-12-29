@@ -57,18 +57,20 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         return {
           handoff: () => {
             startHandoff()
-            answerBtw(
-              btw,
-              options.ask,
-              (target, result) =>
-                lost.watch(
-                  target,
-                  result,
-                  acceptingSessionId,
-                  options.reply(target, result, acceptingSessionId),
-                ),
-              warn,
-              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
+            void writes.track(
+              answerBtw(
+                btw,
+                options.ask,
+                (target, result) =>
+                  lost.watch(
+                    target,
+                    result,
+                    acceptingSessionId,
+                    options.reply(target, result, acceptingSessionId),
+                  ),
+                warn,
+                () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
+              ),
             )
           },
         }
