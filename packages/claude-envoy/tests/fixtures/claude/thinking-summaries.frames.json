@@ -488,7 +488,8 @@
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
           }
         ],
         "role": "assistant",
@@ -526,13 +527,15 @@
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
           }
         ],
         "role": "assistant",
@@ -570,13 +573,15 @@
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
           }
         ],
         "role": "assistant",
@@ -727,13 +732,15 @@
               "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
               "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
               "toolName": "Read",
-              "type": "tool-call"
+              "type": "tool-call",
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
             },
             {
               "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
               "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
               "toolName": "Read",
-              "type": "tool-call"
+              "type": "tool-call",
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
             }
           ],
           "role": "assistant",
