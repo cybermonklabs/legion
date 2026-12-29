@@ -34,4 +34,8 @@
 
 - **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
 
+- **Edits of merged migrations.** Before you accept a change to a statement or a `-- pgmigrate:` line of a merged Dispatch migration, check that the migration has not run on a deployed database, or that it failed there.
+  A file that a baseline covers has run on every deployed database.
+  "Migration guardrails" in the [store's README](../../packages/envoy/internal/dispatch/store/README.md#migration-guardrails) says how to see that.
+
 - **Changelog fragments.** A change adds the fragments that `CONTRIBUTING.md` asks for and edits no `CHANGELOG.md`.
