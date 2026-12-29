@@ -988,3 +988,49 @@ func TestTwoMovesThatTogetherWouldCloseALoopTakeTheIssueInTurn(t *testing.T) {
 		t.Errorf("the requirements stand in a loop: %v and %v", upperPlace, lowerPlace)
 	}
 }
+
+func TestAMoveUnderAReplyThatStandsBeneathTheNodeIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	post := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	beside := rig.comment("alice", map[string]any{"body": "Another thought."})
+	askUnder := func(requirement nodeOperationAnswer) string {
+		t.Helper()
+		asked := postUnderOnRig(t, rig, graphstore.KindAsk, requirement.Address)
+		if asked.Code != http.StatusCreated {
+			t.Fatalf("an ask under the requirement: status=%d body=%s, want 201", asked.Code, asked.Body.String())
+		}
+		return decodeBody[writtenUnder](t, asked).ID
+	}
+	for _, shape := range []struct {
+		name  string
+		reply func(requirement nodeOperationAnswer) string
+	}{
+		{"a reply to a comment written under it", func(requirement nodeOperationAnswer) string {
+			comment := commentUnderOnRig(t, rig, requirement.Address)
+			return rig.comment("alice", map[string]any{"body": "Agreed.", "reply_to": addressedNode(comment).ID})
+		}},
+		{"a reply to an ask written under it", func(requirement nodeOperationAnswer) string {
+			return rig.comment("alice", map[string]any{"body": "Yes.", "ask_id": askUnder(requirement)})
+		}},
+		{"a reply to the answer to an ask written under it", func(requirement nodeOperationAnswer) string {
+			answer := rig.comment("alice", map[string]any{"body": "Yes.\n\nTonight.", "ask_id": askUnder(requirement)})
+			return rig.comment("alice", map[string]any{"body": "Tonight it is.", "reply_to": addressedNode(answer).ID, "reply_to_block": "b2"})
+		}},
+	} {
+		requirement := rig.requirement("bob", post)
+		reply := shape.reply(requirement)
+		response := rig.send("bob", nodeOp("move", requirement, "under", reply))
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"NODE_UNDER_ITSELF"`) {
+			t.Errorf("move a requirement under %s: status=%d body=%s, want 409 NODE_UNDER_ITSELF", shape.name, response.Code, response.Body.String())
+			continue
+		}
+		if placed := currentPartOf(t, rig.database, graphstore.KindRequirement, addressedNode(requirement.Address).ID); !slices.Equal(placed, []placedUnder{addressedNode(post)}) {
+			t.Errorf("after the refused move under %s, the requirement stands under %v, want %s", shape.name, placed, post)
+		}
+		rig.write("move the requirement under a comment beside it", "bob", nodeOp("move", requirement, "under", beside))
+		if placed := currentPartOf(t, rig.database, graphstore.KindRequirement, addressedNode(requirement.Address).ID); !slices.Equal(placed, []placedUnder{addressedNode(beside)}) {
+			t.Errorf("the move beside leaves the requirement of %s under %v, want %s", shape.name, placed, beside)
+		}
+	}
+}
