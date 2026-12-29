@@ -9,18 +9,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type taskGrantChecksKey struct{}
 
 // ReadTaskGrantChecks checks persisted reservations before an admission transaction opens.
-func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
+func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation,
+	readEvents func(context.Context, string, int64) (dispatch.EventPage, error),
+) (context.Context, error) {
 	if a.taskGrantCurrent == nil || len(reservations) == 0 {
 		return ctx, nil
 	}
 	checked := make(map[string]int64, len(reservations))
-	advanced := make(map[string]int64)
+	var advanced []record.SlotReservation
 	var changed []string
 	for _, reservation := range reservations {
 		if reservation.Project != a.project {
@@ -36,20 +40,36 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		}
 		checked[reservation.ID] = revision
 		if reservation.MoveToActive && revision > 0 {
-			advanced[reservation.Issue] = revision
+			advanced = append(advanced, reservation)
 			changed = append(changed, reservation.Issue)
 		}
 	}
 	if len(changed) != 0 {
 		ctx = a.ReadTaskAdmission(ctx, changed)
 		readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
-		for key, revision := range advanced {
-			read := readings[key]
-			if read.err == nil && read.revision == revision && read.status == "in_progress" && read.canResumeInSlot {
-				read.facts.Eligible = true
-				read.parent = read.boundParent
-				readings[key] = read
+		for _, reservation := range advanced {
+			read := readings[reservation.Issue]
+			if read.err != nil || read.status != "in_progress" || !read.canResumeInSlot {
+				continue
 			}
+			revision := checked[reservation.ID]
+			if read.revision != revision {
+				if read.revision != revision+1 || !read.facts.Eligible {
+					continue
+				}
+				asker := record.OwnWriteAsker{Issue: reservation.Issue, ReadingSeq: reservation.Revision, Status: "in_progress"}
+				fenced, err := intake.ReadOwnWriteFence(ctx, readEvents, asker, revision)
+				if err != nil {
+					return ctx, fmt.Errorf("read the fence after the admission of %s at revision %d: %w", reservation.Issue, revision, err)
+				}
+				if !fenced {
+					continue
+				}
+				checked[reservation.ID] = read.revision
+			}
+			read.facts.Eligible = true
+			read.parent = read.boundParent
+			readings[reservation.Issue] = read
 		}
 	}
 	return context.WithValue(ctx, taskGrantChecksKey{}, checked), nil

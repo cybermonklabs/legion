@@ -3,6 +3,7 @@ package intake
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -67,4 +68,31 @@ func FenceOwnWrite(ctx context.Context, client dispatch.Client, held record.OwnW
 		return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)
 	}
 	return nil
+}
+
+// ReadOwnWriteFence proves the next issue event fences the write that already committed at after.
+func ReadOwnWriteFence(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), asker record.OwnWriteAsker, after int64) (bool, error) {
+	page, err := read(ctx, asker.Issue, after)
+	if err != nil {
+		return false, err
+	}
+	if len(page.Events) != 1 {
+		return false, nil
+	}
+	var event dispatchEvent
+	if err := json.Unmarshal(page.Events[0], &event); err != nil {
+		return false, err
+	}
+	if event.ID <= 0 || event.IssueKey != asker.Issue || event.Seq != after+1 || event.Type != "comment.created" ||
+		!event.daemonActor() || !event.Actor.Proven {
+		return false, nil
+	}
+	var comment struct {
+		Body          string `json:"body"`
+		BodyTruncated bool   `json:"body_truncated"`
+	}
+	if err := json.Unmarshal(event.Payload, &comment); err != nil {
+		return false, err
+	}
+	return !comment.BodyTruncated && comment.Body == asker.Fence(), nil
 }

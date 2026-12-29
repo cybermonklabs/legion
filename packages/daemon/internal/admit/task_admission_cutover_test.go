@@ -177,7 +177,7 @@ func TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror(t *testing.T)
 	if len(pending) != 1 || pending[0].ID != before[0].ID || holdsSlot(t, pool, key) {
 		t.Fatalf("a mirrored status without its checked receipt changed the reservation or granted its slot: %+v", pending)
 	}
-	checked, err := admission.ReadTaskGrantChecks(read, pending)
+	checked, err := admission.ReadTaskGrantChecks(read, pending, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 				values ('legion', $1, 1, 'operator')`, first); err != nil {
 				t.Fatal(err)
 			}
-			checked, err := admission.ReadTaskGrantChecks(read, original)
+			checked, err := admission.ReadTaskGrantChecks(read, original, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +277,7 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 			if len(rows) != 1 || rows[0].Issue != next || rows[0].Index != original[0].Index {
 				t.Fatalf("reservation after workflow checkout refusal = %+v, want %s at index %d", rows, next, original[0].Index)
 			}
-			checked, err = admission.ReadTaskGrantChecks(read, rows)
+			checked, err = admission.ReadTaskGrantChecks(read, rows, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -444,7 +444,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 					t.Errorf("a tick paid the unchecked reservation: owed %d, paid %d", owed, paid)
 				}
 			}
-			ctx, err = admission.ReadTaskGrantChecks(ctx, reservations)
+			ctx, err = admission.ReadTaskGrantChecks(ctx, reservations, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

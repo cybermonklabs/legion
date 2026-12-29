@@ -371,7 +371,7 @@ func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Cont
 	if err != nil {
 		return ctx, err
 	}
-	return w.admission.ReadTaskGrantChecks(ctx, reservations)
+	return w.admission.ReadTaskGrantChecks(ctx, reservations, w.dispatch.EventsPage)
 }
 
 func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {

@@ -378,8 +378,9 @@ type dispatchEvent struct {
 	IssueKey string `json:"issue_key"`
 	Seq      int64  `json:"seq"`
 	Actor    struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Proven bool   `json:"proven"`
 	} `json:"actor"`
 	Notify    *bool           `json:"notify"`
 	Type      string          `json:"type"`

@@ -1415,17 +1415,19 @@ func checkRetainedWaitNews(t *testing.T, d *daemon, pool *store.Pool, issue, pro
 
 func TestNativeAdmissionAndOutboxFenceOrderTheSameIssue(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		grantFirst bool
+		name        string
+		grantFirst  bool
+		personFence bool
 	}{
 		{name: "grant_commits_before_fence", grantFirst: true},
 		{name: "fence_commits_before_grant"},
+		{name: "grant_commits_before_person_copies_fence", grantFirst: true, personFence: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) { runNativeAdmissionOutboxFence(t, tc.grantFirst) })
+		t.Run(tc.name, func(t *testing.T) { runNativeAdmissionOutboxFence(t, tc.grantFirst, tc.personFence) })
 	}
 }
 
-func runNativeAdmissionOutboxFence(t *testing.T, grantFirst bool) {
+func runNativeAdmissionOutboxFence(t *testing.T, grantFirst, personFence bool) {
 	t.Helper()
 	ctx := t.Context()
 	nats := testnats.URL(t)
@@ -1566,10 +1568,16 @@ func runNativeAdmissionOutboxFence(t *testing.T, grantFirst bool) {
 			t.Fatalf("grant first: %+v, want HTTP 200", answer)
 		}
 	}
-	writer := &outbox{pool: pool, records: record.NewStore(), dispatch: client, log: quietLogger()}
-	changed, err := writer.patchStatus(ctx, record.OutboxRow{ID: 836, Issue: issue}, record.OrdinaryStatusWrite("in_progress", "todo", ""), reading)
-	if err != nil || !changed {
-		t.Fatalf("the competing outbox attempt = changed %t, %v, want the same-read fence and reread signal", changed, err)
+	fenceActorKind, fenceActorID := "session", dispatch.DaemonSession(issue)
+	if personFence {
+		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]string{"body": grant.Fence()}, nil)
+		fenceActorKind, fenceActorID = "user", "smoke"
+	} else {
+		writer := &outbox{pool: pool, records: record.NewStore(), dispatch: client, log: quietLogger()}
+		changed, err := writer.patchStatus(ctx, record.OutboxRow{ID: 836, Issue: issue}, record.OrdinaryStatusWrite("in_progress", "todo", ""), reading)
+		if err != nil || !changed {
+			t.Fatalf("the competing outbox attempt = changed %t, %v, want the same-read fence and reread signal", changed, err)
+		}
 	}
 	assertGrant()
 	if starts := countStarts(); starts != 0 {
@@ -1590,8 +1598,8 @@ func runNativeAdmissionOutboxFence(t *testing.T, grantFirst bool) {
 	}
 	var fences int
 	for _, event := range postEvents(t, board.base, board.token, issue) {
-		if event.Type == "comment.created" && event.Payload.Body == grant.Fence() && event.Actor.Kind == "session" &&
-			event.Actor.ID == dispatch.DaemonSession(issue) {
+		if event.Type == "comment.created" && event.Payload.Body == grant.Fence() &&
+			event.Actor.Kind == fenceActorKind && event.Actor.ID == fenceActorID {
 			fences++
 		}
 	}
@@ -1623,24 +1631,47 @@ func runNativeAdmissionOutboxFence(t *testing.T, grantFirst bool) {
 		}
 		return
 	}
-	startObserved := testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return countStarts() >= 1 })
 	type admissionState struct {
-		reservation string
-		slotIndex   int
-		admittedAt  *time.Time
+		reservation         string
+		reservationID       string
+		reservationRevision int64
+		slotIndex           int
+		admittedAt          *time.Time
 	}
-	state, err := store.ReadOnly(ctx, pool, "read the current reservation and slot for the admitted issue",
-		func(ctx context.Context, tx pgx.Tx) (admissionState, error) {
-			var state admissionState
-			err := tx.QueryRow(ctx, `select coalesce(to_jsonb(r)::text, 'null'), coalesce(s.index, -1), s.admitted_at
-				from (values ($1::text)) as target(issue)
-				left join admission_slot_reservations r on r.issue = target.issue
-				left join slots s on s.issue = target.issue`, issue).Scan(&state.reservation, &state.slotIndex, &state.admittedAt)
-			return state, err
-		})
-	if err != nil {
-		t.Fatalf("grant first: read the admission state for %s: %v", issue, err)
+	readAdmissionState := func() admissionState {
+		t.Helper()
+		state, err := store.ReadOnly(ctx, pool, "read the current reservation and slot for the admitted issue",
+			func(ctx context.Context, tx pgx.Tx) (admissionState, error) {
+				var state admissionState
+				err := tx.QueryRow(ctx, `select coalesce(to_jsonb(r)::text, 'null'), coalesce(r.id::text, ''),
+					coalesce(r.dispatch_revision, 0), coalesce(s.index, -1), s.admitted_at
+					from (values ($1::text)) as target(issue)
+					left join admission_slot_reservations r on r.issue = target.issue
+					left join slots s on s.issue = target.issue`, issue).
+					Scan(&state.reservation, &state.reservationID, &state.reservationRevision, &state.slotIndex, &state.admittedAt)
+				return state, err
+			})
+		if err != nil {
+			t.Fatalf("grant first: read the admission state for %s: %v", issue, err)
+		}
+		return state
 	}
+	if personFence {
+		state := testwait.Until(t, "the person's comment to invalidate the original reservation", func() (admissionState, bool) {
+			state := readAdmissionState()
+			return state, countStarts() != 0 || state.reservationID != "" && state.reservationID != original.reservation
+		}, testwait.Span(taskCutoverObservation))
+		current, err := client.IssueRow(ctx, issue)
+		if state.reservationID == "" || state.reservationID == original.reservation || state.reservationRevision != reading.LastSeq+2 ||
+			state.admittedAt != nil || countStarts() != 0 || err != nil || current.Status != "in_progress" || current.LastSeq != reading.LastSeq+2 {
+			t.Fatalf("person copied the fence for reservation %s. Expected a new reservation at sequence %d with no slot or start. "+
+				"current_reservation=%s current_slot_index=%d current_slot_admitted_at=%v starts=%d issue=%+v err=%v",
+				original.reservation, reading.LastSeq+2, state.reservation, state.slotIndex, state.admittedAt, countStarts(), current, err)
+		}
+		return
+	}
+	startObserved := testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return countStarts() >= 1 })
+	state := readAdmissionState()
 	if !startObserved || state.slotIndex != original.slotIndex || state.admittedAt == nil || !state.admittedAt.Equal(original.reservedAt) {
 		t.Fatalf("grant first: did not observe an architect start with the slot from reservation %s (index %d, reserved_at %s). "+
 			"start_observed=%t current_reservation=%s current_slot_index=%d current_slot_admitted_at=%v",
