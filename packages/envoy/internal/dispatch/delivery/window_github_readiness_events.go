@@ -575,12 +575,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		case "push":
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeChecks = "UNKNOWN", nil
+				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
+				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
 				h.o.NonCandidate = false
 			}
 		}
