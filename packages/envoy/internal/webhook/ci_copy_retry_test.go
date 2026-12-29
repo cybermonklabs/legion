@@ -58,7 +58,7 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI))
 	body, delivery := recordedJob(t, "completed"), uuid.NewString()
 	post := func() *httptest.ResponseRecorder { return serveSigned(handler, "workflow_job", delivery, body, "", "") }
 	if result := post(); result.Code != http.StatusServiceUnavailable {
@@ -148,7 +148,7 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	recorder := &perPRCIRecorder{decisions: map[string]cistore.Decision{"2": cistore.DecisionRepeat}}
-	options := []GitHubOption{WithCICopies(true, func() int64 { return epoch }, nil), WithCICopySizeHistogram(sizes)}
+	options := []GitHubOption{WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCICopySizeHistogram(sizes)}
 	if row.followed {
 		options = append(options, WithCISessionFollowers(alwaysFollowCI))
 	}
@@ -272,7 +272,7 @@ func TestCICopyAndReceiptExpireAtTheirOwnBrokerBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI))
 	if result := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", ""); result.Code != http.StatusOK {
 		t.Fatalf("HTTP %d: %s", result.Code, result.Body.String())
 	}
@@ -310,7 +310,7 @@ func TestCICopyRetryAfterBrokerRestartKeepsOriginalReceipt(t *testing.T) {
 	delivery, body := uuid.NewString(), recordedJob(t, "completed")
 	post := func(client *bus.Client) *httptest.ResponseRecorder {
 		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
-			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI), WithMergeState(observer))
+			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI), WithMergeState(observer))
 		return serveSigned(handler, "workflow_job", delivery, body, "", "")
 	}
 	if result := post(rig.client); result.Code != http.StatusServiceUnavailable || len(observer.events) != 1 {

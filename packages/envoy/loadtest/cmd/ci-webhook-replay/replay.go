@@ -26,7 +26,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/githubbody"
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/webhooksig"
 )
 
 const lateTolerance = 100 * time.Millisecond
@@ -531,7 +531,7 @@ func (r *replayer) post(ctx context.Context, class string, d delivery, due time.
 		sum = sha256.Sum256([]byte(copied))
 		line.CopySHA256 = hex.EncodeToString(sum[:])
 	}
-	signature := verify.GithubSignature(r.secret, d.Body)
+	signature := webhooksig.GithubSignature(r.secret, d.Body)
 	if r.sends.Add(1) == r.badAt {
 		signature = breakSignature(signature)
 		line.BadSignature = true
