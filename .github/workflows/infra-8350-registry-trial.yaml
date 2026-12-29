@@ -1,0 +1,75 @@
+name: INFRA-8350 the registry's tests on 15767 merged with main
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: trial
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    env:
+      REPAIRED_HEAD: '49b045aedf9cffc5d675df6c12e3b87539c60312'
+    steps:
+    - name: Free disk space
+      run: |
+        df -h /
+        sudo rm -rf -- \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc \
+          /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+    - name: Check out exact provisional source
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 49b045aedf9cffc5d675df6c12e3b87539c60312
+        fetch-depth: 0
+        filter: blob:none
+        clean: true
+        persist-credentials: false
+    - name: Fetch main's history and name the base
+      shell: bash
+      run: |
+        set -euo pipefail
+        bash bazel/fetch-main-history.sh
+        base=$(git rev-parse HEAD^1); git merge-base --is-ancestor "$base" origin/main; git show -s --format='tested %H parents %P' HEAD
+        printf 'REGISTRY_BASE_SHA=%s\nLEGION_BASE_SHA=%s\nLEGION_BASE_KIND=pull-request\nREGISTRY_MODE=head\nREGISTRY_HEAD_SHA=%s\nTESTED_SHA=%s\n' "$base" "$base" "$REPAIRED_HEAD" "$REPAIRED_HEAD" >> "$GITHUB_ENV"
+    - name: Set up pinned Bazel without remote action-cache credentials
+      uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+    - name: Stage comparison-base snapshots
+      shell: bash
+      run: |
+        set -euo pipefail
+        [[ $(git rev-parse HEAD) == "$REPAIRED_HEAD" && -z $(git status --porcelain) ]]
+        snapshots="$RUNNER_TEMP/change-base"
+        python3 bazel/stage-change-base.py --fetch-missing-blobs "$REGISTRY_BASE_SHA" "$snapshots"
+        [[ -z $(git status --porcelain) ]]
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+    - name: Build and test the registry
+      shell: bash
+      run: |
+        set -uo pipefail
+        o="$RUNNER_TEMP/out"; mkdir -p "$o"; b=$(command -v bazel); R=//tools/moves/registry; bad=0
+        go() { local n=$1 s; shift; s=$SECONDS; "$b" "$@" --config=ci --nokeep_going --color=no --curses=no > "$o/$n.log" 2>&1; local r=$?; echo "RESULT $n: exit $r, $((SECONDS - s)) s"; (( r == 0 )) || { bad=1; grep -aE '^ERROR|FAILED|Error' "$o/$n.log" | cut -c1-600 | head -20; tail -40 "$o/$n.log" | cut -c1-600; }; }
+        go gazelle_cache build $R:gazelle_cache
+        go format_report build $R:format_report
+        go tests test --test_output=all $R:registry_format_test $R:registry_fold_test $R:registry_fixtures_test $R:registry_test $R:inputs_loads_test $R:registry_test_files_test $R:registry_head_files_test $R:patch_build_files_test
+        grep -aE '^//tools/moves|^--- |^Executed' "$o/tests.log" | cut -c1-200
+        exit $bad
+    - name: Upload measurement artifacts
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: registry-trial-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/out
+        retention-days: 14
+        include-hidden-files: true
+        if-no-files-found: error
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-registry-trial-49b045aedf9c
