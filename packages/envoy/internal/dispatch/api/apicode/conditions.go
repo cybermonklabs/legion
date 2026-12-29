@@ -49,6 +49,7 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	//carry:part agents_conditions.go
 )
 
 var (
@@ -135,6 +136,7 @@ var (
 //carry:part issues_conditions.go
 //carry:part deploys_conditions.go
 //carry:part posts_conditions.go
+//carry:part agents_conditions.go
 )
 
 //carry:part posts_conditions.go
@@ -236,8 +238,6 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
-	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
-	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	//carry:part documents_conditions.go
 	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
 	// of the slots of the reads one process runs at once within its wait, or whose read of the

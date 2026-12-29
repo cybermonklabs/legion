@@ -1,24 +1,80 @@
-import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import type { StatusValue } from "@legion/design/forms";
+import { Icon, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCloseOnNavigation } from "../shell/useDialog";
-import { SubagentList, TodoList } from "./ActivityLists";
+import { PLAN_LOOKS, StateMark, SUBAGENT_LOOKS, SubagentList, TodoList } from "./ActivityLists";
 import {
   type Activity,
   currentEntry,
+  failedWords,
   hasPlan,
   hasSubagents,
-  planWords,
-  subagentsWords,
+  planCount,
+  runningWords,
+  subagentCountWords,
+  tellingState,
   withEndedOf,
 } from "./activity";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
-function planPillWords(plan: NonNullable<Activity["plan"]>): string {
-  const current = currentEntry(plan);
-  return current === undefined ? planWords(plan) : `${planWords(plan)} · ${current.content}`;
+const PALE = "text-text-disabled";
+
+interface PillWords {
+  readonly count: string;
+  readonly current?: string | undefined;
+  readonly mark: StatusValue | "begun" | "turning";
+  readonly state?: string | undefined;
+  readonly unit?: string | undefined;
 }
+
+function todoWords(plan: NonNullable<Activity["plan"]>): PillWords {
+  const { done, total } = planCount(plan);
+  const current = currentEntry(plan);
+  const begun = done > 0 || current?.status === "in_progress";
+  return {
+    count: `${done}/${total}`,
+    current: current?.content,
+    mark: done === total ? PLAN_LOOKS.completed.mark : begun ? "begun" : PLAN_LOOKS.pending.mark,
+    unit: "done",
+  };
+}
+
+function subagentWords(frame: NonNullable<Activity["subagents"]>): PillWords {
+  const state = tellingState(frame);
+  return {
+    count: subagentCountWords(frame),
+    mark: state === "running" ? "turning" : SUBAGENT_LOOKS[state].mark,
+    state: state === "failed" ? failedWords(frame) : runningWords(frame),
+  };
+}
+
+function PillMark({ mark }: Pick<PillWords, "mark">): ReactNode {
+  if (typeof mark !== "string") return <StateMark mark={mark} />;
+  const turning = mark === "turning";
+  return (
+    <svg
+      aria-hidden="true"
+      className={`size-4 shrink-0 text-accent ${turning ? "animate-spin motion-reduce:animate-none" : ""}`}
+      data-pill-mark={mark}
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeWidth="1.5"
+      viewBox="0 0 16 16"
+    >
+      <circle cx="8" cy="8" r="5.5" strokeOpacity={turning ? 0.25 : 1} />
+      {turning ? (
+        <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" />
+      ) : (
+        <path d="M8 2.5a5.5 5.5 0 0 0 0 11Z" fill="currentColor" stroke="none" />
+      )}
+    </svg>
+  );
+}
+
+const DOT = <span className={PALE}> · </span>;
 
 interface PillState<Frame> {
   readonly leaves: boolean;
@@ -54,16 +110,18 @@ function useHeldFrame<Frame>(
 
 function ActivityPill<Frame>({
   children,
+  className,
   name,
   returnTo,
   state: { leaves, onOpenChange, onOpenChangeComplete, open },
-  words,
+  words: { count, current, mark, state: stateWords, unit },
 }: {
   children: ReactNode;
+  className?: string;
   name: string;
   returnTo: RefObject<HTMLElement | null>;
   state: PillState<Frame>;
-  words: string;
+  words: PillWords;
 }): ReactNode {
   const popup = useRef<HTMLDivElement>(null);
   useCloseOnNavigation(
@@ -77,8 +135,27 @@ function ActivityPill<Frame>({
       open={open}
       restoreFocusTo={() => (leaves ? returnTo.current : undefined)}
     >
-      <PopoverTrigger className="max-w-full min-w-0">
-        <TruncatedText title={words}>{words}</TruncatedText>
+      <PopoverTrigger className={className} shape="pill">
+        <PillMark mark={mark} />
+        <TruncatedText className="text-text-muted" title={current}>
+          <b className="font-semibold tabular-nums text-text">{count}</b>
+          {unit === undefined ? null : ` ${unit}`}
+          {stateWords === undefined ? null : (
+            <>
+              {DOT}
+              {stateWords}
+            </>
+          )}
+          {current === undefined ? null : (
+            <span className="@max-3xl/pills:hidden">
+              {DOT}
+              {current}
+            </span>
+          )}
+        </TruncatedText>
+        <span className={`flex ${open ? "text-accent" : `rotate-180 ${PALE}`}`}>
+          <Icon name="chevron-down" />
+        </span>
       </PopoverTrigger>
       <PopoverPopup
         align="start"
@@ -109,28 +186,31 @@ export function ActivityPills({
   const drawn = todo.shown !== undefined || helpers.shown !== undefined;
   return (
     <div
-      className={
-        drawn ? `mt-2 flex min-w-0 flex-wrap items-center gap-2 ${HIDDEN_WITH_KEYBOARD}` : ""
-      }
+      className={drawn ? `@container/pills mt-2 min-w-0 ${HIDDEN_WITH_KEYBOARD}` : ""}
       data-testid={drawn ? "agent-activity-pills" : undefined}
       ref={place}
       tabIndex={-1}
     >
-      {todo.shown === undefined ? null : (
-        <ActivityPill name="To-do" returnTo={place} state={todo} words={planPillWords(todo.shown)}>
-          <TodoList plan={todo.shown} />
-        </ActivityPill>
-      )}
-      {helpers.shown === undefined ? null : (
-        <ActivityPill
-          name="Subagents"
-          returnTo={place}
-          state={helpers}
-          words={subagentsWords(helpers.shown)}
-        >
-          <SubagentList finishedShown frame={helpers.shown} />
-        </ActivityPill>
-      )}
+      {drawn ? (
+        <div className="flex flex-wrap items-center gap-x-1 gap-y-3 @3xl/pills:flex-nowrap @3xl/pills:gap-x-2">
+          {todo.shown === undefined ? null : (
+            <ActivityPill name="To-do" returnTo={place} state={todo} words={todoWords(todo.shown)}>
+              <TodoList plan={todo.shown} />
+            </ActivityPill>
+          )}
+          {helpers.shown === undefined ? null : (
+            <ActivityPill
+              className="@3xl/pills:shrink-0"
+              name="Subagents"
+              returnTo={place}
+              state={helpers}
+              words={subagentWords(helpers.shown)}
+            >
+              <SubagentList finishedShown frame={helpers.shown} />
+            </ActivityPill>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

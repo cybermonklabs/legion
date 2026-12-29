@@ -1,6 +1,13 @@
 package apicode
 
 var (
+	// UnsubscribeRequestMissing is an {event_id} of PUT
+	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
+	// unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestMissing = Condition{"unsubscribe request missing"}
+)
+
+var (
 	// SessionIDMalformed is a {session_id} that is no session id: empty, or holding /, ?, #,
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
@@ -25,13 +32,22 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
-	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
-	// request acts as, from a credential that does not hold the person scope.
-	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves
+	// that session nor holds the person scope.
+	UnsubscribeUnproven = Condition{"unsubscription by a credential that neither proves the session nor holds the person scope"}
+	// UnsubscribeFromEarlierPage is an unsubscription from a page that names its build and not the
+	// unsubscribe-request capability: that page would say "unsubscribed" for a request.
+	UnsubscribeFromEarlierPage = Condition{"unsubscription from a page that predates requests"}
 )
 
 var (
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
+)
+
+var (
+	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
+	// from a person's cookie or from another session.
+	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}
 )

@@ -38,6 +38,7 @@ legion_conditions.go StepMissing
 architecture_conditions.go ArchitectureSourceMissing
 search_conditions.go SearchRecordMissing
 - SourceMapMissing
+agents_conditions.go UnsubscribeRequestMissing
 - PushOriginMissing
 - PushDisabled
 - PushDestinationRefused
@@ -93,7 +94,8 @@ documents_conditions.go DocumentHistoryLoads
 documents_conditions.go ReviewedVersionMoved
 agents_conditions.go SessionNotSubscribed
 agents_conditions.go TopicNotRemovable
-agents_conditions.go UnsubscribeOfAnotherSession
+agents_conditions.go UnsubscribeUnproven
+agents_conditions.go UnsubscribeFromEarlierPage
 - RequestKeyNotReceiving
 - ValuePastBound
 - SettingValueInvalid
@@ -154,6 +156,7 @@ deploys_conditions.go DeployCommitAbsent
 deploys_conditions.go DeployOlderThanCurrent
 posts_conditions.go DirectThreadWithoutSession
 posts_conditions.go DirectThreadOfAnotherSession
+agents_conditions.go UnsubscribeRequestNotTheSession
 posts_conditions.go AcceptOfIndirectMessage
 posts_conditions.go AcceptOfMessageNoPersonWrote
 posts_conditions.go AcceptOfAgentWrittenMessage
@@ -365,7 +368,6 @@ identity_conditions.go BrokerSigninIDInput
 identity_conditions.go BrokerStateInput
 - EnvoyUnreachable
 - EnvoyListRefilling
-- EnvoyUnsubscribeRefused
 documents_conditions.go FileStoreDown
 documents_conditions.go FileBytesMissing
 documents_conditions.go FileStoreNotConfigured
