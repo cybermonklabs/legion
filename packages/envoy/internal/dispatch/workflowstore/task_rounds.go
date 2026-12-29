@@ -27,7 +27,7 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
 		targets = append(targets, a.ID)
 	}
 	if len(named) == 0 {
-		return targets, len(targets) == 1
+		return targets, true
 	}
 	failed := make([]string, 0, len(named))
 	for _, slug := range named {
