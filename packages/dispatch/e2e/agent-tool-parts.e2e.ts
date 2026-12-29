@@ -119,13 +119,19 @@ function frames(at: number): AgentStreamFrame[] {
 }
 
 async function expectOneLine(row: Locator): Promise<void> {
-  const header = row.getByTestId("agent-tool-header");
-  const lineHeight = await header.evaluate((element) =>
-    Number.parseFloat(getComputedStyle(element).lineHeight)
+  const reading = await row.getByTestId("agent-tool-header").evaluate((header) => {
+    const lineHeight = Number.parseFloat(getComputedStyle(header).lineHeight);
+    const boxes = [...header.children]
+      .map((part) => part.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0);
+    const top = Math.min(...boxes.map((box) => box.top));
+    const bottom = Math.max(...boxes.map((box) => box.bottom));
+    return { lineHeight, parts: boxes.length, span: bottom - top };
+  });
+  expect(reading.parts, "the row's header lays out its parts").toBeGreaterThan(2);
+  expect(reading.span, "the row's header parts sit on one line").toBeLessThan(
+    reading.lineHeight * 2
   );
-  const box = await header.boundingBox();
-  expect(box, "the row's header is laid out").not.toBeNull();
-  expect(box?.height ?? 0, "the row's header is one line").toBeLessThan(lineHeight * 2);
 }
 
 test("a command's row and an edit's row each read as one line, and open to the command's output and the edit's changed lines", async ({
