@@ -55,13 +55,18 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 }
 
 func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
+	delivery.looks.keepEndedFor(2 * interval)
 	if sweep == nil {
-		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
+		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
+			delivery.retryFailedDeletes(ctx, deps)
+			delivery.looks.prune(clk.Now())
+		})
 	}
 	context.AfterFunc(ctx, ends.OnLapse(sweep.lapsed))
 	context.AfterFunc(ctx, ends.OnDelete(delivery.keepObserved))
 	return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
 		delivery.retryFailedDeletes(ctx, deps)
+		delivery.looks.prune(clk.Now())
 		sweep.pass(ctx)
 	})
 }

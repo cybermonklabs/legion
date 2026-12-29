@@ -964,10 +964,11 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	aSecond := standS.Frames()
 	newRun := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: second})
 	mark = p.a.Control.Seq(t)
+	leavePullWaiting(t, p.publisher.Connection(), second)
 	registerAnswer(t, p.a.Port, consumerRegistration(second, "epoch-2"))
 	replaced := p.a.Control.AwaitReached(t, mark, newRun)
-	if replaced.Boundary == nil || replaced.Boundary.Created {
-		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer kept", second, replaced.Boundary)
+	if replaced.Boundary == nil || !replaced.Boundary.Created {
+		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer made again", second, replaced.Boundary)
 	}
 	if records := listenerRecords(p.a, relayEventRunReplaced, map[string]any{"session_id": second}); len(records) != 1 {
 		t.Fatalf("UNKNOWN: A's records of %s's new epoch: %v, want one run_replaced", second, records)
@@ -983,7 +984,7 @@ func (p *outcomesProof) handOver(t *testing.T) {
 		outcomeSeries(outcomeReceived): 2, openReceiptsTotalMetric: 2,
 	})
 	p.delta(t, p.b, beforeB, outcomeCounts{
-		outcomeSeries(outcomeSent): float64(stand.Frames() - aFirst + standS.Frames() - aSecond), outcomeSeries(outcomeRedelivered): 3,
+		outcomeSeries(outcomeSent): float64(stand.Frames() - aFirst + standS.Frames() - aSecond), outcomeSeries(outcomeRedelivered): 2,
 		handoverReceiptsMetric: 3, outcomeSeries(outcomeReceived): 1, moveSeries(moveMachine): 2, openReceiptsMetric: 4,
 	})
 

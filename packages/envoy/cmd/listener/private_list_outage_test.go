@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -232,10 +233,10 @@ func newPrivateOutageRig(t *testing.T) (rig *privateRig, blind, see func()) {
 
 func requirePrivateListOutage(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 	t.Helper()
-	var refusal edgeAnswer
-	_ = json.Unmarshal(answer.Body.Bytes(), &refusal)
-	if answer.Code != http.StatusServiceUnavailable || refusal.Reason != privateProjectsUnknown || answer.Header().Get("Retry-After") != "1" {
+	var refused edgeAnswer
+	_ = json.Unmarshal(answer.Body.Bytes(), &refused)
+	if answer.Code != http.StatusServiceUnavailable || refused.Reason != refusal.PrivateProjectsUnknown.String() || answer.Header().Get("Retry-After") != "1" {
 		t.Fatalf("%s answered %d %s with Retry-After %q, want 503 %s with Retry-After: 1",
-			what, answer.Code, strings.TrimSpace(answer.Body.String()), answer.Header().Get("Retry-After"), privateProjectsUnknown)
+			what, answer.Code, strings.TrimSpace(answer.Body.String()), answer.Header().Get("Retry-After"), refusal.PrivateProjectsUnknown.String())
 	}
 }

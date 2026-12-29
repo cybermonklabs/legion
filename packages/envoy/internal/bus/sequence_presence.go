@@ -35,10 +35,13 @@ const (
 	SequenceAbsent
 )
 
-// SequenceResult is an exact read or a final membership proof for one selected target.
+// SequenceResult is an exact read or a final membership proof for one selected target. Answered is
+// whether the server answered the target's exact read: a batch reads no target after the first one
+// that got no answer.
 type SequenceResult struct {
 	Sequence uint64
 	Presence SequencePresence
+	Answered bool
 	Err      error
 }
 
@@ -67,6 +70,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 			result.Err = sequenceUnknown(target.Sequence, err)
 			continue
 		}
+		result.Answered = true
 		present, notFound, err := decodeExactSequence(reply.Data, target.Sequence)
 		switch {
 		case present:

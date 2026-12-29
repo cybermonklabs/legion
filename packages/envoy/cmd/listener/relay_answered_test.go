@@ -78,7 +78,11 @@ func (r *answerRig) listen(t *testing.T, settings answerSettings) {
 
 func newToldRig(t *testing.T, settings answerSettings) *answerRig {
 	t.Helper()
-	rig := newAnswerRig(t, settings)
+	return newAnswerRig(t, settings).told(t, settings)
+}
+
+func (rig *answerRig) told(t *testing.T, settings answerSettings) *answerRig {
+	t.Helper()
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
@@ -662,6 +666,63 @@ func TestARelayThatStartsAgainAnswersTheMessageWhoseAcknowledgementIsHeld(t *tes
 	rig.awaitAnsweredByTheListener(t, frame.seq)
 	rig.requireConsumerKept(t)
 	rig.requireLaterLossTold(t)
+}
+
+// A completion counts when the session answers, also where the relay holds the acknowledgement until
+// the session's record takes the answer. The relay's record keeps the message as unacknowledged for
+// as long, and the repeat that the listener then answers itself counts nothing. Controls: a relay that
+// notes the held acknowledgement as sent, and one that does not note it once it goes out with the
+// repeat, each fail on that record.
+func TestAHeldAcknowledgementCountsOneCompletionAndIsNotedWhenItGoesOut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		settings answerSettings
+		again    func(*testing.T, *answerRig)
+	}{
+		{"the server sends the message again", answerSettings{repeatWait: answerRepeatWait}, func(*testing.T, *answerRig) {}},
+		{"the relay starts again", answerSettings{}, func(t *testing.T, rig *answerRig) {
+			rig.send(t, rig.registration(t, expiryReturn{epoch: "epoch-2", confirms: true}))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relay := expiryRelay(t)
+			met := countOutcomes(relay)
+			rig := answerRigOn(t, relay, row.settings, expiryRigOn)
+			rig.join(t, expirySession)
+			rig.told(t, row.settings)
+			frame := answerPaths[0].handOver(t, rig)
+			counts := outcomeCounts{}
+			for _, outcome := range []string{outcomeSent, outcomeReceived, outcomeDone, outcomeRedelivered, outcomeNak} {
+				counts[outcomeSeries(outcome)] = seriesValue(t, met, outcomeSeries(outcome))
+			}
+			key := relayIdentityKey{streamID: rig.streamID(t), seq: frame.seq}
+			unacknowledged := func() bool {
+				rig.relays.framesMu.Lock()
+				defer rig.relays.framesMu.Unlock()
+				for record := range rig.relays.records {
+					if _, waits := record.unacked[key]; waits && record.sessionID == rig.sessionID {
+						return true
+					}
+				}
+				return false
+			}
+			rig.failWrites(1)
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			rig.awaitFailed(t, 1)
+			rig.requireHeld(t, 1, frame.seq)
+			counts[outcomeSeries(outcomeDone)]++
+			requireCounts(t, met, counts)
+			if !unacknowledged() {
+				t.Fatalf("the relay's record says that the message at %d was acknowledged while its acknowledgement is held", frame.seq)
+			}
+			row.again(t, rig)
+			rig.awaitAnsweredByTheListener(t, frame.seq)
+			testwait.Eventually(t, fmt.Sprintf("the relay's record to note the acknowledgement of the message at %d", frame.seq), func() bool { return !unacknowledged() })
+			requireCounts(t, met, counts)
+		})
+	}
 }
 
 func TestAListenerThatStopsTriesTheHeldWriteOnceMore(t *testing.T) {

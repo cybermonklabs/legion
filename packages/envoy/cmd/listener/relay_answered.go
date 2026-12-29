@@ -85,7 +85,7 @@ func (m *sessionRelays) acknowledgeAnswered(frame *relayFrame) {
 			return
 		}
 	}
-	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	m.ackFrame(frame)
 }
 
 func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
@@ -100,9 +100,9 @@ func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
 	return false
 }
 
-func (m *sessionRelays) answersRepeat(run *relayRun, streamID string, msg bus.SessionMessage) bool {
-	repeat := &relayFrame{run: run, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
-		streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
+func (m *sessionRelays) answersRepeat(run *relayRun, held relayHeldMessage, msg bus.SessionMessage) bool {
+	repeat := &relayFrame{run: run, relay: held.record, identity: held.identity, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
+		streamID: held.key.streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
 	if !m.answerHeld(repeat) {
 		return false
 	}
