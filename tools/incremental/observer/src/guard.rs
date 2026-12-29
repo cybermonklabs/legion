@@ -227,7 +227,7 @@ impl Tracer {
         let mut deliver = 0;
         if event == 0 {
             deliver = signal;
-            self.comes(tid, signal);
+            spare(tid, signal, |regs| self.is_lost(tid, regs));
         }
         let is_stop = event == EVENT_STOP && [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal);
         let how = if event == EVENT_EXEC {
@@ -259,24 +259,6 @@ impl Tracer {
         });
     }
 
-    /// A signal is about to come to this thread, which was at a call or not.
-    fn comes(&self, tid: i32, signal: c_int) {
-        let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-        if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 || (regs.orig_rax as i64) < 0 {
-            return;
-        }
-        let is_again = match -(regs.rax as i64) {
-            ERESTARTSYS => self.is_lost(tid, &regs),
-            // The kernel wakes a traced thread also for a signal that the process ignores, and never another one.
-            said if said == i64::from(EINTR) => is_ignored(tid, signal),
-            _ => false,
-        };
-        if is_again {
-            regs.rax = -i64::from(ERESTARTNOINTR) as u64;
-            unsafe { ptrace(PTRACE_SETREGS, tid, 0, &raw const regs) };
-        }
-    }
-
     /// Whether the call that ended is one that the recorder has not taken. One that it took ends so only where it waits
     /// itself.
     fn is_lost(&self, tid: i32, regs: &user_regs_struct) -> bool {
@@ -296,6 +278,26 @@ impl Tracer {
             }
             None => false,
         }
+    }
+}
+
+/// A signal is about to come to this traced thread. If it ended a call that it would not have ended when nobody watches, the
+/// kernel makes that call again. `is_lost` says that of a call that ended before it began.
+pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> bool) {
+    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+    if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 || (regs.orig_rax as i64) < 0 {
+        return;
+    }
+    let is_again = match -(regs.rax as i64) {
+        ERESTARTSYS => is_lost(&regs),
+        // The kernel wakes a traced thread also for a signal that its process ignores, as for the end of a child, and else
+        // never. Some waits do not begin again then, such as `epoll_wait`.
+        said if said == i64::from(EINTR) => is_ignored(tid, signal),
+        _ => false,
+    };
+    if is_again {
+        regs.rax = -i64::from(ERESTARTNOINTR) as u64;
+        unsafe { ptrace(PTRACE_SETREGS, tid, 0, &raw const regs) };
     }
 }
 
