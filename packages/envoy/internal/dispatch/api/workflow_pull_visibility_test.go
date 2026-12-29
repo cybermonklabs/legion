@@ -207,6 +207,7 @@ func TestWorkflowPullVisibilityForeignDaemonLosesStoppedCustody(t *testing.T) {
 func TestWorkflowPullVisibilityHiddenFailureReachesOnlyTheDaemonsThatRepairIt(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask())
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 	taker, team := activeTaskTeam(t, f.routeTour)
 	grant := decodeBody[taskTakeResult](t, wantStatus(t, "outside team takes the join", f.call(t, http.MethodPost,
 		"/tasks/join/take", taker.daemon, outsideTaskTakeBody(taker.issue.Key, team, f.revision(t, "join"), settlementRepo, "joiner")), http.StatusOK))
@@ -219,8 +220,10 @@ func TestWorkflowPullVisibilityHiddenFailureReachesOnlyTheDaemonsThatRepairIt(t 
 	}), http.StatusOK)
 	f.reportFor(t, grant.Attempt, binding, worker, report.Facts{Summary: "Joined the work", Verdict: "pass", Commit: taskWorkflowHead})
 	seedExec(t, f.database, "bind the pull to the join", `insert into workflow_task_pull_requests
-		(repo, number, issue_key, task_key) values ($1, $2, $3, $4) on conflict do nothing`,
-		settlementRepo, settlementPull, f.issue.Key, taskSlotIn(t, f.workflow(t), "join").Key)
+		(repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
+		select repo, number, issue_key, $3, head_ref, pull_repository_id, pull_request_id
+		from pull_request_heads where repo = $1 and number = $2`,
+		settlementRepo, settlementPull, taskSlotIn(t, f.workflow(t), "join").Key)
 	const log, job = "https://example.invalid/runs/123/job/456", "Linux / concealed-build"
 	failure := failedBuild()
 	failure.ciResult, failure.ciLogURL, failure.ciJobName = "provider-run-456", log, job
