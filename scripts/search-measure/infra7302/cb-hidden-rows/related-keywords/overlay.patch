@@ -1,0 +1,30 @@
+--- a/packages/envoy/internal/dispatch/api/search_hidden_rows_test.go
++++ b/packages/envoy/internal/dispatch/api/search_hidden_rows_test.go
+@@ -107,6 +107,9 @@
+ type hiddenRowsEmbedder struct{}
+ 
+ func (hiddenRowsEmbedder) Embed(_ context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
++	if inputType == embed.InputQuery {
++		return nil, fmt.Errorf("this walk's embedder answers no query")
++	}
+ 	out := make([][]float32, len(texts))
+ 	for index, text := range texts {
+ 		out[index] = defaultVector()
+@@ -604,8 +607,15 @@
+ 	}
+ 	answer.named = append(slices.Clone(related), others...)
+ 	answer.set = slices.Sorted(slices.Values(related))
+-	answer.exact = fmt.Sprintf("outcome=%s search=%s search_query=%q missing=%q other_projects=%v",
+-		offered.Outcome, offered.Search, offered.SearchQuery, offered.Missing, others)
++	answer.body = response.Body.String()
++	answer.exact = fmt.Sprintf("outcome=%s search=%s search_note=%q search_query=%q missing=%q other_projects=%v, %d related in this order: %v",
++		offered.Outcome, offered.Search, offered.SearchNote, offered.SearchQuery, offered.Missing, others, len(related), related)
++	route, _, _ := strings.Cut(target, "?")
++	t.Logf("related reading: %s: %s %s answered search=%s, %d related items %s", w.side, method, route, offered.Search, len(related), w.labelled(related))
++	if offered.Search != relatedKeywordsOnly || len(related) == 0 || len(others) != 0 {
++		t.Errorf("%s: %s %s marked its answer search=%q with %d related items and %d of other projects, want %q, at least one and none: its embedder answers no query",
++			w.side, method, route, offered.Search, len(related), len(others), relatedKeywordsOnly)
++	}
+ 	return answer
+ }
+ 

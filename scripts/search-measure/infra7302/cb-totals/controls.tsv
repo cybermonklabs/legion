@@ -1,0 +1,2 @@
+cap-10000.patch	the count capped at 10,000	total or total_capped	TestSearchCountsItsMatchesUpToAThousandOnBothVersions	_test[.]go:[0-9]+: .*total
+cap-10000.patch	the count capped at 10,000	total or total_capped	TestTheCountCapCountsOnlyRowsItsReaderMayRead	_test[.]go:[0-9]+: .*total

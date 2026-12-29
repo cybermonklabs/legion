@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/graphstore/graphstore.go
++++ b/packages/envoy/internal/dispatch/graphstore/graphstore.go
+@@ -19,7 +19,7 @@
+ 
+ var (
+ 	nodeStates   = [...]string{StateLive, StateGone, StateProposed, StateSettled, StateOvertaken}
+-	visibilities = [...]string{VisibilityProject, VisibilityAuthor}
++	visibilities = [...]string{VisibilityProject, VisibilityAuthor, "team"}
+ )
+ 
+ func NodeStates() []string { return slices.Clone(nodeStates[:]) }
