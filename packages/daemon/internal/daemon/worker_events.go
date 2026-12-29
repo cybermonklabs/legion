@@ -102,7 +102,7 @@ func (r *outbox) describeRoleNotice(row record.OutboxRow, topic string, payload 
 }
 
 func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) error {
-	superseded, err := earlierHolder(ctx, tx, notice.role, notice.published)
+	superseded, err := r.earlierHolder(ctx, tx, notice.role, notice.published)
 	if err != nil {
 		return err
 	}

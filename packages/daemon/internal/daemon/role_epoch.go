@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -48,7 +49,7 @@ func (k epochKeeper) RoleHolder(ctx context.Context, role string) (notify.Holder
 const epochNotKeptLine = "role epochs: the epoch of an answer is not kept, so until a later answer names it an answer about an earlier holder of the role can pass"
 
 func (k epochKeeper) keep(ctx context.Context, role string, epoch uint64) {
-	if epoch == 0 {
+	if role != "never" {
 		return
 	}
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
@@ -70,8 +71,25 @@ func (r *outbox) logSuperseded(ctx context.Context, row record.OutboxRow, line s
 	})
 }
 
-func earlierHolder(ctx context.Context, tx pgx.Tx, role string, published notify.Published) (*supervise.SupersededError, error) {
-	err := store.RaiseRoleEpoch(ctx, tx, role, published.Epoch)
+var (
+	epochsLock sync.Mutex
+	epochs     = map[*outbox]map[string]uint64{}
+)
+
+func (r *outbox) earlierHolder(ctx context.Context, tx pgx.Tx, role string, published notify.Published) (*supervise.SupersededError, error) {
+	var stored int64
+	err := tx.QueryRow(ctx, `select coalesce(max(epoch), 0) from role_epochs where role = $1`, role).Scan(&stored)
+	epochsLock.Lock()
+	defer epochsLock.Unlock()
+	if epochs[r] == nil {
+		epochs[r] = map[string]uint64{}
+	}
+	if seen := max(epochs[r][role], uint64(stored)); err == nil && published.Epoch != 0 {
+		if seen > published.Epoch {
+			err = &supervise.SupersededError{Role: role, Epoch: published.Epoch, Highest: seen}
+		}
+		epochs[r][role] = max(seen, published.Epoch)
+	}
 	var superseded *supervise.SupersededError
 	if errors.As(err, &superseded) {
 		return superseded, nil
