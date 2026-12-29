@@ -1,4 +1,8 @@
-import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  isEventType,
+  type WriteReceipt,
+} from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
@@ -11,6 +15,13 @@ import {
 import { unsubscribeEventLine } from "../issue/unsubscribe-words";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
+
+const WRITE_RECEIPT_ACTS: Record<WriteReceipt, string> = {
+  pending: "promised to say whether it saved a post",
+  unconfirmed: "found the session ended before it said whether it saved a post",
+  written: "saved a post in its conversation",
+  not_written: "reported a post not in its conversation",
+};
 
 export function dateKey(iso: string): string {
   const date = new Date(iso);
@@ -296,7 +307,10 @@ function describe(
     case "comment.withdrawn":
       return "withdrew a queued post";
     case "comment.written":
-      return "saved a post in its conversation";
+      return (
+        WRITE_RECEIPT_ACTS[event.payload.write_receipt] ??
+        `recorded write receipt ${event.payload.write_receipt}`
+      );
     case "message.answered":
       return "answered a message";
     case "message.edited":
