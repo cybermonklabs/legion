@@ -711,6 +711,65 @@ describe("start-task reads task text after may-start", () => {
     expect(stderr.join("")).not.toContain(tokenPrefix);
   });
 
+  test("credential in v2.code at 404 is redacted", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_code_404_tok";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: `refusal-${secretToken}`, error: "not found" }), { status: 404 });
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("not found");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("credential in v2.code at generic 400 is redacted", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_code_400_tok";
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: `refusal-${secretToken}`, error: "bad request" }), { status: 400 });
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      io
+    );
+
+    expect(stderr.join("")).toContain("bad request");
+    expect(stderr.join("")).toContain("[REDACTED]");
+    expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("empty DISPATCH_TOKEN is rejected before reading", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    let httpCalled = false;
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      httpCalled = true;
+      return new Response("{}", { status: 200 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(httpCalled).toBe(false);
+    expect(stderr.join("")).toContain("not set or empty");
+  });
+
   test("path-component escaping: issue with special chars", async () => {
     const dir = tempDir();
     const { socketPath } = mayStartSocket(dir, { issue: "PRJ/FOO BAR", attempt: "run/1" });

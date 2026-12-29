@@ -95,11 +95,12 @@ async function authenticatedTaskRead(
   if (dispatchUrl === undefined) {
     return { ok: false, reason: "DISPATCH_URL is not set" };
   }
-  if (credential === undefined) {
-    return { ok: false, reason: "no credential (DISPATCH_TOKEN is not set)" };
+  if (credential === undefined || credential === "") {
+    return { ok: false, reason: "no credential (DISPATCH_TOKEN is not set or empty)" };
   }
 
   const redact = (text: string): string => text.replaceAll(credential, "[REDACTED]");
+  const refused = (reason: string): TaskReadResult => ({ ok: false, reason: redact(reason) });
 
   const url = `${dispatchUrl}${taskTextPath(issue, attempt, launch)}`;
   const fetchFn = io.fetchImpl ?? fetch;
@@ -119,10 +120,7 @@ async function authenticatedTaskRead(
       });
     } catch (error) {
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
-      return {
-        ok: false,
-        reason: redact(`task-text request failed: ${error instanceof Error ? error.message : String(error)}`),
-      };
+      return refused(`task-text request failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     if (isRetryableStatus(response.status)) {
@@ -130,7 +128,7 @@ async function authenticatedTaskRead(
         await response.text();
       } catch {}
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
-      return { ok: false, reason: `task-text: server returned ${response.status} after retries` };
+      return refused(`task-text: server returned ${response.status} after retries`);
     }
 
     let responseBody: string;
@@ -138,10 +136,7 @@ async function authenticatedTaskRead(
       responseBody = await response.text();
     } catch (error) {
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
-      return {
-        ok: false,
-        reason: redact(`task-text: response body interrupted: ${error instanceof Error ? error.message : String(error)}`),
-      };
+      return refused(`task-text: response body interrupted: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     if (response.status === 200) {
@@ -149,61 +144,46 @@ async function authenticatedTaskRead(
       try {
         parsed = JSON.parse(responseBody);
       } catch {
-        return { ok: false, reason: "task-text: 200 response is not valid JSON" };
+        return refused("task-text: 200 response is not valid JSON");
       }
       if (typeof parsed !== "object" || parsed === null) {
-        return { ok: false, reason: "task-text: 200 response is not an object" };
+        return refused("task-text: 200 response is not an object");
       }
       const obj = parsed as Record<string, unknown>;
       if (typeof obj.text !== "string") {
-        return { ok: false, reason: "task-text: 200 response missing text" };
+        return refused("task-text: 200 response missing text");
       }
       if (obj.text.trim() === "") {
-        return { ok: false, reason: "task-text: 200 response has blank text" };
+        return refused("task-text: 200 response has blank text");
       }
       if (typeof obj.read_at !== "string" || Number.isNaN(Date.parse(obj.read_at))) {
-        return { ok: false, reason: "task-text: 200 response has invalid read_at" };
+        return refused("task-text: 200 response has invalid read_at");
       }
       return { ok: true, text: obj.text };
     }
 
     const v2 = parseV2Error(responseBody);
+    const serverDetail = v2.error ?? redact(responseBody).slice(0, 200);
 
     if (response.status === 404) {
       if (v2.code === TASK_TEXT_NOT_FOUND) {
         return { ok: true, oldWay: true };
       }
-      const detail = v2.error !== undefined ? redact(v2.error) : redact(responseBody).slice(0, 200);
-      return {
-        ok: false,
-        reason: `task-text: ${v2.code ?? "404"}: ${detail}`,
-      };
+      return refused(`task-text: ${v2.code ?? "404"}: ${serverDetail}`);
     }
 
     if (response.status === 403) {
-      const detail = redact(v2.error ?? "forbidden");
-      return {
-        ok: false,
-        reason: `task-text: login refused: ${detail}`,
-      };
+      return refused(`task-text: login refused: ${serverDetail}`);
     }
 
     if (response.status === 409) {
-      const detail = redact(v2.error ?? "conflict");
-      return {
-        ok: false,
-        reason: `task-text: no work to do now: ${detail}`,
-      };
+      return refused(`task-text: no work to do now: ${serverDetail}`);
     }
 
-    const detail = v2.error !== undefined ? redact(v2.error) : redact(responseBody).slice(0, 200);
-    return {
-      ok: false,
-      reason: `task-text: HTTP ${response.status}${v2.code !== undefined ? ` (${v2.code})` : ""}: ${detail}`,
-    };
+    return refused(`task-text: HTTP ${response.status}${v2.code !== undefined ? ` (${v2.code})` : ""}: ${serverDetail}`);
   }
 
-  return { ok: false, reason: "task-text: retries exhausted" };
+  return refused("task-text: retries exhausted");
 }
 
 export const FIRST_SEND_COMMAND = "first-send";
