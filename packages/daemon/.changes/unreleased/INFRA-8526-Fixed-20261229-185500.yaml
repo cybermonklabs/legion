@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   Two writes of the daemon can no longer block each other when an architect confirms a task with a person's decisions
-  while a tree is admitted, or while a message about those decisions is handed over or ends unread.
+  while a tree is admitted, or while a message about those decisions is handed over, ends unread or is dropped.
   The same holds for an issue that changes in Dispatch while the daemon admits work or reads the project's list of issues.
   PostgreSQL ended one of the two. Where that was the confirmation and the daemon stopped before its next try,
   the architect was told the same decisions again.

@@ -107,7 +107,7 @@ func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsTwin(t *testing.T) {
 			}
 			var asked time.Duration
 			if undecided := (*UndecidedError)(nil); errors.As(err, &undecided) {
-				asked = undecided.After
+				asked = time.Duration(undecided.AfterMS) * time.Millisecond
 			}
 			if errors.Is(err, ErrPublishRefused) != tc.refused || asked != tc.after {
 				t.Errorf("%v is a refusal: %t, with a wait of %s; want %t and %s", err, errors.Is(err, ErrPublishRefused), asked, tc.refused, tc.after)

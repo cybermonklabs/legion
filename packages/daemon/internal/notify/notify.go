@@ -85,17 +85,23 @@ const (
 
 // UndecidedError is an outcome that says nothing about a send or about who holds a role: no answer, one that cannot
 // be read, or the role service's `unavailable`. Answer is one word for what came: AnswerNone, AnswerUnreadable, the
-// service's own word, or its error. After is the time that the answer asks its caller to wait, or 0 where it asks none.
+// service's own word, or its error. AfterMS is the wait in milliseconds that the answer asks of its caller, as the
+// contract carries it, since a time.Duration does not hold the longest one. It is 0 where the answer asks none.
 type UndecidedError struct {
-	Role   string
-	Answer string
-	After  time.Duration
-	Err    error
+	Role    string
+	Answer  string
+	AfterMS uint64
+	Err     error
 }
 
 func (e *UndecidedError) Error() string { return e.Err.Error() }
 
 func (e *UndecidedError) Unwrap() error { return e.Err }
+
+// NotBefore is the earliest time of another attempt after one that got this answer at now.
+func (e *UndecidedError) NotBefore(now time.Time) time.Time {
+	return time.Unix(now.Unix()+int64(e.AfterMS/1000), int64(now.Nanosecond())+int64(e.AfterMS%1000)*int64(time.Millisecond)).UTC()
+}
 
 type ErrNotDelivered struct {
 	Reason  string

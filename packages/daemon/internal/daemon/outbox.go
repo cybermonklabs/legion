@@ -489,7 +489,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 		}
 	}
 	step := ownerStepOfRow(row)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -513,6 +513,13 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+func (r *outbox) finishing(ctx context.Context, row record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
+	if record.NamesKept(row) {
+		return store.TransactKept(ctx, r.pool, "finish a row that names kept decisions", write)
+	}
+	return store.Transact(ctx, r.pool, write)
 }
 
 func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
@@ -676,9 +683,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-		return store.Transact(ctx, r.pool, write)
+		return r.finishing(ctx, row, write)
 	}
-	if dropsFence {
+	if dropsFence && !record.NamesKept(row) {
 		finish = r.settling
 	}
 	if err := finish(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -798,13 +805,13 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) {
-		delay = max(delay, undecided.After)
-	}
 	nextAt := now.Add(delay)
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
+	}
+	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) && undecided.NotBefore(now).After(nextAt) {
+		nextAt = undecided.NotBefore(now)
 	}
 	return r.retryAt(ctx, row, nextAt, cause)
 }

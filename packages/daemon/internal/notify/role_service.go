@@ -125,8 +125,8 @@ func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKe
 // lost, have no holder. Each answer that names neither a holder nor nobody is an error.
 func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder, error) {
 	failed := func(err error) error { return fmt.Errorf("ask %s who holds role %s: %w", RoleService, role, err) }
-	undecided := func(answer string, after time.Duration, err error) error {
-		return failed(&UndecidedError{Role: role, Answer: answer, After: after, Err: err})
+	undecided := func(answer string, afterMS uint64, err error) error {
+		return failed(&UndecidedError{Role: role, Answer: answer, AfterMS: afterMS, Err: err})
 	}
 	request, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: role, Project: c.project})
 	if err != nil {
@@ -150,7 +150,7 @@ func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder
 	case native.LeaseResultNotAllowed:
 		return Holder{}, failed(&SetupError{Fault: FaultCaller, Role: role, Fix: callerFix})
 	case native.LeaseResultUnavailable:
-		return Holder{}, undecided(string(lease.Result), time.Duration(lease.RetryAfterMs)*time.Millisecond, errors.New("it answered unavailable"))
+		return Holder{}, undecided(string(lease.Result), lease.RetryAfterMs, errors.New("it answered unavailable"))
 	case native.LeaseResultLease:
 		if held := lease.Holder; held != nil {
 			holder.Session, holder.State = held.Session, string(held.HolderState)
@@ -251,4 +251,11 @@ func (s sides) Publish(ctx context.Context, topic, message string, payload any, 
 		return s.RoleServiceClient.Publish(ctx, topic, message, payload, dedupeKey)
 	}
 	return s.listener.Publish(ctx, topic, message, payload, dedupeKey)
+}
+
+func (s sides) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error) {
+	if strings.HasPrefix(topic, RoleTopicPrefix) {
+		return s.RoleServiceClient.PublishKept(ctx, topic, message, payload, dedupeKey)
+	}
+	return s.listener.PublishKept(ctx, topic, message, payload, dedupeKey)
 }

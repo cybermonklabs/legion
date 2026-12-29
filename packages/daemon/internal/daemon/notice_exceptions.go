@@ -624,18 +624,21 @@ func (r *outbox) releaseNotices(ctx context.Context, attempted int64, architects
 		return nil
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var ids []int64
 		for _, row := range released {
-			if _, err := r.records.ExpediteOutbox(ctx, tx, row, now); err != nil {
+			moved, err := r.records.ExpediteOutbox(ctx, tx, row, now)
+			if err != nil {
 				return err
 			}
-		}
-		pg.OnCommit(ctx, func() {
-			ids := make([]int64, len(released))
-			for i, row := range released {
-				ids[i] = row.ID
+			if moved {
+				ids = append(ids, row.ID)
 			}
-			r.log.Info("outbox notices released: their architect is ready", "architects", architects, "rows", ids)
-		})
+		}
+		if len(ids) > 0 {
+			pg.OnCommit(ctx, func() {
+				r.log.Info("outbox notices released: their architect is ready", "architects", architects, "rows", ids)
+			})
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("release the notices waiting for %v: %w", architects, err)

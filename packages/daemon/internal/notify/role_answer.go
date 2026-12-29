@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -36,7 +35,7 @@ func sendOutcome(topic string, a native.RoleSendAnswer) (Published, error) {
 	case native.RoleSendOutcomeRefused:
 		return published, refusedPublish{failed(refusal(roleOf(topic), a))}
 	}
-	return published, &UndecidedError{Role: roleOf(topic), Answer: string(a.Outcome), After: time.Duration(a.RetryAfterMS) * time.Millisecond,
+	return published, &UndecidedError{Role: roleOf(topic), Answer: string(a.Outcome), AfterMS: a.RetryAfterMS,
 		Err: failed(errors.New("no session is known to have the message"))}
 }
 
