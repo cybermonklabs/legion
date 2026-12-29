@@ -2144,6 +2144,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindRoleTakenOver)
 	}
+	verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, run.sessionID, m.logger)
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
@@ -2310,6 +2311,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			continue
 		}
+		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
 		switch verdict.action {
 		case frameHold:
 			continue
@@ -2475,7 +2477,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if afterTakeover {
 		verdict = m.edgeWithholds(sessionID, msg)
 	}
-	return verdict.withoutListenerFields(msg.Data), roleFrameResult{}
+	return verdict, roleFrameResult{}
 }
 
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {

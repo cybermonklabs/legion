@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+func everyAgent(string) bool { return true }
+
 func TestRedactDispatchActorsHidesEveryNestedSessionActorAndNothingElse(t *testing.T) {
 	t.Parallel()
 	const (
@@ -19,7 +21,7 @@ func TestRedactDispatchActorsHidesEveryNestedSessionActorAndNothingElse(t *testi
 		escaped   = `{"\u006bind":"\u0073ession","id":"private-writer","project":"PRIV"}`
 	)
 	conceal := strings.NewReplacer(hidden, system, spaced, system, delegated, system, nested, system, unread, system)
-	escapedActor, changed, err := RedactDispatchActors([]byte(escaped), "", func(project string) bool { return project != "PRIV" })
+	escapedActor, changed, err := RedactDispatchActors([]byte(escaped), "", func(project string) bool { return project != "PRIV" }, everyAgent)
 	if err != nil || !changed || string(escapedActor) != system {
 		t.Fatalf("escaped actor changed=%t (%v): %s", changed, err, escapedActor)
 	}
@@ -36,11 +38,11 @@ func TestRedactDispatchActorsHidesEveryNestedSessionActorAndNothingElse(t *testi
 		t.Run(event.kind, func(t *testing.T) {
 			t.Parallel()
 			sees := func(project string) bool { return project == "PUB" }
-			got, changed, err := RedactDispatchActors([]byte(event.payload), "PUB", sees)
+			got, changed, err := RedactDispatchActors([]byte(event.payload), "PUB", sees, everyAgent)
 			if want := conceal.Replace(event.payload); err != nil || !changed || string(got) != want {
 				t.Fatalf("changed=%t (%v)\n got %s\nwant %s", changed, err, got, want)
 			}
-			if again, changed, err := RedactDispatchActors(got, "PUB", sees); err != nil || changed || string(again) != string(got) {
+			if again, changed, err := RedactDispatchActors(got, "PUB", sees, everyAgent); err != nil || changed || string(again) != string(got) {
 				t.Fatalf("a second pass changed the answer: changed=%t (%v) %s", changed, err, again)
 			}
 		})
@@ -50,12 +52,12 @@ func TestRedactDispatchActorsHidesEveryNestedSessionActorAndNothingElse(t *testi
 		"an event of the private project": func(project string) bool { return project != "PRIV" },
 	} {
 		payload := []byte(`{"author":` + hidden + `,"seen":[` + visible + `]}`)
-		if got, changed, err := RedactDispatchActors(payload, "PRIV", sees); err != nil || changed || &got[0] != &payload[0] {
+		if got, changed, err := RedactDispatchActors(payload, "PRIV", sees, everyAgent); err != nil || changed || &got[0] != &payload[0] {
 			t.Errorf("%s: changed=%t (%v) %s, want the bytes themselves", name, changed, err, got)
 		}
 	}
 	for _, malformed := range []string{`{"author":{"kind":"session"`, `{"author":{"kind":"session"}}}`} {
-		if got, _, err := RedactDispatchActors([]byte(malformed), "", func(string) bool { return true }); err == nil {
+		if got, _, err := RedactDispatchActors([]byte(malformed), "", func(string) bool { return true }, everyAgent); err == nil {
 			t.Errorf("malformed JSON was answered: %s", got)
 		}
 	}
@@ -83,7 +85,7 @@ func TestRedactDispatchActorsEmptiesTheSessionThatRepeatsAHiddenActor(t *testing
 			`{"session":"private-writer","result":{"actor":` + system + `}}`},
 		{"no session", `{"session":null,"actor":` + hidden + `}`, `{"session":null,"actor":` + system + `}`},
 	} {
-		got, changed, err := RedactDispatchActors([]byte(row.stored), "", sees)
+		got, changed, err := RedactDispatchActors([]byte(row.stored), "", sees, everyAgent)
 		if err != nil || !changed || string(got) != row.want {
 			t.Errorf("%s: changed=%t (%v)\n got %s\nwant %s", row.name, changed, err, got, row.want)
 		}
@@ -93,7 +95,7 @@ func TestRedactDispatchActorsEmptiesTheSessionThatRepeatsAHiddenActor(t *testing
 		"a person's result":  `{"session":"","actor":{"kind":"user","id":"alice"}}`,
 	} {
 		payload := []byte(stored)
-		if got, changed, err := RedactDispatchActors(payload, "", sees); err != nil || changed || &got[0] != &payload[0] {
+		if got, changed, err := RedactDispatchActors(payload, "", sees, everyAgent); err != nil || changed || &got[0] != &payload[0] {
 			t.Errorf("%s: changed=%t (%v) %s, want the bytes themselves", name, changed, err, got)
 		}
 	}
@@ -132,6 +134,8 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 			stored: `{"authors":[` + shown + `, ` + hidden + `,{"kind":"user","id":"alice"}],"number":2}`,
 			want:   `{"authors":[` + shown + `,{"kind":"user","id":"alice"}],"number":2}`},
 		{name: "every author of a version", stored: `[{"authors":[` + hidden + `]},{"by":[` + hidden + `]}]`, want: `[{"authors":[]},{"by":[` + system + `]}]`},
+		{name: "an author of a list within the list, past the outer list's end",
+			stored: `{"authors":[[null,` + hidden + `],` + shown + `]}`, want: `{"authors":[` + shown + `]}`},
 		{name: "an actor that holds another", stored: `{"kind":"session","id":"public-writer","for":` + hidden + `}`, want: `{"kind":"session","id":"public-writer","for":` + system + `}`},
 	} {
 		stored := []byte(row.stored)
@@ -162,5 +166,27 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 	}
 	if got, changed := agents.Hide(hides); changed || string(got) != visible {
 		t.Errorf("a text that names a visible agent alone changed: %t %s", changed, got)
+	}
+}
+
+func TestAnAgentWhoseIDStandsAloneIsNamedOnlyToThoseWhoSeeIt(t *testing.T) {
+	t.Parallel()
+	const person = `{"kind":"user","id":"alice","act":{"session":"ID","session_proven":true,"title":"Private title","token_name":"architect","scopes":["person"]}}`
+	const hidden = `{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"architect","scopes":["person"]}}`
+	const through = `{"kind":"session","id":"public-writer","project":"PUB","act":{"session":"ID","session_proven":true}}`
+	named := func(text, id string) string { return strings.ReplaceAll(text, "ID", id) }
+	for _, row := range []struct{ name, stored, want string }{
+		{"another agent for a person", named(person, "other"), hidden},
+		{"the reader for a person", named(person, "reader"), named(person, "reader")},
+		{"the daemon of a visible project for a person", named(person, "legion-daemon:PUB"), named(person, "legion-daemon:PUB")},
+		{"the daemon of a hidden project for a person", named(person, "legion-daemon:PRIV"), hidden},
+		{"another agent for a visible agent", named(through, "other"), `{"kind":"session","id":"public-writer","project":"PUB","act":{"session":"dispatch"}}`},
+		{"a visible agent for itself", named(through, "public-writer"), named(through, "public-writer")},
+		{"what is hidden already", hidden, hidden},
+	} {
+		got, changed, err := RedactDispatchActors([]byte(row.stored), "PUB", func(project string) bool { return project == "PUB" }, func(id string) bool { return id == "reader" })
+		if err != nil || string(got) != row.want || changed != (row.stored != row.want) {
+			t.Errorf("%s: changed=%t, %v\n got %s\nwant %s", row.name, changed, err, got, row.want)
+		}
 	}
 }

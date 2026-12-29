@@ -167,12 +167,17 @@ func (a *DispatchAgents) closeObject(closed openText, end int, parent *openText)
 	case kind == "session":
 		actor, err := decodeDispatchActor(a.encoded[closed.start:end])
 		a.add(namedAgent{textSpan: object, form: wholeActor, agent: actor, unread: err != nil}, parent)
+		if closed.act.end != 0 && actor.ActingSession != "" && actor.ActingSession != actor.ID {
+			a.found = append(a.found, namedAgent{
+				textSpan: closed.act, form: actAlone, agent: DispatchWorkflowActor{Kind: "session", ID: actor.ActingSession, Alone: true},
+			})
+		}
 	case closed.act.end != 0:
 		var person struct {
 			Act struct{ Session string } `json:"act"`
 		}
 		err := json.Unmarshal(a.encoded[closed.start:end], &person)
-		named := namedAgent{textSpan: closed.act, form: actAlone, agent: DispatchWorkflowActor{Kind: "session", ID: person.Act.Session}, unread: err != nil}
+		named := namedAgent{textSpan: closed.act, form: actAlone, agent: DispatchWorkflowActor{Kind: "session", ID: person.Act.Session, Alone: true}, unread: err != nil}
 		if kind == "user" {
 			named.textSpan, named.form = object, personThroughAgent
 		}
@@ -181,7 +186,7 @@ func (a *DispatchAgents) closeObject(closed openText, end int, parent *openText)
 	case parent != nil && closed.isMember("act"):
 		parent.act = object
 	case closed.isMember("through_token"), closed.isMember("agent"):
-		a.add(namedAgent{textSpan: closed.session, form: bareSession, agent: DispatchWorkflowActor{Kind: "session", ID: session}}, nil)
+		a.add(namedAgent{textSpan: closed.session, form: bareSession, agent: DispatchWorkflowActor{Kind: "session", ID: session, Alone: true}}, nil)
 	}
 }
 
@@ -190,7 +195,9 @@ func (a *DispatchAgents) closeList(closed openText, end int, parent *openText) {
 		return
 	}
 	if parent != nil {
-		parent.agents = append(parent.agents, closed.agents...)
+		for _, held := range closed.agents {
+			parent.agents = append(parent.agents, heldAgent{index: held.index, position: parent.position})
+		}
 	}
 	if closed.isMember("authors") {
 		a.found = append(a.found, namedAgent{textSpan: textSpan{closed.start, end}, form: authorList, holds: closed.agents})
@@ -287,7 +294,9 @@ func rawTexts(values []json.RawMessage) [][]byte {
 
 func actWithoutAgent(act []byte) json.RawMessage {
 	return changedObject(act, func(members map[string]json.RawMessage) {
-		delete(members, "session_proven")
+		for _, name := range []string{"session_proven", "origin", "session_title", "title", "cwd", "directory"} {
+			delete(members, name)
+		}
 		members["session"] = json.RawMessage(dispatchHiddenSessionJSON)
 	})
 }
@@ -306,18 +315,18 @@ func changedObject(text []byte, change func(map[string]json.RawMessage)) json.Ra
 }
 
 // RedactDispatchActors hides from encoded (DispatchAgents.Hide) every session actor that names a
-// foreign project outside the recipient's scope (HiddenFrom).
-func RedactDispatchActors(encoded []byte, source string, sees func(project string) bool) ([]byte, bool, error) {
+// foreign project outside the recipient's scope (HiddenFrom), and every agent whose id stands alone
+// and tells no project, unless seesAlone accepts the id.
+func RedactDispatchActors(encoded []byte, source string, sees func(project string) bool, seesAlone func(session string) bool) ([]byte, bool, error) {
 	agents, err := FindDispatchAgents(encoded)
 	if err != nil {
 		return nil, false, err
 	}
-	shown, changed := agents.Hide(hiddenFrom(source, sees))
+	shown, changed := agents.Hide(func(actor DispatchWorkflowActor) bool {
+		return actor.HiddenFrom(source, sees) ||
+			actor.Alone && actor.ID != DispatchHiddenWorkflowActorID && len(actor.Projects()) == 0 && !seesAlone(actor.ID)
+	})
 	return shown, changed, nil
-}
-
-func hiddenFrom(source string, sees func(project string) bool) func(DispatchWorkflowActor) bool {
-	return func(actor DispatchWorkflowActor) bool { return actor.HiddenFrom(source, sees) }
 }
 
 func jsonStringEnd(encoded []byte, start int) int {
