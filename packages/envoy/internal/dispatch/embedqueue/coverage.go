@@ -201,9 +201,8 @@ var issueTextHash = contentHash(issueText)
 //
 // project_key is the issue's own, read through embeddings_owner_project_key (migration
 // 20261109120000) - the expression embeddings_enqueue itself writes, so this insert is still
-// byte for byte the row the trigger would have made. It is the one insert into embeddings that
-// does not go through one of the two enqueue functions, and a row it left unlabelled would be
-// returned by no project-scoped meaning search (api/search.go).
+// byte for byte the row the trigger would have made. A row it left unlabelled would be returned
+// by no project-scoped meaning search (api/search.go).
 var insertMissingIssues = `
 	insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
 	select $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)

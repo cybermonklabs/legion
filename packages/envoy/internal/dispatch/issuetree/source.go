@@ -187,7 +187,8 @@ func visibleDocument(a string) string {
 	return visibleDocumentWith(a, "$4", "$5")
 }
 
-const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
+var typedBlock = `(` + store.QuoteLiterals(refs.IssueTreeBlockTypes) + `)`
+
 const roleDocument = `(a.is_primary or a.role in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
 
 var candidates = `

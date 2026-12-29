@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The steps that the Dispatch server starts by itself no longer hold an issue's owner lock for more than 5 s. The block index of a large document is read and rendered before the lock and written in batches, and it goes on while somebody types in the document. An edit of a large document whose index is still owed leaves the index to that step. A document with thousands of references no longer meets the statement timeout there, which rolled the whole index back. The embedding windows and the edit notice do their comparisons before the lock. A document write that names a block of a document whose index is still owed answers `409 BLOCK_INDEX_OWED` with `Retry-After`, where it answered 400 before.
+time: 2026-12-29T01:40:00Z
+custom:
+  Issue: INFRA-7364

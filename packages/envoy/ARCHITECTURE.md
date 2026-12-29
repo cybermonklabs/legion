@@ -616,6 +616,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
   `TestABlocksTextIsReadThroughItsView` in `internal/textcheck` refuses any other mention of the table in a string of the Go code and any read of it in the web app, a script or a SQL file, lists each exception with its reason, and skips the migrations and the test files.
 
+- The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
+  The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
+  A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
+  A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
+  A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.
+  An edit of a document of over 2,000 blocks completes an index that stands and leaves an owed one to the pass (`versionWrite.leaveOwedIndex`), since the edit writes in one transaction.
+
+- Compaction folds the stored edits of a document that are more than 2 minutes old into one row, but no further than the end of the newest version: the last stored edit before the first one after the version's place (`artifact_versions.doc_update_version`) that changed the text (`doc_updates.content_changed`).
+  The edits up to that end give the text of the version with the block ids that came after its place, so a pass can index the version while somebody types on (`readVersionDocument` in `internal/dispatch/docs/version_document.go`).
+  Compaction keeps that end until a newer version stands, or until the first edit after it is 15 minutes old (`compactMaxTailAge`), which bounds the stored edits of a document that gets no version.
+  `foldPointSQL` and `checkCompaction` read that point from one piece of SQL (`heldEditSQL`): with two different points the queue would try a document, fold nothing and forget it.
+
+- A transaction that writes more than one row of a document's windows in `embeddings` first locks them in the order of kind and id, or passes over a locked one (`skip locked`): the block index and the embedding worker write the same rows.
+  The removal of a document needs neither, because a removed document has no windows.
+
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.

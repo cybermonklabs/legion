@@ -15,7 +15,8 @@ var routePostV1IssuesKeyArtifactsSlugEdits = declareRoute(routeDecl{
 		"after commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
 		"lost_ops. An edit that would leave the document's live state past the items ygo decodes in one " +
 		"update rebuilds the stored history and applies the edit, or is 413 CAP_EXCEEDED with the cause and " +
-		"the next step, as POST /api/v1/artifacts/{id}/edits answers it.",
+		"the next step, as POST /api/v1/artifacts/{id}/edits answers it. " +
+		pointerIndexOwedDescription,
 	Handler:       (*server).editArtifact,
 	Successor:     deletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    scopeProject,
