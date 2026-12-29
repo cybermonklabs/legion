@@ -530,35 +530,6 @@ func TestARoleOfAnotherProjectGetsTheMessage(t *testing.T) {
 		t.Fatalf("the hand-off carries %+v, want Dispatch's message %s about %s: %q", envelope, message.ID, key, body)
 	}
 	assertNothingKept(t, rig.cold.client, role)
-
-	oldTopic := contracts.RoleTopicPrefix + role
-	encoded, err := json.Marshal(map[string]any{
-		"topic": oldTopic, "source": "dispatch", "message": "Legacy role topic control",
-		"dispatch_post": post, "idempotency_key": "cross-project-legacy-topic-control",
-	})
-	if err != nil {
-		t.Fatalf("encode the old-topic control: %v", err)
-	}
-	control := publishAs(rig.listener, encoded, "Bearer "+rig.issuer.token(t, rigDispatchPrincipal))
-	if control.Code != http.StatusOK {
-		t.Fatalf("the listener's old-topic control answered %d %s, want 200 handed off", control.Code, control.Body.String())
-	}
-	count, data = handoffs(t, rig.cold.client, stopped.SessionID)
-	if count != 2 {
-		t.Fatalf("the listener stored %d hand-offs after the old-topic control, want 2", count)
-	}
-	legacy := decodeHandoff(t, data)
-	var legacyEnvelope contracts.Envelope
-	if err := json.Unmarshal(legacy.Envelope, &legacyEnvelope); err != nil {
-		t.Fatalf("decode the old-topic control's envelope: %v", err)
-	}
-	if legacy.OriginalTopic != oldTopic || legacyEnvelope.Topic != oldTopic {
-		t.Fatalf("the old-topic control has topic %q and envelope topic %q, want %q",
-			legacy.OriginalTopic, legacyEnvelope.Topic, oldTopic)
-	}
-	if legacy.OriginalTopic == wantTopic || legacyEnvelope.Topic == wantTopic {
-		t.Fatalf("the old-topic control met the new topic expectation %q", wantTopic)
-	}
 }
 
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {

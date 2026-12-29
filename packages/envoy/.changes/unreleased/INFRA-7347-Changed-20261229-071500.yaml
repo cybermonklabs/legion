@@ -6,6 +6,8 @@ body: |-
   role, and in the topic that it gives the listener's publish route. The project comes from the
   role's name, never from the issue that the message is about. Publication ids, the keys that order
   and match copies, and a role's kept lane stay in the old form, and a stored row stays as it is.
+  The graph sizing report counts a delivery once when one event records both forms of its
+  destination, and still counts deliveries from separate events separately.
   Before this release, run one that holds `0ae25ff6`, the build whose Dispatch reads both forms, and
   have Dispatch publish through a listener that holds `2200c28e`, the first that takes a role under
   its project.

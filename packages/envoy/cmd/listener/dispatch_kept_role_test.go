@@ -132,7 +132,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != "notifications.role._."+role {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
@@ -205,7 +205,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 	if err := json.Unmarshal([]byte(received.Payload), &body); err != nil {
 		t.Fatalf("decode the controller's feed event: %v", err)
 	}
-	if received.Topic != "notifications.role.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
+	if received.Topic != "notifications.role.TT.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
 		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
 		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
 	}
@@ -319,7 +319,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		holder = "ses_mentioned_by_the_held_comment"
 		key    = "T-1"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := "notifications.role._." + role
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
 	broker := events.NewBroker()
