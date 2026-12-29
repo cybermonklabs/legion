@@ -184,6 +184,33 @@ test("a failed load says so with a way to reload, takes the focus, and the next 
   }
 });
 
+test("typing on in the field that kept the focus ends the wait, and the panel does not take the focus as its code comes", async () => {
+  render(
+    <>
+      <input aria-label="Comment" />
+      <Page />
+    </>,
+    { wrapper: MemoryRouter }
+  );
+  const user = userEvent.setup();
+  const field = screen.getByRole("textbox", { name: "Comment" });
+  const trigger = screen.getByRole("button", { name: "Columns" });
+  trigger.addEventListener("mousedown", (event) => event.preventDefault());
+  await user.click(field);
+  await user.click(trigger);
+  expect(field).toHaveFocus();
+  await user.keyboard("{Shift}");
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await user.keyboard("a");
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+  await arrives();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.keyboard("b");
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue("ab");
+});
+
 function Shortcuts({ ran }: { ran: string[] }) {
   useKeymap("global", [
     {

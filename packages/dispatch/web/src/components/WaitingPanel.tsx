@@ -103,10 +103,12 @@ export function WaitingPanel({
     };
     document.addEventListener("click", moveOn, true);
     document.addEventListener("focusin", moveOn, true);
+    document.addEventListener("input", moveOn, true);
     window.addEventListener("keydown", cancelOnEscape, true);
     return () => {
       document.removeEventListener("click", moveOn, true);
       document.removeEventListener("focusin", moveOn, true);
+      document.removeEventListener("input", moveOn, true);
       window.removeEventListener("keydown", cancelOnEscape, true);
     };
   }, [anchorRef, box]);
