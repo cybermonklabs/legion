@@ -632,6 +632,7 @@ func TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange(t *testing.T) {
 		{"restored-with-its-fifth-change-alone", nil, restored, offered, asks, Told{Path: Native, Place: new(int64(5))}, "native", new(int64(5))},
 		{"an-actor-that-is-not-moved", nil, kept, offered, actor, Told{Path: Native, Problem: NotMoved}, "legacy", new(int64(0))},
 		{"an-actor-that-moved-there-and-back", []ChangeRequest{there, back}, kept, offered, actor, Told{Path: Native, Problem: NotMoved}, "legacy", new(int64(2))},
+		{"an-actor-that-moved-there-and-back-where-native-is-not-offered", []ChangeRequest{there, back}, kept, Rules{}, actor, Told{Path: Legacy, Place: new(int64(2))}, "legacy", new(int64(2))},
 		{"a-request-that-says-nothing-of-its-program", []ChangeRequest{there}, kept, offered, TokenRequest{Session: session, Holder: owner}, Told{}, "native", new(int64(1))},
 		{"a-restore", []ChangeRequest{there}, kept, restoring, asks, Told{Problem: TryAgain}, StoredUnknown, nil},
 	} {
@@ -823,8 +824,11 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 		t.Fatalf("Tell = %+v, want the answer for an unknown name, legacy", told)
 	}
 	request.Holder = owner
-	if told, err := s.Tell(t.Context(), offered, request); err == nil {
-		t.Fatalf("for its own person Tell = %+v, want an error", told)
+	for _, word := range []string{"", "example-later"} {
+		exec(t, s, `update session_paths set path = $1`, word)
+		if told, err := s.Tell(t.Context(), offered, request); err == nil {
+			t.Fatalf("for its own person and the stored word %q Tell = %+v, want an error", word, told)
+		}
 	}
 	alone := request
 	alone.Programs = []Path{Legacy}

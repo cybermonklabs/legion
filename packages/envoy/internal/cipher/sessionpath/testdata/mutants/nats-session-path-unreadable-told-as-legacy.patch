@@ -5,7 +5,7 @@
 # must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/unknown-word
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -214,7 +214,7 @@
+@@ -218,7 +218,7 @@
  	programs := knownOf(r.Programs)
  	now, err := s.noteRequest(ctx, r, programs)
  	if err != nil {
@@ -14,12 +14,3 @@
  	}
  	if r.Programs == nil && !r.Actor {
  		return Told{}, nil
-@@ -228,7 +228,7 @@
- 	}
- 	if path == "" {
- 		if path, err = s.newSessionsPath(ctx, rules, r, programs); err != nil {
--			return Told{}, err
-+			return Told{Path: Legacy}, nil
- 		}
- 	}
- 	told := Told{Path: path, Place: now.place(), Problem: rules.problem(r.Session, path, r.Actor, programs)}
