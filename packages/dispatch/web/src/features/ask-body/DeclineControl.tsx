@@ -1,5 +1,6 @@
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
@@ -11,7 +12,6 @@ import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
-  backdrop40,
   focusBorder,
   pageFailedText,
   pageHairBorder,
@@ -19,7 +19,6 @@ import {
   primaryButtonDisabled,
 } from "../../theme/classes";
 import {
-  card,
   dangerText,
   pageInkFill,
   pageInkText,
@@ -45,7 +44,7 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { useDialog } from "../shell/useDialog";
+import { usePackageDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
@@ -53,11 +52,10 @@ import { declineSubject, useDeclineOut, useHeldDecline } from "./decline-write";
 
 const TONES = {
   main: {
-    backdrop: backdrop40,
     cancel: `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`,
     count: textMutedOnSurface,
     decline: `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
-    dialog: card,
+    dialog: undefined,
     explained: textMutedOnSurface,
     failed: dangerText,
     field: undefined,
@@ -65,7 +63,6 @@ const TONES = {
     label: undefined,
   },
   page: {
-    backdrop: "bg-icon-rail/40",
     cancel: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     count: pageQuietText,
     decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
@@ -115,11 +112,7 @@ function DeclineDialog({
   const close = () => {
     if (!saving) onClose();
   };
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: textareaRef,
-    onClose: close,
-    open: true,
-  });
+  const dialog = usePackageDialog({ initialFocusRef: textareaRef, onClose: close });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
   const send = () => {
     if (!held && left >= 0) onSubmit(note.trim());
@@ -127,14 +120,16 @@ function DeclineDialog({
 
   return (
     <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${tones.backdrop}`} onClick={close} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
+      <span {...dialog.origin} />
+      <Dialog {...dialog.root}>
+        <DialogPopup
+          {...dialog.popup}
           aria-label={ASK_DECLINE_WORDS.decline}
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
+          backdrop={40}
+          className={`space-y-3 ${tones.dialog ?? ""}`}
+          placement="top-card"
+          surface={tones.dialog === undefined}
+          width="sm"
           {...marks?.authorText}
         >
           <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
@@ -190,8 +185,8 @@ function DeclineDialog({
               {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </button>
           </div>
-        </div>
-      </div>
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }

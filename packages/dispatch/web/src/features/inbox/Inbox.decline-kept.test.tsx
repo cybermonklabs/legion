@@ -280,7 +280,11 @@ test("Retry in Pending changes holds the dialog left open at the refusal, which 
   const width = widenToReadingPane();
   const list = declines();
   const { queryClient, unmount } = renderInbox("/?item=ask-a", {
-    beside: <PendingWritesIndicator />,
+    beside: (
+      <div aria-live="off">
+        <PendingWritesIndicator />
+      </div>
+    ),
   });
   try {
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));

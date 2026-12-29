@@ -12,6 +12,7 @@ import {
   type Hand,
   ISSUE_PAGE_SURFACES,
   keptRewrite,
+  openAskRecipients,
   openSurface,
   rewriteRule,
   type Seeded,
@@ -22,9 +23,11 @@ import {
   selectWords,
   TESTER,
 } from "./ask-card";
+import { expectCoversWindow } from "./dialog-cover";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
+import { isPhone } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -588,3 +591,54 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
     await alice.close();
   }
 });
+
+async function expectFocusIn(scope: Locator): Promise<void> {
+  await expect
+    .poll(() => scope.evaluate((element) => element.contains(document.activeElement)))
+    .toBe(true);
+}
+
+const WATCHER = "legion-demo-watcher";
+
+for (const surface of ALL_SURFACES) {
+  // SLOW(>=2s): a seed, a page, and two dialogs, each read over the whole window.
+  test(`on the ${surface} Decline to answer and Unsubscribe each cover the window from the card, leave a screen reader only themselves, and close alone on Escape @phone`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const seeded = await seedSurface(surface);
+    await setLiveSessions([TESTER, { session_id: WATCHER, title: "Watcher" }]);
+    await setInterests([
+      { session_id: WATCHER, topics: [`notifications.dispatch.issue.${seeded.issueKey}.>`] },
+    ]);
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const hand = await openSurface(page, surface, seeded, isPhone(page) ? "phone" : "desktop");
+      const where = `the ${surface} at ${page.viewportSize()?.width ?? 0} px`;
+
+      await hand.card.locator("[data-ask-menu-button]").click();
+      await menu(page).locator('[data-ask-menu-item="decline"]').click();
+      const decline = page.getByRole("dialog", { name: "Decline to answer" });
+      await expectCoversWindow(decline, `${where}, Decline to answer`);
+      await page.keyboard.press("Escape");
+      await expect(decline).toHaveCount(0);
+      await expect(hand.card).toBeVisible();
+      await expectFocusIn(hand.frame);
+
+      const recipients = await openAskRecipients(hand.card);
+      const opener = recipients
+        .getByRole("list", { name: "Via issue subscription" })
+        .getByRole("button", { name: "Unsubscribe" });
+      await opener.click();
+      const unsubscribe = page.getByRole("dialog", { name: "Unsubscribe" });
+      await expectCoversWindow(unsubscribe, `${where}, Unsubscribe`);
+      await page.keyboard.press("Escape");
+      await expect(unsubscribe).toHaveCount(0);
+      await expect(recipients).toBeVisible();
+      await expect(opener).toBeFocused();
+    } finally {
+      await alice.close();
+    }
+  });
+}
