@@ -1609,6 +1609,11 @@ for (const press of ["click", "Enter"] as const) {
     const user = userEvent.setup();
     const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
     const stopFixup = emulateChromiumFocusFixup();
+    const focused: (string | null)[] = [];
+    const noteFocus = ({ target }: FocusEvent) => {
+      if (!(target instanceof Element)) return;
+      focused.push(target.getAttribute("aria-label") ?? target.textContent);
+    };
     const { view } = renderPane({
       ask: approvalAsk(undefined, {
         options: [{ label: "Approve" }, { label: "Request changes" }],
@@ -1621,6 +1626,7 @@ for (const press of ["click", "Enter"] as const) {
         name: "Approve",
       });
       await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+      window.addEventListener("focusin", noteFocus);
       if (press === "click") {
         await user.click(approve);
       } else {
@@ -1637,7 +1643,9 @@ for (const press of ["click", "Enter"] as const) {
       );
       await afterFrameAndTasks();
       expect(pane.getByRole("button", { name: "Send request for changes" })).toHaveFocus();
+      expect(focused).toEqual(["Approve", "Send request for changes"]);
     } finally {
+      window.removeEventListener("focusin", noteFocus);
       view.unmount();
       stopFixup();
       answerAsk.mockRestore();

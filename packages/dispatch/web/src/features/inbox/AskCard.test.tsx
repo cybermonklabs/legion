@@ -11,10 +11,12 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { textBoxes } from "../../__tests__/list-picks";
+import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
   answerAskAnswers,
@@ -22,7 +24,9 @@ import {
   answerIssueComments,
   answerThreadReads,
 } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, answerAskRequest, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
@@ -2358,6 +2362,64 @@ test("an approval Dispatch refused keeps its note in the box", async () => {
     expect(scope.getByRole("textbox", NOTE)).toHaveValue(APPROVAL_NOTE);
   } finally {
     drawn.view.unmount();
+  }
+});
+
+for (const place of ["the send button", "the box the reader moved to"] as const) {
+  test(`a broken statement's refusal of the foot's Approve leaves the focus on ${place}`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-refused-form-${place}` };
+    const refused = Promise.withResolvers<Ask>();
+    const answer = answerAskAnswers().mockReturnValue(refused.promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      const box = await scope.findByRole("textbox", NOTE);
+      await user.click(scope.getByRole("button", { name: "Approve" }));
+      await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+      if (place === "the box the reader moved to") await user.click(box);
+      await act(async () => refused.reject(specFormRefusal()));
+      const send = await scope.findByRole("button", { name: "Send request for changes" });
+      const reason = scope.getByRole("textbox", { name: "Reason (required)" });
+      expect(reason).toHaveValue(specFormRefusalBody.changes_reason);
+      await afterFrameAndTasks();
+      expect(place === "the send button" ? send : reason).toHaveFocus();
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
+test("a broken statement's refusal of the foot's kept approval, sent again with Retry, moves the focus to the send button", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = { ...approvalAsk(), id: "ask-refused-kept-form" };
+  const answer = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    label: "Approval of spec.md",
+    request: answerAskRequest(open.id, {
+      expected_edited_at: open.edited_at,
+      selected: ["Approve"],
+    }),
+    subject: `approval:${open.id}`,
+  });
+  const { client, writes } = reloadWith(key, kept);
+  const drawn = renderCard(
+    approvalNoteCard(open, () => {}),
+    client
+  );
+  const scope = within(drawn.view.container);
+  try {
+    const retry = await scope.findByRole("button", { name: "Retry" });
+    answer.mockRejectedValue(specFormRefusal());
+    await user.click(retry);
+    await tick(0);
+    const send = await scope.findByRole("button", { name: "Send request for changes" });
+    await waitFor(() => expect(send).toHaveFocus());
+  } finally {
+    writes.clear();
+    drawn.view.unmount();
+    realClock();
   }
 });
 

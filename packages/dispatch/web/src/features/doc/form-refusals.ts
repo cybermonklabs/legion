@@ -96,6 +96,7 @@ interface PressWatch {
   readonly press: FormRefusalPress;
   readonly retryOf?: { readonly queryClient: QueryClient; readonly id: number };
   readonly inSurface: (node: Node) => boolean;
+  readonly form: Element | null;
   moved: boolean;
   readonly end: () => void;
 }
@@ -121,7 +122,8 @@ export function pressOn(
   surface: number,
   versions: string | undefined,
   inSurface: (node: Node) => boolean,
-  retryOf?: PressWatch["retryOf"]
+  retryOf?: PressWatch["retryOf"],
+  form: Element | null = null
 ): FormRefusalPress {
   endPressWatch();
   const press: FormRefusalPress = {
@@ -144,6 +146,7 @@ export function pressOn(
         watch.moved = true;
       }
     ),
+    form,
     inSurface,
     moved: false,
   };
@@ -209,7 +212,9 @@ export function takeFormRefusalFocus(
     root !== null &&
     focusOnHeldControlLanding(press.handOff ?? null, root);
   if (surface !== press.surface) {
-    if (drawn.has(press.surface) || surface <= press.at || (!free && !stillAtHandOff)) return false;
+    const heldThePress = root !== null && watched?.press.at === press.at && watched.form === root;
+    const standsIn = surface > press.at || heldThePress;
+    if (drawn.has(press.surface) || !standsIn || (!free && !stillAtHandOff)) return false;
   }
   refusal.focusOwed = false;
   if (watched?.press.at === press.at) endPressWatch();
@@ -221,16 +226,6 @@ export function takeFormRefusalFocus(
       caller.kind === "answerForm" &&
       caller.restoreDisabled)
   );
-}
-
-export function takeRefusedPressLanding(key: string): boolean {
-  const refusal = refusals.get(key);
-  if (refusal === undefined || !refusal.focusOwed) return false;
-  const { press } = refusal;
-  if (watched?.press.at !== press.at || watched.moved || drawn.has(press.surface)) return false;
-  refusal.focusOwed = false;
-  endPressWatch();
-  return true;
 }
 
 export function takeFormRefusalReason(key: string): boolean {

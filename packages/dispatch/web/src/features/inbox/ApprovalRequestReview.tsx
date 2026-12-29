@@ -40,6 +40,7 @@ import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput, keptAnswerText } from "./answer-ask";
 import { dropAnswerDraft } from "./answer-drafts";
+import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
@@ -339,7 +340,13 @@ export function ApprovalRequestReview({
               const button = approveButton.current;
               approve.mutate({
                 ask,
-                at: pressOn(refusalSurface, versions, (node) => button?.contains(node) === true),
+                at: pressOn(
+                  refusalSurface,
+                  versions,
+                  (node) => button?.contains(node) === true,
+                  undefined,
+                  answerFormOf(button)
+                ),
                 names: documents.map(({ document }) => document.name).join(" and "),
                 note: note?.().trim() ?? "",
               });
@@ -387,7 +394,8 @@ export function ApprovalRequestReview({
               refusalSurface,
               versions,
               (node) => button?.contains(node) === true || notice?.contains(node) === true,
-              { id: kept.id, queryClient }
+              { id: kept.id, queryClient },
+              answerFormOf(notice)
             );
             kept.retry();
           }}

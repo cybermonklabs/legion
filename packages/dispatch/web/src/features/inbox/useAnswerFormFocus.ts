@@ -1,13 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import {
-  causedByReader,
-  focusLost,
-  pressMadeIn,
-  pressOfWrite,
-  useFocusLossOwner,
-} from "../../components/focus-place";
+import { causedByReader, focusLost, pressMadeIn, pressOfWrite } from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
 import { pressStillReaders } from "../writes/write-store";
 import { answerFormOf } from "./answer-form-element";
@@ -65,8 +59,8 @@ interface AnswerFormFocusOptions {
   closedByReader: { readonly current: boolean };
   formRefusal: ApiError | null;
   onFormAttached: (form: HTMLFormElement) => void;
-  ownRefusedPressLanding: () => boolean;
   pending: boolean;
+  sendDrawn: boolean;
   takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
 }
 
@@ -74,8 +68,8 @@ export function useAnswerFormFocus({
   closedByReader,
   formRefusal,
   onFormAttached,
-  ownRefusedPressLanding,
   pending,
+  sendDrawn,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
   const inboxOwnsItemFocus = useContext(InboxItemFocusContext);
@@ -96,18 +90,12 @@ export function useAnswerFormFocus({
       handOffFocus(form);
     }
   });
-  useFocusLossOwner(formRef, () => {
-    if (!ownRefusedPressLanding()) return false;
-    const submit = formRef.current?.querySelector<HTMLElement>('[type="submit"]') ?? null;
-    if (submit === null || submit.matches(":disabled")) return false;
-    submit.focus();
-    return document.activeElement === submit;
-  });
   useEffect(() => {
     if (pending) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
-    if (formRefusal === null || !takeFormRefusalFocus(formRef.current, pressed !== null)) return;
+    if (formRefusal === null || !sendDrawn) return;
+    if (!takeFormRefusalFocus(formRef.current, pressed !== null)) return;
     if (pressed === null && answerFormOf(document.activeElement) === formRef.current) return;
     const control =
       pressed?.isConnected === true
@@ -118,6 +106,6 @@ export function useAnswerFormFocus({
               : "[data-ask-answer]"
           );
     if (control?.matches(":disabled") === false) control.focus();
-  }, [formRef, formRefusal, pending, takeFormRefusalFocus]);
+  }, [formRef, formRefusal, pending, sendDrawn, takeFormRefusalFocus]);
   return [formRef, trackForm];
 }
