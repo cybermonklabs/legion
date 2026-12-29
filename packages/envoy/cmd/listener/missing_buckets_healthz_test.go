@@ -47,7 +47,7 @@ func TestAMissingBucketDoesNotHideAnotherFailureFromHealthz(t *testing.T) {
 	}
 	missing := &missingBuckets{}
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil, missing), consumer: consumer})
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(oneConnection(client), registry, sessions, nil, missing), consumer: consumer})
 	handler := healthzHandler(&state, missing, nil, nil)
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
@@ -95,7 +95,7 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	missing := &missingBuckets{}
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, consumer: consumer, caches: []listenerCache{
-		{name: "interest", cache: pingStreamGone{}, buckets: []string{bus.InterestBucket, bus.RoleClaimBucket}, missing: missing},
+		{name: "interest", client: client, cache: pingStreamGone{}, buckets: []string{bus.InterestBucket, bus.RoleClaimBucket}, missing: missing},
 	}})
 	recorder := httptest.NewRecorder()
 	healthzHandler(&state, missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -135,7 +135,7 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 		missing := &missingBuckets{}
 		var state atomic.Pointer[listenerDeps]
 		state.Store(&listenerDeps{client: client, consumer: consumer, caches: []listenerCache{
-			{name: "session", cache: watchEnded{err: ended}, buckets: []string{bucket}, missing: missing},
+			{name: "session", client: client, cache: watchEnded{err: ended}, buckets: []string{bucket}, missing: missing},
 		}})
 		recorder := httptest.NewRecorder()
 		healthzHandler(&state, missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
