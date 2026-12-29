@@ -444,6 +444,7 @@ func corpusFiles(t *testing.T, dir string) []string {
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	probePGStatements(t, builds.databaseURL(t)) // PROBE
 	dispatchSlots.reserve(t, 2)
 	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
