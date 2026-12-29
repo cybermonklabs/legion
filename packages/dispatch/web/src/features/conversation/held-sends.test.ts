@@ -920,6 +920,102 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
   });
 });
 
+test.each(["composer", "dialog"] as const)(
+  "an unanswered %s send keeps its warning through a replacement refusal and reload",
+  async (surface) => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const name = surface === "dialog" ? ["agent-composer", "inbox-compose", "dialog", "planner-session"] : agentKey;
+      const expired = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS);
+      let answer: () => Promise<CommentWithTrees> = down;
+      const { createDirectPost, keys } = postsAnswered(() => answer());
+      const { held, writes } = heldOf(tab);
+      const words = (store: HeldSends, mutationKey: MutationKey = name) => {
+        const send = store.get(mutationKey);
+        if (send === undefined) throw new Error("No send is held.");
+        const turn = heldTurn(send, { discard: () => {}, retry: () => {}, stop: () => {} });
+        try {
+          return turn.getByTestId("agent-send-error").textContent;
+        } finally {
+          turn.unmount();
+        }
+      };
+      try {
+        held.send(name, { ...agentSend, sendKey: expired });
+        await settle();
+        jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+        await settle();
+        expect(held.get(name)?.status).toBe("refused");
+
+        answer = () => Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
+        retryHeld(held, name);
+        await settle();
+        expect(keys.at(-1)).not.toBe(expired);
+        expect(words(held)).toContain("the body is empty");
+        expect(words(held)).toContain("An earlier send may have been posted.");
+        expect(writes.rows()).toHaveLength(1);
+        const key = keys.at(-1) ?? "";
+        expect(tab.kept(key)).toMatchObject({ unseen: "elsewhere" });
+        expect(tab.kept(expired)).toBeUndefined();
+
+        const reloaded = heldOf(tab);
+        reloaded.writes.resume("alice");
+        await settle();
+        const restored = reloaded.writes.rows()[0];
+        expect(restored?.status).toBe("refused");
+        const restoredName = restored?.detail as { mutationKey: readonly string[] };
+        expect(words(reloaded.held, restoredName.mutationKey)).toContain("An earlier send may have been posted.");
+
+        answer = () => Promise.resolve(sentPost);
+        retryHeld(reloaded.held, restoredName.mutationKey);
+        await settle();
+        expect(reloaded.writes.rows()).toEqual([]);
+        answer = () => Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
+        reloaded.held.send(name, { ...agentSend, sendKey: "later" });
+        await settle();
+        expect(words(reloaded.held)).not.toContain("may have been posted");
+      } finally {
+        createDirectPost.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
+test("a composer's late Retry removes the old comment row before the new write lands", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const expired = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS);
+    const createComment = spyOn(api, "createComment").mockImplementation((issue, input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${issue}/comments` });
+      return down() as never;
+    });
+    const { held, writes } = heldOf(tab);
+    const name = ["conversation-composer", "CORE-1"];
+    try {
+      held.send(name, { ...request, sendKey: expired });
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      const landing = Promise.withResolvers<CommentWithTrees>();
+      createComment.mockReturnValue(landing.promise as never);
+      retryHeld(held, name);
+      await settle();
+      expect(writes.rows()).toMatchObject([{ status: "sending" }]);
+      expect(writes.rows()).toHaveLength(1);
+      expect(writes.rows()[0]?.key).not.toBe(expired);
+      expect(tab.kept(expired)).toBeUndefined();
+      landing.resolve(sentPost);
+      await settle();
+      expect(writes.rows()).toEqual([]);
+      expect(createComment).toHaveBeenCalledTimes(2);
+    } finally {
+      createComment.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 test("a send re-pressed under its key sends nothing under it after a reload", async () => {
   const waitingOutTheKey = async (reload: boolean) => {
     const tab = keptTab();

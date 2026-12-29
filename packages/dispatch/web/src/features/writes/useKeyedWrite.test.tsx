@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
   onlineManager,
   type QueryClient,
@@ -11,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
-import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -33,7 +34,7 @@ import type { Ask } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { SEND_DEADLINE_MS, SendExpiredError, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -1384,6 +1385,67 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
     realClock();
   }
 });
+
+test.each(["page", "list"] as const)(
+  "a late Retry from the %s saves once and removes every old Retry",
+  async (surface) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers().mockRejectedValue(refusal);
+    const client = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { gcTime: Infinity, retry: false } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const writes = writesOf(client);
+    const hook = renderHook(() => useKeyedWrite({
+      label: () => "Answer to “Ship?”",
+      request: (choice: string) => answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] }),
+      target: () => undefined,
+    }), { wrapper: providerOf(client) });
+    try {
+      act(() => hook.result.current.mutate("Ship"));
+      await stopTheLateWrite(client);
+      const old = writes.rows()[0];
+      if (old === undefined) throw new Error("No stopped write is listed.");
+      const tries = answerAsk.mock.calls.length;
+      await jump(IDEMPOTENCY_KEY_TTL_MS);
+      act(() => hook.result.current.retry());
+      await tick(0);
+      expect(hook.result.current.error).toBeInstanceOf(SendExpiredError);
+      expect(answerAsk).toHaveBeenCalledTimes(tries);
+
+      const landing = Promise.withResolvers<Ask>();
+      answerAsk.mockReturnValue(landing.promise);
+      act(() => {
+        if (surface === "page") hook.result.current.retry();
+        else writes.retry(writes.rows()[0]?.id ?? 0);
+      });
+      await tick(0);
+      expect(writes.rows()).toHaveLength(1);
+      expect(writes.rows()[0]?.key).not.toBe(old.key);
+      expect(window.sessionStorage.getItem(`dispatch.write:${old.key}`)).toBeNull();
+      if (surface === "list") {
+        act(() => hook.result.current.retry());
+        await tick(0);
+        expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
+      }
+      landing.resolve({ id: "ask-1" } as Ask);
+      await tick(0);
+      expect(writes.rows()).toEqual([]);
+      expect(hook.result.current.error).toBeNull();
+      act(() => {
+        writes.retry(old.id);
+        hook.result.current.retry();
+      });
+      await tick(0);
+      expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
+    } finally {
+      hook.unmount();
+      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
+    }
+  }
+);
 
 test("a kept stopped write the shell's Discard drops leaves the surface drawn for its subject", async () => {
   jest.useFakeTimers();

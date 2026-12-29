@@ -20,7 +20,7 @@ import {
 import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { earlierWriteNote, SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";
@@ -110,7 +110,9 @@ function endedReason(error: Error, count: string): string {
   if (error instanceof SendStoppedError) {
     return `Stopped sending to ${count}: ${error.message}`;
   }
-  return `Could not send to ${count}: ${error.message}`;
+  const reason = `Could not send to ${count}: ${error.message}`;
+  const earlier = earlierWriteNote(error);
+  return earlier === undefined ? reason : `${reason}. ${earlier}`;
 }
 
 export function BroadcastSends({

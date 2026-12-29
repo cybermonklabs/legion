@@ -1793,7 +1793,8 @@ test.each([
   const aged = resend === "key expires while mounted";
   const changed = resend === "same address, edited text";
   const retry = (state === "stopped" || state === "interrupted") && !moved && !changed && !aged;
-  const kept = !retry && (state !== "refused" || moved);
+  const kept = !retry && (state !== "refused" || moved) &&
+    !(state === "expired" && !moved && !changed) && !aged;
   const note = {
     expired:
       "Dispatch has not confirmed your comment: it may have been posted. The first try is 24 " +
@@ -1905,6 +1906,69 @@ test.each([
     send.mockRestore();
   }
 });
+
+test.each(["refused", "stopped"] as const)(
+  "an expired dialog send replaced and then %s keeps its text and warning after reload",
+  async (ending) => {
+    const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+    });
+    const issues = mockIssueList();
+    const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+    const dialog = renderDialog();
+    let recovery: RenderResult | undefined;
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const pane = within(screen.getByRole("dialog", { name: "New message" }));
+    try {
+      dialog.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      await pickRecipients(user, ["Planner"]);
+      await pickIssue(user);
+      await write(user, "Comment", "Keep these words.");
+      await stopCompose(user, "comment");
+      const first = send.mock.calls[0]?.[1].key;
+      await jump(IDEMPOTENCY_KEY_TTL_MS);
+      if (ending === "refused") {
+        send.mockImplementation((request, bounds) => {
+          bounds.sent?.(request);
+          return refuseOnNextTick(new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused the comment" }));
+        });
+      }
+      await user.click(pane.getByRole("button", { name: "Retry" }));
+      await tick(0);
+      if (ending === "stopped") {
+        await failToTheDeadline();
+        await user.click(pane.getByRole("button", { name: "Stop trying" }));
+        await tick(0);
+      }
+      expect((pane.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement).value).toContain("Keep these words.");
+      expect(pane.getByText(ending === "stopped" ? /may have been posted/ : /An earlier send may have been posted/)).toBeVisible();
+      const rows = writesOf(dialog.queryClient).rows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.key).not.toBe(first);
+      expect(window.sessionStorage.getItem(`dispatch.write:${first}`)).toBeNull();
+      if (ending === "refused") expect(pane.getByText(/Dispatch refused the comment/)).toBeVisible();
+
+      const client = reloadAfterSend(dialog);
+      recovery = renderRecovery(client);
+      act(() => writesOf(client).resume("alice"));
+      const pending = within(screen.getByRole("region", { name: "Pending changes" }));
+      expect(pending.getByRole("note")).toHaveTextContent("Keep these words.");
+      const row = screen.getByRole("region", { name: "Pending changes" }).textContent ?? "";
+      expect(row).toContain("it may have been posted");
+      if (ending === "refused") expect(row).toContain("Dispatch refused the comment");
+      expect(pending.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    } finally {
+      recovery?.unmount();
+      dialog.restore();
+      realClock();
+      issues.mockRestore();
+      getComment.mockRestore();
+      send.mockRestore();
+    }
+  }
+);
 
 test("an unchanged Compose resend after a 503 then 400 uses a new key and clears the refusal", async () => {
   const body = "Keep the first request.";

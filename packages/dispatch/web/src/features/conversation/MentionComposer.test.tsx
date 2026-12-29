@@ -4382,6 +4382,36 @@ test("a stopped send the reader comes back to a day later says its key has run o
   }
 });
 
+test("a replacement refusal names the earlier unanswered send in the composer", async () => {
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
+    (session, input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${session}/comments` });
+      return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+    }
+  );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+  try {
+    await user.type(screen.getByLabelText("Comment"), "Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await failToTheDeadline();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+    await jump(IDEMPOTENCY_KEY_TTL_MS);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    createDirectPost.mockRejectedValue(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(screen.getByText(/Couldn't send — the body is empty/)).toHaveTextContent("An earlier send may have been posted.");
+  } finally {
+    view.unmount();
+    createDirectPost.mockRestore();
+    realClock();
+  }
+});
+
 test("nothing went out: a comment a reload interrupted before its request went out says the comment was not sent", async () => {
   const createComment = spyOn(api, "createComment").mockImplementation(
     () => new Promise<Comment>(() => {})

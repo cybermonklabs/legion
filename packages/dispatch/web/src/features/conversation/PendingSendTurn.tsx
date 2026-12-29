@@ -12,7 +12,7 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { SendStoppedError } from "../writes/keyed-write";
+import { earlierWriteNote, SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
@@ -59,6 +59,7 @@ export function PendingSendStatus({
   held: HeldSend;
   sends: Pick<SessionSends, "discard" | "retry" | "stop">;
 }): ReactNode {
+  const earlier = held.status === "refused" ? earlierWriteNote(held.refusal) : undefined;
   return (
     <div className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1">
       {held.status === "refused" ? (
@@ -67,6 +68,7 @@ export function PendingSendStatus({
             {held.refusal instanceof SendStoppedError
               ? held.refusal.message
               : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
+            {earlier === undefined ? null : `. ${earlier}`}
           </p>
           <Button
             onClick={(event) => {

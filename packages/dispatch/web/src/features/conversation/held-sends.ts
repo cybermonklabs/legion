@@ -40,6 +40,8 @@ import {
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendStoppedError,
+  type Unseen,
+  unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -688,7 +690,6 @@ export class HeldSends {
   ): RefusedComposeWrite | undefined {
     const rows = this.#writes.picked({ named: mutationKey });
     const name = hashKey(mutationKey);
-    const now = Date.now();
     let retry: RefusedComposeWrite | undefined;
     let definitive: RefusedComposeWrite | undefined;
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -704,14 +705,11 @@ export class HeldSends {
         continue;
       }
       if (
-        retry === undefined &&
-        retriesUnderItsKey(write.refusal) &&
-        !keyExpired(request.sendKey, now) &&
-        ((draft.draft.body === visibleDraft.body &&
+        (draft.draft.body === visibleDraft.body &&
           draft.draft.replacement === visibleDraft.replacement) ||
-          unedited(request, next))
+        unedited(request, next)
       ) {
-        retry = write;
+        retry ??= write;
       }
     }
     return retry ?? definitive;
@@ -747,22 +745,29 @@ export class HeldSends {
     let wire: WriteRequest | undefined;
     let takesPlaceOf: number | undefined;
     let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
+    let unseen: Unseen | undefined;
     if (isComposeSend(mutationKey)) {
       const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
       if (prior !== undefined) {
         retry = prior.detail;
-        if (retriesUnderItsKey(prior.refusal)) {
+        if (retriesUnderItsKey(prior.refusal) && !keyExpired(prior.key, Date.now())) {
           request = prior.detail.request;
           wire = this.#writes.requestOf(prior.id);
-          this.#writes.supersede(prior.id);
         } else {
           request = requestFor(prior.detail.request, prior.refusal, request);
+          if (request.sendKey === prior.key && keyExpired(prior.key, Date.now())) {
+            request = { ...request, sendKey: newSendKey() };
+          }
         }
+        unseen = request.sendKey === prior.key ? prior.unseen : unseenUnderANewKey(prior.refusal);
+        takesPlaceOf = prior.id;
       }
     } else if (held !== undefined) {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
+      const prior = this.#writes.picked({ id: held.id })[0];
+      unseen = request.sendKey === prior?.key ? prior.unseen : unseenUnderANewKey(held.refusal);
       if (request.messageRoute === true && this.#writes.carried(request.sendKey) !== null) {
         wire = this.#writes.requestOf(held.id);
       }
@@ -791,6 +796,7 @@ export class HeldSends {
         presentation: "composer",
         press: focus,
         takesPlaceOf,
+        unseen,
         target:
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`

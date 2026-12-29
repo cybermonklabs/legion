@@ -454,6 +454,64 @@ test("a broadcast whose Retry under a new key a reload stopped says that another
   });
 });
 
+test.each(["unanswered", "refused"] as const)(
+  "a broadcast replacement after an %s send keeps only the uncertainty that remains after reload",
+  async (first) => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const client = signedIn();
+      const send = spyOn(api, "send").mockImplementation(async (request) => created(request.body as CreateBroadcastInput) as never);
+      const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+        bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+        return Promise.reject(first === "unanswered"
+          ? new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+          : new ApiError(400, { code: "BROADCAST_INPUT", error: "no recipient is running" }));
+      });
+      const writes = new Writes(client, tab.page(), memoryFiles());
+      const viewOf = (store: Writes) => render(createElement(
+        QueryClientProvider, { client }, createElement(
+          MemoryRouter, null, createElement(BroadcastSends, {
+            onDiscard: () => {}, onRestore: () => {}, onRetry: () => {}, onStop: () => {},
+            restoreRefusal: null, rows: broadcastRows(store.rows()),
+          })
+        )
+      ));
+      try {
+        enqueueBroadcast(writes, press("Ship it.", keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS)));
+        await settle();
+        jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+        await settle();
+        createBroadcast.mockRejectedValue(new ApiError(400, {
+          code: "BROADCAST_INPUT", error: "no recipient is running",
+        }));
+        writes.retry(writes.rows()[0]?.id ?? 0);
+        await settle();
+        const view = viewOf(writes);
+        expect(screen.getByRole("status").textContent).toContain("no recipient is running");
+        expect(screen.getByRole("status").textContent?.includes("An earlier send may have been posted.")).toBe(first === "unanswered");
+        view.unmount();
+
+        const after = new Writes(client, tab.page(), memoryFiles());
+        after.resume("alice");
+        await settle();
+        const restored = viewOf(after);
+        expect(screen.getByRole("status").textContent).toContain("no recipient is running");
+        expect(screen.getByRole("status").textContent?.includes("An earlier send may have been posted.")).toBe(first === "unanswered");
+        restored.unmount();
+        createBroadcast.mockImplementation(async (input) => created(input));
+        after.retry(after.rows()[0]?.id ?? 0);
+        await settle();
+        expect(broadcastRows(after.rows()).map((row) => row.status)).toEqual(["sent"]);
+        expect(tab.kept(after.rows()[0]?.key ?? "")).toBeUndefined();
+      } finally {
+        createBroadcast.mockRestore();
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
+
 // If this test fails because it is brittle, delete it.
 test("a made broadcast's row draws its answer's tree, and a refused one draws its draft", async () => {
   await warmMarkdownRenderer();

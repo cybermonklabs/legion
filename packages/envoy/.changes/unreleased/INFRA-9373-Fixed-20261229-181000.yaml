@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A refused send or broadcast now says when an earlier attempt may have been posted.
+  The warning stays after a reload and clears when the send succeeds.
+  Retrying the same change after its request key expires replaces the old pending row.
+  A Retry that saves the change leaves no other Retry for it on the page or in Pending changes.
+time: 2026-12-29T18:10:00Z
+custom:
+  Issue: INFRA-9373

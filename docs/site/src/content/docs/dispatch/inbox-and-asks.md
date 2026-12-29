@@ -460,6 +460,9 @@ Sending from the new destination is a new write, so your text may appear twice.
 The editor does not show a Dispatch refusal at another destination.
 For an unconfirmed send, Compose reuses the original key and request within 24 hours of the first attempt if the text and destination match.
 After that, sending the same text makes a new comment on the issue, or a new direct message.
+The new write replaces the old pending row.
+If it stops or is refused, its row keeps your text and says that an earlier send may have been posted, also after a reload.
+Once it succeeds, neither row offers another Retry.
 If the first comment was posted or the first message delivered, the same text can appear twice.
 If no send matches, Compose makes a new request and keeps the earlier unconfirmed sends.
 A resend replaces every earlier Dispatch refusal for that recipient at the destination you send to.
