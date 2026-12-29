@@ -130,6 +130,16 @@ func projectsTourSteps() []tourStep {
 			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear of a published controller", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				key := tour.project(t)
+				seedExec(t, tour.database, "the controller of "+key, `insert into project_controllers (project_key, session, status_session, written_at)
+					values ($1, $2, $2, now())`, key, tourSession)
+				return tourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"session": nil}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				project, _ := tour.architectureSource(t)
@@ -173,6 +183,15 @@ func projectsTourSteps() []tourStep {
 		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Name: "every source", Status: http.StatusOK,
 			Setup:   onSource(func(string) any { return map[string]any{} }),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Name: "one source that GitHub grants", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, repo := tour.project(t), tour.grantedRepo(t)
+				tour.saveSource(t, project, repo)
+				return tourRequest{Path: map[string]string{"key": project}, Body: map[string]any{"repos": []string{repo}}, As: alice}
+			},
 			Missing: projectMissing,
 		},
 		{
@@ -320,15 +339,34 @@ func projectsTourSteps() []tourStep {
 	}
 }
 
+// The separate installation keeps its cached token apart from architectureRepo's empty repository.
+func (tour *routeTour) grantedRepo(t *testing.T) string {
+	t.Helper()
+	const installation = tourInstallation + 8000
+	repo := "tour/granted-" + uuid.NewString()[:8]
+	app := grantedArchitecture(t, repo)
+	tour.github.answerRepository(repo, app)
+	tour.github.answer(http.MethodGet, "/repos/"+repo+"/installation", tourGitHubJSON(t, http.StatusOK, map[string]any{
+		"id": installation, "app_slug": "dispatch-tour", "permissions": map[string]string{"contents": "read"},
+	}))
+	tour.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", installation), app.ServeHTTP)
+	return repo
+}
+
 func (tour *routeTour) architectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.project(t), tour.architectureRepo(t)
+	tour.saveSource(t, project, repo)
+	return project, repo
+}
+
+func (tour *routeTour) saveSource(t *testing.T, project, repo string) {
+	t.Helper()
 	saved := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo,
 		map[string]any{"branch": "main"}, "alice")
 	if saved.Code != http.StatusOK {
 		t.Fatalf("save the architecture source %s of %s: %d %s", repo, project, saved.Code, saved.Body.String())
 	}
-	return project, repo
 }
 
 func (tour *routeTour) priority(t *testing.T) string {

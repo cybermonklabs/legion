@@ -23,6 +23,18 @@ func githubAccountTourSteps() []tourStep {
 			}
 			return tourRequest{As: tourVerifiedPerson()}
 		},
+	}, {
+		Method: http.MethodDelete, Pattern: "/me/github-account", Name: "a linked account", Status: http.StatusOK,
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			if signedIn := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/me", nil, tourGitHubGranted); signedIn.Code != http.StatusOK {
+				t.Fatalf("sign %s in: %d %s", tourGitHubGranted, signedIn.Code, signedIn.Body.String())
+			}
+			tour.linkGitHubReader(t, tourGitHubGranted)
+			tour.github.answer(http.MethodDelete, "/applications/"+tourOAuthClient+"/token", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			return tourRequest{As: tourPerson(tourGitHubGranted)}
+		},
 	}}
 }
 
