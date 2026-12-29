@@ -64,7 +64,8 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	}
 	var plan []map[string]any
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), `explain (analyze, format json) `+headGaveUp, testRepo, a).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), `explain (analyze, format json) select gave_up.* from
+		(select lower($1::text) as repo, $2::text as sha) ci_head cross join lateral (`+headGaveUp+`) gave_up`, testRepo, a).Scan(&raw); err != nil {
 		t.Fatalf("explain the read of one head's give-ups: %v", err)
 	}
 	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {

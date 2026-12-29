@@ -9,6 +9,7 @@ go_library(
         "doc.go",
         "facts.go",
         "handlers.go",
+        "head_records.go",
         "jobs.go",
         "lanestart.go",
         "owed.go",

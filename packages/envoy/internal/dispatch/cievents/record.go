@@ -2,7 +2,6 @@ package cievents
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -198,19 +197,21 @@ func (h Head) holds(name string, suiteID int64) bool {
 	})
 }
 
-const headRows = `select ` + runSelect + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
-	union all
-	select ` + runSelect + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
-		select repository_id from ci_check_runs where lower(repo) = lower($1) and repository_id <> 0
-		order by lower(repo), head_sha limit 1)
-	order by check_run_id`
+const capturedRunSelect = `check_run_id, check_suite_id, status, stub, listed_attempt, jsonb_build_array(` + runSelect + `) as facts`
 
-const headSuites = `select ` + suiteSelect + `,
+const headRows = `select ` + capturedRunSelect + ` from ci_check_runs where lower(repo) = ci_head.repo and head_sha = ci_head.sha
+	union all
+	select ` + capturedRunSelect + ` from ci_check_runs where head_sha = ci_head.sha and lower(repo) <> ci_head.repo and repository_id = (
+		select repository_id from ci_check_runs where lower(repo) = ci_head.repo and repository_id <> 0
+		order by lower(repo), head_sha limit 1)`
+
+const headSuites = `select check_suite_id, jsonb_build_array(` + suiteSelect + `,
 		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt), false),
 		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt)
-			and ci_suite_short(check_suite_id, latest_check_runs_count), false)
+			and ci_suite_short(check_suite_id, latest_check_runs_count), false)) as facts
 	from ci_check_suites
-	where check_suite_id = any($3) or (lower(repo) = lower($1) and head_sha = $2) order by check_suite_id`
+	where check_suite_id in (select check_suite_id from named_suites)
+		or (lower(repo) = ci_head.repo and head_sha = ci_head.sha)`
 
 type heldSuite struct {
 	suiteRow
@@ -221,12 +222,12 @@ func (r *heldSuite) scanTargets() []any {
 	return append(r.suiteRow.scanTargets(), &r.current, &r.short)
 }
 
-const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where check_suite_id = any($1) and not stub
-	order by check_suite_id, run_attempt, run_id`
+const suiteAttempts = `select check_suite_id, run_attempt, run_id, jsonb_build_array(` + attemptSelect + `) as facts
+	from ci_workflow_runs
+	where check_suite_id in (select check_suite_id from named_suites union select check_suite_id from held_suites)
+		and not stub`
 
-const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_attempt)::integer
-	from ci_check_runs r left join ci_workflow_jobs j on j.job_id = r.check_run_id
-	where r.check_run_id = any($1) and coalesce(j.run_attempt, r.listed_attempt) is not null`
+var readHeadRecord = `select ` + HeadRecordsSQL(`array[$1::text]`, `array[$2::text]`)
 
 // Read is the CI record of repo (owner/name) at the commit sha (plan D5): its runs, suites and
 // placements, and Missing, every gap:
@@ -246,7 +247,7 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
 //   - at an open pull request's current head or a merge-group head, a status context last stored
 //     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap);
-//   - an object whose repair gave up (GapRepairGaveUp, readGaveUp);
+//   - an object whose repair gave up (GapRepairGaveUp);
 //   - while the lane is active and no backfill read made after its latest activation covered the
 //     head, each stored fact made before that activation by its GitHub source time, of a name or
 //     context no fact made after supersedes (GapBeforeActivation): a status context touches its
@@ -260,19 +261,28 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
-	lane, err := laneOf(ctx, q, repo, sha)
-	if err != nil {
-		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
+	var raw []byte
+	if err := q.QueryRow(ctx, readHeadRecord, repo, sha).Scan(&raw); err != nil {
+		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
 	}
-	cutoff, ruled := lane.cutoff()
-	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
+	records, err := DecodeHeadRecords(raw)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
 	}
+	head, ok := records.Head(repo, sha)
+	if !ok {
+		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: the capture holds no requested head", repo, sha)
+	}
+	return head, nil
+}
+
+func (r capturedHead) assemble() Head {
+	lane, held := r.lane, r.runs
+	cutoff, ruled := lane.cutoff()
 	var head Head
 	var newest position
 	var gone []runRow
-	var runIDs, named []int64
+	var named []int64
 	for i := range held {
 		r := &held[i]
 		if r.Stub {
@@ -283,7 +293,6 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		}
 		head.Known = true
 		newest.see(r.StreamEpoch, r.StreamSeq)
-		runIDs = append(runIDs, r.ID)
 		isNamed := r.Status != ""
 		if isNamed {
 			head.Runs = append(head.Runs, r.checkRun())
@@ -305,16 +314,12 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 			gone = append(gone, *r)
 		}
 	}
-	for _, r := range gone {
-		if r.Stub {
-			gap, err := stubGoneGap(ctx, q, r.ID)
-			if err != nil {
-				return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
-			}
-			head.Missing = append(head.Missing, gap)
+	for _, run := range gone {
+		if run.Stub {
+			head.Missing = append(head.Missing, Gap{SuiteID: stubGoneSuite(run.ID, r.jobs), Reason: GapGone})
 			continue
 		}
-		head.Missing = append(head.Missing, head.goneGaps(r)...)
+		head.Missing = append(head.Missing, head.goneGaps(run)...)
 	}
 	slices.Sort(named)
 	named = slices.Compact(named)
@@ -324,26 +329,15 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 			runSuites[r.CheckSuiteID] = r.SuiteCreatedAt
 		}
 	}
-	suiteCreated, err := head.readSuites(ctx, q, repo, sha, named, runIDs, &newest, cutoff, ruled, runSuites)
-	if err != nil {
-		return Head{}, fmt.Errorf("cievents: read the suites of %s@%s: %w", repo, sha, err)
-	}
+	suiteCreated := head.assembleSuites(r.suites, r.attempts, r.otherAttempts, r.jobs, named, &newest, cutoff, ruled, runSuites)
 	if ruled {
-		if err := head.readRunSources(ctx, q, held, suiteCreated, cutoff); err != nil {
-			return Head{}, fmt.Errorf("cievents: read the source times of %s@%s: %w", repo, sha, err)
-		}
+		head.assembleRunSources(held, suiteCreated, r.jobs, cutoff)
 	}
 	checksKnown := head.Known
-	if err := head.readStatuses(ctx, q, repo, sha, &newest, cutoff, ruled); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
-	}
+	head.assembleStatuses(r.statuses, r.gapTo, r.open || r.mergeGroup, &newest, cutoff, ruled)
 	head.StatusOnly = head.Known && !checksKnown
-	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
-	}
-	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
-	}
+	head.assembleGaveUp(r.gaveUp, held)
+	head.assembleReceiptGaps(r.receipts)
 	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
 		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })
 		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation, FromStatus: !byCheck})
@@ -355,25 +349,16 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	}
 	head.Generation = uint64(newest.seq)
 	head.StreamEpoch = newest.epoch
-	return head, nil
+	return head
 }
 
 const headGaveUp = `select distinct kind, object_id, object_name, suite_id from ci_repair_needs
-	where lower(repo) = lower($1) and head_sha = $2 and gave_up_at <= now()
+	where lower(repo) = ci_head.repo and head_sha = ci_head.sha and gave_up_at <= now()
 	order by kind, object_id, object_name`
 
-func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string, held []runRow) error {
-	rows, err := q.Query(ctx, headGaveUp, repo, sha)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind, name string
-		var id, suite int64
-		if err := rows.Scan(&kind, &id, &name, &suite); err != nil {
-			return err
-		}
+func (h *Head) assembleGaveUp(rows []recordGiveUp, held []runRow) {
+	for _, row := range rows {
+		kind, id, name, suite := row.kind, row.id, row.name, row.suite
 		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp, FromStatus: kind == contracts.GithubStatusKind}
 		if kind == contracts.GithubCheckRun {
 			if i := slices.IndexFunc(held, func(r runRow) bool { return r.ID == id && !r.Stub && r.Name != "" }); i >= 0 {
@@ -382,27 +367,16 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 		}
 		h.Missing = append(h.Missing, gap)
 	}
-	return rows.Err()
 }
 
-func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string, named, runIDs []int64, newest *position,
-	cutoff time.Time, ruled bool, runSuites map[int64]*time.Time) (map[int64]*time.Time, error) {
-	suites, err := collect(ctx, q, headSuites, func(r *heldSuite) []any { return r.scanTargets() }, repo, sha, named)
-	if err != nil {
-		return nil, err
-	}
+func (h *Head) assembleSuites(suites []heldSuite, attempts []attemptRow, otherAttempts []recordAttempt, jobs []recordJob,
+	named []int64, newest *position, cutoff time.Time, ruled bool, runSuites map[int64]*time.Time) map[int64]*time.Time {
 	created := make(map[int64]*time.Time, len(suites))
-	ids := slices.Clone(named)
-	for i := range suites {
-		ids = append(ids, suites[i].ID)
-	}
-	slices.Sort(ids)
-	attempts, err := collect(ctx, q, suiteAttempts, func(r *attemptRow) []any { return r.scanTargets() }, slices.Compact(ids))
-	if err != nil {
-		return nil, err
-	}
-	if h.Placed, err = placements(ctx, q, runIDs); err != nil {
-		return nil, err
+	h.Placed = map[int64]int{}
+	for _, job := range jobs {
+		if job.placed != nil {
+			h.Placed[job.id] = *job.placed
+		}
 	}
 	bySuite := map[int64][]attemptRow{}
 	for _, a := range attempts {
@@ -457,14 +431,8 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 	for _, s := range h.Suites {
 		if strconv.FormatInt(s.AppID, 10) == contracts.GithubActionsAppID {
 			reason, below := attemptsGap(s.Workflow)
-			if below > 0 {
-				held, err := heldBelow(ctx, q, s.Workflow.RunID, s.ID, below)
-				if err != nil {
-					return nil, err
-				}
-				if held {
-					reason = ""
-				}
+			if below > 0 && attemptsHeldBelow(otherAttempts, s.Workflow.RunID, s.ID, below) {
+				reason = ""
 			}
 			if reason != "" {
 				h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: reason})
@@ -480,7 +448,7 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 		}
 	}
 	h.Missing = append(h.Missing, marks...)
-	return created, nil
+	return created
 }
 
 func newestAttemptsAfter(attempts []attemptRow, cutoff time.Time) bool {
@@ -498,34 +466,12 @@ func newestAttemptsAfter(attempts []attemptRow, cutoff time.Time) bool {
 	return true
 }
 
-const jobSources = `select j.job_id, w.run_started_at from ci_workflow_jobs j
-	left join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub
-	where j.job_id = any($1)`
-
-func (h *Head) readRunSources(ctx context.Context, q store.Queryer, held []runRow, suiteCreated map[int64]*time.Time, cutoff time.Time) error {
-	var ids []int64
-	for _, r := range held {
-		if !r.Stub && r.Status != "" {
-			ids = append(ids, r.ID)
-		}
-	}
+func (h *Head) assembleRunSources(held []runRow, suiteCreated map[int64]*time.Time, jobs []recordJob, cutoff time.Time) {
 	jobStarted := map[int64]*time.Time{}
-	rows, err := q.Query(ctx, jobSources, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var id int64
-		var started *time.Time
-		if err := rows.Scan(&id, &started); err != nil {
-			rows.Close()
-			return err
+	for _, job := range jobs {
+		if job.present {
+			jobStarted[job.id] = job.started
 		}
-		jobStarted[id] = started
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	after := map[string]bool{}
 	before := map[string]Gap{}
@@ -558,7 +504,6 @@ func (h *Head) readRunSources(ctx context.Context, q store.Queryer, held []runRo
 			h.laneHolds = append(h.laneHolds, before[name])
 		}
 	}
-	return nil
 }
 
 func (s Suite) canHold() bool {
@@ -588,13 +533,14 @@ func attemptsGap(w *Workflow) (reason string, below int) {
 	return "", 0
 }
 
-func heldBelow(ctx context.Context, q store.Queryer, run, suiteID int64, below int) (bool, error) {
-	var held int
-	if err := q.QueryRow(ctx, `select count(distinct run_attempt) from ci_workflow_runs
-		where run_id = $1 and check_suite_id <> $2 and run_attempt < $3`, run, suiteID, below).Scan(&held); err != nil {
-		return false, fmt.Errorf("read the attempts of workflow run %d below %d: %w", run, below, err)
+func attemptsHeldBelow(rows []recordAttempt, run, suiteID int64, below int) bool {
+	held := 0
+	for _, row := range rows {
+		if row.run == run && row.suite != suiteID && row.attempt < int32(below) {
+			held++
+		}
 	}
-	return held == below-1, nil
+	return held == below-1
 }
 
 func (r *suiteRow) suite(attempts []attemptRow) Suite {
@@ -621,27 +567,6 @@ func (r *suiteRow) suite(attempts []attemptRow) Suite {
 	w.Path, w.Event, w.RunID = newest.Path, newest.Event, newest.RunID
 	s.NewestAttempt, s.Workflow = int(newest.Attempt), w
 	return s
-}
-
-func placements(ctx context.Context, q store.Queryer, runIDs []int64) (map[int64]int, error) {
-	placed := map[int64]int{}
-	if len(runIDs) == 0 {
-		return placed, nil
-	}
-	rows, err := q.Query(ctx, runPlacements, runIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var attempt int32
-		if err := rows.Scan(&id, &attempt); err != nil {
-			return nil, err
-		}
-		placed[id] = int(attempt)
-	}
-	return placed, rows.Err()
 }
 
 func collect[T any](ctx context.Context, q store.Queryer, query string, targets func(*T) []any, args ...any) ([]T, error) {
@@ -678,17 +603,6 @@ func (h Head) goneGaps(r runRow) []Gap {
 		gaps = append(gaps, Gap{SuiteID: r.CheckSuiteID, Name: name, Reason: GapGone})
 	}
 	return gaps
-}
-
-func stubGoneGap(ctx context.Context, q store.Queryer, id int64) (Gap, error) {
-	var suite int64
-	err := q.QueryRow(ctx, `select w.check_suite_id from ci_workflow_jobs j
-		join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub
-		where j.job_id = $1`, id).Scan(&suite)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return Gap{}, fmt.Errorf("read the suite of gone check run %d: %w", id, err)
-	}
-	return Gap{SuiteID: suite, Reason: GapGone}, nil
 }
 
 // RecordParkedRead records a repair answer the intake parked, msg, as a read of the object it

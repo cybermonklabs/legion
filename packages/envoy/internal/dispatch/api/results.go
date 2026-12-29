@@ -741,7 +741,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		if gate != nil {
 			live.gateHeads = gate.heads
 		}
-		if ciDerived, err := s.decideChecks(ctx, reader, issueKey, checks, gate); err != nil {
+		if ciDerived, err := decideChecks(ctx, reader, issueKey, checks, gate); err != nil {
 			if !ciDerived {
 				return issueCheckResults{}, nil, err
 			}
@@ -807,9 +807,9 @@ func validResultRunBranch(branch string) bool {
 	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
 }
 
-func (s *server) decideChecks(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (ciDerived bool, err error) {
+func decideChecks(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (ciDerived bool, err error) {
 	reader.learn(ctx, checks)
-	headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
+	headCI, err := deriveCIResults(ctx, reader, issueKey, checks, gate)
 	if err != nil {
 		return false, err
 	}
@@ -968,9 +968,13 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 	return err
 }
 
-var verificationDocumentQuery = `select ` + docs.ArtifactColumns +
-	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
-		and ($2 = '' or slug = $2)` + roleHolderFirst
+var verificationDocumentQuery = verificationDocumentSQL(docs.ArtifactColumns, "$1", "$2")
+
+func verificationDocumentSQL(columns, issue, slug string) string {
+	return `select ` + columns +
+		roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, issue, model.ArtifactRoleVerification) + `
+		and (` + slug + ` = '' or slug = ` + slug + `)` + roleHolderFirst
+}
 
 var verificationDocumentQueryAtCut = `
 		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `

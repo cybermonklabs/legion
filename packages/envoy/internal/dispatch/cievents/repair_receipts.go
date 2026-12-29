@@ -79,13 +79,10 @@ type receiptDebt struct {
 	delivery   string
 }
 
-func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context order by context`,
-		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
-	if err != nil {
-		return err
-	}
+const headReceiptGaps = `select context, bool_and(kind = 'status') as from_status from ci_receipt_uncovered
+	where repo = ci_head.repo and head_sha = ci_head.sha group by context order by context`
+
+func (h *Head) assembleReceiptGaps(gaps []Gap) {
 	for _, gap := range gaps {
 		gap.Reason = GapCICopyNotApplied
 		h.Missing = append(h.Missing, gap)
@@ -93,7 +90,6 @@ func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha s
 			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
 		}
 	}
-	return nil
 }
 
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {

@@ -230,7 +230,7 @@ func closeMatrixRows() []closeRow {
 		{"R2-N3", closeRequestLocalHeadCases()},
 		{"D2a", []closeCase{
 			{name: "newly_linked_merge_stored", want: byPath(closeMoved, closeEditRefused, closeTaken), build: closeSameLinksRig(false)},
-			{name: "newly_linked_merge_unread", want: byPath(closeMoved, closeEditRefused, closeTaken), build: closeSameLinksRig(true)},
+			{name: "newly_linked_merge_unread", want: byPath(closeChanged.inEveryAttempt(), closeEditRefused, closeTaken), build: closeSameLinksRig(true)},
 		}},
 		{"D2b", []closeCase{{name: "a_linked_basis_no_result_rests_on", want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeUnusedLinkedBasisRig}}},
 		{"R3-1", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeSoleMergeTimeRig}}},

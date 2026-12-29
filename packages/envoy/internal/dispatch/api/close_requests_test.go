@@ -2,20 +2,28 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -253,7 +261,8 @@ func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing
 			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
 			reads := closeRequestLiveReads(served)
 
-			requireTaken(t, "the close on the "+path.name, closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+			closeCheckStatus(t, database, issue, "triage", false)
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
@@ -408,9 +417,17 @@ func TestARereadOfACloseRefreshesNoMergedPullRequestTheRequestRefreshed(t *testi
 	}
 }
 
-// A close whose pre-run reads CI at a head only its stored view names asks the listener for the
-// whole read of that head where the head's check runs list a suite the record holds no run of,
-// and stores that request before it answers, as it stores the live read's.
+type closeListenerReadMutation struct {
+	records delivery.CIRecords
+	after   func(repo, number, sha string)
+}
+
+func (m closeListenerReadMutation) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	state, held, err := m.records.Head(ctx, owner, repo, number, sha)
+	m.after(owner+"/"+repo, number, sha)
+	return state, held, err
+}
+
 func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -423,15 +440,9 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 	runs.set(merged, completedRun(20, ciCheckRun, "success"))
 	runs.set(headX, completedRun(21, ciCheckRun, "success"))
 	runs.set(headY, completedRun(22, ciCheckRun, "success"))
-	var armed atomic.Bool
-	var issue string
 	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged,
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: runs.serve},
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
-			if armed.Load() && r.PathValue("sha") == headX {
-				fmt.Fprint(w, openPullAt(13, issue)(closeCheckRepo, headX))
-				return
-			}
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `[]`)
 		}},
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
@@ -439,13 +450,10 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 		}})
 	options.stagedCI, options.ciRecords = true, runs.record.reader
 	handler, database, _, served := newRegisteredTestServer(t, options)
-	issue = issueInRepository(t, handler, "CLOSE", closeCheckRepo, "The stored view reads CI at a head the live read did not").Key
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "The stored view reads CI at a head the live read did not").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k0", ciCheckOrdinary)+"\n"+ciCheckBlock("k1", ciCheckKept))
 	closeCheckStoredMerge(t, database, issue)
-	writeHead(t, database, closeCheckRepo, 13, headY, "open", issue)
-	seedExec(t, database, "the read may lay its answer on the open pull request", `
-		update pull_request_heads set event_at = null where repo = $1 and number = 13
-	`, closeCheckRepo)
+	writeHead(t, database, closeCheckRepo, 13, headX, "open", issue)
 	for _, commit := range []string{merged, headY, headX} {
 		closeCheckResult(t, handler, issue, "k0", "pass", commit)
 	}
@@ -453,9 +461,6 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 	foldListenerCIWorkflowRun(t, runs.record, closeCheckRepo, 13, headY, ciWorkflowRun{
 		suite: 22, path: ciWorkflowPath, event: "pull_request", runID: 22, attempt: 1, startedAt: ciSuiteStartedAt,
 	})
-	armed.Store(true)
-	finish := closeCheckArmOverlay(t, handler, database, served, false, issue, closeCheckRepo, headX, 13)
-	defer finish()
 	for _, check := range readResults(t, handler, issue).Checks {
 		if check.PassStands.Answer != model.PassStandsYes {
 			t.Fatalf("before the close %s stands %+v, want yes", check.BlockID, check.PassStands)
@@ -465,6 +470,28 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 		t.Fatalf("before the close %s#13 asks a whole read at %q, want none", closeCheckRepo, asked)
 	}
 	readsAtY := runs.reads(headY)
+	var moved sync.Once
+	served.deps.CIRecords = closeListenerReadMutation{records: runs.record.reader, after: func(repo, number, sha string) {
+		if repo == closeCheckRepo && number == "13" && sha == headX {
+			moved.Do(func() {
+				seedExec(t, database, "the head moves after the live CI read", `
+					update pull_request_heads set head_sha = $2 where repo = $1 and number = 13
+				`, closeCheckRepo, headY)
+			})
+		}
+	}}
+	var confirmations atomic.Int64
+	served.closeConfirming = func(context.Context, string) func() {
+		if confirmations.Add(1) == 1 {
+			if got := runs.reads(headY) - readsAtY; got != 1 {
+				t.Errorf("before the first confirmation the pre-run read %s %d times, want once", headY, got)
+			}
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 13); asked != headY {
+				t.Errorf("before the first confirmation the pre-run requested %q, want %s", asked, headY)
+			}
+		}
+		return nil
+	}
 
 	answer := closeCheckPatch(t, handler, issue, "done")
 	requireTaken(t, "the close", answer, http.StatusOK)
@@ -572,22 +599,6 @@ func TestTheStoredRunAnswersTheCIOfEveryCheckOfAHeadTogether(t *testing.T) {
 	}
 }
 
-type closeRequestEvidence struct {
-	read     cievents.Reader
-	replaced atomic.Pointer[[2]string]
-}
-
-func (e *closeRequestEvidence) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	if replaced := e.replaced.Load(); replaced != nil && sha == replaced[0] {
-		sha = replaced[1]
-	}
-	return e.read.Read(ctx, repo, sha)
-}
-
-// A close request reads the CI evidence storage holds again on each attempt, as a read of its own
-// does: where Dispatch's CI record passes go-test at the merged head when the close first reads
-// it, and holds a complete failure there once a stale confirmation sends the close to read again,
-// that read sees the failure and the close refuses.
 func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {
@@ -596,21 +607,22 @@ func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 			options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
 			options.ciRecord = newCIRecordRig(t)
 			handler, database, _, served := newRegisteredTestServer(t, options)
-			evidence := &closeRequestEvidence{read: served.deps.ciEvidence()}
-			served.deps.CIEvidence = evidence
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "CI evidence that fails before the close reads again").Key
 			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 			merged := closeCheckStoredMerge(t, database, issue)
-			failed := ciRecordSHA(99)
 			deliverCIRuns(t, options.ciRecord, closeCheckRepo, merged, []map[string]any{completedRun(20, ciCheckRun, "success")})
-			deliverCIRuns(t, options.ciRecord, closeCheckRepo, failed, []map[string]any{completedRun(21, ciCheckRun, "failure")})
 			if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
 				t.Fatalf("before the close k1 stands %+v, want yes", stands)
 			}
 			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
 			stale := served.closeConfirming
+			var failed sync.Once
 			served.closeConfirming = func(ctx context.Context, key string) func() {
-				evidence.replaced.Store(&[2]string{merged, failed})
+				failed.Do(func() {
+					seedExec(t, database, "storage holds a complete failure at the merged head", `
+						update ci_check_runs set conclusion = 'failure' where repo = $1 and head_sha = $2
+					`, closeCheckRepo, merged)
+				})
 				return stale(ctx, key)
 			}
 			reads := closeRequestLiveReads(served)
@@ -725,18 +737,18 @@ func TestTheStoredRunMissesAListenerRecordAtItsHead(t *testing.T) {
 
 func TestTheStoredRunMissesTheListingOfAHeadItHoldsNoneOf(t *testing.T) {
 	t.Parallel()
-	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
-	options.ciRecords, options.stagedCI = &listenerBridgeFixture{}, true
-	_, _, _, served := newRegisteredTestServer(t, options)
-	request := closeRequestOf(t.Context())
-	request.records = map[ciRecordKey]ciRecordAnswer{
+	remote := &closeRemote{records: map[ciRecordKey]ciRecordAnswer{
 		{repo: closeCheckRepo, sha: headCommit, number: "70"}: {state: settledBridgeFixture(""), held: true},
-	}
-	source := served.ciSourceOf(served.deps.Store.Pool, request)
-	source.stored = true
+	}}
 	repo, moved := closeCheckRepo, false
 	absent := displaymodel.CheckBlock{IssueKey: "CLOSE-1", ArtifactID: "00000000-0000-4000-8000-0000000000a1", BlockID: "fixture",
 		Results: []displaymodel.CheckResult{{ID: "absent", Verdict: "pass", CIAbsent: true, CommitRepo: &repo, CommitSHA: headCommit, CheckWordsMoved: &moved}}}
+	var misses closeMisses
+	source := &viewCISource{view: &closeCI{bucket: true, maps: []byte(`[]`),
+		formers:  map[checkStateOpenPull][]checkStateFormer{{repo: closeCheckRepo, number: 70, rowRepo: closeCheckRepo}: nil},
+		mapRepos: map[string]bool{closeCheckRepo: true},
+		marks:    map[ciFallbackAsk][]ciFallbackMark{{key: ciSupersessionKey{absent.ArtifactID, absent.BlockID, closeCheckRepo, headCommit}}: nil},
+	}, remote: remote, misses: &misses}
 	ordinary := displaymodel.CheckBlock{IssueKey: "CLOSE-1", ArtifactID: "00000000-0000-4000-8000-0000000000a1", BlockID: "ordinary"}
 	head := delivery.NewestHead{Repo: closeCheckRepo, Number: 70, HeadSHA: headCommit}
 	proved := []provedCI{
@@ -744,12 +756,252 @@ func TestTheStoredRunMissesTheListingOfAHeadItHoldsNoneOf(t *testing.T) {
 		{check: &ordinary, name: "other", heads: []delivery.NewestHead{head}},
 	}
 
-	if _, err := served.answerCI(t.Context(), source, noCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
+	if _, err := answerCI(t.Context(), source, noCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
 		return []delivery.AttributedHead{{Repo: closeCheckRepo, Number: 70, HeadSHA: headCommit, Open: true}}, nil
 	}, "CLOSE-1", proved, nil); err != nil {
 		t.Fatalf("the stored run's CI: %v", err)
 	}
 	if !source.missed {
 		t.Fatal("the stored run missed nothing, want the listing of the head it holds none of")
+	}
+}
+
+type closeCIReadMutation struct {
+	read cievents.Reader
+	then func()
+	once sync.Once
+}
+
+func (m *closeCIReadMutation) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	head, err := m.read.Read(ctx, repo, sha)
+	m.once.Do(m.then)
+	return head, err
+}
+
+func TestARefusalFreezesItsLiveCIBeforeThePreRun(t *testing.T) {
+	t.Parallel()
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
+			options.ciRecord = newCIRecordRig(t)
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A failed CI job passes before the pre-run").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+			merged := closeCheckStoredMerge(t, database, issue)
+			deliverCIRuns(t, options.ciRecord, closeCheckRepo, merged, []map[string]any{completedRun(20, ciCheckRun, "failure")})
+			if got := checkOf(t, readResults(t, handler, issue), "k1").PassStands.Answer; got != model.PassStandsNo {
+				t.Fatalf("before the close k1 = %s, want no", got)
+			}
+			served.deps.CIEvidence = &closeCIReadMutation{read: served.deps.ciEvidence(), then: func() {
+				seedExec(t, database, "the job passes after the live CI read", `
+					update ci_check_runs set conclusion = 'success' where repo = $1 and head_sha = $2
+				`, closeCheckRepo, merged)
+			}}
+			reads := closeRequestLiveReads(served)
+
+			requireTaken(t, "the close after CI passes", closeRequestClose(t, handler, issue, path.statusChange), http.StatusOK)
+			if reads.Load() < 2 {
+				t.Fatalf("the close made %d live reads, want a fresh attempt after its failed live answer changed", reads.Load())
+			}
+			closeCheckStatus(t, database, issue, "done", true)
+		})
+	}
+}
+
+func TestACloseFencesTheAbsentJobAttestersInputs(t *testing.T) {
+	t.Parallel()
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			records := &listenerBridgeFixture{}
+			records.set(settledBridgeFixture(""), true, nil)
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
+			options.ciRecords, options.stagedCI = records, true
+			handler, database, _, _ := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A tester is assigned after the reviewer's result is read").Key
+			closeCheckStoredMerge(t, database, issue)
+			writeHead(t, database, closeCheckRepo, 70, headCommit, "open", issue)
+			plan := defaultPlanBody(daemonSessionOf("CLOSE"), 1)
+			plan["tasks"] = []map[string]any{{"id": "default", "steps": []string{"implementer", "reviewer", "acceptance:owner"}}}
+			putPlanRecordOK(t, handler, issue, uuid.NewString(), plan)
+			closeCheckDocument(t, handler, issue, ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+			requireTaken(t, "the reviewer's absent-job pass", recordResult(t, handler, issue,
+				resultBody("fixture", "pass", headCommit, map[string]any{"role": "reviewer"})), http.StatusCreated)
+			if check := checkOf(t, readResults(t, handler, issue), "fixture"); check.PassStands.Answer != model.PassStandsYes {
+				t.Fatalf("before assignment the reviewer's pass stands %+v, want yes", check.PassStands)
+			}
+			var assigned sync.Once
+			records.beforeRead = func(context.Context) {
+				assigned.Do(func() {
+					next := defaultPlanBody(daemonSessionOf("CLOSE"), 2)
+					putPlanRecordOK(t, handler, issue, uuid.NewString(), next)
+				})
+			}
+
+			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange),
+				http.StatusConflict, closeCheckNotPassing, "fixture (no")
+			closeCheckStatus(t, database, issue, "triage", false)
+			if check := checkOf(t, readResults(t, handler, issue), "fixture"); check.PassStands.Answer == model.PassStandsYes {
+				t.Fatalf("after the tester assignment the reviewer's result still passes: %+v", check)
+			}
+		})
+	}
+}
+
+func TestACloseKeepsMalformedCIMapsScopedToItsCIReads(t *testing.T) {
+	t.Parallel()
+	for _, path := range closeRequestPaths {
+		for _, ci := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/ci=%t", path.name, ci), func(t *testing.T) {
+				t.Parallel()
+				options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
+				options.ciRecord = newCIRecordRig(t)
+				handler, database, _, _ := newRegisteredTestServer(t, options)
+				issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A malformed CI map applies only to a CI check").Key
+				attributes := ciCheckOrdinary
+				if ci {
+					attributes = ciCheckKept
+				}
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k1", attributes))
+				merged := closeCheckStoredMerge(t, database, issue)
+				if ci {
+					deliverCIRuns(t, options.ciRecord, closeCheckRepo, merged, []map[string]any{completedRun(20, ciCheckRun, "success")})
+				} else {
+					closeCheckResult(t, handler, issue, "k1", "pass", merged)
+				}
+				storeCIChecksMap(t, database, closeCheckRepo, ciMapCommit, nil, nil, nil)
+				seedExec(t, database, "an imported map has an invalid job list", `
+					update ci_check_maps set entries = '{"go-test": 1}'::jsonb where repo = $1
+				`, closeCheckRepo)
+
+				answer := closeRequestClose(t, handler, issue, path.statusChange)
+				if ci {
+					closeCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_UNREADABLE", "k1 (unknown, read_failed)")
+					closeCheckStatus(t, database, issue, "triage", false)
+				} else {
+					requireTaken(t, "the non-CI close", answer, http.StatusOK)
+					closeCheckStatus(t, database, issue, "done", true)
+				}
+			})
+		}
+	}
+}
+
+type closeCaptureFailure struct {
+	armed atomic.Bool
+	fired atomic.Bool
+}
+
+func (f *closeCaptureFailure) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "ci.formers, ci.records") && f.armed.CompareAndSwap(true, false) {
+		f.fired.Store(true)
+		failed, cancel := context.WithCancel(ctx)
+		cancel()
+		return failed
+	}
+	return ctx
+}
+
+func (*closeCaptureFailure) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAFailedClosePrepareStillFlushesItsPendingWholeRead(t *testing.T) {
+	t.Parallel()
+	hook := &closeCaptureFailure{}
+	runs := newCheckRunsFake()
+	runs.record = newListenerCIRig(t)
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged,
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: runs.serve})
+	options.store, options.tracer = storetest.Open(t), hook
+	options.stagedCI, options.ciRecords = true, runs.record.reader
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A pending CI request outlives a failed capture").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	merged := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", merged)
+	writeHead(t, database, closeCheckRepo, 13, headCommit, "open", issue)
+	runs.set(headCommit, completedRun(21, ciCheckRun, "success"), completedRun(22, ciCheckRun, "success"))
+	deliverListenerCIRuns(t, runs.record, closeCheckRepo, 13, headCommit, []map[string]any{completedRun(21, ciCheckRun, "success")})
+	ctx := store.WithoutBeforeCommit(withCloseRequest(t.Context()))
+	checks, reader, err := served.discoverIssueChecksView(ctx, issue, noCommitNamed, false, nil, nil, resultsView{closeChecks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := displaymodel.CheckBlock{IssueKey: issue, BlockID: "k1", CICheck: ciCheckRun}
+	reader.live().readMissedCI(ctx, issue, []missedCI{{
+		proved:     []provedCI{{check: &check, name: ciCheckRun, heads: []delivery.NewestHead{{Repo: closeCheckRepo, Number: 13, HeadSHA: headCommit}}}},
+		attributed: []delivery.AttributedHead{{Repo: closeCheckRepo, Number: 13, HeadSHA: headCommit, Open: true}},
+	}})
+	if len(reader.live().requestOf(ctx).pendingWholeReads()) != 1 {
+		t.Fatal("the pre-run's CI fill queued no whole-read request")
+	}
+	var authorityChecks int
+	read := &closeCheckRead{authorize: func(context.Context) error {
+		authorityChecks++
+		return nil
+	}}
+	hook.armed.Store(true)
+
+	_, err = served.runCloseChecks(ctx, database.Pool, issue, read, reader, checks.Checks)
+	if err == nil || !errors.Is(err, context.Canceled) || !hook.fired.Load() {
+		t.Fatalf("the failed capture returned %v (hook fired=%t), want its original cancellation", err, hook.fired.Load())
+	}
+	if authorityChecks != 1 {
+		t.Fatalf("the failed pre-run rechecked authority %d times before its CI flush, want once", authorityChecks)
+	}
+	if asked := ciReadWholeSHA(t, database, closeCheckRepo, 13); asked != headCommit {
+		t.Fatalf("the failed prepare left a whole-read request at %q, want %s", asked, headCommit)
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACapturedCICloseKeepsItsPolicyAndRecords(t *testing.T) {
+	t.Parallel()
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
+	options.ciRecord = newCIRecordRig(t)
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Captured CI needs no live source").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+	merged := closeCheckStoredMerge(t, database, issue)
+	deliverCIRuns(t, options.ciRecord, closeCheckRepo, merged, []map[string]any{completedRun(20, ciCheckRun, "success")})
+	ctx := store.WithoutBeforeCommit(withCloseRequest(t.Context()))
+	_, reader, err := closeDifferentialLive(ctx, served, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := &closeCheckRead{copies: closeCopiesOf(reader)}
+	read.run, err = served.closeRunOf(ctx, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := served.captureCloseView(ctx, database.Pool, issue, read, read.run.queries(nil, read.copies))
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := read.remote(ctx)
+	seedExec(t, database, "the stored CI verdict changes after capture", `
+		update ci_check_runs set conclusion = 'failure' where repo = $1 and head_sha = $2
+	`, closeCheckRepo, merged)
+	served.deps.DispatchChecks.Approval.Name = ciCheckRun
+	served.deps.DispatchChecks.Approval.AppID = cichecks.GitHubActionsAppID
+	served.deps.CIEvidence = failingCIEvidence{}
+	read.run.live = nil
+	captured, err := served.decideFromStorage(ctx, issue, read, view, false, remote, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captured.misses.any() || captured.answers["k1"] != model.PassStandsYes {
+		t.Fatalf("captured CI after later writes = %+v, want its captured pass", captured)
+	}
+	bad := *view
+	badCI := *view.stored
+	badCI.records = cievents.HeadRecords{}
+	bad.stored = &badCI
+	missing, err := served.decideFromStorage(ctx, issue, read, &bad, false, remote, nil)
+	if err != nil && !errors.Is(err, errCloseFactMissing) {
+		t.Fatal(err)
+	}
+	if !missing.misses.any() {
+		t.Fatal("a captured CI view without its record reported no miss")
 	}
 }

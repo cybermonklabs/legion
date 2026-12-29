@@ -580,6 +580,8 @@ func closeHeldOutsideScopeRig(t *testing.T, _ closePath) closeRig {
 	seedExec(t, rig.database, "the old result belongs to the other repository", `
 		update check_results set commit_repo = $1 where commit_sha = $2
 	`, closeTools, headCommit)
+	closeCheckDocument(t, rig.handler, other, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckResult(t, rig.handler, other, "k1", "pass", headCommit)
 	fake.answers(func(repo, sha string) string {
 		if repo == closeTools && sha == headCommit {
 			return openPullAt(91, other)(repo, sha)
@@ -587,7 +589,7 @@ func closeHeldOutsideScopeRig(t *testing.T, _ closePath) closeRig {
 		return "[]"
 	})
 	forgetCommitPullReads(t, rig.served)
-	rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, rig.issue, closeTools, headCommit)
+	rig.finish = closeCheckHoldDiscovery(t, rig.handler, rig.served, other, closeTools, headCommit)
 	closeUnstoredPredicate(t, rig.database, closeTools, headCommit, rig.issue)
 	if check := checkOf(t, readResults(t, rig.handler, rig.issue), "k1"); check.PassStands.Answer != model.PassStandsYes ||
 		len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != merged {

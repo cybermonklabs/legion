@@ -82,17 +82,17 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold
 	if err != nil {
 		return nil, nil, err
 	}
-	read := &closeCheckRead{copies: closeCopiesOf(reader)}
+	read := &closeCheckRead{copies: closeCopiesOf(reader), authorize: anyCloseCaller}
 	if read.run, err = s.closeRunOf(ctx, reader); err != nil {
 		return nil, nil, err
 	}
 	changed := between(false)
 	decide := func(when string) (diffStored, error) {
-		snapshot, err := delivery.ReadCloseFacts(ctx, pool, key, read.run.queries(nil, read.copies))
+		view, err := s.captureCloseView(ctx, pool, key, read, read.run.queries(nil, read.copies))
 		if err != nil {
 			return diffStored{}, err
 		}
-		decision, err := s.decideFromStorage(ctx, pool, key, read, snapshot.Stored, false, read.run.keys, nil)
+		decision, err := s.decideFromStorage(ctx, key, read, view, false, read.remote(ctx), nil)
 		return diffStored{when: when, changed: changed, decision: decision}, err
 	}
 	var decisions []diffStored

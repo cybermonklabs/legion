@@ -3,21 +3,29 @@ body: |-
   Dispatch closes an issue with a merged pull request, through a PATCH, a status
   change that is not a dry run or the verified POST /close, only when the close's
   live read and one database snapshot of the stored facts both decide every check
-  yes. The stored decision confirms nothing while a fact it read is missing; it
-  fills missing facts before retrying, and a failed GitHub read keeps the same
-  answer the live read used. Facts the database never holds come from the close's
-  request answers. A refusal is confirmed against what its live read observed,
-  including each check's reason. The confirming transaction takes the delivery
-  evidence lock exclusively, so workflow and evidence writers cannot change the facts
-  between its reads. A status change checks authority before any write-time reread or
-  settlement, counts stored ancestry holds as shared facts, confirms members it had
-  not read before the first write, and carries each issue's stale-window count across
-  confirmations. The close keys default-branch answers by one case-folded repository
-  name and asks again for a whole read after another writer clears one. Each GitHub
-  answer is reused within a close request; stored CI evidence and listener records are
-  read again on each attempt. ISSUE_CHECKS_CHANGED is returned when facts keep changing
-  through the retry windows. A status change's dry run still reads each issue on its
-  own and confirms nothing.
+  yes, except for an authorized PATCH fold or verified cancellation. The current
+  parent's proven architect can fold a child into another readable issue with
+  folded_into, fold_reason and expected_sequence; this skips the check read and
+  confirmation and records disposition cancelled. For the verified POST /close,
+  a managing parent's reason can cancel unfinished work with 200 and disposition
+  cancelled when no child remains open, even when a check fails. The stored decision confirms
+  nothing while a fact it read is missing; it fills missing facts before retrying,
+  and a failed GitHub read keeps the same answer the live read used. Facts the
+  database never holds come from the close's request answers. A refusal is confirmed
+  against what its live read observed, including each check's reason. The confirming
+  transaction takes the delivery evidence lock exclusively, so writers that take
+  it shared cannot change those inputs between its reads. A status change checks
+  authority before any write-time reread or settlement, counts stored ancestry
+  holds as shared facts, confirms members it had not read before the first write,
+  and carries each issue's stale-window count across confirmations. The close keys
+  default-branch answers by one case-folded repository name and asks again for a
+  whole read after another writer clears one. Each GitHub
+  answer is reused within a comparison generation of a close request, except that
+  a verified close samples each exact supersession branch again before the
+  transaction. Stored CI evidence and listener records are read again on each
+  attempt. ISSUE_CHECKS_CHANGED is returned when facts keep changing through the
+  retry windows. A status change's dry run still reads each issue on its own and
+  confirms nothing.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661
