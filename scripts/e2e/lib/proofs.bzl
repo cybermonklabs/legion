@@ -100,7 +100,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             data = [
                 script_path,
                 "//:bazel_pins",
-                "//packages/envoy-client:dispatch_cli",
+                "//packages/dispatch-client:dispatch_cli",
                 "//packages/envoy-client:srcs",
             ] + declared,
             env = given,
