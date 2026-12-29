@@ -14,6 +14,7 @@ func TestTestCommandsRefuseProductionBeforeOperating(t *testing.T) {
 	const prodPair = "west=example-bases-prod,central=example-bases-prod-central"
 	const generation = "00000000-0000-4000-8000-000000000001"
 	commands := [][]string{
+		{"guard", "--test"},
 		{"publish", "--test", "--list", "source-list.json"},
 		{"publish", "--test", "--engine-store", "/example", "--generation", generation},
 		{"publish", "--test", "--withdraw", generation},
@@ -75,8 +76,20 @@ func TestGuardChecksBothTestMarkers(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
-	err := run(t.Context(), []string{"guard", "--buckets", "w=example-bases-test,c=example-bases-test-central", "--test-buckets", "w=example-bases-test,c=example-bases-test-central", "--production-buckets", "w=example-bases-prod,c=example-bases-prod-central"}, io.Discard, io.Discard)
-	if err != nil || reads.Load() != 2 {
-		t.Fatalf("test pair guard: %v (%d marker reads)", err, reads.Load())
+	buckets := []string{"--buckets", "w=example-bases-test,c=example-bases-test-central", "--test-buckets", "w=example-bases-test,c=example-bases-test-central", "--production-buckets", "w=example-bases-prod,c=example-bases-prod-central"}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"explicit test flag", []string{"guard", "--test"}},
+		{"plain guard", []string{"guard"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := reads.Load()
+			err := run(t.Context(), append(tc.args, buckets...), io.Discard, io.Discard)
+			if got := reads.Load() - before; err != nil || got != 2 {
+				t.Fatalf("test pair guard: %v (%d marker reads)", err, got)
+			}
+		})
 	}
 }

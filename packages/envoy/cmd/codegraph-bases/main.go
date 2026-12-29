@@ -80,10 +80,8 @@ func parse(command string, args []string, diag io.Writer) (commandOptions, error
 		flags.StringVar(&o.repo, "repo", "", "normalized forge repository")
 		flags.StringVar(&o.engine, "engine", "", "engine hash")
 	}
-	if command == "publish" || command == "fetch" {
-		flags.BoolVar(&o.test, "test", false, "use test buckets only")
-	}
 	if command == "publish" || command == "fetch" || command == "guard" {
+		flags.BoolVar(&o.test, "test", false, "use test buckets only")
 		flags.StringVar(&o.testBuckets, "test-buckets", "", "configured test bucket pair")
 		flags.StringVar(&o.productionBuckets, "production-buckets", "", "configured production bucket pair")
 	}
