@@ -13,7 +13,7 @@ func TestSessionMoveRoutesKeepOutOfTheResponseCache(t *testing.T) {
 		"/api/v2/session-moves/consume": false,
 		"/api/v2/session-moves/assign":  false,
 	}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if _, wantedRoute := wanted[route.Pattern]; wantedRoute && route.Method == http.MethodPost && route.Version == apiV2 {
 			wanted[route.Pattern] = true
 			if keyedMethod(route) {
