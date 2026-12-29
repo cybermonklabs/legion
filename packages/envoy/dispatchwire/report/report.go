@@ -300,11 +300,17 @@ func ValidateFields(role string, planRole bool, facts Facts) *Refusal {
 }
 
 func ValidateRating(retro bool, facts Facts) *Refusal {
+	if !retro && (facts.Rating != nil || facts.RatingReason != nil) {
+		return &Refusal{"PLAN_RATING_ROLE_FORBIDDEN", "only a retro report carries rating and rating_reason"}
+	}
+	return ValidateTaskRating(facts)
+}
+
+// ValidateTaskRating checks the signed pair. Only retro records display it.
+func ValidateTaskRating(facts Facts) *Refusal {
 	switch {
 	case facts.Rating == nil && facts.RatingReason == nil:
 		return nil
-	case !retro:
-		return &Refusal{"PLAN_RATING_ROLE_FORBIDDEN", "only a retro report carries rating and rating_reason"}
 	case facts.Rating == nil || facts.RatingReason == nil:
 		return &Refusal{"PLAN_RATING_INPUT", "rating and rating_reason must come together"}
 	}
