@@ -1,4 +1,8 @@
-import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
+import {
+  type AgentStreamControlMessage,
+  agentStreamFramesSubject,
+  type TranscriptSources,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { WorkHold } from "../agent-work"
@@ -14,7 +18,7 @@ import {
 import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
-  event(event: CodexTranscriptEvent, read?: RolloutRead): void
+  event(event: CodexTranscriptEvent, read?: RolloutRead, owner?: CodexRollout): void
   attachRollout(rollout: CodexRollout): () => void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
@@ -28,6 +32,7 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
+  readonly transcriptSources: (session: string, rollout?: string) => TranscriptSources
 }
 
 const CODEX_PROVIDER = "openai"
@@ -188,6 +193,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+    transcriptSources: () => options.transcriptSources(session, rollout?.path),
   })
   const hold = new WorkHold((plan, subagents) => {
     publisher.setPlan(framesSubject(), plan)
@@ -359,8 +365,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   return {
-    event(event, read) {
-      if (control.stopped) return
+    event(event, read, owner) {
+      if (control.stopped || (owner !== undefined && owner !== rollout)) return
       try {
         work.event(event)
       } catch (error) {
@@ -386,12 +392,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
     attachRollout(next) {
       if (control.stopped) return () => undefined
+      work.reset()
+      hold.release()
       hold.hold()
       forget()
       publisher.resetConversation()
-      work.reset()
       rollout = next
       publisher.attachHistory(session, next)
+      publisher.publishSources(framesSubject())
       return () => {
         if (rollout === next) hold.release()
       }

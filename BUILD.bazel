@@ -208,6 +208,7 @@ tool_harness_test(
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
         ".github/scripts/ci_build_and_test_test.py",
+        ".github/scripts/testdata/bazel-cold-test-start.jsonl",
         ".github/workflows/ci.yaml",
     ],
     tags = ["block-network"],
@@ -243,10 +244,14 @@ tool_harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
+        "ci_package_parts_test",
         "ci_required_test",
     ],
     data = [
+        ".github/changelog-packages",
+        ".github/scripts/ci-package-parts.py",
         ".github/scripts/ci-required.py",
+        ".github/scripts/ci_package_parts_test.py",
         ".github/scripts/ci_required_test.py",
         ".github/workflows/ci.yaml",
         ".github/workflows/ci-full.yaml",

@@ -1,5 +1,5 @@
 import type { CanonicalScope } from "@legion/contracts/envoy-native";
-import type { RoleHost, RoleName, RoleWord } from "../../src/native/host";
+import type { HostWord, RoleHost, RoleName } from "../../src/native/host";
 import { RoleMail } from "../../src/native/role-mail";
 import { Timeline } from "./role-mail-runs/timeline";
 import { CaseService, type Verb } from "./role-service";
@@ -40,9 +40,9 @@ export class Bench {
   readonly said: string[] = [];
   readonly logged: string[] = [];
   readonly notices: { readonly role: RoleName; readonly notice: unknown }[] = [];
-  readonly record = new Map<string, RoleWord>();
-  readonly open = new Map<string, (word: RoleWord) => void>();
-  host: (what: string) => RoleWord | "open" | "throws" = () => "handled";
+  readonly record = new Map<string, HostWord>();
+  readonly open = new Map<string, (word: HostWord) => void>();
+  host: (what: string) => HostWord | "open" | "throws" = () => "handled";
   capabilities: readonly string[] = [];
   random = 0;
   program!: Program;
@@ -135,7 +135,7 @@ export class Bench {
     return this.program;
   }
 
-  answer(what: string, word: RoleWord): void {
+  answer(what: string, word: HostWord): void {
     const say = this.open.get(what);
     if (say === undefined) throw new Error(`the host has no open call for ${what}`);
     this.open.delete(what);
@@ -173,7 +173,7 @@ export class Bench {
       give: (given) => {
         const isGap = given.kind === "gap";
         const what = isGap ? `gap ${given.at}` : given.envelope.payload_summary;
-        const answer = given.answer as (word: RoleWord) => void;
+        const answer = given.answer as (word: HostWord) => void;
         this.said.push(!isGap && given.mail.repeat ? `${what}, maybe again` : what);
         const known = this.record.get(what);
         const word =
