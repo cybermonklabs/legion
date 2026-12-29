@@ -1374,7 +1374,7 @@ test("Retry of an approval's document that never loaded brings its text and a li
     await screen.findByRole("region", { name: "Document version 4" });
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
-    expect(globalThis.document.activeElement).toHaveAccessibleName("Reply");
+    expect(globalThis.document.activeElement).toHaveAccessibleName("Question body");
     await user.click(await approveOnceShown());
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
@@ -1389,7 +1389,7 @@ test("Retry of an approval's document that never loaded brings its text and a li
 test.each([
   {
     ask: approvalAsk(),
-    lands: "Reply",
+    lands: "Question body",
     name: "spec.md",
     reason: "This document can no longer be read. You can approve it once it can be read again.",
     refused: phoneSpec("awaiting"),

@@ -2370,7 +2370,7 @@ test("Retry of an edit's failed read keeps the focus, held, while it reads, and 
     await act(async () => answer.resolve(bodyRead("Original")));
     await afterFrameAndTasks();
     expect(retry.isConnected).toBe(false);
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("form", { name: "Comment composer" })).toHaveFocus();
   } finally {
     view.unmount();
     getCommentBody.mockRestore();
