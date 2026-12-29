@@ -86,6 +86,11 @@ export class RecordReader {
     return this;
   }
 
+  /** The names of the fields, in the order of their bytes. */
+  names(): readonly string[] {
+    return Object.keys(this.fields).sort(compareUtf8);
+  }
+
   has(key: string): boolean {
     return key in this.fields;
   }
