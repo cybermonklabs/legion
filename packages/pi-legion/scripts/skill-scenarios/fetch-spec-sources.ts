@@ -227,7 +227,9 @@ async function fetchDocument(
   const artifact = await dispatch.projectDocument(project, slug);
   const text = await dispatch.artifactText(artifact.id);
   const latest = (artifact.versions ?? []).toSorted((a, b) => b.number - a.number)[0];
-  const at = latest?.created_at ?? artifact.created_at;
+  const inventoryVersionAt =
+    "latest_version_at" in artifact ? artifact.latest_version_at : undefined;
+  const at = latest?.created_at ?? inventoryVersionAt ?? artifact.created_at;
   const source = `dispatch://${project}/artifact/${slug}`;
   const target = writeSource(out, `${project.toLowerCase()}-${slug}`, {
     "title.txt": `${artifact.name}\n`,

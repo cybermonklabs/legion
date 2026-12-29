@@ -7,6 +7,7 @@ import {
   type LegionGrant,
   type LegionIssue,
   LegionP0BoundNumber,
+  LegionPlanRegisterRequest,
   type LegionPlanRegisterResponse,
   type LegionState,
 } from "@legion/contracts/legion-api";

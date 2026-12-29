@@ -80,7 +80,11 @@ test("an --out inside a checkout, or a reference of another shape, exits 2 and r
 
 function projectDocument(
   slug: string,
-  { retired = false, transient = false }: { retired?: boolean; transient?: boolean } = {}
+  {
+    retired = false,
+    transient = false,
+    inventoryOnly = false,
+  }: { retired?: boolean; transient?: boolean; inventoryOnly?: boolean } = {}
 ) {
   const author = { kind: "user", id: "writer@example.test" } as const;
   const artifact: Artifact = {
@@ -115,6 +119,9 @@ function projectDocument(
       return Response.json({ code: "UNAVAILABLE", error: "Try again." }, { status: 503 });
     }
     if (pathname === metadataPath) {
+      if (inventoryOnly) {
+        return Response.json({ code: "ARTIFACT_NOT_FOUND", error: "Not found." }, { status: 404 });
+      }
       const response = Response.json(artifact);
       if (retired) {
         response.headers.set(DISPATCH_DOCUMENT_RETIRED_HEADER, DISPATCH_DOCUMENT_RETIRED_VALUE);
@@ -144,9 +151,15 @@ test("a title matching a different project document slug is refused without read
   const overwrite = projectDocument("another-slug");
   const createStatus = await main(["--out", absent, documentRef], create.io);
   const overwriteStatus = await main(["--out", path.dirname(existing), documentRef], overwrite.io);
+  expect(create.stderr.join("\n")).toContain('document "requested-slug" not found by slug');
+  expect(overwrite.stderr).toEqual(create.stderr);
 
   for (const { sent, waits } of [create, overwrite]) {
-    expect(sent.filter(({ path }) => path === metadataPath)).toHaveLength(1);
+    expect(sent.map(({ path }) => path)).toEqual([
+      metadataPath,
+      projectInventory,
+      projectInventory,
+    ]);
     expect(waits).toEqual([]);
   }
   expect({
@@ -168,8 +181,6 @@ test("a title matching a different project document slug is refused without read
     savedText: "Already exported.\n",
     stdout: [],
   });
-  expect(create.stderr.join("\n")).toContain("requested-slug");
-  expect(overwrite.stderr).toEqual(create.stderr);
 });
 
 test("an exact project slug exports the selected artifact ID's text even when retired", async () => {
@@ -188,6 +199,18 @@ test("an exact project slug exports the selected artifact ID's text even when re
   expect(readFileSync(path.join(out, "acme-requested-slug", "title.txt"), "utf8")).toBe(
     "requested-slug\n"
   );
+  expect(readFileSync(path.join(out, "acme-requested-slug", "messages.md"), "utf8")).toBe(
+    "<!-- message 2026-10-01T11:00:00Z -->\n# Selected document\n"
+  );
+});
+
+test("a project inventory export dates the text from its latest version", async () => {
+  const out = path.join(scratch, "inventory-export");
+  const subject = projectDocument("requested-slug", { inventoryOnly: true });
+
+  expect(await main(["--out", out, documentRef], subject.io)).toBe(0);
+  expect(subject.sent.map(({ path }) => path)).toEqual([metadataPath, projectInventory, textPath]);
+  expect(subject.stderr).toEqual([]);
   expect(readFileSync(path.join(out, "acme-requested-slug", "messages.md"), "utf8")).toBe(
     "<!-- message 2026-10-01T11:00:00Z -->\n# Selected document\n"
   );

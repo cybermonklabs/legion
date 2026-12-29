@@ -1,7 +1,6 @@
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type {
-  Artifact,
   ArtifactText,
   Ask,
   Comment,
@@ -17,6 +16,7 @@ import {
   DispatchClient,
   DispatchServiceError,
   DispatchUnreachableError,
+  type DocumentArtifact,
 } from "@legion/envoy-client/dispatch-http";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -144,7 +144,7 @@ export class ProductionDispatch {
     return this.#get(["api", "v1", "artifacts", id, "text"]);
   }
 
-  async projectDocument(project: string, slug: string): Promise<Artifact> {
+  async projectDocument(project: string, slug: string): Promise<DocumentArtifact> {
     for (let attempt = 1; ; attempt++) {
       // A slow read must not leave the next attempt with an expired client deadline.
       const client = new DispatchClient(this.#base, this.#credential, this.#fetch as typeof fetch, {
