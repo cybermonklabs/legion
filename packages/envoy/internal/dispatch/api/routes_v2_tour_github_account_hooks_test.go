@@ -26,4 +26,6 @@ func githubAccountTourSteps() []tourStep {
 	}}
 }
 
+const tourPrincipalLogin = "verified-alice"
+
 func tourVerifiedPerson() tourCaller { return tourPerson(tourPrincipalLogin) }
