@@ -25,6 +25,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-stripped-archives.patch",
         "//patches:rules_go-case-cap.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
@@ -260,6 +261,7 @@ use_repo(
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
+    "com_github_synadia_io_orbit_go_jetstreamext",
     "com_github_testcontainers_testcontainers_go",
     "com_github_testcontainers_testcontainers_go_modules_nats",
     "com_github_wasilibs_go_pgquery",

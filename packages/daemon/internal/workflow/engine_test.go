@@ -75,7 +75,7 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 		t.Fatalf("gate = latest %d approved %v, want version 4 open", latest, approved)
 	}
 
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "notice", "supervise"})
 }
 
 func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
@@ -101,7 +101,7 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	if tree != "LEGION-208" || gotPhase != string(phase.Planning) {
 		t.Fatalf("child tree/phase = %q/%q, want LEGION-208/planning", tree, gotPhase)
 	}
-	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "notice", "supervise"})
 	assertPlannerStart(t, pool, "LEGION-209", 4)
 }
 

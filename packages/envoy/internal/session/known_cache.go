@@ -15,6 +15,7 @@ func (c knownCache) BeginRead(read kvwatch.Read) {
 	defer c.s.mu.Unlock()
 	c.s.records.BeginRead(read)
 	c.s.chunks.BeginRead(read)
+	c.s.expiryWalk.BeginRead(read)
 }
 
 func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
@@ -28,6 +29,12 @@ func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 		c.s.markers.Delivered(entry, c.s.now())
 		return
 	}
+	if entry.Key == ExpiryWalkKey {
+		if err := c.s.expiryWalk.Delivered(entry); err != nil {
+			c.s.logger().Warn("known session store could not read its expiry cursor", slog.String("error", err.Error()))
+		}
+		return
+	}
 	if err := c.s.records.Delivered(entry); err != nil {
 		c.s.logger().Warn("known session store evicted a malformed record",
 			slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", err.Error()))
@@ -39,6 +46,7 @@ func (c knownCache) CompleteRead(kvwatch.Read) {
 	defer c.s.mu.Unlock()
 	c.s.records.CompleteRead()
 	c.s.chunks.CompleteRead()
+	c.s.expiryWalk.CompleteRead()
 	select {
 	case <-c.s.firstRead:
 	default:
