@@ -181,6 +181,7 @@ type bootConfig struct {
 	SearchHedgeAfter          time.Duration
 	MeaningVectorArms         bool
 	MeaningSlots              int
+	KeywordHelperConnections  int
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing

@@ -212,6 +212,36 @@ With `DISPATCH_MEANING_SLOTS` unset, such a process starts and logs a warning.
 Every other request of the process uses that pool too, so leave room in it beside the slots.
 A helper that gets no connection within 5 ms stays out, so where the pool is full, more slots leave each search with fewer helpers.
 
+### Keyword reads on several connections
+
+`DISPATCH_KEYWORD_HELPER_CONNECTIONS` is the most helper connections that the keyword reads of a process hold together, `0` by default.
+Above `0`, a keyword read of the present that ranks over the `bm25` index of every kind, and whose search leaves none of three groups of kinds empty, runs the groups' scans as three statements at one time: issues and documents, comments and messages, and asks.
+One statement runs on the search's own connection and two on helpers, which read at the search's snapshot.
+A search takes both helpers or none, so half of the setting is how many searches can do so at one time.
+A search that does not get both at once runs its scans in one statement on its own connection, as every search does at `0`.
+Every other keyword read runs its one statement and asks for no helper: that of a search that names kinds and so leaves a group empty, of a filtered search, of one with a phrase, an exclusion or an `OR`, of one of a small project, and of one at a past time.
+Where a helper fails once its scan has begun, the whole keyword read fails as it does when its own connection fails, with `503 SEARCH_TIMEOUT` at the bound on a statement and `500` for a lost session.
+The other statements are then cancelled, and no partial list is answered.
+
+Either way a search finds the same items, in the same order within each kind, with the same `total` and `total_capped`.
+One thing can differ: `pg_textsearch` takes an index's word statistics when a statement starts and not from the snapshot, so where something is written between the starts of two of the statements, items of different kinds that score alike can stand in another order.
+
+The three statements take as much of the database's CPU time as the one when a search runs alone, and 20 to 25% more under load.
+Turn the setting on where the database has free cores.
+With eight searches at once on 24 CPUs and 1.39 million items, the 95th percentile of the keyword read was 261 ms on three connections against 557 ms on one for every project, and 726 ms against 1,393 ms for one project.
+On 12 CPUs it was 493 ms against 681 ms for every project.
+
+A process with the `api` role refuses to start where the setting, five connections for each [meaning slot](#meaning-slots) and the connections that stay free for its other work are together more than `DISPATCH_POOL_SIZE_SHARED`:
+
+| Roles of the process | Connections that stay free |
+| --- | --- |
+| Without `worker` | 4 |
+| With `worker`, and `DISPATCH_MIGRATE_STEP=on` | 7, and 4 more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1 |
+| With `worker`, and `DISPATCH_MIGRATE_STEP` unset or `off` | 9, and 4 more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1 |
+
+An unset `DISPATCH_MEANING_SLOTS` counts as its four slots, so with every other setting unset the most is 22.
+That is a limit and not a recommendation, because every other request of the process uses what is left of the pool.
+
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
@@ -301,8 +331,10 @@ They are zero where no such read ran, and name no kind and no project, because a
 `statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read and the count, and while it waits for its embedding.
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
+`bm25_helpers` holds the same for the [helpers of the keyword read](#keyword-reads-on-several-connections); it overlaps `bm25_read`, so leave it out of a sum too.
+A search without that step wanted no helper; an `asked` of 0 says that the process's keyword reads held as many as the setting allows, and an `opened` below `asked` that the search gave back what it had and ran its one statement.
 A keyword search holds the count and the page too; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
-`searchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
+`searchTrace` has no lock: a helper connection of the meaning queue or of the keyword read hands on what it found, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
 When paging search records to a window's end, keep that end at least the search's duration plus `searchRecordStoreTimeout` before the read, because records are inserted after answers.
