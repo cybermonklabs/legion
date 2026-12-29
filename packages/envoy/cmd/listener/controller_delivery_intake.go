@@ -33,7 +33,9 @@ func edgeControllerState(ctx context.Context, client *bus.Client, sessions *sess
 	if !written || entry.SessionID != request.SessionID || bus.ListenerSpelling(entry.MachineID) != machine {
 		return bus.ControllerDeliveryAnswer{Error: "delivery state is available only to the edge that admitted this session"}
 	}
-	if request.Operation == bus.ControllerDeliveryReturnArchitectOperation && !request.Handover {
+	if !request.Handover && (request.Operation == bus.ControllerDeliveryReturnArchitectOperation ||
+		(!request.PrivacyDenied && (request.Operation == bus.ControllerDeliveryAcceptArchitectOperation ||
+			request.Operation == bus.ControllerDeliveryArchitectDispositionOperation))) {
 		answer, err := client.CallControllerDelivery(ctx, request.Operation, request.ControllerArchitectReturnRequest)
 		if err != nil {
 			return bus.ControllerDeliveryAnswer{Error: err.Error()}
@@ -70,36 +72,38 @@ func readControllerDeliveryForSession(ctx context.Context, client *bus.Client, s
 }
 
 func returnControllerArchitectCopy(ctx context.Context, client *bus.Client, machineID string, edge bool, request bus.ControllerArchitectReturnRequest) error {
-	if !edge {
-		answer, err := bus.ControllerDeliveryRequest[bus.ControllerArchitectReturnAnswer](ctx, client, bus.ControllerDeliveryReturnArchitectOperation, request)
-		if err != nil {
-			return err
-		}
-		if !answer.Recorded {
-			return errors.New("Dispatch did not record the returned architect copy")
-		}
-		return nil
-	}
-	machine := bus.ListenerSpelling(machineID)
-	answer, err := client.RequestControllerDeliveryRPC(ctx, bus.EdgeControllerClaimPrefix+bus.EdgeControllerStateProject+"."+machine,
-		bus.EdgeControllerClaimReplyPrefix+machine+".", edgeControllerDeliveryRequest{
-			ControllerArchitectReturnRequest: request,
-			Operation:                        bus.ControllerDeliveryReturnArchitectOperation,
-		})
+	result, err := callArchitectDelivery[bus.ControllerArchitectReturnAnswer](ctx, client, machineID, edge,
+		bus.ControllerDeliveryReturnArchitectOperation, request)
 	if err != nil {
-		return err
-	}
-	if answer.Error != "" {
-		return errors.New(answer.Error)
-	}
-	var result bus.ControllerArchitectReturnAnswer
-	if err := json.Unmarshal(answer.Value, &result); err != nil {
 		return err
 	}
 	if !result.Recorded {
 		return errors.New("Dispatch did not record the returned architect copy")
 	}
 	return nil
+}
+
+func callArchitectDelivery[T any](ctx context.Context, client *bus.Client, machineID string, edge bool,
+	operation string, request bus.ControllerArchitectReturnRequest,
+) (T, error) {
+	if !edge {
+		return bus.ControllerDeliveryRequest[T](ctx, client, operation, request)
+	}
+	var result T
+	machine := bus.ListenerSpelling(machineID)
+	answer, err := client.RequestControllerDeliveryRPC(ctx, bus.EdgeControllerClaimPrefix+bus.EdgeControllerStateProject+"."+machine,
+		bus.EdgeControllerClaimReplyPrefix+machine+".", edgeControllerDeliveryRequest{
+			ControllerArchitectReturnRequest: request,
+			Operation:                        operation,
+		})
+	if err != nil {
+		return result, err
+	}
+	if answer.Error != "" {
+		return result, errors.New(answer.Error)
+	}
+	err = json.Unmarshal(answer.Value, &result)
+	return result, err
 }
 
 func controllerDeliveryIntakeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
@@ -132,37 +136,60 @@ func controllerDeliveryIntakeHandler(d *listenerDeps, machineID string, logger *
 	}
 }
 
-func hasControllerDeliveryPurpose(data []byte) bool {
-	var envelope struct {
-		Purpose json.RawMessage `json:"controller_delivery"`
-	}
-	_ = json.Unmarshal(data, &envelope)
-	return len(envelope.Purpose) != 0
-}
-
 func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage) frameVerdict {
 	epoch := msg.Header.Get(bus.ControllerDeliveryEpochHeader)
-	if epoch == "" && !hasControllerDeliveryPurpose(msg.Data) {
+	item, err := listenerwire.DecodeDeliveryEnvelope(msg.Data)
+	if err != nil {
+		if item.ValidateDispatchDeliveryClass() != nil || epoch != "" || bus.RequiresControllerDeliveryClass(msg.Subject, item) {
+			return frameGivesBack()
+		}
 		return framePasses()
 	}
-	if epoch == "" {
+	switch item.DispatchDeliveryClass() {
+	case "":
+		if epoch == "" && !bus.RequiresControllerDeliveryClass(msg.Subject, item) {
+			return framePasses()
+		}
+	case contracts.ControllerDeliveryDeliberate:
+		if epoch == "" {
+			return framePasses()
+		}
+	case contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch, contracts.ControllerDeliveryArchitect:
+		return m.ordinaryControllerDeliveryFrame(ctx, sessionID, streamID, msg, item, epoch)
+	}
+	if m.logger != nil {
+		m.logger.Warn("controller delivery intake refused a copy",
+			slog.String("session_id", sessionID), slog.Uint64("sequence", msg.StreamSeq),
+			slog.Any("error", bus.ControllerDeliveryClassError(msg.Subject, item)))
+	}
+	return frameGivesBack()
+}
+
+func (m *sessionRelays) ordinaryControllerDeliveryFrame(
+	ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, item contracts.Envelope, epoch string,
+) frameVerdict {
+	if epoch == "" && item.ControllerDelivery != contracts.ControllerDeliveryArchitect {
 		return frameGivesBack()
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
 	defer cancel()
-	state, err := readControllerDeliveryForSession(ctx, m.cfg.client, sessionID, m.machineID, m.cfg.edge != nil)
-	if err != nil || state.Epoch == 0 || state.Pending {
-		return frameGivesBack()
+	if epoch != "" {
+		state, err := readControllerDeliveryForSession(ctx, m.cfg.client, sessionID, m.machineID, m.cfg.edge != nil)
+		if err != nil || state.Epoch == 0 || state.Pending {
+			return frameGivesBack()
+		}
+		if !state.Controller && strconv.FormatUint(state.Epoch, 10) == epoch {
+			if item.ControllerDelivery == contracts.ControllerDeliveryArchitect {
+				return m.unsettledArchitectFrame(ctx, sessionID, streamID, msg)
+			}
+			return framePasses()
+		}
 	}
-	if !state.Controller && strconv.FormatUint(state.Epoch, 10) == epoch {
-		return framePasses()
-	}
-	var item contracts.Envelope
-	if err := json.Unmarshal(msg.Data, &item); err != nil {
-		return frameGivesBack()
-	}
-	if item.ControllerDelivery == bus.ControllerDeliveryArchitect && msg.Subject == contracts.LegacyAgentSubject(sessionID) {
-		// Keep the source in JetStream until Dispatch records custody.
+	if item.ControllerDelivery == contracts.ControllerDeliveryArchitect && msg.Subject == contracts.LegacyAgentSubject(sessionID) {
+		if streamID == "" || msg.StreamSeq == 0 {
+			return frameGivesBack()
+		}
+		// Dispatch verifies the exact stored copy before accepting custody.
 		if err := returnControllerArchitectCopy(ctx, m.cfg.client, m.machineID, m.cfg.edge != nil, bus.ControllerArchitectReturnRequest{
 			SessionID: sessionID, StreamID: streamID, Sequence: msg.StreamSeq,
 		}); err != nil {
@@ -172,7 +199,7 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 		}
 		return frameDrops("controller_architect_returned")
 	}
-	if m.cfg.edge != nil {
+	if m.cfg.edge != nil || item.Source != "dispatch" || item.ControllerDelivery != contracts.ControllerDeliveryRoutine {
 		return frameGivesBack()
 	}
 	lane, found := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
@@ -180,7 +207,7 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 		return frameGivesBack()
 	}
 	claim, err := contracts.RoleClaimOf(lane)
-	if err != nil || !bus.IsRoutineDispatchRoleCopy(item, claim.Role) {
+	if err != nil {
 		return frameGivesBack()
 	}
 	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Time: msg.StoredAt, MsgID: msg.Header.Get("Nats-Msg-Id"), Keep: bus.KeepOf(msg.Subject, msg.Header)}
@@ -190,4 +217,24 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 		return frameGivesBack()
 	}
 	return frameDrops("controller_delivery_epoch")
+}
+
+func (m *sessionRelays) unsettledArchitectFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage) frameVerdict {
+	messageID := msg.Header.Get("Nats-Msg-Id")
+	if streamID == "" || msg.StreamSeq == 0 || messageID == "" {
+		return frameGivesBack()
+	}
+	disposition, err := callArchitectDelivery[bus.ControllerArchitectDispositionAnswer](ctx, m.cfg.client,
+		m.machineID, m.cfg.edge != nil, bus.ControllerDeliveryArchitectDispositionOperation, bus.ControllerArchitectReturnRequest{
+			SessionID: sessionID, StreamID: streamID, Sequence: msg.StreamSeq, MessageID: messageID,
+		})
+	if err != nil {
+		m.logger.Warn("could not read an architect copy's disposition before delivery",
+			slog.String("session_id", sessionID), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
+		return frameGivesBack()
+	}
+	if disposition.Returned || disposition.Accepted {
+		return frameDrops("controller_architect_already_settled")
+	}
+	return framePasses()
 }

@@ -36,6 +36,7 @@ func dispatchSendRequest(t *testing.T, target, key, text string) *http.Request {
 	t.Helper()
 	request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
 		"target_session": target, "source": "dispatch", "message": text, "idempotency_key": key,
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	}, nil))
 	return request.WithContext(withVerifiedPrincipal(request.Context(), wakeRowPrincipal))
 }
@@ -246,6 +247,7 @@ func TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake(t *testing.T) {
 			requireOneWake(t, "the 404's wake")
 
 			queued := contracts.AgentSendEnvelope(target, idempotencyKey, contracts.Message{Source: "dispatch", Text: text})
+			queued.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 			ack, err := rig.harness.client.PublishAckWithin(testwait.Context(t), queued)
 			if err != nil || ack.Duplicate {
 				t.Fatalf("queue Dispatch's copy %s on %s: %+v, %v; want it stored as a new message", queued.EventID, queued.Topic, ack, err)
@@ -396,7 +398,8 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 		}
 		marking := func(target, role, key string) map[string]any {
 			return map[string]any{"role": role, "target_session": target, "source": "dispatch",
-				"message": "for the role's holder", "keep_for": "3h", "idempotency_key": key}
+				"message": "for the role's holder", "keep_for": "3h", "idempotency_key": key,
+				"controller_delivery": contracts.ControllerDeliveryDeliberate}
 		}
 
 		ordinary := post("send", marking(live, liveRole, "exit-marked-live"))

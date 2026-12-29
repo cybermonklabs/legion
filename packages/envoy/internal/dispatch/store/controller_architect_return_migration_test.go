@@ -7,6 +7,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestArchitectReturnRollbackRefusesWithoutBrokerEvidence(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, 20261229160927)
+	down, err := migrationFiles.ReadFile("migrations/20261229160927_outbox_architect_returns.down.sql")
+	require.NoError(t, err)
+	var returns int
+	require.NoError(t, database.Pool.QueryRow(ctx, `select count(*) from outbox_architect_returns`).Scan(&returns))
+	require.Zero(t, returns)
+
+	tx, err := database.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, string(down))
+	require.True(t, ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState),
+		"an empty return table gives no evidence about copies held only by JetStream: %v", err)
+}
+
 func TestArchitectReturnRollbackWaitsForTheReopenedEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -45,8 +63,10 @@ func TestArchitectReturnRollbackWaitsForTheReopenedEvent(t *testing.T) {
 
 	_, err = database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, eventID)
 	require.NoError(t, err)
-	require.NoError(t, rollback())
-	require.False(t, tableExists(t, database, table))
-	require.NoError(t, database.migrate(ctx, migrationsThrough(t, version)))
+	require.True(t, ReadSQLState(rollback()).Is(pgerrcode.ObjectNotInPrerequisiteState),
+		"a settled event gives no evidence about copies held only by JetStream")
 	require.True(t, tableExists(t, database, table))
+	var returns int
+	require.NoError(t, database.Pool.QueryRow(ctx, `select count(*) from outbox_architect_returns where event_id = $1`, eventID).Scan(&returns))
+	require.Equal(t, 1, returns)
 }

@@ -129,6 +129,7 @@ func transcriptModel(fields map[string]any, topic string) contracts.Envelope {
 		body.SourceSession = sender
 	}
 	item := contracts.MessageEnvelope(listenerMessage(body, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+transcriptID(body.Message))
+	item.ControllerDelivery, _ = fields["controller_delivery"].(string)
 	if post, ok := fields["dispatch_post"].(listenerwire.DispatchPost); ok {
 		item.SourceEventID = bus.DispatchPostEventID(post)
 	}
@@ -173,6 +174,7 @@ func transcriptPublishFields(in *transcriptInput, kind, topic, label string) (ma
 		fields["source_session"] = receiptDaemon
 	case "dispatch", "dispatch kept for a time":
 		fields["source"] = "dispatch"
+		fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 		fields["dispatch_post"] = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: transcriptUUID(in.id(label + " post"))}
 		if kind == "dispatch kept for a time" {
 			fields["keep_for"] = "2h"
@@ -251,7 +253,8 @@ func TestDeliveryTranscriptSendRouteRoleKeep(t *testing.T) {
 		}
 		kept := kind == "dispatch kept for a time"
 		fieldsOf := func(label string) map[string]any {
-			fields := map[string]any{"target_session": target, "source": "dispatch", "role": role, "idempotency_key": transcriptUUID(in.id(label + " key"))}
+			fields := map[string]any{"target_session": target, "source": "dispatch", "role": role, "idempotency_key": transcriptUUID(in.id(label + " key")),
+				"controller_delivery": contracts.ControllerDeliveryDeliberate}
 			if kept {
 				fields["keep_for"] = "2h"
 			}
@@ -285,6 +288,7 @@ func TestDeliveryTranscriptSendRouteDirect(t *testing.T) {
 			fields := map[string]any{"target_session": target, "source": "agent", "source_session": transcriptSender, "idempotency_key": transcriptUUID(in.id(label + " key"))}
 			if dispatch {
 				fields["source"] = "dispatch"
+				fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 				delete(fields, "source_session")
 			}
 			return fields

@@ -16,6 +16,30 @@ import (
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
+func TestOrdinaryBatchRemainsReadableBeforeArchitectCustodyMigration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, rollback string }{
+		{"before either relation", `drop table public.outbox_architect_acceptances, public.outbox_architect_returns`},
+		{"before the acceptance relation", `drop table public.outbox_architect_acceptances`},
+		{"before the reoffer column", `alter table public.outbox_architect_returns drop column retry_reason`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", nil)
+			seeded := seedUnpublishedEvents(t, database, broker, 2)
+			if _, err := database.Pool.Exec(ctx, tc.rollback); err != nil {
+				t.Fatal(err)
+			}
+			pending, stopped, _, err := readBatch(ctx, Deps{Store: database, ControllerDeliveryGate: true})
+			if err != nil || stopped || !slices.Equal(pendingIDs(pending), seeded) {
+				t.Fatalf("ordinary batch on old schema: got %v, want %v, stopped=%v, error=%v", pendingIDs(pending), seeded, stopped, err)
+			}
+		})
+	}
+}
+
 func TestReadingABatchWritesNoRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -178,6 +202,7 @@ func TestWorkUsesTheNextRankedArchitectWhenTheFirstIsAController(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := newRoleRig(t)
+	gate := rig.serveDeliveryAuthority(t, nil)
 	const issue, other = "TT-1", "ses_still_eligible_architect"
 	seedIssue(t, rig.database, issue, nil)
 	if _, err := rig.database.Pool.Exec(ctx, `
@@ -188,7 +213,9 @@ func TestWorkUsesTheNextRankedArchitectWhenTheFirstIsAController(t *testing.T) {
 	}
 	first := rig.receiver(t, feedHolder)
 	second := rig.receiver(t, other)
-	outbox := holding(t, rig.deps())
+	deps := rig.deps()
+	deps.ControllerDeliveryGate = true
+	outbox := holding(t, deps)
 	send := func(body string) model.Event {
 		t.Helper()
 		actor := model.Actor{Kind: "user", ID: "alice"}
@@ -207,7 +234,9 @@ func TestWorkUsesTheNextRankedArchitectWhenTheFirstIsAController(t *testing.T) {
 	if got := second.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("second-ranked architect received %v while the first was eligible, want zero", got)
 	}
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	if err := rig.claimWithDeliveryAuthority(ctx, gate, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true}); err != nil {
+		t.Fatal(err)
+	}
 	later := send("Work for the first eligible architect")
 	if got := first.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(initial.ID) {
 		t.Fatalf("first-ranked architect's inbox holds %v after its controller claim, want only its earlier fact %d", got, initial.ID)

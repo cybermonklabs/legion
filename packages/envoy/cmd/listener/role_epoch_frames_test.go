@@ -515,6 +515,7 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		response := post("send", map[string]any{
 			"role": taken.role, "target_session": target, "source": "dispatch",
 			"message": "a marked send read again from the leaders", "keep_for": "3h",
+			"controller_delivery": contracts.ControllerDeliveryDeliberate,
 		})
 
 		second := testwait.Receive(t, "the claim by another process of "+target+" during the route's read of its record", landed)

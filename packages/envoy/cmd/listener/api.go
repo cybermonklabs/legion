@@ -522,6 +522,46 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 	return true
 }
 
+const controllerDeliveryField = "controller_delivery"
+
+func classifyDispatchSend(w http.ResponseWriter, record *requestRecord, request listenerwire.SendRequest, item *contracts.Envelope, legacyWriter bool) bool {
+	item.ControllerDelivery = request.ControllerDelivery
+	if request.SearchIntake {
+		switch item.ControllerDelivery {
+		case "":
+			item.ControllerDelivery = contracts.ControllerDeliverySearch
+		case contracts.ControllerDeliverySearch:
+		default:
+			err := bus.ControllerDeliveryClassError(item.Topic, *item)
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error()+"; search_intake=true requires search", controllerDeliveryField)
+			return false
+		}
+	} else if legacyWriter && item.ControllerDelivery == "" {
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	}
+	if !contracts.IsDispatchDeliveryClass(item.ControllerDelivery) ||
+		(item.ControllerDelivery == contracts.ControllerDeliverySearch && item.Role != "") ||
+		(item.ControllerDelivery == contracts.ControllerDeliveryDeliberate && request.GuardAutomaticDelivery) {
+		err := bus.ControllerDeliveryClassError(item.Topic, *item)
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), controllerDeliveryField)
+		return false
+	}
+	return true
+}
+
+func (d *listenerDeps) manualDirectSend(r *http.Request, record *requestRecord, item contracts.Envelope) bool {
+	if item.Source != "agent" && item.Source != "human" {
+		return false
+	}
+	if caller, ok := brokerCaller(r); ok {
+		return caller.Session != "" && !daemonCaller(r)
+	}
+	if principal := verifiedPrincipal(r); principal != "" {
+		return d.dispatchFieldRefusal(r, "source") != ""
+	}
+	return record.credential == credentialSharedToken
+}
+
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
@@ -629,8 +669,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		switch item.Source {
 		case "dispatch":
-			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); refusal != "" {
+			if refusal := d.dispatchFieldRefusal(r, "source"); refusal != "" {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
+				return
+			}
+			if !classifyDispatchSend(w, record, request, &item, d.legacyDispatchWriter(r)) {
 				return
 			}
 		default:
@@ -638,6 +681,30 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
 				return
 			}
+			if request.ControllerDelivery != "" || request.SearchIntake || request.GuardAutomaticDelivery {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+					"controller_delivery and automatic delivery options require the authenticated Dispatch source", controllerDeliveryField)
+				return
+			}
+			if d.manualDirectSend(r, record, item) {
+				item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			}
+		}
+		searchIntake := item.ControllerDelivery == contracts.ControllerDeliverySearch
+		automatic := searchIntake || item.ControllerDelivery == contracts.ControllerDeliveryRoutine
+		guarded := automatic && (request.GuardAutomaticDelivery || request.SearchIntake ||
+			(d.delivery != nil && d.delivery.controllerDeliveryGate))
+		if automatic && !guarded && item.Role == "" {
+			record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable, listenerwire.APIError{
+				Code: listenerwire.CodeControllerDeliveryUnavailable,
+				Error: fmt.Sprintf("controller delivery authority is unavailable for %s Dispatch event %q to %q",
+					item.ControllerDelivery, item.EventID, item.Topic),
+			})
+			return
+		}
+		if automatic {
+			body.Handoff = new(false)
+			request.Handoff = body.Handoff
 		}
 		if item.Role == "" {
 			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
@@ -825,7 +892,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var original bus.StoredAck
 		var epoch, streamID string
 		send := request.DirectSend
-		if send != nil && item.Source == "dispatch" && item.Role == "" && !request.ConnectedOnly &&
+		if send != nil && item.Source == "dispatch" && item.ControllerDelivery == contracts.ControllerDeliveryDeliberate && item.Role == "" && !request.ConnectedOnly &&
 			body.IdempotencyKey != "" && hasEntry && sessionIsLive(recipientState) &&
 			target.Delivery == session.DeliveryConsumer && len(target.Capabilities) != 0 &&
 			bus.FirstHandlingEpoch(target.Epoch) && bus.FirstHandlingKey(send.MessageID) && send.Attempt > 0 {
@@ -839,10 +906,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			cancel()
 		}
-		searchIntake := item.Source == "dispatch" && request.SearchIntake
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			if searchIntake {
-				item.ControllerDelivery = bus.ControllerDeliverySearch
+			if guarded {
 				msgID := bus.StoredMsgID(item)
 				if body.IdempotencyKey != "" {
 					msgID = bus.KeyedMsgID(item, item.Topic)
@@ -860,11 +925,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
-		if searchIntake && errors.Is(err, bus.ErrAutomaticDeliveryIneligible) && !leavesStoreUnsettled(err) {
+		if guarded && errors.Is(err, bus.ErrAutomaticDeliveryIneligible) && !leavesStoreUnsettled(err) {
 			wake()
-			record.refuseWith(w, http.StatusConflict, outcomeCapabilityRefused, listenerwire.APIError{
-				Code: listenerwire.CodeSearchIntakeController, Error: bus.ErrAutomaticDeliveryIneligible.Error(),
-			})
+			refusal := listenerwire.APIError{Error: bus.ErrAutomaticDeliveryIneligible.Error()}
+			if searchIntake {
+				refusal.Code = listenerwire.CodeSearchIntakeController
+			}
+			record.refuseWith(w, http.StatusConflict, outcomeCapabilityRefused, refusal)
 			return
 		}
 		if err == nil && !original.Duplicate && original.Sequence != 0 {
@@ -1012,7 +1079,7 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	if post == nil {
 		return false
 	}
-	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, dispatchPostField); refusal != "" {
+	if refusal := d.dispatchFieldRefusal(r, dispatchPostField); refusal != "" {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, dispatchPostField)
 		return true
 	}
@@ -1087,7 +1154,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, refusal.status, outcomeCapabilityRefused, refusal.body)
 			return
 		}
-		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
+		fromDispatch := d.dispatchFieldRefusal(r, "source") == ""
 		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
 		if !takenFromDispatch {
 			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
@@ -1191,6 +1258,24 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
 		record.item = &item
+		if takenFromDispatch {
+			item.ControllerDelivery = request.ControllerDelivery
+			if item.ControllerDelivery == "" && d.legacyDispatchWriter(r) {
+				item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			}
+			if !contracts.IsDispatchDeliveryClass(item.ControllerDelivery) || item.ControllerDelivery == contracts.ControllerDeliverySearch {
+				err := bus.ControllerDeliveryClassError(item.Topic, item)
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), controllerDeliveryField)
+				return
+			}
+			if item.ControllerDelivery == contracts.ControllerDeliveryRoutine {
+				request.Handoff = new(false)
+			}
+		} else if request.ControllerDelivery != "" {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused,
+				"controller_delivery requires the authenticated Dispatch source", controllerDeliveryField)
+			return
+		}
 		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return

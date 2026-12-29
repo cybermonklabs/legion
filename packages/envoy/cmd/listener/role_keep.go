@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,6 +135,7 @@ const (
 	roleKeptUnclaimed                = roleKeepReason(roles.Unclaimed)
 	roleKeptLapsed                   = roleKeepReason(roles.Lapsed)
 	roleClaimUnread   roleKeepReason = "claim_unread"
+	roleDeliveryHold  roleKeepReason = "controller_delivery_deferred"
 )
 
 const roleKeepFailedLine = "listener kept role message publish failed"
@@ -1034,9 +1036,22 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
-		routine := (judged.step == keptCopyForward || judged.holderSkip) &&
-			(keptLane.ordinaryOnly || bus.IsRoutineDispatchRoleCopy(judged.item, role))
+		judged.item = classifyLegacyRoleCopy(judged.item, role)
+		routine := (judged.step == keptCopyForward || judged.holderSkip) && ordinaryRoleDelivery(judged.item)
 		guarded := routine && cfg.controllerDeliveryGate
+		if (judged.step == keptCopyForward || judged.holderSkip) &&
+			(!validRoleForwardDelivery(subject, judged.item) || keptLane.ordinaryOnly && !routine) {
+			result.end = roleKeepDrainFailed
+			return result, bus.ControllerDeliveryClassError(subject, judged.item)
+		}
+		if judged.step == keptCopyForward && judged.item.DispatchDeliveryClass() == contracts.ControllerDeliveryDeliberate &&
+			len(stored.HeaderBlock) != 0 {
+			header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+			if err != nil || header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+				result.end = roleKeepDrainFailed
+				return result, errors.Join(bus.ControllerDeliveryClassError(subject, judged.item), err)
+			}
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }
@@ -1078,6 +1093,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				}
 				continue
 			}
+		}
+		if routine && !guarded && !deferred && deferErr == nil {
+			deferErr = cfg.checkRoleForwardDelivery(subject, item)
 		}
 		if judged.holderSkip && !deferred && deferErr == nil {
 			err := endCopy(stored, judged, guarded)
@@ -1121,6 +1139,12 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
 		publish := func(ctx context.Context, subject string, copy contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+			if err := cfg.checkRoleForwardDelivery(subject, copy); err != nil {
+				return bus.StoredAck{}, err
+			}
+			if ordinaryRoleDelivery(copy) != guarded {
+				return bus.StoredAck{}, errLateFrameKeyConflict
+			}
 			if guarded {
 				ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardBound())
 				defer cancel()
@@ -1197,6 +1221,63 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 }
 
+func classifyLegacyRoleCopy(item contracts.Envelope, role string) contracts.Envelope {
+	if item.Source != "dispatch" || item.ControllerDelivery != "" || item.DispatchDeliberate != 0 || role == "" {
+		return item
+	}
+	topicRole, onRoleTopic := roleframe.RoleOfTopic(item.Topic)
+	if onRoleTopic && topicRole != role || !onRoleTopic && item.Role != role {
+		return item
+	}
+	if _, feed := bus.ControllerFeedOf(item); feed {
+		return item
+	}
+	type event struct {
+		ID     int64  `json:"id"`
+		Type   string `json:"type"`
+		Notify bool   `json:"notify"`
+		Actor  struct {
+			Kind string `json:"kind"`
+		} `json:"actor"`
+		Payload struct {
+			ID           string   `json:"id"`
+			Target       string   `json:"target"`
+			NamedTargets []string `json:"named_targets"`
+			Restored     bool     `json:"restored"`
+		} `json:"payload"`
+	}
+	if post, explicit := bus.ParseDispatchPostEventID(item.SourceEventID); explicit {
+		var frame struct {
+			Event event `json:"event"`
+		}
+		if json.Unmarshal([]byte(item.Payload), &frame) != nil || frame.Event.Payload.ID != post.ID ||
+			frame.Event.Type != post.Kind+".created" {
+			return item
+		}
+		switch frame.Event.Actor.Kind {
+		case "user", "session":
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		case "system":
+			item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+		}
+		return item
+	}
+	var origin event
+	if json.Unmarshal([]byte(item.Payload), &origin) != nil || origin.ID <= 0 ||
+		item.SourceEventID != strconv.FormatInt(origin.ID, 10) || item.EventID != "dispatch-"+item.SourceEventID {
+		return item
+	}
+	switch {
+	case origin.Type == "", origin.Type == "controller.feed":
+	case origin.Type == "ask.answered" && !origin.Payload.Restored && slices.Contains(origin.Payload.NamedTargets, "role:"+role):
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	case origin.Type == "ask.answered" && origin.Payload.ID == "":
+	case origin.Notify && ((origin.Type != "message.created" && origin.Type != "message.answered") || origin.Payload.Target == ""):
+		item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+	}
+	return item
+}
+
 func keepForOrdinaryHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope) error {
 	keep := stored.Keep
 	keep.Since = keptCopyStart(stored)
@@ -1224,6 +1305,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil {
 			return err
 		}
+		frame = classifyLegacyRoleCopy(frame, frameRole(frame, role))
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
 		if err != nil || !withdrawn {
 			return err

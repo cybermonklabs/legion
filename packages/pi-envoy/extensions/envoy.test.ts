@@ -237,6 +237,7 @@ function targetedCommentEnvelope(
   const actor = frame.actor ?? { id: "alice", kind: "user" };
   const sessionID = frame.sessionID ?? "ses_delivery";
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,
@@ -314,6 +315,7 @@ function directDispatchEnvelope(
   const body = frame.body ?? DIRECT_MESSAGE_BODY;
   const issueKey = frame.issueKey ?? null;
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,
@@ -361,6 +363,7 @@ function commentEnvelope(
   const issueKey = frame.issueKey ?? null;
   const createdAt = "2026-09-30T00:00:00Z";
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,
@@ -675,6 +678,19 @@ async function bootDirectSession(
     replies,
     sends,
   };
+}
+
+async function followFixtureTopic(
+  fixture: PiFixture,
+  context: SessionContext,
+  topic: string
+): Promise<void> {
+  const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+  if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+  const result = await subscribe.execute("", { topics: [topic] }, undefined, undefined, context);
+  expect(result.isError).toBeFalsy();
+  expect(result.details.registrationError).toBeUndefined();
+  expect(await followedTopics(fixture.tools, context)).toContain(topic);
 }
 
 describe("the live view's stop", () => {
@@ -3422,12 +3438,14 @@ describe("envoy OMP extension", () => {
       asks: [],
     });
 
+  const personStatusTopic = legacyDispatchIssueSubject("CORE-1", "issue.updated");
+  const personStatusHeaders = { [RelayHeader.subject]: personStatusTopic };
   const personStatusEvent = (key: string): string =>
     JSON.stringify({
       event_id: `dispatch-${key}`,
       source: "dispatch",
       source_event_id: "1",
-      topic: "notifications.agent.ses_delivery",
+      topic: personStatusTopic,
       dedupe_key: `dispatch-${key}`,
       issued_at: 1,
       payload_summary: `CORE-1 moved (${key})`,
@@ -3641,13 +3659,14 @@ describe("envoy OMP extension", () => {
         idle: () => true,
         sideTurn: () => "PROCEEDING",
       });
+      await followFixtureTopic(fixture, context, personStatusTopic);
       const queued = personStatusEvent("queued-card");
       const queuedWrites = () =>
         fixture.deliveries.filter(({ content }) => content.includes("dispatch-queued-card"));
       try {
-        agent.push(personStatusEvent("held-card"));
+        agent.push(personStatusEvent("held-card"), undefined, personStatusHeaders);
         await settled("the first card's Open Asks request", readingAsks.promise);
-        agent.push(queued, "_INBOX.queued-card-move");
+        agent.push(queued, "_INBOX.queued-card-move", personStatusHeaders);
         agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"));
         await settled("the accept behind the queued card", accepting.promise);
 
@@ -3662,9 +3681,10 @@ describe("envoy OMP extension", () => {
         if (move === "leaves and resumes") {
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+          await followFixtureTopic(fixture, context, personStatusTopic);
           const resumed = natsState.controls.get("notifications.agent.ses_delivery");
           if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
-          resumed.push(queued);
+          resumed.push(queued, undefined, personStatusHeaders);
           await until("the new relay to hand over the card", () => queuedWrites().length === 1);
         }
 
@@ -3749,7 +3769,8 @@ describe("envoy OMP extension", () => {
       const frame = { [RelayHeader.streamSeq]: "2" };
       try {
         if (queued) {
-          agent.push(personStatusEvent("card-before-btw"));
+          await followFixtureTopic(fixture, context, personStatusTopic);
+          agent.push(personStatusEvent("card-before-btw"), undefined, personStatusHeaders);
           await settled("the preceding card's Open Asks request", reading.promise);
         }
         agent.push(btw, inbox, frame);
@@ -3785,10 +3806,11 @@ describe("envoy OMP extension", () => {
 
         host = "ses_delivery";
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        await followFixtureTopic(fixture, context, personStatusTopic);
         const resumed = natsState.controls.get("notifications.agent.ses_delivery");
         if (resumed?.active() !== true) throw new Error("no resumed relay");
         resumed.push(btw, resumedInbox, { ...frame, [RelayHeader.delivered]: "2" });
-        resumed.push(personStatusEvent("card-after-btw-return"));
+        resumed.push(personStatusEvent("card-after-btw-return"), undefined, personStatusHeaders);
         await until("the resumed relay's next card", () =>
           fixture.deliveries.some(({ content }) =>
             content.includes("dispatch-card-after-btw-return")
@@ -3873,6 +3895,7 @@ describe("envoy OMP extension", () => {
         sideTurn: () => "PROCEEDING",
         sendUserInput: async () => ({ handled: "prompt" }),
       });
+    await followFixtureTopic(fixture, context, personStatusTopic);
     const replyQueries: string[] = [];
     const dispatchFetch = rowFetch();
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -3903,7 +3926,7 @@ describe("envoy OMP extension", () => {
       body: MOVED_ACCEPTED_SEND_REPLY,
     };
     try {
-      agent.push(personStatusEvent("held-card"));
+      agent.push(personStatusEvent("held-card"), undefined, personStatusHeaders);
       await settled("the card's Open Asks request", readingAsks.promise);
       agent.push(send, inbox);
       await until("the Send's accept to be answered", () => sendAccepted);
@@ -5073,8 +5096,9 @@ describe("envoy OMP extension", () => {
       }
     );
 
+    await followFixtureTopic(fixture, context, personStatusTopic);
     const card = delivered(1);
-    agent.push(personStatusEvent("human-card-host-moves"));
+    agent.push(personStatusEvent("human-card-host-moves"), undefined, personStatusHeaders);
     await card;
     await fixture.handlers.get("agent_start")?.({}, context);
     await fixture.handlers.get("agent_end")?.(
@@ -9626,6 +9650,7 @@ describe("envoy OMP extension", () => {
     expect(left).not.toContain(mention);
   });
 
+  const controllerIssueTopic = "notifications.dispatch.issue.ACME-7.message";
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -9682,7 +9707,7 @@ describe("envoy OMP extension", () => {
       event_id: "evt-person",
       source: "dispatch",
       source_event_id: "71",
-      topic: "notifications.dispatch.issue.ACME-7.message",
+      topic: controllerIssueTopic,
       dedupe_key: "dispatch.71",
       issued_at: 1,
       payload_summary: "Dispatch update",
@@ -9732,6 +9757,7 @@ describe("envoy OMP extension", () => {
       trace_id: "trace-elsewhere",
     }),
     unreadable: JSON.stringify({
+      controller_delivery: "deliberate",
       event_id: "dispatch-controller-unreadable",
       source: "dispatch",
       source_event_id: "1",
@@ -9807,13 +9833,16 @@ describe("envoy OMP extension", () => {
         ]);
         expect(fixture.messages[3]).toContain("the store refused the write of the implementer");
         if (!controller) return;
+        await followFixtureTopic(fixture, context, controllerIssueTopic);
         agent.push(controllerFrames.rolePeer);
         await until("the sixth card", () => fixture.messages.length >= 6);
         expect(shownIds()[5]).toBe("evt-role-peer");
         agent.push(controllerFrames.mention);
         await until("the seventh card", () => fixture.messages.length >= 7);
         expect(fixture.messages[6]).toContain("Comment controller-agent-mention");
-        agent.push(controllerFrames.person);
+        agent.push(controllerFrames.person, undefined, {
+          [RelayHeader.subject]: controllerIssueTopic,
+        });
         await until("the eighth card", () => fixture.messages.length >= 8);
         expect(fixture.messages[7]).toContain("Raise ACME-7 to P1.");
         expect(replies).toEqual([]);
@@ -9943,11 +9972,15 @@ describe("envoy OMP extension", () => {
       },
     });
     const rejected = "_INBOX.guarded-before-controller";
-    const guarded = forwardedRoleEnvelope(
-      "legion-acme-reviewer",
-      "routine before the claim",
-      "held-ordinary"
-    );
+    const guarded = JSON.stringify({
+      ...(JSON.parse(
+        forwardedRoleEnvelope("legion-acme-reviewer", "routine before the claim", "held-ordinary")
+      ) as Record<string, unknown>),
+      controller_delivery: "routine",
+    });
+    const inbox = fixture.tools.find(({ name }) => name === "envoy_inbox");
+    if (inbox === undefined) throw new Error("no host inbox tool");
+    const visible = async () => (await inbox.execute("", {})).content[0]?.text ?? "";
     const written = () =>
       sends.filter(({ content }) => String(content).includes("routine before the claim"));
     const answered = (subject: string, body: string) =>
@@ -9970,14 +10003,44 @@ describe("envoy OMP extension", () => {
       ).toBe(false);
       expect(answered(rejected, "nak")).toBe(true);
       expect(answered(rejected, "done")).toBe(false);
+      expect(await visible()).not.toContain("routine before the claim");
       agent.push(directDispatchEnvelope("aside", "held-deliberate"));
       await until("the deliberate notice still reaches the same host", () =>
         sends.some(({ content }) => String(content).includes(DIRECT_MESSAGE_BODY))
       );
+      expect(await visible()).toContain(DIRECT_MESSAGE_BODY);
       expect(reads).toBe(2);
     } finally {
       release.resolve();
     }
+  });
+
+  test("Pi refuses an unclassified Dispatch session copy before showing it", async () => {
+    const { agent, sends, fixture } = await bootDirectSession("controller-unclassified-copy");
+    const reply = "_INBOX.unclassified-dispatch-copy";
+    const frame = JSON.parse(
+      directDispatchEnvelope("aside", "unclassified", {
+        body: "Dispatch copy without a classification",
+      })
+    ) as Record<string, unknown>;
+    delete frame.controller_delivery;
+    const answered = (body: string) =>
+      natsState.published.some(
+        (answer) => answer.subject === reply && new TextDecoder().decode(answer.data) === body
+      );
+    agent.push(JSON.stringify(frame), reply);
+    await until(
+      "Pi either returned or showed the unclassified copy",
+      () => answered("nak") || sends.length > 0
+    );
+    expect(answered("nak")).toBe(true);
+    expect(answered("done")).toBe(false);
+    expect(sends).toEqual([]);
+    const inbox = fixture.tools.find(({ name }) => name === "envoy_inbox");
+    if (inbox === undefined) throw new Error("no host inbox tool");
+    expect((await inbox.execute("", {})).content[0]?.text).not.toContain(
+      frame.payload_summary as string
+    );
   });
 
   test("Pi gives back a guarded notice that arrived without its delivery epoch", async () => {
@@ -10469,6 +10532,7 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
         await claimEnvoyRole("ses_controller", role, context);
         await subscribeLegionNotice("ses_controller", watched, context, role);
+        await followFixtureTopic(fixture, context, controllerIssueTopic);
         const relayed = natsState.controls.get(watched);
         if (relayed === undefined) {
           throw new Error("the watched subject is in no registration, so nothing relays it");
@@ -10494,7 +10558,9 @@ describe("envoy OMP extension", () => {
             trace_id: "trace-evt-run-watched",
           })
         );
-        relayed.push(controllerFrames.person);
+        relayed.push(controllerFrames.person, undefined, {
+          [RelayHeader.subject]: controllerIssueTopic,
+        });
         await shown.promise;
         const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
         expect(first.envoy?.id).toBe("evt-run-watched");
@@ -16837,6 +16903,7 @@ describe("envoy OMP extension", () => {
     };
     agent.push(
       JSON.stringify({
+        controller_delivery: "deliberate",
         event_id: "dispatch-btw",
         source: "dispatch",
         source_event_id: "1",
@@ -23267,11 +23334,9 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    const commentNotification = (
-      slug: string,
-      body: string,
-      topic = "notifications.agent.ses_delivery"
-    ): string =>
+    const commentNotificationTopic = legacyDispatchIssueSubject("LEGION-1", "comment.created");
+    const commentNotificationHeaders = { [RelayHeader.subject]: commentNotificationTopic };
+    const commentNotification = (slug: string, body: string): string =>
       JSON.stringify({
         dedupe_key: slug,
         event_id: `dispatch-${slug}`,
@@ -23291,7 +23356,7 @@ describe("envoy OMP extension", () => {
           type: "comment.created",
         }),
         source: "dispatch",
-        topic,
+        topic: commentNotificationTopic,
       });
 
     for (const [kind, reason] of [
@@ -23314,7 +23379,7 @@ describe("envoy OMP extension", () => {
           if (entry.level === "warn") warnings.push(entry.message);
         });
         try {
-          const { agent, fixture } = await bootDirectSession(slug, {
+          const { agent, context, fixture } = await bootDirectSession(slug, {
             accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
             dispatch: ((url: URL) => {
               if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
@@ -23323,9 +23388,12 @@ describe("envoy OMP extension", () => {
             }) as (url: URL) => Response | undefined,
           });
 
-          agent.push(
-            held ? directDispatchEnvelope("steer", slug, { body }) : commentNotification(slug, body)
-          );
+          if (held) {
+            agent.push(directDispatchEnvelope("steer", slug, { body }));
+          } else {
+            await followFixtureTopic(fixture, context, commentNotificationTopic);
+            agent.push(commentNotification(slug, body), undefined, commentNotificationHeaders);
+          }
           await requested.promise;
           await fixture.handlers.get("session_switch")?.({ reason }, sessionContext(moved));
           picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
@@ -23365,7 +23433,7 @@ describe("envoy OMP extension", () => {
       const routes = pictureRoutes(slug);
       const storedComment = (named: string, text: string): string =>
         JSON.stringify({
-          ...JSON.parse(commentNotification(named, text, movedSubject)),
+          ...JSON.parse(commentNotification(named, text)),
           payload_summary: "LEGION-1 commented",
           source_event_id: named,
           trace_id: `trace-${named}`,
@@ -23378,8 +23446,9 @@ describe("envoy OMP extension", () => {
         }) as (url: URL) => Response | undefined,
         hostSessionID: () => live,
       });
+      await followFixtureTopic(fixture, context, commentNotificationTopic);
 
-      agent.push(commentNotification(slug, body));
+      agent.push(commentNotification(slug, body), undefined, commentNotificationHeaders);
       await requested.promise;
       live = moved;
       picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
@@ -23413,10 +23482,15 @@ describe("envoy OMP extension", () => {
       };
 
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, restored);
+      await followFixtureTopic(fixture, restored, commentNotificationTopic);
       const movedRelay = natsState.controls.get(movedSubject);
       if (movedRelay === undefined) throw new Error("the moved session's relay was not subscribed");
-      movedRelay.push(storedComment(slug, body));
-      movedRelay.push(storedComment(unshown, "No picture in this one"));
+      movedRelay.push(storedComment(slug, body), undefined, commentNotificationHeaders);
+      movedRelay.push(
+        storedComment(unshown, "No picture in this one"),
+        undefined,
+        commentNotificationHeaders
+      );
 
       await until(
         "the stored comment that conversation was never shown",
@@ -23440,6 +23514,7 @@ describe("envoy OMP extension", () => {
           routes.map((route) => route(url)).find((answer) => answer !== undefined),
         hostSessionID: () => live,
       });
+      await followFixtureTopic(fixture, context, commentNotificationTopic);
 
       const carded = (slug: string) =>
         fixture.deliveries.filter((delivery) =>
@@ -23460,11 +23535,19 @@ describe("envoy OMP extension", () => {
         );
       };
 
-      agent.push(commentNotification(first, `Look:\n\n![shot.png](${addressOf(first)})`));
+      agent.push(
+        commentNotification(first, `Look:\n\n![shot.png](${addressOf(first)})`),
+        undefined,
+        commentNotificationHeaders
+      );
       await write(first);
       expect(recorded()).toContain(`dispatch-${first}`);
 
-      agent.push(commentNotification(second, `Look:\n\n![shot.png](${addressOf(second)})`));
+      agent.push(
+        commentNotification(second, `Look:\n\n![shot.png](${addressOf(second)})`),
+        undefined,
+        commentNotificationHeaders
+      );
       await until("the second comment's card", () => carded(second).length > 0);
       live = "ses_after_write";
       await write(second);
@@ -24045,11 +24128,12 @@ describe("envoy OMP extension", () => {
         { type: "message", id: "e10", message: pictureTurn(late) },
       ];
       forgetShownPictures("ses_delivery");
-      const { accepts, agent, fixture } = await bootDirectSession("live-context-start", {
+      const { accepts, agent, context, fixture } = await bootDirectSession("live-context-start", {
         accept: () => ({ accepted: true }),
         dispatch: pictureRoutes(earlySlug),
         entries: file,
       });
+      await followFixtureTopic(fixture, context, commentNotificationTopic);
 
       expect([...shownPictures("ses_delivery")].sort()).toEqual([kept, late].sort());
 
@@ -24062,7 +24146,11 @@ describe("envoy OMP extension", () => {
         "live-context-recorded-before",
         "live-context-recorded-after",
       ]) {
-        agent.push(commentNotification(key, `Comment ${key}`));
+        agent.push(
+          commentNotification(key, `Comment ${key}`),
+          undefined,
+          commentNotificationHeaders
+        );
       }
       agent.push(
         directDispatchEnvelope("steer", "live-context-handled-before", {
@@ -24076,7 +24164,9 @@ describe("envoy OMP extension", () => {
         commentNotification(
           "live-context-pictures",
           `Look:\n\n![shot.png](${early})\n![kept.png](${kept})\n![late.png](${late})`
-        )
+        ),
+        undefined,
+        commentNotificationHeaders
       );
       await until("the three cards", () => fixture.deliveries.length >= 3);
       await settle();
@@ -24389,6 +24479,7 @@ describe("envoy OMP extension", () => {
 
     agent.push(
       JSON.stringify({
+        controller_delivery: "deliberate",
         event_id: "dispatch-malformed",
         source: "dispatch",
         source_event_id: "1",
@@ -25082,6 +25173,7 @@ describe("envoy OMP extension", () => {
         if (!roleRelease) {
           natsState.controls.get("notifications.agent.ses_parent")?.push(
             JSON.stringify({
+              controller_delivery: "deliberate",
               source: "dispatch",
               topic: "notifications.agent.ses_parent",
               payload: JSON.stringify({
@@ -26896,6 +26988,7 @@ describe("envoy OMP extension", () => {
     const inbox = natsState.controls.get("notifications.agent.ses_dropped");
     inbox?.push(
       JSON.stringify({
+        controller_delivery: "deliberate",
         source: "dispatch",
         topic: "notifications.agent.ses_dropped",
         payload: JSON.stringify({
@@ -26943,6 +27036,7 @@ describe("envoy OMP extension", () => {
     const inbox = natsState.controls.get("notifications.agent.ses_other");
     inbox?.push(
       JSON.stringify({
+        controller_delivery: "deliberate",
         source: "dispatch",
         topic,
         payload: JSON.stringify({

@@ -85,6 +85,7 @@ func (rig *wakeCopiesRig) agentOf(t *testing.T, sessionID, project string) {
 func (rig *wakeCopiesRig) sendMarked(t *testing.T, target, role, sourceSession string) (int, string) {
 	t.Helper()
 	body := map[string]any{"target_session": target, "role": role, "source": "dispatch", "message": "for the role's holder"}
+	body["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 	if sourceSession != "" {
 		body["source_session"] = sourceSession
 	}

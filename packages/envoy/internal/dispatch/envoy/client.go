@@ -246,16 +246,17 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 
 // SendInput is a targeted Dispatch delivery through the listener.
 type SendInput struct {
-	TargetSession  string
-	Message        string
-	Payload        json.RawMessage
-	IdempotencyKey string
-	Urgency        string
-	ExpectsReply   contracts.ExpectsReply
-	ConnectedOnly  bool
-	DirectSend     *listenerwire.DirectSend
-	Role           string
-	SearchIntake   bool
+	TargetSession          string
+	Message                string
+	Payload                json.RawMessage
+	IdempotencyKey         string
+	Urgency                string
+	ExpectsReply           contracts.ExpectsReply
+	ConnectedOnly          bool
+	DirectSend             *listenerwire.DirectSend
+	Role                   string
+	ControllerDelivery     string
+	GuardAutomaticDelivery bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -1145,16 +1146,25 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
-	if input.SearchIntake {
+	if !contracts.IsDispatchDeliveryClass(input.ControllerDelivery) {
+		return SendResult{}, fmt.Errorf("Dispatch send to %s with key %q has invalid controller_delivery %q",
+			input.TargetSession, input.IdempotencyKey, input.ControllerDelivery)
+	}
+	automatic := input.ControllerDelivery == contracts.ControllerDeliverySearch ||
+		input.ControllerDelivery == contracts.ControllerDeliveryRoutine
+	if automatic {
 		body.Handoff = new(false)
 	}
+	guarded := automatic && input.GuardAutomaticDelivery
 	response, err := c.post(ctx, sendRoute, listenerwire.SendRequest{
-		MessageBody:   body,
-		TargetSession: input.TargetSession,
-		ConnectedOnly: input.ConnectedOnly,
-		DirectSend:    input.DirectSend,
-		Role:          input.Role,
-		SearchIntake:  input.SearchIntake,
+		MessageBody:            body,
+		TargetSession:          input.TargetSession,
+		ConnectedOnly:          input.ConnectedOnly,
+		DirectSend:             input.DirectSend,
+		Role:                   input.Role,
+		ControllerDelivery:     input.ControllerDelivery,
+		GuardAutomaticDelivery: guarded,
+		SearchIntake:           guarded && input.ControllerDelivery == contracts.ControllerDeliverySearch,
 	})
 	if err != nil {
 		return SendResult{}, err
@@ -1189,13 +1199,14 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 // of (Post: the comment whose mention, or the message, it delivers), which the listener writes
 // into the copy it keeps and names back to Dispatch when the copy's hour ends.
 type RolePublishInput struct {
-	Role           string
-	Post           listenerwire.DispatchPost
-	Message        string
-	Payload        json.RawMessage
-	IdempotencyKey string
-	Urgency        string
-	ExpectsReply   contracts.ExpectsReply
+	Role               string
+	Post               listenerwire.DispatchPost
+	Message            string
+	Payload            json.RawMessage
+	IdempotencyKey     string
+	Urgency            string
+	ExpectsReply       contracts.ExpectsReply
+	ControllerDelivery string
 }
 
 func (input RolePublishInput) described() string {
@@ -1258,13 +1269,20 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 			"role", input.Role, "post_kind", input.Post.Kind, "post_id", input.Post.ID, "error", err.Error())
 		return RolePublishResult{}, err
 	}
+	if !contracts.IsDispatchDeliveryClass(input.ControllerDelivery) {
+		return RolePublishResult{}, fmt.Errorf("Dispatch %s has invalid controller_delivery %q", input.described(), input.ControllerDelivery)
+	}
+	if input.ControllerDelivery == contracts.ControllerDeliveryRoutine {
+		body.Handoff = new(false)
+	}
 	keep := true
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, listenerwire.PublishRequest{
-		MessageBody:  body,
-		Topic:        contracts.RoleTopicPrefix + input.Role,
-		Keep:         &keep,
-		DispatchPost: &post,
+		MessageBody:        body,
+		Topic:              contracts.RoleTopicPrefix + input.Role,
+		Keep:               &keep,
+		DispatchPost:       &post,
+		ControllerDelivery: input.ControllerDelivery,
 	})
 	if err != nil {
 		return RolePublishResult{}, err
@@ -1356,6 +1374,9 @@ func listenerResponseError(response *http.Response) error {
 	if response.StatusCode == http.StatusConflict && body.Code == listenerwire.CodeSearchIntakeController {
 		return ErrSearchIntakeController
 	}
+	if response.StatusCode == http.StatusServiceUnavailable && body.Code == listenerwire.CodeControllerDeliveryUnavailable {
+		return controllerDeliveryUnavailableError{listenerRefusal(response, body.Error)}
+	}
 	return listenerRefusal(response, body.Error)
 }
 
@@ -1368,6 +1389,17 @@ var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send 
 
 // ErrSearchIntakeController means the broker guard refused a Search intake send before storage.
 var ErrSearchIntakeController = errors.New("the recipient holds or is taking a controller role")
+
+// ErrControllerDeliveryUnavailable reports that the listener refused an automatic send before publication.
+var ErrControllerDeliveryUnavailable = errors.New("controller delivery authority is unavailable")
+
+type controllerDeliveryUnavailableError struct{ error }
+
+func (controllerDeliveryUnavailableError) Is(target error) bool {
+	return target == ErrControllerDeliveryUnavailable
+}
+
+func (e controllerDeliveryUnavailableError) Unwrap() error { return e.error }
 
 func listenerRefusal(response *http.Response, reason string) error {
 	code := response.StatusCode

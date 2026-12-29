@@ -50,10 +50,13 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 	for _, path := range []struct {
 		name       string
 		live       bool
+		gateOff    bool
 		wantIntent string
 	}{
 		{name: "live_listener", live: true, wantIntent: model.IntentSent},
 		{name: "offline_dispatch", wantIntent: model.IntentQueued},
+		{name: "gate_off_live", live: true, gateOff: true, wantIntent: model.IntentSent},
+		{name: "gate_off_offline", gateOff: true, wantIntent: model.IntentQueued},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -81,7 +84,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(registry.StopWatch)
 			waitForRegistry(t, registry)
-			cfg.registry, cfg.controllerDeliveryGate = registry, true
+			cfg.registry, cfg.controllerDeliveryGate = registry, !path.gateOff
 
 			if path.live {
 				startSessionStandIn(t, rig.nats, previous, nil)
@@ -103,7 +106,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				presentAccountToken(input, token)
 				input.NewIssueSession = previous
 				input.ControllerHolders = claims.ReadControllerHolders
-				input.ControllerDeliveryGate = true
+				input.ControllerDeliveryGate = !path.gateOff
 				input.ListenerTakeoverWindow = time.Nanosecond
 			})
 			issue := dispatch.issueKey(t, "Search storage before session handover")
@@ -133,6 +136,64 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.Equal(t, body["body"], item.PayloadSummary)
 				return stored, frame
 			}
+			if path.gateOff {
+				subject := contracts.LegacyAgentSubject(previous)
+				state, err := reader.ControllerDeliveryState(ctx, previous)
+				require.NoError(t, err)
+				require.False(t, state.Controller)
+				require.False(t, state.Pending)
+
+				response := dispatch.asHuman(t, http.MethodPost, "/api/v2/issues/"+issue+"/search-intake",
+					map[string]string{"session": previous, "body": automatic})
+				require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+				post := decodeRigBody[rigMessage](t, response)
+				var intentState, attemptState, envelope, failure string
+				var scheduled bool
+				testwait.Eventually(t, "the classified Search refusal to be recorded", func() bool {
+					err := database.Pool.QueryRow(ctx, `
+						select i.state, d.state, coalesce(d.envelope_id, ''), coalesce(i.last_error, ''),
+						       i.next_attempt_at is not null and i.attempt_count > 0
+						from delivery_intents i
+						join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
+						where i.post_kind = 'message' and i.post_id = $1 and i.reason = $2`,
+						post.ID, model.IntentReasonSearchIntake).Scan(&intentState, &attemptState, &envelope, &failure, &scheduled)
+					require.NoError(t, err)
+					return intentState != model.IntentPending || failure != ""
+				})
+				require.Equal(t, model.IntentPending, intentState, "Search with the gate off: %s", failure)
+				require.Equal(t, model.DeliveryStatePending, attemptState)
+				require.True(t, scheduled)
+				require.Empty(t, envelope)
+				require.Regexp(t, `controller delivery authority is unavailable for search Dispatch event "[^"]+"`, failure)
+				require.Contains(t, failure, " to "+strconv.Quote(subject))
+
+				answers := rig.sends.answered()
+				if path.live {
+					require.NotEmpty(t, answers, "Search reached the real listener send endpoint")
+					require.Equal(t, http.StatusServiceUnavailable, answers[0].status, answers[0].body)
+					require.Contains(t, answers[0].body, "controller delivery authority is unavailable for search Dispatch event")
+				} else {
+					require.Empty(t, answers, "unresolved Search reached Dispatch's offline publisher")
+				}
+				copies, err := readStoredFrom(ctx, reader, subject, 1)
+				require.NoError(t, err)
+				require.Empty(t, copies, "the refused Search must not create a broker copy")
+
+				manual, explicit := send(t, "/api/v1/issues/"+issue+"/messages", model.IntentReasonDirect,
+					map[string]string{"target": "session:" + previous, "delivery": "aside", "body": deliberate}, 1)
+				require.Equal(t, contracts.ControllerDeliveryDeliberate, explicit.Envelope().DispatchDeliveryClass())
+				require.Contains(t, string(manual.Data), `"dispatch_deliberate":true`)
+				require.NotContains(t, string(manual.Data), `"controller_delivery"`)
+				header, err := natsgo.DecodeHeadersMsg(manual.HeaderBlock)
+				require.NoError(t, err)
+				require.Empty(t, header.Get(bus.ControllerDeliveryEpochHeader))
+				intake := &sessionRelays{cfg: cfg, logger: cfg.logger}
+				require.Equal(t, framePasses(), intake.controllerDeliveryFrame(ctx, previous, "", bus.SessionMessage{
+					Subject: manual.Subject, Data: manual.Data, StreamSeq: manual.Sequence,
+				}))
+				return
+			}
+
 			stored, automaticFrame := send(t, "/api/v2/issues/"+issue+"/search-intake", model.IntentReasonSearchIntake,
 				map[string]string{"session": previous, "body": automatic}, 1)
 			header, err := natsgo.DecodeHeadersMsg(stored.HeaderBlock)

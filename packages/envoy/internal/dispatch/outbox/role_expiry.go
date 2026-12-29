@@ -284,7 +284,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			release(held, keptExpiryReadEvery)
 			return false
 		}
-		suppressed, err := routineRoleCopyToController(ctx, deps, held.role, forward.holder, keep.item)
+		suppressed, err := routineRoleCopyToController(ctx, deps, forward.holder, keep.item)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch outbox: could not check the recipient of an expired role copy", "event_id", held.eventID, "role", held.role, "error", err)
@@ -363,7 +363,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			sent = append(sent, keep)
 			continue
 		}
-		keep.guarded = deps.ControllerDeliveryGate && forward.keptFor == "" && routineRoleDelivery(event.item)
+		keep.guarded = deps.ControllerDeliveryGate && forward.keptFor == "" && ordinaryOutboxDelivery(event.item)
 		if (forward.skip == "" || held.deferredForOrdinaryHolder) && !maySend(keep) {
 			continue
 		}
@@ -464,6 +464,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 	}
 	event.item.Topic = contracts.RoleTopicPrefix + held.role
 	event.item.DedupeKey = held.dedupeKey
+	event.item = classifyOutboxRoleCopy(event.item, event.event, held.role)
 	resolution, resolveErr := resolveRole(ctx, deps, held.role)
 	resolved := roleResolution{resolution: resolution, err: resolveErr, at: deps.now()}
 	if held.deferredForOrdinaryHolder && !resolved.live() {

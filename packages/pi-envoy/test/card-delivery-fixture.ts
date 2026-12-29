@@ -114,6 +114,7 @@ function dispatchMessageEnvelope(
   const issueKey = place.issueKey ?? null;
   const kind = issueKey === null ? "send" : "message";
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: `${kind}-${label}`,
     event_id: `dispatch-${kind}-${label}`,
     issued_at: Date.now(),
@@ -154,6 +155,7 @@ function directPostEnvelope(
   const target = `session:${sid}`;
   const createdAt = "2026-10-26T00:00:00Z";
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: `post-${label}`,
     event_id: `dispatch-post-${label}`,
     issued_at: Date.now(),

@@ -112,7 +112,7 @@ func relayFrameTooLarge(data int64, subject string, maxPayload int64) error {
 
 func encodedBytes(item contracts.Envelope) (int64, bool) {
 	var encoded byteCount
-	if err := json.NewEncoder(&encoded).Encode(item); err != nil {
+	if err := json.NewEncoder(&encoded).Encode(item.ForBroker()); err != nil {
 		return 0, false
 	}
 	return int64(encoded) - 1, true

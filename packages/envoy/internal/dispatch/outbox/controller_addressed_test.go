@@ -48,7 +48,7 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 	legacyDeliveredReply := seedMessage(t, rig.database, issue, person, "Reply delivered by an older writer", &rootMessage)
 	doc := seedDocument(t, rig.database, new(issue), "notes", controller, []model.Actor{controller, agent})
 
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder}))
 	for _, tc := range []struct {
 		name, kind string
 		actor      model.Actor

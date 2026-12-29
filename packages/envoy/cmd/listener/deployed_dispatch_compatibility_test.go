@@ -7,14 +7,20 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -23,6 +29,7 @@ func TestDeployedDispatchRequestsKeepTodaysAnswers(t *testing.T) {
 	t.Parallel()
 	t.Run("session and interest reads", checkDeployedDispatchReads)
 	t.Run("role messages and outbox expiry", checkDeployedDispatchRoleMessages)
+	t.Run("targeted messages", checkDeployedDispatchTargetedMessages)
 }
 
 func checkDeployedDispatchReads(t *testing.T) {
@@ -199,7 +206,8 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 		t.Errorf("publish = %d %s, want 400 naming source", answer.Code, answer.Body.String())
 	}
 	assertNothingKept(t, rig.client(), "compat-publish")
-	send := map[string]any{"role": "compat-send", "target_session": "ses_former_holder", "source": "dispatch", "message": "For the role", "idempotency_key": "compat-send"}
+	send := map[string]any{"role": "compat-send", "target_session": "ses_former_holder", "source": "dispatch", "message": "For the role", "idempotency_key": "compat-send",
+		"controller_delivery": contracts.ControllerDeliveryDeliberate}
 	answer = postMessage(mux, "send", token, mustJSON(t, send))
 	var refusal listenerwire.RoleRefusal
 	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != http.StatusNotFound ||
@@ -256,4 +264,173 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 	if letters := rig.envoyLetters(); len(letters) != 0 {
 		t.Errorf("legacy Dispatch expiries stored dead letters %+v, want none", letters)
 	}
+}
+
+func checkDeployedDispatchTargetedMessages(t *testing.T) {
+	ctx := testwait.Context(t)
+	const recipient, role = "ses_dispatch_compatibility", "legion-test-controller"
+	rig := newRoleRouteRig(t)
+	rig.register(t, recipient, "Dispatch compatibility recipient")
+	reader := rig.warm.client
+	subject := contracts.LegacyAgentSubject(recipient)
+	token := rig.issuer.token(t, rigDispatchPrincipal)
+	send := func(key string, extra map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		body := map[string]any{
+			"target_session": recipient, "message": key, "source": "dispatch", "idempotency_key": key,
+		}
+		for field, value := range extra {
+			body[field] = value
+		}
+		return postMessage(rig.listener, "send", token, mustJSON(t, body))
+	}
+	copies := func() []bus.StoredMessage {
+		t.Helper()
+		got, err := readStored(ctx, reader, subject)
+		require.NoError(t, err)
+		return got
+	}
+
+	answer := send("old-direct", nil)
+	requireRefusalNaming(t, "old Dispatch direct send", answer.Code, answer.Body.String(),
+		http.StatusBadRequest, "controller_delivery")
+	require.Empty(t, copies())
+
+	legacySearch := map[string]any{"search_intake": true}
+	answer = send("old-search-without-authority", legacySearch)
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Empty(t, copies())
+
+	js, err := jetstream.New(reader.Conn)
+	require.NoError(t, err)
+	stream, err := js.Stream(ctx, bus.Stream)
+	require.NoError(t, err)
+	info, err := stream.Info(ctx)
+	require.NoError(t, err)
+	info.Config.AllowAtomicPublish = true
+	_, err = js.UpdateStream(ctx, info.Config)
+	require.NoError(t, err)
+	gate := dispatchstore.NewControllerDeliveryGate(rig.database.Pool)
+	require.NoError(t, gate.Initialize(ctx, nil))
+	serveKeptControllerDelivery(t, reader, gate)
+	registry, err := store.Open(t.Context(), reader.Conn, store.WithReplicas(1), store.WithControllerDeliveryClaims(reader))
+	require.NoError(t, err)
+	t.Cleanup(registry.StopWatch)
+	waitForRegistry(t, registry)
+
+	answer = send("old-search-to-ordinary-session", legacySearch)
+	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+	var accepted listenerwire.SendResponse
+	require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &accepted))
+	require.Equal(t, contracts.ControllerDeliverySearch, accepted.ControllerDelivery)
+
+	found := copies()
+	require.Len(t, found, 1)
+	stored, err := stream.GetMsg(ctx, found[0].Sequence)
+	require.NoError(t, err)
+	var item contracts.Envelope
+	require.NoError(t, json.Unmarshal(stored.Data, &item))
+	require.Equal(t, "old-search-to-ordinary-session", item.PayloadSummary)
+	require.Equal(t, accepted.EventID, item.EventID)
+	require.Equal(t, contracts.ControllerDeliverySearch, item.ControllerDelivery)
+	state, err := reader.ControllerDeliveryState(ctx, recipient)
+	require.NoError(t, err)
+	require.False(t, state.Controller)
+	require.NotZero(t, state.Epoch)
+	require.Equal(t, strconv.FormatUint(state.Epoch, 10), stored.Header.Get(bus.ControllerDeliveryEpochHeader))
+	intake := &sessionRelays{cfg: *rig.cold.delivery, logger: rig.cold.delivery.logger}
+	frame := bus.SessionMessage{Subject: subject, Header: stored.Header, Data: stored.Data, StreamSeq: found[0].Sequence, StoredAt: found[0].Time}
+	require.Equal(t, framePasses(), intake.controllerDeliveryFrame(ctx, recipient, "", frame))
+
+	_, claim, err := registry.SetRole(recipient, rigMachineID, role, false)
+	require.NoError(t, err)
+	require.Equal(t, recipient, claim.HolderSessionID)
+	answer = send("old-search-to-controller", legacySearch)
+	require.Equal(t, http.StatusConflict, answer.Code, answer.Body.String())
+	var refusal listenerwire.APIError
+	require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &refusal))
+	require.Equal(t, listenerwire.CodeSearchIntakeController, refusal.Code)
+	require.Equal(t, frameGivesBack(), intake.controllerDeliveryFrame(ctx, recipient, "", frame))
+	stillStored := copies()
+	require.Len(t, stillStored, 1)
+	require.Equal(t, found[0].Sequence, stillStored[0].Sequence)
+
+	answer = send("new-deliberate-to-controller", map[string]any{"controller_delivery": "deliberate"})
+	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+	require.NoError(t, json.Unmarshal(answer.Body.Bytes(), &accepted))
+	require.Equal(t, contracts.ControllerDeliveryDeliberate, accepted.ControllerDelivery)
+	found = copies()
+	require.Len(t, found, 2)
+	stored, err = stream.GetMsg(ctx, found[1].Sequence)
+	require.NoError(t, err)
+	require.Empty(t, stored.Header.Get(bus.ControllerDeliveryEpochHeader))
+	item = contracts.Envelope{}
+	require.NoError(t, json.Unmarshal(stored.Data, &item))
+	require.Equal(t, accepted.EventID, item.EventID)
+	require.Equal(t, "new-deliberate-to-controller", item.PayloadSummary)
+	require.Equal(t, contracts.ControllerDeliveryDeliberate, item.DispatchDeliveryClass())
+	require.Empty(t, item.ControllerDelivery, "older readers must not see a guarded class on deliberately addressed mail")
+	require.NotZero(t, item.DispatchDeliberate)
+}
+
+func TestDispatchWriterFloorDistinguishesTheAuthenticatedLegacyAccount(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const recipient = "ses_dispatch_writer_floor"
+	rig := newRoleRouteRig(t)
+	rig.register(t, recipient, "Dispatch writer floor recipient")
+	subject := contracts.LegacyAgentSubject(recipient)
+	current, legacy := rigDispatchPrincipal, listenerListedSubject
+	currentToken := rig.issuer.token(t, current)
+	legacyToken := rig.issuer.token(t, legacy)
+	copies := func() []bus.StoredMessage {
+		t.Helper()
+		stored, err := readStored(ctx, rig.warm.client, subject)
+		require.NoError(t, err)
+		return stored
+	}
+	send := func(token, key, delivery string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := map[string]any{"target_session": recipient, "source": "dispatch", "message": key, "idempotency_key": key}
+		if delivery != "" {
+			body["controller_delivery"] = delivery
+		}
+		return postMessage(rig.listener, "send", token, mustJSON(t, body))
+	}
+
+	require.ErrorContains(t, validateDispatchWriterFloor(current, current, false), "distinct")
+	require.ErrorContains(t, validateDispatchWriterFloor(current, legacy, true), legacy)
+	publish := func(token, role string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := dispatchRolePublish(role)
+		body.ControllerDelivery = ""
+		return postMessage(rig.listener, "publish", token, mustJSON(t, body))
+	}
+	require.NoError(t, validateDispatchWriterFloor(current, legacy, false))
+	rig.cold.legacyDispatchPrincipal = legacy
+	missing := send(currentToken, "classified-writer-omits-its-class", "")
+	require.Equal(t, http.StatusBadRequest, missing.Code, missing.Body.String())
+	require.Empty(t, copies())
+	compatible := send(legacyToken, "verified-legacy-direct", "")
+	require.Equal(t, http.StatusOK, compatible.Code, compatible.Body.String())
+	stored := copies()
+	require.Len(t, stored, 1)
+	var item contracts.Envelope
+	require.NoError(t, json.Unmarshal(stored[0].Data, &item))
+	require.Equal(t, contracts.ControllerDeliveryDeliberate, item.DispatchDeliveryClass())
+	require.Equal(t, http.StatusBadRequest, publish(currentToken, "current-writer-no-class").Code)
+	legacyRole := publish(legacyToken, "verified-legacy-role")
+	require.Equal(t, http.StatusAccepted, legacyRole.Code, legacyRole.Body.String())
+
+	require.NoError(t, validateDispatchWriterFloor(current, "", true))
+	rig.cold.legacyDispatchPrincipal = ""
+	retired := send(legacyToken, "retired-legacy-direct", "")
+	require.Equal(t, http.StatusForbidden, retired.Code, retired.Body.String())
+	missing = send(currentToken, "classified-writer-still-missing-class", "")
+	require.Equal(t, http.StatusForbidden, publish(legacyToken, "former-legacy-role").Code)
+	require.Equal(t, http.StatusBadRequest, missing.Code, missing.Body.String())
+	require.Len(t, copies(), 1)
+	marked := send(currentToken, "classified-deliberate", contracts.ControllerDeliveryDeliberate)
+	require.Equal(t, http.StatusOK, marked.Code, marked.Body.String())
+	require.Len(t, copies(), 2)
 }

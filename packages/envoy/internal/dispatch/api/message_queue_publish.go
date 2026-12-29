@@ -31,7 +31,7 @@ func (s *server) mayQueueForUnknownSession(
 
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string, beforePublish func(context.Context) error, searchIntake bool,
+	wanted contracts.ExpectsReply, failure string, beforePublish func(context.Context) error, controllerDelivery string,
 ) (sendOutcome, error) {
 	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
 	if err != nil {
@@ -39,7 +39,7 @@ func (s *server) queueForUnknownSession(
 	}
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, frame, false,
+		pending.urgency, wanted, frame, false, controllerDelivery,
 	))
 	if err := envelope.Validate(); err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
@@ -50,16 +50,22 @@ func (s *server) queueForUnknownSession(
 		}
 	}
 	recipient := pending.resolved.attemptSessionID
-	duplicate, err := s.publishQueuedMessage(ctx, envelope, recipient, searchIntake)
+	automatic := controllerDelivery == contracts.ControllerDeliverySearch || controllerDelivery == contracts.ControllerDeliveryRoutine
+	guarded := automatic && s.deps.ControllerDeliveryGate
+	if automatic && !guarded {
+		return sendOutcome{beforeSendErr: fmt.Errorf("%w: controller delivery authority is unavailable for %s Dispatch event %q to %q",
+			errAutomaticDeliveryQueueRetry, envelope.ControllerDelivery, envelope.EventID, envelope.Topic)}, nil
+	}
+	duplicate, err := s.publishQueuedMessage(ctx, envelope, recipient, guarded)
 	switch {
 	case errors.Is(err, errQueuedPublishNotStartedAtExit), errors.Is(err, errQueuedPublishWaitAtExit):
 		return sendOutcome{}, err
-	case searchIntake && errors.Is(err, bus.ErrUnacknowledged):
+	case guarded && errors.Is(err, bus.ErrUnacknowledged):
 		return sendOutcome{failure: storeUnconfirmedText}, nil
-	case searchIntake && errors.Is(err, bus.ErrAutomaticDeliveryIneligible):
+	case guarded && controllerDelivery == contracts.ControllerDeliverySearch && errors.Is(err, bus.ErrAutomaticDeliveryIneligible):
 		return sendOutcome{beforeSendErr: errSearchIntakeController}, nil
-	case searchIntake && err != nil && !errors.Is(err, bus.ErrRefused):
-		return sendOutcome{beforeSendErr: fmt.Errorf("%w: %w", errSearchIntakeQueueRetry, err)}, nil
+	case guarded && err != nil && !errors.Is(err, bus.ErrRefused):
+		return sendOutcome{beforeSendErr: fmt.Errorf("%w: %w", errAutomaticDeliveryQueueRetry, err)}, nil
 	case err != nil:
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
@@ -72,12 +78,15 @@ func (s *server) queueForUnknownSession(
 var (
 	errQueuedPublishNotStartedAtExit = errors.New("the exit deadline passed before Dispatch tried to queue the message")
 	errQueuedPublishWaitAtExit       = fmt.Errorf("Dispatch stopped waiting for NATS at the exit deadline: %w", bus.ErrUnacknowledged)
-	errSearchIntakeQueueRetry        = errors.New("Dispatch must retry queuing the Search intake message")
+	errAutomaticDeliveryQueueRetry   = errors.New("Dispatch must retry queuing the automatic delivery")
 )
 
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
-func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope, recipient string, searchIntake bool) (bool, error) {
+func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope, recipient string, guardedAutomatic bool) (bool, error) {
+	if !contracts.IsDispatchDeliveryClass(envelope.ControllerDelivery) {
+		return false, bus.ControllerDeliveryClassError(envelope.Topic, envelope)
+	}
 	exit := s.natsExit.ctx
 	publisher := s.deps.AgentPublisher
 	if exit.Err() != nil {
@@ -89,7 +98,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}
-		if searchIntake {
+		if guardedAutomatic {
 			guarded, ok := publisher.(interface {
 				PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error)
 			})
@@ -99,7 +108,6 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 			if owner, alias := contracts.TaskSubagentOwner(recipient); alias {
 				recipient = owner
 			}
-			envelope.ControllerDelivery = bus.ControllerDeliverySearch
 			ack, err := guarded.PublishAutomaticEnvelope(publishing, recipient, envelope.Topic, envelope, bus.StoredMsgID(envelope), bus.Keep{})
 			return ack.Duplicate, err
 		}
@@ -121,7 +129,9 @@ func queueFailure(failure string, err error) string {
 }
 
 func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
-	return contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
+	envelope := contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
+	envelope.ControllerDelivery = input.ControllerDelivery
+	return envelope
 }
 
 type AgentPublishRecorder struct {

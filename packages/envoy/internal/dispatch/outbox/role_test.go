@@ -504,7 +504,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 	recv := rig.receiver(t, holder)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 	forward := testwait.Receive(t, "the holder's forward", recv.arrived)
 	if forward.Topic != contracts.RoleTopicPrefix+role || forward.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) ||
@@ -539,7 +539,7 @@ func TestARoleRouteToAHolderWithAServingPortIsPublishedOnTheStreamsAcknowledgeme
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 	if publishedAt(t, rig.database, event.ID) == nil {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
@@ -566,7 +566,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	first := rig.routedEvent(t, "T-1", role, alice)
 	second := rig.laterEvent(t, "T-1", alice)
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 	for _, event := range []model.Event{first, second} {
 		attempts, failure, destinations := eventState(t, rig.database, event.ID)
@@ -675,11 +675,13 @@ func TestALiveRoleForwardSkipsAControllerClaimedDuringResolution(t *testing.T) {
 	rig.claim(t, role, feedHolder, entry)
 	rig.claim(t, "legion-other-controller", otherController, entry)
 	rig.claim(t, ordinaryRole, ordinaryHolder, entry)
+	gate := rig.serveDeliveryAuthority(t, map[string]string{"legion-other-controller": otherController})
 	receiver := rig.receiver(t, feedHolder)
 	ordinaryReceiver := rig.receiver(t, ordinaryHolder)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	ordinary := rig.routedEvent(t, "T-2", ordinaryRole, model.Actor{Kind: "user", ID: "alice"})
 	deps := rig.deps()
+	deps.ControllerDeliveryGate = true
 	buckets := deps.RoleClaims.(*roleresolution.Buckets)
 	initial, err := buckets.ReadControllerHolders(ctx)
 	if err != nil || len(initial) != 1 {
@@ -692,7 +694,7 @@ func TestALiveRoleForwardSkipsAControllerClaimedDuringResolution(t *testing.T) {
 	deps.RoleClaims = &roleClaimsWithControllerJoin{
 		Buckets: buckets,
 		role:    role,
-		join:    func() { claimed <- rig.claimUnder(feedRole, feedHolder, entry) },
+		join:    func() { claimed <- rig.claimWithDeliveryAuthority(ctx, gate, feedRole, feedHolder, entry) },
 	}
 	holding(t, deps).scan(ctx, unfenced{})
 
@@ -711,6 +713,37 @@ func TestALiveRoleForwardSkipsAControllerClaimedDuringResolution(t *testing.T) {
 	_, _, destinations := eventState(t, rig.database, event.ID)
 	if slices.Contains(destinations, contracts.RoleTopicPrefix+role) {
 		t.Fatalf("published destinations %v claim delivery to the skipped role", destinations)
+	}
+}
+
+func TestGateOffLeavesARoutineRoleCopyPendingAndDeliversADeliberateCopy(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const role, ordinaryHolder, addressed = "reviewer", "ses_gate_off_reviewer", "ses_gate_off_addressee"
+	rig.claim(t, role, ordinaryHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	ordinaryReceiver := rig.receiver(t, ordinaryHolder)
+	addressedReceiver := rig.receiver(t, addressed)
+	author := model.Actor{Kind: "user", ID: "alice"}
+	routine := rig.routedEvent(t, "TT-1", role, author)
+	seedSecondIssue(t, rig.database, "TT-2")
+	deliberate := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("TT-2"), Type: "subscription.remove_requested", Actor: author, Notify: true,
+		Payload: map[string]any{"session_id": addressed, "topics": []any{"notifications.dispatch.issue.TT-2.>"}},
+	})
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+	if got := ordinaryReceiver.receivedNow(t, rig.client); len(got) != 0 {
+		t.Errorf("ordinary holder got %v, want no unreserved copy while the gate is off", got)
+	}
+	owed, next, _, _ := eventRecord(t, rig.database, routine.ID)
+	if next == nil || !slices.Contains(owed, contracts.RoleTopicPrefix+role) || publishedAt(t, rig.database, routine.ID) != nil {
+		t.Errorf("routine role copy owes %v with next attempt %v, want an unpublished retry for role %s", owed, next, role)
+	}
+	got := addressedReceiver.receivedNow(t, rig.client)
+	if len(got) != 1 || got[0].EventID != envelopeKey(deliberate.ID) ||
+		got[0].DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate || publishedAt(t, rig.database, deliberate.ID) == nil {
+		t.Errorf("addressee got %v, want deliberate event %d exactly once and settled", got, deliberate.ID)
 	}
 }
 

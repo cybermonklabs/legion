@@ -382,6 +382,85 @@ Without it, a release that gives another count than the last `kubectl scale` sto
 A release that changes nothing on the Deployment sends nothing, so a count set by hand stays until the next change.
 An entry with an `autoscaler` gives no count, so its releases leave the count to the autoscaler.
 
+### Activating controller delivery reservations
+
+Merging the code does not change the running deployment.
+After the classified build is running with `DISPATCH_CONTROLLER_DELIVERY_GATE=off`, deliberate sends still work.
+Routine automatic sends stay owed or parked until the reservation authority can admit them.
+Leave controller feed writes off until their separate rollout checks pass.
+
+An older Dispatch writer omits the delivery class on direct sends and role publishes.
+To keep its HTTP route available during a transition, give the old workload's account to `ENVOY_LEGACY_DISPATCH_PRINCIPAL` and give the classified workload a distinct `ENVOY_DISPATCH_PRINCIPAL`.
+List both accounts in the listener's verified identity configuration during this phase.
+Bind each account to the workload that runs its image.
+Two images that present one account cannot be distinguished at the listener.
+The listener names the below-floor identity in its startup log and refuses to start with reservations on while that identity is configured.
+Only the request's verified legacy identity selects the legacy class.
+A classified writer that omits its class receives HTTP 400 and stores no copy.
+Leaving an old writer on the classified identity can therefore stop deliberately addressed messages.
+
+New deliberate publications place `dispatch_deliberate: true` on the broker envelope and leave `controller_delivery` absent.
+Readers that ignore the new field see the same unguarded wire shape they saw before.
+An intermediate reader that interprets every present `controller_delivery` value as guarded can withhold a previously published `controller_delivery: "deliberate"` copy that has no epoch.
+Resolve those exact retained copies before that reader takes custody.
+New architect custody needs one compatible Dispatch service and listener set.
+An older Dispatch replica on the request queue can answer a custody operation as unknown, and an older listener can acknowledge an architect copy without its acceptance record.
+
+Before applying the new writer, take a read-only backlog sample from the Dispatch database:
+
+```sql
+select count(*) as unpublished_events,
+       count(*) filter (where publish_error like '%while DISPATCH_CONTROLLER_DELIVERY_GATE is off%') as events_blocked_by_gate,
+       min(created_at) as oldest_unpublished
+from events
+where published_at is null
+  and (payload ->> 'pending') is distinct from 'true';
+
+select reason, count(*) as pending_intents, min(created_at) as oldest
+from delivery_intents
+where state = 'pending'
+group by reason
+order by reason;
+```
+
+These counts cover PostgreSQL debt.
+They include work unrelated to the gate, and `events_blocked_by_gate` counts the subset that has already reported that refusal.
+Use `envoy_dispatch_outbox_oldest_unsent_seconds` to track its age across retries.
+Read the kept role lanes separately if the listener reports a deferred role copy.
+An absent metric sample or an unreadable queue means the backlog is unknown.
+
+1. Apply the compatible schema and stream configuration before starting new writers.
+   Verify the notification stream supports atomic publication on its leader.
+2. Establish the floor with a complete list of writer identities and immutable running image digests.
+   List Kubernetes contexts with `kubectl config get-contexts -o name`.
+   For each deployment's contexts, use `kubectl --context <context> -n <namespace> get deployment,replicaset,pod,job,cronjob -o json` to read the workload specs, current pod `status.containerStatuses[].imageID` and configured service accounts.
+   Include deployments that can restart a writer, outbox and recovery workers, and old listener role writers.
+   Compare each digest with the release record for classified publication and compatible custody.
+   Verify the legacy HTTP account receives 403 when the classified listener serves the route, and verify a classified request succeeds with its own account.
+   A raw JetStream message stores no authenticated publisher identity.
+   Read the active hub grants for every direct writer and the permissions that reconnect or restart can restore.
+   Retire the old publisher grant and verify that every existing connection holding it has disconnected.
+   A grant reload does not change the grant of an already connected client.
+   If old and new writers share a NATS seed or service grant, separate their identities or replace the old grant for every holder before treating the floor as established.
+   Prove old writer credentials cannot store a marked test copy and a current writer can, using an isolated probe session.
+   Resolve or drain already retained unclassified direct copies with their original authority before replacing their intake.
+   For any unreadable writer, credential, queue or context, leave the gate off and record which evidence is missing.
+3. Start the compatible Dispatch worker and listeners with `DISPATCH_CONTROLLER_DELIVERY_GATE=on` in that same maintenance window.
+   The worker must initialize or read the controller membership projection from the authoritative role bucket before it serves reservations.
+   Observe a nonzero epoch for a known recipient through `GET /v1/registry/<session>/controller-delivery`.
+   Prove a guarded routine copy reaches an eligible ordinary session and a deliberately addressed message still reaches a controller.
+4. Re-read the pending counts and age while the new worker drains the lanes.
+   If gate errors persist, check worker startup, role-writer authority and atomic stream permissions before retrying.
+   Keep pending rows and parked copies in custody while correcting the failure.
+
+Delivery intents stop retrying at 24 hours and then record failure.
+A kept role copy is usually eligible for an hour, with requested windows up to three hours, after which its expiry path handles it subject to broker retention.
+Guards do not extend the stored copy's retention.
+The ordinary event outbox backs off and logs at its dead-letter threshold, and that threshold itself does not delete or settle its row.
+With continuing input an unresolved event backlog can keep growing over a day or a week, even after its oldest intents and parked copies have expired.
+An owed definition side question keeps its existing answer window and can expire before activation.
+Sample debt before a delay and again before the shortest relevant retention window ends.
+
 ## The front door
 
 The front door is built only where the tailnet group is set: `tailnetDnsName`, `tags`,

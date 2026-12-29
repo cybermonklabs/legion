@@ -393,7 +393,10 @@ func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.S
 	subject := contracts.LegacyAgentSubject(f.holder)
 	msgID := bus.ForwardMsgID(item.DedupeKey, subject)
 	var answerFromStore <-chan error
-	if deps.ControllerDeliveryGate && routineRoleDelivery(item) {
+	if err := validateOutboxRoleDelivery(item); err != nil {
+		return failedAnswer(err)
+	}
+	if ordinaryOutboxDelivery(item) {
 		answerFromStore = publishAutomaticCopy(ctx, deps, f.holder, subject, item, msgID)
 	} else {
 		refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
@@ -453,6 +456,9 @@ func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.S
 // the handover behind it run on a goroutine of their own, and the record of what those handovers
 // delivered is shared between them (handed, keptHandovers).
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
+	if err := validateOutboxRoleDelivery(item); err != nil {
+		return failedAnswer(err)
+	}
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
 	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
@@ -631,7 +637,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if err != nil || handover == nil {
 		return err
 	}
-	suppressed, err := routineRoleCopyToController(reads, deps, role, handover.holder, item)
+	suppressed, err := routineRoleCopyToController(reads, deps, handover.holder, item)
 	if err != nil || suppressed {
 		return err
 	}
@@ -644,8 +650,8 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	return nil
 }
 
-func routineRoleCopyToController(ctx context.Context, deps Deps, role, holder string, item contracts.Envelope) (bool, error) {
-	if holder == "" || !bus.IsRoutineDispatchRoleCopy(item, role) {
+func routineRoleCopyToController(ctx context.Context, deps Deps, holder string, item contracts.Envelope) (bool, error) {
+	if holder == "" || !ordinaryOutboxDelivery(item) {
 		return false, nil
 	}
 	controllers := readControllerRecipients(ctx, deps)

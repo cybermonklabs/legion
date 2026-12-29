@@ -82,6 +82,7 @@ func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 			cfg.controllerDeliveryGate = true
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
 			item.EventID, item.Source, item.SourceEventID = "dispatch-41", "dispatch", "41"
+			item.ControllerDelivery = contracts.ControllerDeliveryRoutine
 			item.Payload = `{"issue_key":"TT-1","project":"TT","type":"message.created","payload":{"body":"A routine update to TT-1"}}`
 			if row.echo {
 				item.SourceSession = holder
@@ -167,6 +168,7 @@ func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 				require.NoError(t, json.Unmarshal(copies[0].Data, &delivered))
 				require.Equal(t, item.EventID, delivered.EventID)
 				require.Equal(t, item.Payload, delivered.Payload)
+				require.Equal(t, contracts.ControllerDeliveryRoutine, delivered.ControllerDelivery)
 				require.Equal(t, 1, walk.result.forwarded)
 			}
 			parked, err := readStored(ctx, reader, bus.KeptRoleOrdinarySubject(role))

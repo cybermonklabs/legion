@@ -71,6 +71,7 @@ type listenerDeps struct {
 	wakesWithoutProject          *metrics.Counter
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
+	legacyDispatchPrincipal      string
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
@@ -978,6 +979,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	legacyDispatchPrincipal, err := resolveDispatchPrincipal(legacyDispatchPrincipalSetting, os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := validateDispatchWriterFloor(dispatchPrincipal, legacyDispatchPrincipal, controllerDeliveryGate); err != nil {
+		log.Fatal(err)
+	}
 	var apiVerifier *oidc.LazyVerifier
 	if oidcIssuer != "" {
 		apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
@@ -1023,7 +1031,12 @@ func main() {
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
 	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(apiAuthConfig))
-	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	if legacyDispatchPrincipal == "" {
+		logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	} else {
+		logger.Info("listener admits a below-floor Dispatch writer while controller delivery reservations are off",
+			slog.String("legacy_principal", legacyDispatchPrincipal), slog.String("classified_principal", dispatchPrincipal))
+	}
 	senderMessageLimit, err := parseSenderLimit(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
@@ -1606,16 +1619,17 @@ func main() {
 		delivery:      &deliveryConfig,
 		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
 
-		sendsToUnresponsive:  sendsToUnresponsive,
-		registrationRefusals: registrationRefusals,
-		wakesWithoutProject:  wakesWithoutProject,
-		senderLimit:          senderMessageLimit,
-		dispatchPrincipal:    dispatchPrincipal,
-		relaySockets:         sockets,
-		repositories:         repositories,
-		privateProjects:      private,
-		repositoryWarnings:   &repositoryWarningCache{},
-		registrationBudget:   storeRequestWait(),
+		sendsToUnresponsive:     sendsToUnresponsive,
+		registrationRefusals:    registrationRefusals,
+		wakesWithoutProject:     wakesWithoutProject,
+		senderLimit:             senderMessageLimit,
+		dispatchPrincipal:       dispatchPrincipal,
+		legacyDispatchPrincipal: legacyDispatchPrincipal,
+		relaySockets:            sockets,
+		repositories:            repositories,
+		privateProjects:         private,
+		repositoryWarnings:      &repositoryWarningCache{},
+		registrationBudget:      storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,

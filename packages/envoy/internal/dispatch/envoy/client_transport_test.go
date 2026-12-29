@@ -164,7 +164,7 @@ func TestAWrittenSendWhoseCallerEndedItIsNoWindowEnd(t *testing.T) {
 			parent := &cancelledOnItsNextCheck{Context: base, cancel: cancel}
 			client := New("http://listener.invalid", sendIdentity(t), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 				WithHTTPClient(&http.Client{Transport: parentCancellingTransport{parent: parent, beforeItsFail: row.beforeItsFail}}))
-			_, err := client.Send(parent, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			_, err := client.Send(parent, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
 			if err == nil || errors.Is(err, ErrReceiptTimeout) || errors.Is(err, ErrCallWindow) || !errors.Is(err, ErrUnreachable) {
 				t.Fatalf("a written send whose caller ended it = %v, want ErrUnreachable and neither ErrReceiptTimeout nor ErrCallWindow", err)
 			}

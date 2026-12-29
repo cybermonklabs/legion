@@ -39,9 +39,10 @@ func dispatchRolePublish(role string) listenerwire.PublishRequest {
 			Payload: new(`{"delivery":{"attempt":1,"mode":"btw"}}`), IdempotencyKey: deliveredPost.ID + ":btw",
 			ExpectsReply: json.RawMessage(`"optional"`),
 		},
-		Topic:        contracts.RoleTopicPrefix + role,
-		Keep:         new(true),
-		DispatchPost: &post,
+		Topic:              contracts.RoleTopicPrefix + role,
+		Keep:               new(true),
+		DispatchPost:       &post,
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}
 }
 
@@ -266,9 +267,10 @@ func (r *hourRig) keptForDispatch(l *hourListener, role, mode string) laneCopy {
 			Source: "dispatch", Message: "A person's message for the role's first holder",
 			Payload: new(`{"delivery":{"attempt":1,"mode":"` + mode + `"}}`), IdempotencyKey: deliveredPost.ID + ":" + mode,
 		},
-		Topic:        contracts.RoleTopicPrefix + role,
-		Keep:         new(true),
-		DispatchPost: &deliveredPost,
+		Topic:              contracts.RoleTopicPrefix + role,
+		Keep:               new(true),
+		DispatchPost:       &deliveredPost,
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	})
 	if err != nil {
 		r.t.Fatal(err)

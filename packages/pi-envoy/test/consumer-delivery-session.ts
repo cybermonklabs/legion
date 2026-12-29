@@ -43,6 +43,7 @@ export function peer(label: string): string {
 export function removal(issue: string, topic: string): string {
   const by = { kind: "user", id: "alice" };
   return JSON.stringify({
+    controller_delivery: "deliberate",
     event_id: `dispatch-${issue}`,
     source: "dispatch",
     source_event_id: issue,
@@ -115,6 +116,7 @@ export async function bootConsumer(
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
     readonly refuseEntry?: (customType: string) => boolean;
+    readonly extensionEntry?: string;
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -209,7 +211,8 @@ export async function bootConsumer(
     const data = natsState.published.at(-1)?.data;
     events.push(data === undefined ? subject : `${subject} ${new TextDecoder().decode(data)}`);
   };
-  const { default: envoyExtension }: EnvoyModule = await import(`../extensions/envoy.ts?${query}`);
+  const entry = options.extensionEntry ?? `../extensions/envoy.ts?${query}`;
+  const { default: envoyExtension }: EnvoyModule = await import(entry);
   stillOn(ownRow, "starting the consumer session");
   const fixture = createPi();
   const intervals: (() => void)[] = [];
@@ -317,6 +320,7 @@ export async function bootConsumer(
         readonly delivered?: number;
         readonly storedAt?: Date;
         readonly streamID?: string;
+        readonly controllerDeliveryEpoch?: string;
       } = {}
     ): string => {
       stillOn(ownRow, `relaying stored message ${seq}`);
@@ -330,6 +334,9 @@ export async function bootConsumer(
         [RelayHeader.streamID]: frame.streamID ?? STREAM,
         [RelayHeader.delivered]: String(frame.delivered ?? 1),
         [RelayHeader.storedAt]: (frame.storedAt ?? new Date()).toISOString(),
+        ...(frame.controllerDeliveryEpoch === undefined
+          ? {}
+          : { [RelayHeader.controllerDeliveryEpoch]: frame.controllerDeliveryEpoch }),
       });
       return inbox;
     },

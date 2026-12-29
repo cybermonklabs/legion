@@ -75,6 +75,7 @@ func TestRoleServiceDoesNotStoreARoutineNoticeForAController(t *testing.T) {
 			var sender rolesend.Sender = adapter
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
 			item.EventID, item.Source, item.SourceEventID = "dispatch-41", "dispatch", "41"
+			item.ControllerDelivery = contracts.ControllerDeliveryRoutine
 			item.Payload = `{"issue_key":"TT-1","project":"TT","type":"issue.updated","payload":{"title":"A routine update to TT-1"}}`
 			request := rolesend.Request{Role: role, Envelope: item, PublicationID: item.DedupeKey}
 			if name == "ordinary_holder" {
@@ -83,6 +84,7 @@ func TestRoleServiceDoesNotStoreARoutineNoticeForAController(t *testing.T) {
 				stored, err := stream.GetLastMsgForSubject(ctx, subject)
 				require.NoError(t, err)
 				require.Contains(t, string(stored.Data), `"event_id":"dispatch-41"`)
+				require.Contains(t, string(stored.Data), `"controller_delivery":"routine"`)
 				require.NotEmpty(t, stored.Header.Get(bus.ControllerDeliveryEpochHeader))
 				return
 			}
@@ -114,12 +116,16 @@ func TestRoleServiceDoesNotStoreARoutineNoticeForAController(t *testing.T) {
 			require.Contains(t, adapter.response.Body.String(), bus.ErrAutomaticDeliveryIneligible.Error())
 
 			item.EventID, item.DedupeKey, item.SourceEventID = "deliberate-role-service", "deliberate-role-service", ""
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 			request.Envelope = item
 			answer = sender.Send(ctx, request)
 			require.Equal(t, rolesend.Delivered, answer.Outcome, adapter.response.Body.String())
 			stored, err := stream.GetLastMsgForSubject(ctx, subject)
 			require.NoError(t, err)
 			require.Contains(t, string(stored.Data), `"event_id":"deliberate-role-service"`)
+			require.Contains(t, string(stored.Data), `"dispatch_deliberate":true`)
+			require.NotContains(t, string(stored.Data), `"controller_delivery"`)
+			require.Empty(t, stored.Header.Get(bus.ControllerDeliveryEpochHeader))
 		})
 	}
 }

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +30,8 @@ import (
 )
 
 var testPublishedPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
+
+const testDeliberateDelivery = contracts.ControllerDeliveryDeliberate
 
 func identityTokenFile(t *testing.T) (path, token string) {
 	t.Helper()
@@ -67,6 +70,7 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	go func() {
 		_, err := New(listener.URL, WithClock(fake), identity).Send(context.Background(), SendInput{
 			TargetSession: "s1", Message: "held past the window", IdempotencyKey: "held:steer",
+			ControllerDelivery: testDeliberateDelivery,
 		})
 		answered <- err
 	}()
@@ -85,6 +89,7 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 
 	_, err = New(listener.URL, WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))), identity).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "refused outright", IdempotencyKey: "refused:steer",
+		ControllerDelivery: testDeliberateDelivery,
 	})
 	if err == nil || errors.Is(err, ErrReceiptTimeout) {
 		t.Fatalf("refused send = %v, want a failure that is not a receipt timeout", err)
@@ -109,7 +114,7 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer listener.Close()
-			_, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello"})
+			_, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", ControllerDelivery: testDeliberateDelivery})
 			if err == nil || errors.Is(err, ErrNotFound) != tc.notFound {
 				t.Fatalf("send = %v, want ErrNotFound %v", err, tc.notFound)
 			}
@@ -140,6 +145,7 @@ func TestASendsWindowRunsOnTheClientsClock(t *testing.T) {
 	go func() {
 		_, err := New(listener.URL, WithClock(fake), identity).Send(context.Background(), SendInput{
 			TargetSession: "s1", Message: "held until the window", IdempotencyKey: "held:steer",
+			ControllerDelivery: testDeliberateDelivery,
 		})
 		sent <- err
 	}()
@@ -194,7 +200,7 @@ func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.
 		fake := clocktest.New(start)
 		client := New(form.url(strings.TrimPrefix(listener.URL, "http://")), WithClock(fake), identity)
 		send := func(ctx context.Context) error {
-			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "held", IdempotencyKey: "held:steer"})
+			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "held", IdempotencyKey: "held:steer", ControllerDelivery: testDeliberateDelivery})
 			return err
 		}
 
@@ -259,6 +265,7 @@ func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 
 	duplicate, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "the stream already had this", IdempotencyKey: "already-held:steer",
+		ControllerDelivery: testDeliberateDelivery,
 	})
 	if err != nil {
 		t.Fatalf("send: %v", err)
@@ -269,6 +276,7 @@ func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 
 	fresh, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "the stream did not have this", IdempotencyKey: "fresh:steer",
+		ControllerDelivery: testDeliberateDelivery,
 	})
 	if err != nil {
 		t.Fatalf("send: %v", err)
@@ -285,6 +293,7 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	go func() {
 		_, err := New("http://203.0.113.1:9", WithClock(fake), identity).Send(context.Background(), SendInput{
 			TargetSession: "s1", Message: "never left the building", IdempotencyKey: "m1:steer",
+			ControllerDelivery: testDeliberateDelivery,
 		})
 		answered <- err
 	}()
@@ -343,7 +352,7 @@ func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	transport := &handedTransport{}
 	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
 	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
-	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
+	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer", ControllerDelivery: testDeliberateDelivery}); err != nil {
 		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	if _, err := client.Sessions(ctx); err != nil {
@@ -818,12 +827,13 @@ func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
 		t.Fatalf("holder = %#v", holder)
 	}
 	result, err := sender.Send(context.Background(), SendInput{
-		TargetSession:  "s1",
-		Message:        "Can this ship?",
-		Payload:        json.RawMessage(`{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"btw"}}`),
-		IdempotencyKey: "message-1:1",
-		Urgency:        "high",
-		ExpectsReply:   "required",
+		TargetSession:      "s1",
+		Message:            "Can this ship?",
+		Payload:            json.RawMessage(`{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"btw"}}`),
+		IdempotencyKey:     "message-1:1",
+		Urgency:            "high",
+		ExpectsReply:       "required",
+		ControllerDelivery: testDeliberateDelivery,
 	})
 	if err != nil {
 		t.Fatalf("send: %v", err)
@@ -832,7 +842,8 @@ func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
 		t.Fatalf("envelope id = %q", result.EnvelopeID)
 	}
 	if sent["target_session"] != "s1" || sent["source"] != "dispatch" || sent["message"] != "Can this ship?" ||
-		sent["idempotency_key"] != "message-1:1" || sent["expects_reply"] != "required" || sent["urgency"] != "high" {
+		sent["idempotency_key"] != "message-1:1" || sent["expects_reply"] != "required" || sent["urgency"] != "high" ||
+		sent["controller_delivery"] != testDeliberateDelivery {
 		t.Fatalf("send payload = %#v", sent)
 	}
 	payload, ok := sent["payload"].(string)
@@ -918,6 +929,7 @@ func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
 			}
 			_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
 				Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k",
+				ControllerDelivery: testDeliberateDelivery,
 			})
 			if RoleAnswers(err) {
 				t.Fatalf("publish error = %v, want RoleAnswers false: only the role lookup carries answering", err)
@@ -978,11 +990,11 @@ func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 			return err
 		},
 		"send": func(client *Client) error {
-			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
 			return err
 		},
 		"publish": func(client *Client) error {
-			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k"})
+			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
 			return err
 		},
 	}
@@ -1316,6 +1328,7 @@ func TestSendCarriesTheListenersStateAndAsksConnectedOnlyWhenSet(t *testing.T) {
 			defer listener.Close()
 			result, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{
 				TargetSession: "s1", Message: "body", IdempotencyKey: "k", ConnectedOnly: tc.connectedOnly,
+				ControllerDelivery: testDeliberateDelivery,
 			})
 			if err != nil {
 				t.Fatalf("send: %v", err)
@@ -1382,11 +1395,11 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 			return err
 		},
 		"send": func(client *Client) error {
-			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
 			return err
 		},
 		"publish": func(client *Client) error {
-			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k"})
+			_, err := client.PublishToRole(context.Background(), RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
 			return err
 		},
 	}
@@ -1503,19 +1516,21 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 			}))
 			defer listener.Close()
 			result, err := New(listener.URL, WithAccountTokenFile(identity), WithToken("listener-token")).PublishToRole(context.Background(), RolePublishInput{
-				Role:           role,
-				Post:           testPublishedPost,
-				Message:        "Who planned this?",
-				Payload:        json.RawMessage(`{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`),
-				IdempotencyKey: "message-1:aside",
-				Urgency:        "high",
-				ExpectsReply:   "optional",
+				Role:               role,
+				Post:               testPublishedPost,
+				Message:            "Who planned this?",
+				Payload:            json.RawMessage(`{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`),
+				IdempotencyKey:     "message-1:aside",
+				Urgency:            "high",
+				ExpectsReply:       "optional",
+				ControllerDelivery: testDeliberateDelivery,
 			})
 			want := map[string]any{
 				"topic": "notifications.role." + role, "source": "dispatch", "message": "Who planned this?",
 				"payload":         `{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`,
 				"idempotency_key": "message-1:aside", "urgency": "high", "expects_reply": "optional", "keep": true,
-				"dispatch_post": map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},
+				"dispatch_post":       map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},
+				"controller_delivery": testDeliberateDelivery,
 			}
 			if !reflect.DeepEqual(asked, want) {
 				t.Fatalf("publish body = %#v, want %#v", asked, want)
@@ -1567,6 +1582,7 @@ func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	go func() {
 		_, err := New(listener.URL, WithClock(fake), WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
 			Role: "legion-planner", Post: testPublishedPost, Message: "held past the window", IdempotencyKey: "held:steer",
+			ControllerDelivery: testDeliberateDelivery,
 		})
 		answered <- err
 	}()
@@ -1584,6 +1600,7 @@ func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	}
 	_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
 		Role: "legion-planner", Post: testPublishedPost, Message: "refused outright", IdempotencyKey: "refused:steer",
+		ControllerDelivery: testDeliberateDelivery,
 	})
 	if err == nil || errors.Is(err, ErrReceiptTimeout) || err.Error() != "message is required" {
 		t.Fatalf("refused publish = %v, want the listener's reason and no receipt timeout", err)
@@ -1597,7 +1614,7 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	stand := &identityStand{takes: map[string]bool{"Bearer shared": true}}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
-	publish := RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k"}
+	publish := RolePublishInput{Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery}
 	const sharedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is made again on the shared token"
 	const refusedLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is not made on any other credential"
 
@@ -1666,7 +1683,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 			return err
 		},
 		"send": func(client *Client) error {
-			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", ControllerDelivery: testDeliberateDelivery})
 			return err
 		},
 	}

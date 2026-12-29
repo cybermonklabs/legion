@@ -22,6 +22,7 @@ import {
   type AgentStreamCommand,
   type AgentStreamControlMessage,
   type AgentStreamInterruptAnswer,
+  AGENT_TOPIC_PREFIX,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   DELIVERY_CAPABILITIES,
@@ -38,6 +39,7 @@ import {
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
+  perSessionForm,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
@@ -46,6 +48,10 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
+import {
+  ENVOY_SESSION_LIVE_PREFIX,
+  ENVOY_SESSION_MAILBOX_PREFIX,
+} from "@legion/contracts/envoy-native";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   type BrokerSessionName,
@@ -4153,11 +4159,16 @@ function installDelivery(
       skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
     });
 
+  const controllerDeliverySessionSubject = (subject: string) =>
+    subject.startsWith(AGENT_TOPIC_PREFIX) ||
+    subject.startsWith(ENVOY_SESSION_MAILBOX_PREFIX) ||
+    subject.startsWith(ENVOY_SESSION_LIVE_PREFIX) ||
+    perSessionForm(subject)?.kind === "dispatch";
+
   const feedTurns = new WeakMap<Relay, Map<string, Promise<void>>>();
   const deliver = (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const rendered = renderFrame(relayed.data, owner.sessionID, relayed.subject);
     const feed = readControllerFeed(rendered.envelope);
-    if (feed === undefined) return deliverFrame(owner, relayed, rendered);
     if (feed === "invalid") {
       logger.warn("envoy: received an invalid controller feed", {
         eventID: rendered.envelope?.event_id,
@@ -4165,6 +4176,36 @@ function installDelivery(
       relayed.nak("other");
       return Promise.resolve();
     }
+    const envelope = rendered.envelope;
+    const recordedClass = envelope?.controller_delivery;
+    const deliberate = envelope?.dispatch_deliberate;
+    const classification = deliberate === true ? "deliberate" : recordedClass;
+    const invalidMarker = deliberate !== undefined && (deliberate !== true || recordedClass !== undefined);
+    const epoch = relayed.controllerDeliveryEpoch;
+    const addressedDispatch =
+      feed === undefined &&
+      envelope?.source === "dispatch" &&
+      controllerDeliverySessionSubject(relayed.subject);
+    const ordinary =
+      classification === "routine" || classification === "search" || classification === "architect";
+    if (
+      invalidMarker ||
+      (ordinary
+        ? epoch === undefined
+        : epoch !== undefined ||
+          (classification === undefined ? addressedDispatch : classification !== "deliberate"))
+    ) {
+      logger.warn("envoy: refused a controller delivery classification", {
+        source: envelope?.source,
+        producer: envelope?.source_session,
+        eventID: envelope?.event_id,
+        classification,
+        subject: relayed.subject,
+      });
+      relayed.nak("claim_release");
+      return Promise.resolve();
+    }
+    if (feed === undefined) return deliverFrame(owner, relayed, rendered);
     let turns = feedTurns.get(owner);
     if (turns === undefined) {
       turns = new Map();
@@ -4404,8 +4445,7 @@ function installDelivery(
   ): Promise<void> => {
     const session = owner.sessionID;
     const deliveryEpoch = relayed.controllerDeliveryEpoch;
-    const guardedDelivery =
-      deliveryEpoch !== undefined || initial.envelope?.controller_delivery !== undefined;
+    const guardedDelivery = deliveryEpoch !== undefined;
     const canHandGuardedFrame = !guardedDelivery
       ? undefined
       : async (): Promise<boolean> => {
@@ -4532,7 +4572,12 @@ function installDelivery(
         );
       }
       if (returnBtw?.() === true) return;
-      if (envelope !== undefined && accepted === undefined && controllerRole === undefined) {
+      if (
+        envelope !== undefined &&
+        accepted === undefined &&
+        controllerRole === undefined &&
+        !guardedDelivery
+      ) {
         noteInbox(envelope);
       }
       if (
@@ -4634,7 +4679,7 @@ function installDelivery(
             canHandGuardedFrame
           );
           if (outcome !== "closed") {
-            if (controllerRole !== undefined && envelope !== undefined)
+            if ((controllerRole !== undefined || guardedDelivery) && envelope !== undefined)
               noteInbox(envelope, session);
             markPicturesShown(shownPictures(destination), card.shown);
           }
@@ -5152,7 +5197,10 @@ function installDelivery(
           topicForms(topic).some((pattern) =>
             forms.some((subject) => subjectsOverlap(pattern, subject))
           );
-        let forParent = forms.includes(legacyAgentSubject(owner.sessionID));
+        const dispatchForm = perSessionForm(frame.subject);
+        let forParent =
+          forms.includes(legacyAgentSubject(owner.sessionID)) ||
+          (dispatchForm?.kind === "dispatch" && dispatchForm.session === owner.sessionID);
         if (!forParent) {
           for (const topic of followed) {
             if ((parentFollowSince.get(topic) ?? 0) <= sinceLimit && reaches(topic)) {
@@ -5162,7 +5210,10 @@ function installDelivery(
           }
         }
         let pending: Promise<void>[] | undefined;
-        if (!reachesPrivateStreamSubject("", frame.subject)) {
+        if (
+          !controllerDeliverySessionSubject(frame.subject) &&
+          !reachesPrivateStreamSubject("", frame.subject)
+        ) {
           for (const target of subagentTargets) {
             if (!target.open()) continue;
             for (const [topic, since] of target.topics) {

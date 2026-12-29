@@ -73,8 +73,14 @@
     },
     "controller_delivery": {
       "type": "string",
-      "enum": ["routine", "search", "architect"],
-      "description": "Purpose of a Dispatch copy reserved for an ordinary session. The recipient's delivery epoch travels in the broker header and is required at intake and before model input."
+      "enum": ["deliberate", "routine", "search", "architect"],
+      "description": "Admission class of a guarded copy. Routine, Search and architect copies carry an ordinary recipient's delivery epoch in the broker header. Deliberate is accepted for readings of retained envelopes."
+    },
+    "dispatch_deliberate": {
+      "type": "boolean",
+      "enum": [true],
+      "x-go-type": "DispatchDeliberate",
+      "description": "Positive evidence of deliberate delivery set by a trusted publisher. A deliberate copy carries this marker without a controller delivery epoch."
     },
     "mention_dedupe_keys": {
       "type": "object",
@@ -140,5 +146,6 @@
       "additionalProperties": false
     }
   },
+  "not": { "required": ["controller_delivery", "dispatch_deliberate"] },
   "additionalProperties": false
 }

@@ -104,6 +104,8 @@ const CodeRoleNotKept = "role_not_kept"
 
 const CodeSearchIntakeController = "search_intake_controller"
 
+const CodeControllerDeliveryUnavailable = "controller_delivery_unavailable"
+
 const CodeMalformedRecord = "malformed_record"
 
 const (
@@ -135,12 +137,14 @@ type MessageBody struct {
 
 type SendRequest struct {
 	MessageBody
-	TargetSession string      `json:"target_session,omitempty"`
-	ConnectedOnly bool        `json:"connected_only,omitempty"`
-	DirectSend    *DirectSend `json:"direct_send,omitempty"`
-	Role          string      `json:"role,omitempty"`
-	KeepFor       string      `json:"keep_for,omitempty"`
-	SearchIntake  bool        `json:"search_intake,omitempty"`
+	TargetSession          string      `json:"target_session,omitempty"`
+	ConnectedOnly          bool        `json:"connected_only,omitempty"`
+	DirectSend             *DirectSend `json:"direct_send,omitempty"`
+	Role                   string      `json:"role,omitempty"`
+	KeepFor                string      `json:"keep_for,omitempty"`
+	ControllerDelivery     string      `json:"controller_delivery,omitempty"`
+	GuardAutomaticDelivery bool        `json:"guard_automatic_delivery,omitempty"`
+	SearchIntake           bool        `json:"search_intake,omitempty"`
 }
 
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
@@ -151,11 +155,12 @@ type DirectSend struct {
 
 type PublishRequest struct {
 	MessageBody
-	Topic         string        `json:"topic,omitempty"`
-	Keep          *bool         `json:"keep,omitempty"`
-	ConnectedOnly bool          `json:"connected_only,omitempty"`
-	KeepFor       string        `json:"keep_for,omitempty"`
-	DispatchPost  *DispatchPost `json:"dispatch_post,omitempty"`
+	Topic              string        `json:"topic,omitempty"`
+	Keep               *bool         `json:"keep,omitempty"`
+	ConnectedOnly      bool          `json:"connected_only,omitempty"`
+	KeepFor            string        `json:"keep_for,omitempty"`
+	DispatchPost       *DispatchPost `json:"dispatch_post,omitempty"`
+	ControllerDelivery string        `json:"controller_delivery,omitempty"`
 }
 
 const (

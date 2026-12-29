@@ -2,19 +2,25 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -135,6 +141,170 @@ func (rig *relayScopeRig) requireWithheldAtTheRelay(t *testing.T, client *relayS
 		t.Fatalf("the relay sent %s before the marker %s, want the copy %s withheld", sent.item.EventID, marker.EventID, eventID)
 	}
 	requireHosted(t, client, marker.EventID)
+}
+
+func TestAnEdgeSocketReturnsTheArchitectCopyOutsideItsOwnScope(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		probe  bool
+		refuse bool
+	}{
+		{name: "ordinary reply"},
+		{name: "ordinary reply with an unavailable return", refuse: true},
+		{name: "pause probe", probe: true},
+		{name: "pause probe with an unavailable return", probe: true, refuse: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			const recipient, project = "ses_edge_socket_architect", "TT"
+			database := migratedDispatchDatabase(t)
+			_, err := database.Pool.Exec(ctx, `
+				insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice');
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ('TT-1', 'TT', 1, 'An issue with an architect', '{"kind":"user","id":"alice"}', 'U');
+			`)
+			require.NoError(t, err)
+			gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+			require.NoError(t, gate.Initialize(ctx, nil))
+			url := testnats.URL(t)
+			client := relayRigClient(t, url, bus.WithEnvironment(func(key string) (string, bool) {
+				if key == bus.ControllerDeliveryGateEnvVar {
+					return "on", true
+				}
+				return "", false
+			}))
+			var returns testwait.Stream[bus.ControllerArchitectReturnRequest]
+			serveArchitectReturnControllerDelivery(t, client, gate, func(ctx context.Context, request bus.ControllerArchitectReturnRequest) error {
+				returns.Add(request)
+				if row.refuse {
+					return errors.New("the fixture return authority refused the socket's return")
+				}
+				return gate.ReturnArchitectDelivery(ctx, client, request)
+			})
+
+			harness := newListenerDeliveryHarnessOn(t, client)
+			harness.config.controllerDeliveryGate = true
+			edgeAuthority, err := bus.Connect([]string{url})
+			require.NoError(t, err)
+			t.Cleanup(edgeAuthority.Close)
+			claimService, err := serveEdgeControllerClaims(ctx, edgeAuthority, harness.registry, harness.sessions, harness.config.logger.Slog())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = claimService.Unsubscribe() })
+			require.NoError(t, edgeAuthority.Conn.FlushWithContext(ctx))
+			edge, err := newEdgeGrant(harness.config.machineID, []string{relaySocketOtherProject, project}, metrics.New())
+			require.NoError(t, err)
+			proxy := testnats.StartProxy(t, url)
+			owner := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, edge)
+			owner.relays.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(metrics.New())}
+			owner.relays.delivery.consumers.SetAckWait(time.Hour)
+			var fake *clocktest.Fake
+			if row.probe {
+				fake = clocktest.New(time.Unix(0, 0))
+				owner.relays.clock = fake
+			} else {
+				owner.relays.receiptWait = time.Hour
+			}
+			replica := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
+			replica.owner = owner
+			openSocket := func() *relaySocketClient {
+				t.Helper()
+				const token = "narrow-architect-socket"
+				replica.broker.Says(token, relaySocketAnswer(recipient, replica.caller.JKT(), time.Hour, relaySocketOtherProject))
+				socket := replica.openWith(t, recipient, token)
+				socket.subscribeOwn(recipient)
+				return socket
+			}
+			var socket *relaySocketClient
+			if !row.probe {
+				socket = openSocket()
+			}
+			tap := startSessionStandIn(t, url, recipient, nil)
+			owner.deps.consumers.admissions.admit(recipient, []string{project, relaySocketOtherProject})
+			registered := owner.subscribe(t, consumerRegistration(recipient, "epoch-1"))
+			require.NotNil(t, registered.Delivery)
+			answers, err := client.Conn.SubscribeSync(owner.relays.replyPrefix + recipient + ".>")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = answers.Unsubscribe() })
+			require.NoError(t, client.Conn.FlushWithContext(ctx))
+			ack, nak := proxy.Withhold("", "+ACK"), proxy.Withhold("", "-NAK")
+			t.Cleanup(ack.Release)
+			t.Cleanup(nak.Release)
+			owner.relays.setOwned(true)
+
+			fact, item := appendArchitectReturnFact(t, database, recipient, "Scope belongs to the architect's project")
+			stored, err := client.PublishAutomaticEnvelope(ctx, recipient, item.Topic, item, item.EventID, bus.Keep{})
+			require.NoError(t, err)
+			markArchitectFixturePublished(t, database, fact, item.Topic)
+			original, err := client.LastStoredMessage(ctx, item.Topic)
+			require.NoError(t, err)
+			require.Equal(t, stored.Sequence, original.Sequence)
+			require.NotEmpty(t, original.MsgID)
+			sent := tapNext(t, tap)
+			require.Equal(t, stored.Sequence, sent.seq)
+			require.Equal(t, item.EventID, sent.item.EventID)
+			require.Equal(t, registered.Delivery.StreamID, sent.msg.Header.Get(bus.RelayHeaderStreamID))
+			if row.probe {
+				awaitSessionConsumerStored(t, client.Conn, recipient)
+				backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+				socket = openSocket()
+				fake.Set(backoff)
+				probe := tapNext(t, tap)
+				require.Equal(t, sent.seq, probe.seq)
+				require.Equal(t, sent.msg.Reply, probe.msg.Reply, "the pause probe must repeat the original outstanding token")
+			}
+			answer, err := answers.NextMsgWithContext(ctx)
+			require.NoError(t, err)
+			require.Equal(t, sent.msg.Reply, answer.Subject)
+			require.Equal(t, bus.RelayReplyDone, string(answer.Data))
+			require.Equal(t, relayAnswerWithheld, answer.Header.Get(relayHeaderAnswer))
+			require.Equal(t, withheldProjectNotHeld, answer.Header.Get(relayHeaderAnswerReason))
+			require.Equal(t, "true", answer.Header.Get(relayHeaderWithheld))
+
+			testwait.Eventually(t, "the relay's terminal broker response to the socket", func() bool {
+				return ack.Requests() > 0 || nak.Requests() > 0
+			})
+			if row.refuse {
+				require.Zero(t, ack.Requests(), "a failed custody return must not acknowledge the source")
+				require.Equal(t, 1, nak.Requests())
+			} else {
+				require.Equal(t, 1, ack.Requests())
+				require.Zero(t, nak.Requests())
+			}
+			var returned, accepted int
+			require.NoError(t, database.Pool.QueryRow(ctx, `
+				select
+					(select count(*) from outbox_architect_returns where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4),
+					(select count(*) from outbox_architect_acceptances where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4)
+			`, registered.Delivery.StreamID, stored.Sequence, fact, item.Topic).Scan(&returned, &accepted))
+			require.Zero(t, accepted, "a socket privacy refusal does not establish host acceptance")
+			if row.refuse {
+				require.Zero(t, returned)
+			} else {
+				require.Equal(t, 1, returned, "the exact return must be durable before the relay sends its ACK")
+			}
+			request := testwait.Next(t, "the socket's exact architect return", &returns, func(bus.ControllerArchitectReturnRequest) bool { return true })
+			require.Equal(t, recipient, request.SessionID)
+			require.Equal(t, registered.Delivery.StreamID, request.StreamID)
+			require.Equal(t, stored.Sequence, request.Sequence)
+			require.Equal(t, original.MsgID, request.MessageID)
+			require.True(t, request.PrivacyDenied)
+			require.False(t, request.Handover)
+			info, err := owner.consumers.Info(ctx, recipient)
+			require.NoError(t, err)
+			require.Equal(t, 1, info.NumAckPending)
+			require.Less(t, info.AckFloor.Stream, stored.Sequence)
+			if row.refuse {
+				return
+			}
+			ack.Release()
+			awaitAcked(t, owner.consumers, recipient, stored.Sequence)
+			marker, markerSeq := owner.storeEvent(t, item.Topic)
+			requireHosted(t, socket, marker.EventID)
+			awaitAcked(t, owner.consumers, recipient, markerSeq)
+		})
+	}
 }
 
 func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testing.T) {

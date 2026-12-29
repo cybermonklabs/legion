@@ -1019,7 +1019,18 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 	}
 	architectReady := architectFactReady
 	if o.deps.ControllerDeliveryGate {
-		architectReady = architectHandoverFactReady
+		ready, err := architectCustodyReady(ctx, o.deps.Store.Pool)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("dispatch outbox: read whether architect custody is available", "instance", o.instance, "error", err)
+			}
+			return retry.BaseDelay, true
+		}
+		if ready {
+			architectReady = architectHandoverFactReady
+		} else {
+			architectReady = architectFactNotOwed
+		}
 	}
 	var micros *int64
 	if err := o.deps.Store.Pool.QueryRow(ctx, `

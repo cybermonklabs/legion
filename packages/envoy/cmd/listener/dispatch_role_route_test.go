@@ -463,7 +463,7 @@ func (rig *roleRouteRig) attemptOf(t *testing.T, message rigMessage) (state stri
 }
 
 func listenerSend(handler http.Handler, target, role, key, authorize string, connectedOnly bool) *httptest.ResponseRecorder {
-	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"from %s","payload":"{}","idempotency_key":%q,"role":%q,"connected_only":%t}`, target, key, key, role, connectedOnly)
+	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","controller_delivery":"deliberate","message":"from %s","payload":"{}","idempotency_key":%q,"role":%q,"connected_only":%t}`, target, key, key, role, connectedOnly)
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")

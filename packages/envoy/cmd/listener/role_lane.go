@@ -102,8 +102,26 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
+		if role, exactOrigin := roleframe.RoleOfTopic(forward.origin); exactOrigin {
+			forward.item = classifyLegacyRoleCopy(forward.item, role)
+		}
 		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
 		keep.OriginDropped = originDropReport(f.cfg, originCopyLane, forward.origin)
+		if err := f.cfg.checkRoleForwardDelivery(subject, item); err != nil {
+			f.finish(forward, err)
+			continue
+		}
+		if ordinaryRoleDelivery(item) {
+			ctx, cancel := clock.WithShownTimeout(f.cfg.clk(), context.Background(), listenerLaneForwardTimeout)
+			_, err := f.cfg.client.PublishAutomaticEnvelope(ctx, forward.sessionID, subject, item, forward.msgID(subject), keep)
+			cancel()
+			if originCopyTooLarge(err) {
+				go f.endTooLarge(forward, err)
+				continue
+			}
+			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
+			continue
+		}
 		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.msgID(subject), listenerLaneForwardTimeout, keep)
 		if originCopyTooLarge(err) {
 			go f.endTooLarge(forward, err)
@@ -145,6 +163,12 @@ func (f *roleForwarder) release() {
 }
 
 func (f *roleForwarder) finish(forward roleForward, err error) {
+	if role, exactOrigin := roleframe.RoleOfTopic(forward.origin); err != nil && exactOrigin &&
+		ordinaryRoleDelivery(forward.item) && (!f.cfg.controllerDeliveryGate || keptPermitRefused(err)) &&
+		keepRoleLaneMessage(f.cfg, role, forward.item, forward.origin, roleDeliveryHold, forward.sessionID) {
+		f.release()
+		return
+	}
 	finishRoleForward(f.cfg, forward, err)
 	f.release()
 }

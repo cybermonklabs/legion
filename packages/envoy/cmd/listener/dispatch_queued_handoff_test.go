@@ -49,6 +49,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		IdempotencyKey: messageID + ":" + mode,
 		ExpectsReply:   contracts.ExpectsReplyOptional,
 	}.EnvelopeMessage())
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	if err := item.Validate(); err != nil {
 		t.Fatalf("Dispatch's queued copy does not validate: %v", err)
 	}

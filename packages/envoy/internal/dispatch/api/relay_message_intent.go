@@ -18,16 +18,17 @@ import (
 )
 
 type messageRelay struct {
-	s               *server
-	intent          model.DeliveryIntent
-	message         model.Message
-	read            model.MessageDelivery
-	urgency         *string
-	connectedOnly   bool
-	actor           model.Actor
-	title           string
-	pending         pendingMessageDelivery
-	isConnectedOnly bool
+	s                  *server
+	intent             model.DeliveryIntent
+	message            model.Message
+	read               model.MessageDelivery
+	urgency            *string
+	connectedOnly      bool
+	actor              model.Actor
+	title              string
+	pending            pendingMessageDelivery
+	isConnectedOnly    bool
+	controllerDelivery string
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
@@ -110,6 +111,11 @@ func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 }
 
 func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
+	classification, refusal := classifyIntentDelivery(m.intent, m.actor, claim)
+	if refusal != nil {
+		return resolvedDelivery{}, refusal, nil
+	}
+	m.controllerDelivery = classification
 	resolved := m.resolve(ctx)
 	stands, err := m.s.newerMessageAttemptInAnotherModeStands(ctx, m.intent, m.read.Delivery)
 	if err != nil {
@@ -135,7 +141,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	m.message, m.pending = pending.message, pending
 	m.isConnectedOnly = pending.connectedOnly || isSessionSwitch(m.message, pending.resolved.Delivery)
 	var directSend *listenerwire.DirectSend
-	if !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
+	if classification == contracts.ControllerDeliveryDeliberate && !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
 		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
 		strings.HasPrefix(messageTarget(m.message.Target), "session:") &&
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
@@ -150,14 +156,38 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
-		searchIntake: m.guardedSearchIntake(),
-		directSend:   directSend,
-		project:      project,
+		controllerDelivery: classification,
+		directSend:         directSend,
+		project:            project,
 	}, nil, nil
 }
 
-func (m *messageRelay) guardedSearchIntake() bool {
-	return m.s.deps.ControllerDeliveryGate && m.intent.Reason == model.IntentReasonSearchIntake
+func classifyIntentDelivery(intent model.DeliveryIntent, actor model.Actor, claim attemptClaim) (string, *relaySettle) {
+	switch {
+	case intent.PostKind == model.IntentPostMessage && intent.Reason == model.IntentReasonSearchIntake:
+		return contracts.ControllerDeliverySearch, nil
+	case intent.PostKind == model.IntentPostBroadcast && intent.Reason == model.IntentReasonBroadcast && actor.Kind == "user":
+		return contracts.ControllerDeliveryDeliberate, nil
+	case intent.PostKind == model.IntentPostMessage && intent.Reason == model.IntentReasonDirect,
+		intent.PostKind == model.IntentPostComment && intent.Reason == model.IntentReasonMention:
+		switch actor.Kind {
+		case "user", "session":
+			return contracts.ControllerDeliveryDeliberate, nil
+		case "system":
+			return contracts.ControllerDeliveryRoutine, nil
+		}
+	}
+	failure := fmt.Sprintf("Dispatch %s %s attempt %d cannot classify delivery reason %q from actor kind %q",
+		intent.PostKind, intent.PostID, intent.Attempt, intent.Reason, actor.Kind)
+	return "", &relaySettle{
+		claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+		failure: &failure, updateAttempt: true,
+	}
+}
+
+func (m *messageRelay) guardedAutomaticDelivery() bool {
+	return m.s.deps.ControllerDeliveryGate &&
+		(m.controllerDelivery == contracts.ControllerDeliverySearch || m.controllerDelivery == contracts.ControllerDeliveryRoutine)
 }
 
 var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
@@ -227,16 +257,16 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 				}
 			}
 			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish, m.guardedSearchIntake())
+				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish, m.controllerDelivery)
 			switch err := outcome.beforeSendErr; {
-			case errors.Is(err, errSearchIntakeClaimsUnread), errors.Is(err, errSearchIntakeQueueRetry):
+			case errors.Is(err, errSearchIntakeClaimsUnread), errors.Is(err, errAutomaticDeliveryQueueRetry):
 				outcome = sendOutcome{failure: err.Error()}
 				answer.retry = true
 			case errors.Is(err, errSearchIntakeController), errors.Is(err, errStaleFixFinding):
 				outcome = sendOutcome{failure: err.Error()}
 			case err != nil:
 				return relayAnswer{}, err
-			case m.guardedSearchIntake() && outcome.failure == storeUnconfirmedText:
+			case m.guardedAutomaticDelivery() && outcome.failure == storeUnconfirmedText:
 				answer.retry = true
 			default:
 				answer.secondarySend = true

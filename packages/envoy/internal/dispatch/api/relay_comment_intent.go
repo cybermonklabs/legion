@@ -125,6 +125,10 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	c.comment = comment
+	classification, refusal := classifyIntentDelivery(c.intent, c.actor, claim)
+	if refusal != nil {
+		return resolvedDelivery{}, refusal, nil
+	}
 	created, err := c.s.commentFrameEvent(ctx, c.s.deps.Store.Pool, comment)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -165,7 +169,7 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		project: created.Project,
+		project: created.Project, controllerDelivery: classification,
 	}, nil, nil
 }
 

@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -145,7 +144,7 @@ func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
 	if !StreamCaptures(item.Topic) {
 		return nil, fmt.Errorf("bus: %w: %q", ErrNotCaptured, item.Topic)
 	}
-	body, err := json.Marshal(item)
+	body, err := marshalDeliveryEnvelope(item.Topic, item)
 	if err != nil {
 		return nil, err
 	}

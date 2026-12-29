@@ -9,22 +9,72 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ControllerDeliveryEpochHeader names the recipient's membership generation at admission.
 const ControllerDeliveryEpochHeader = "Envoy-Controller-Delivery-Epoch"
 
 const (
-	ControllerDeliveryRoutine   = "routine"
-	ControllerDeliverySearch    = "search"
-	ControllerDeliveryArchitect = "architect"
+	ControllerDeliveryRoutine   = contracts.ControllerDeliveryRoutine
+	ControllerDeliverySearch    = contracts.ControllerDeliverySearch
+	ControllerDeliveryArchitect = contracts.ControllerDeliveryArchitect
 )
+
+// RequiresControllerDeliveryClass identifies Dispatch copies addressed to one session.
+// Controller feeds use their own exact role and receipt protocol.
+func RequiresControllerDeliveryClass(subject string, item contracts.Envelope) bool {
+	if item.Source != "dispatch" {
+		return false
+	}
+	if !controllerDeliverySessionSubject(subject) {
+		return false
+	}
+	_, feed := ControllerFeedOf(item)
+	return !feed
+}
+
+func controllerDeliverySessionSubject(subject string) bool {
+	form, perSession := contracts.PerSessionFormOf(subject)
+	return strings.HasPrefix(subject, contracts.AgentTopicPrefix) ||
+		strings.HasPrefix(subject, native.SessionMailboxPrefix) ||
+		strings.HasPrefix(subject, native.SessionLivePrefix) ||
+		perSession && form.Kind == contracts.PerSessionFormDispatch
+}
+
+// ControllerDeliveryClassError identifies the producer of a refused copy.
+func ControllerDeliveryClassError(subject string, item contracts.Envelope) error {
+	return fmt.Errorf("controller delivery classification %q refused from source %q session %q event %q to %q",
+		item.DispatchDeliveryClass(), item.Source, item.SourceSession, item.EventID, subject)
+}
+
+func marshalDeliveryEnvelope(subject string, item contracts.Envelope) ([]byte, error) {
+	if err := validateDeliveryClass(subject, item); err != nil {
+		return nil, err
+	}
+	return json.Marshal(item.ForBroker())
+}
+
+func validateDeliveryClass(subject string, item contracts.Envelope) error {
+	if err := item.ValidateDispatchDeliveryClass(); err != nil {
+		return errors.Join(ControllerDeliveryClassError(subject, item), err)
+	}
+	if RequiresControllerDeliveryClass(subject, item) {
+		switch item.DispatchDeliveryClass() {
+		case contracts.ControllerDeliveryDeliberate, ControllerDeliveryRoutine, ControllerDeliverySearch, ControllerDeliveryArchitect:
+		default:
+			return ControllerDeliveryClassError(subject, item)
+		}
+	}
+	return nil
+}
 
 // ControllerDeliveryDuplicates carries proof of a prior commit with the same message ID and epoch.
 const ControllerDeliveryDuplicates = KeptTopicPrefix + "delivery-duplicate."
@@ -225,16 +275,18 @@ func sameDeliveryEffect(stored, attempted []byte, duplicate bool) bool {
 	}
 	return first.DedupeKey != "" && first.DedupeKey == retry.DedupeKey &&
 		first.Source == retry.Source && first.SourceSession == retry.SourceSession &&
-		first.ControllerDelivery == retry.ControllerDelivery &&
+		first.DispatchDeliveryClass() == retry.DispatchDeliveryClass() &&
 		first.SourceEventID == retry.SourceEventID && first.Topic == retry.Topic && first.Payload == retry.Payload
 }
 
 // PublishAutomaticEnvelope stores an ordinary-only Dispatch notification on its recipient's subject.
 func (c *Client) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep) (StoredAck, error) {
-	if item.ControllerDelivery == "" {
-		item.ControllerDelivery = ControllerDeliveryRoutine
+	switch item.ControllerDelivery {
+	case ControllerDeliveryRoutine, ControllerDeliverySearch, ControllerDeliveryArchitect:
+	default:
+		return StoredAck{}, ControllerDeliveryClassError(subject, item)
 	}
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return StoredAck{}, err
 	}

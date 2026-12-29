@@ -47,6 +47,7 @@ func TestControllerDeliveryCrossesLiveAccountLayouts(t *testing.T) {
 			require.Equal(t, natslayout.ClientsAccount, rig.s.account(t, dispatch.Conn))
 			reservations := serveLayoutDeliveryReservations(t, dispatch, holder)
 			item := contracts.Envelope{EventID: "layout-delivery", Source: "dispatch", Topic: subject, DedupeKey: "layout-copy", Payload: "ordinary notification"}
+			item.ControllerDelivery = contracts.ControllerDeliveryRoutine
 
 			for _, row := range []struct {
 				name, pattern string

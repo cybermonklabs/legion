@@ -1791,8 +1791,8 @@ function renderEnvelope(schema: Schema) {
   );
   const body = keys
     .flatMap((key) => [
-      ...(key === "format"
-        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+      ...(["format", "controller_delivery", "dispatch_deliberate"].includes(key)
+        ? [`\tIgnored${name(key)} ignoredEnvelopeField \`json:"${key.toUpperCase()},omitzero"\``]
         : []),
       envelopeField(key, schema.properties[key], req, wide, types),
     ])
@@ -1823,7 +1823,8 @@ function renderEnvelope(schema: Schema) {
     .map((key) => objectChecks(key, schema.properties[key]))
     .filter(Boolean)
     .join("\n");
-  const validate = [checks, optionalStringChecks, propertyChecks, nestedChecks, "\treturn nil"]
+  const deliveryChecks = "\tif err := e.ValidateDispatchDeliveryClass(); err != nil {\n\t\treturn err\n\t}";
+  const validate = [checks, optionalStringChecks, propertyChecks, nestedChecks, deliveryChecks, "\treturn nil"]
     .filter(Boolean)
     .join("\n");
   const nested = objects

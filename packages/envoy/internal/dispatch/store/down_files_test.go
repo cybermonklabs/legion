@@ -60,6 +60,15 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("migrate through %s: %v", migration.Name, err)
 		}
+		refuses := migration.DownName == "20261229160927_outbox_architect_returns.down.sql"
+		var appliedSchema, appliedVersion string
+		if refuses {
+			appliedSchema = schemaDump(t, databaseURL)
+			appliedVersion = downFileVersion(t, ctx, store, migration.Version)
+			if appliedVersion == "" {
+				t.Fatalf("%s did not record its version", migration.Name)
+			}
+		}
 		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
@@ -67,6 +76,25 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		applied := runDownFile(ctx, conn, migration.DownName, migration.Down)
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
+		if refuses {
+			beforeRefusal := len(failures)
+			if !ReadSQLState(applied).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+				failures = append(failures, fmt.Errorf("%s returned %v, want SQLSTATE 55000", migration.DownName, applied))
+			}
+			if diff := dbcompare.SchemaDiff(appliedSchema, schemaDump(t, databaseURL)); diff != "" {
+				failures = append(failures, fmt.Errorf("%s changed the schema despite the required refusal:\n%s", migration.DownName, diff))
+			}
+			if version := downFileVersion(t, ctx, store, migration.Version); version != appliedVersion {
+				failures = append(failures, fmt.Errorf("%s changed version row from %s to %s", migration.DownName, appliedVersion, version))
+			}
+			if len(failures) == beforeRefusal {
+				next = i + 1
+			} else {
+				store.Pool.Close()
+				store = nil
+			}
+			continue
+		}
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
 		} else if diff := dbcompare.SchemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
@@ -87,6 +115,15 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		applyAgain(end)
 	}
 	return ran, failures
+}
+
+func downFileVersion(t *testing.T, ctx context.Context, store *Store, version int) string {
+	t.Helper()
+	var row string
+	if err := store.Pool.QueryRow(ctx, `select coalesce((select to_jsonb(v)::text from schema_migrations v where version = $1), '')`, version).Scan(&row); err != nil {
+		t.Fatalf("read the unchanged version row %d: %v", version, err)
+	}
+	return row
 }
 
 type downRunMode string

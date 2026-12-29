@@ -186,6 +186,7 @@ func testDelivery(target ResolvedMention, route string) resolvedDelivery {
 	return resolvedDelivery{
 		target: target, route: route, post: testDeliveredPost, body: "body", idempotencyKey: "m1:steer",
 		wanted: contracts.ExpectsReplyOptional, frame: []byte(`{}`),
+		controllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}
 }
 

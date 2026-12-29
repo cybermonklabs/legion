@@ -109,6 +109,7 @@ func edgeDispatchPayloadTo(t *testing.T, session string, event model.Event, deli
 	}{event, delivery})
 	item := contracts.AgentSendEnvelope(session, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
 	item.Role = role
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	return []byte(payloadJSON(t, item))
 }
 

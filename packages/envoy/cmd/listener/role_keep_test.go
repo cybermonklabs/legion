@@ -333,7 +333,7 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 		{"with keep: false", map[string]any{"source": "agent", "keep": false}, false},
 		{"with no keep flag", map[string]any{"source": "agent"}, false},
 		{"with a legacy keep, naming its sender's session", map[string]any{"source": "agent", "source_session": "ses_kept_too_large_sender", "keep": true}, false},
-		{"with Dispatch's keep_for", map[string]any{"source": "dispatch", "keep_for": "3h"}, true},
+		{"with Dispatch's keep_for", map[string]any{"source": "dispatch", "keep_for": "3h", "controller_delivery": contracts.ControllerDeliveryDeliberate}, true},
 	} {
 		fields := maps.Clone(keep.fields)
 		fields["topic"] = contracts.RoleTopicPrefix + role
@@ -1251,5 +1251,73 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
 			}
 		})
+	}
+}
+
+func TestRoleCopiesWithDeliberateMarkerAndGuardedEpochAreNotForwarded(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"live", "kept"} {
+		for _, guarded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/guarded=%t", path, guarded), func(t *testing.T) {
+				const role, holder = "wire-test-role", "ses_wire_test_role"
+				ctx := testwait.Context(t)
+				harness := newListenerDeliveryHarness(t)
+				claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
+				item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "deliberate-role-wire")
+				item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+				message := natsgo.NewMsg(item.Topic)
+				message.Data = marshalListenerEnvelope(t, item.ForBroker())
+				if guarded {
+					message.Header.Set(bus.ControllerDeliveryEpochHeader, "7")
+				}
+				cfg := harness.config
+				if path == "live" {
+					listenerDeliveryHandler(cfg)(deliveryMessage{msg: message, data: message.Data, subject: message.Subject, mode: coreDelivery})
+					if !cfg.roleForwards.wait(ctx) {
+						t.Fatal("role forward did not settle")
+					}
+				} else {
+					lane := keptLane{role: role}
+					message.Subject = lane.subject()
+					message.Header.Set(natsgo.MsgIdHdr, item.DedupeKey)
+					seed, err := harness.client.JS().PublishMsg(message, natsgo.Context(ctx))
+					if err != nil {
+						t.Fatal(err)
+					}
+					head, err := readKeptLaneHead(ctx, harness.client, lane)
+					if err != nil || !head.left || head.last != seed.Sequence {
+						t.Fatalf("kept lane head = %+v, %v, want sequence %d", head, err, seed.Sequence)
+					}
+					walk, err := walkKeptRole(ctx, cfg, lane, holder, liveRoleActEntry, head, time.Now, reportsInline)
+					if guarded {
+						if err == nil || walk.end != roleKeepDrainFailed || walk.forwarded != 0 {
+							t.Fatalf("conflicting kept copy was advanced: %+v, %v", walk, err)
+						}
+						retained, readErr := harness.client.LastStoredMessage(ctx, lane.subject())
+						if readErr != nil || retained.Sequence != seed.Sequence {
+							t.Fatalf("conflicting kept copy at %d disappeared: %+v, %v", seed.Sequence, retained, readErr)
+						}
+						cursor, readErr := harness.client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+						if readErr != nil || cursor.Cursor.Kept >= seed.Sequence {
+							t.Fatalf("cursor passed conflicting kept copy at %d: %+v, %v", seed.Sequence, cursor, readErr)
+						}
+					} else if err != nil || walk.forwarded != 1 {
+						t.Fatalf("valid kept copy did not forward: %+v, %v", walk, err)
+					}
+				}
+				copies, err := readStored(ctx, harness.client, contracts.LegacyAgentSubject(holder))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if guarded {
+					if len(copies) != 0 {
+						t.Fatalf("conflicting role copy reached holder: %+v", copies)
+					}
+				} else if len(copies) != 1 || !strings.Contains(string(copies[0].Data), `"dispatch_deliberate":true`) ||
+					!strings.Contains(string(copies[0].Data), `"event_id":"`+item.EventID+`"`) {
+					t.Fatalf("valid role copy did not reach holder with its marker: %+v", copies)
+				}
+			})
+		}
 	}
 }

@@ -37,6 +37,7 @@ const (
 	architectVacant
 	architectScopePending
 	architectControllerPending
+	architectCustodyPending
 )
 
 type childArchitectScope struct {
@@ -45,6 +46,7 @@ type childArchitectScope struct {
 
 type childFactReaders struct {
 	outsideScope      map[string]bool
+	reofferAllowed    map[string]bool
 	routeOutsideScope bool
 }
 
@@ -124,17 +126,19 @@ func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes 
 }
 
 func (l *lookups) checkChildArchitectScopes(ctx context.Context, readScope func(context.Context, string) architectSessionScope, scopes map[childArchitectScope]string) {
-	if len(l.privateArchitectProjects) == 0 {
+	if len(l.privateArchitectProjects) == 0 && len(l.reofferScopes) == 0 {
 		return
 	}
 	registered := make(map[string]architectSessionScope)
 	l.childFactReaders = make(map[childArchitectScope]childFactReaders)
 	for scope, routeSession := range scopes {
-		parent, _ := contracts.IssueProject(scope.issue)
+		parent, named := contracts.IssueProject(scope.issue)
 		privateParent, privateChild := l.privateArchitectProjects[parent], l.privateArchitectProjects[scope.childProject]
-		if !privateParent && !privateChild {
+		checkReoffer := l.reofferScopes[scope] && named
+		if !privateParent && !privateChild && !checkReoffer {
 			continue
 		}
+		reofferAllowed := make(map[string]bool)
 		outsideScope := func(holder string) bool {
 			if holder == "" {
 				return false
@@ -143,6 +147,10 @@ func (l *lookups) checkChildArchitectScopes(ctx context.Context, readScope func(
 			if !read {
 				entry = readScope(ctx, holder)
 				registered[holder] = entry
+			}
+			if checkReoffer {
+				reofferAllowed[holder] = entry.registeredService || (slices.Contains(entry.projects, parent) &&
+					(scope.childProject == "" || slices.Contains(entry.projects, scope.childProject)))
 			}
 			return !entry.registeredService && ((privateParent && !slices.Contains(entry.projects, parent)) ||
 				(privateChild && !slices.Contains(entry.projects, scope.childProject)))
@@ -157,7 +165,9 @@ func (l *lookups) checkChildArchitectScopes(ctx context.Context, readScope func(
 				outside[candidate] = true
 			}
 		}
-		l.childFactReaders[scope] = childFactReaders{outsideScope: outside, routeOutsideScope: outsideScope(routeSession)}
+		l.childFactReaders[scope] = childFactReaders{
+			outsideScope: outside, reofferAllowed: reofferAllowed, routeOutsideScope: outsideScope(routeSession),
+		}
 	}
 }
 
@@ -187,7 +197,14 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 			routeSession = session
 		}
 	}
-	route, err := look.issueArchitect(*event.IssueKey, childProject, routeSession, item.architectHandoverSubjects...)
+	excluded := item.architectHandoverSubjects
+	if len(item.architectReoffers) != 0 {
+		excluded = slices.Clone(excluded)
+		for _, copy := range item.architectReoffers {
+			excluded = append(excluded, copy.Subject)
+		}
+	}
+	route, err := look.issueArchitect(*event.IssueKey, childProject, routeSession, excluded...)
 	if item.routing.route != nil && ((childProject != "" && err != nil) || route.routeOutsideScope) {
 		address := *item.routing.route
 		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.id == address })
@@ -195,7 +212,17 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	if err != nil {
 		return err
 	}
+	var reoffer *architectReoffer
+	if len(item.architectReoffers) != 0 && (route.session == "" || route.scopePending || !d.allowsRoutineSession(route.session)) {
+		if fallback, eligible := look.reofferArchitect(*event.IssueKey, childProject, item.architectReoffers, item.architectHandoverSubjects); eligible != nil {
+			route, reoffer = fallback, eligible
+		} else if route.session == "" {
+			route.scopePending = true
+		}
+	}
 	switch {
+	case route.session == "" && route.scopePending:
+		d.awaitingArchitect = architectScopePending
 	case route.session == "":
 		if route.managed || item.architectOnly || len(item.architectHandoverSubjects) != 0 {
 			d.awaitingArchitect = architectVacant
@@ -206,6 +233,8 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		d.awaitingArchitect = architectScopePending
 		subject := contracts.LegacyAgentSubject(route.session)
 		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.subject == subject })
+	case item.architectCustodyUnavailable:
+		d.awaitingArchitect = architectCustodyPending
 	case !d.allowsRoutineSession(route.session):
 		if d.copyErr == nil {
 			d.awaitingArchitect = architectControllerPending
@@ -213,6 +242,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	default:
 		if dest := d.addDirectSession(route.session, "publish issue architect notice to", route.session, true); dest != nil {
 			dest.architectNotice = true
+			dest.architectReoffer = reoffer
 		}
 	}
 	return nil

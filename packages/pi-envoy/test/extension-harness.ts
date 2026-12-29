@@ -409,6 +409,7 @@ export function targetedDispatchEnvelope(
   frame: { readonly bodyTruncated?: boolean } = {}
 ): string {
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,

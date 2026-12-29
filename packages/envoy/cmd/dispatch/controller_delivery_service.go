@@ -121,6 +121,15 @@ func handleControllerDelivery(ctx context.Context, client *bus.Client, gate *sto
 			err := gate.ReturnArchitectDelivery(ctx, client, req)
 			return bus.ControllerArchitectReturnAnswer{Recorded: err == nil}, err
 		})
+	case bus.ControllerDeliveryAcceptArchitectOperation:
+		return answerControllerDelivery(data, func(req bus.ControllerArchitectReturnRequest) (bus.ControllerArchitectReturnAnswer, error) {
+			err := gate.AcceptArchitectDelivery(ctx, client, req)
+			return bus.ControllerArchitectReturnAnswer{Recorded: err == nil}, err
+		})
+	case bus.ControllerDeliveryArchitectDispositionOperation:
+		return answerControllerDelivery(data, func(req bus.ControllerArchitectReturnRequest) (bus.ControllerArchitectDispositionAnswer, error) {
+			return gate.ArchitectDeliveryDisposition(ctx, client, req)
+		})
 	case bus.ControllerDeliveryBeginClaimOperation:
 		return answerControllerDelivery(data, func(req listenerwire.ControllerClaimChange) ([]listenerwire.ControllerDeliveryReservation, error) {
 			if _, controller := bus.ControllerNoticeLane(req.Role); !controller || req.Key != req.Role {

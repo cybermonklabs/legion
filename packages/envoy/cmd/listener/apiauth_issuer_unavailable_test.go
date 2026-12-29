@@ -77,6 +77,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			result, err := client.Send(testwait.Context(t), dispatchenvoy.SendInput{
 				TargetSession: a.id, Message: text, Payload: json.RawMessage(`{}`),
 				IdempotencyKey: "issuer-" + tag, Role: role,
+				ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 			})
 
 			if keysServed {

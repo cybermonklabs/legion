@@ -350,7 +350,7 @@ func envelopeBody(subject string, env listenerwire.Envelope) ([]byte, error) {
 	if env.Topic != subject {
 		return nil, fmt.Errorf("the envelope's topic %q is not the subject", env.Topic)
 	}
-	body, err := json.Marshal(env)
+	body, err := json.Marshal(env.ForBroker())
 	if err != nil {
 		return nil, err
 	}

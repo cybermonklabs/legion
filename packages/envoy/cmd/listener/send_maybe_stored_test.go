@@ -135,6 +135,7 @@ func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target
 	go func() {
 		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held()), dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(t.Context(), dispatchenvoy.SendInput{
 			TargetSession: target, Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored-" + target,
+			ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 		})
 		clientDone <- err
 	}()

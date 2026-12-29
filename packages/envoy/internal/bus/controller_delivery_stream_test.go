@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -15,6 +16,60 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+func TestDispatchPublisherRejectsAnUnclassifiedSessionCopy(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	ctx := testwait.Context(t)
+	client, err := ConnectOwningStream([]string{url}, answered(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	const producer = "ses_new_dispatch_publisher"
+	const event = "unclassified-source-event"
+	subject := contracts.LegacyAgentSubject("ses_test_classification")
+	item := contracts.Envelope{Topic: subject, Source: "dispatch", SourceSession: producer, EventID: event, DedupeKey: event}
+	if err := client.PublishStoredAs(ctx, subject, item, "missing-classification"); err == nil ||
+		!strings.Contains(err.Error(), producer) || !strings.Contains(err.Error(), event) {
+		t.Errorf("the unclassified producer was not refused with its identity: %v", err)
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishRetained(ctx, subject, data, "raw-missing-classification"); err == nil ||
+		!strings.Contains(err.Error(), producer) || !strings.Contains(err.Error(), event) {
+		t.Errorf("the unclassified raw publisher was not refused with its identity: %v", err)
+	}
+	if _, err := client.LastStoredMessage(ctx, subject); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the broker sees a session copy before any classified publish: %v", err)
+	}
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	if err := client.PublishStoredAs(ctx, subject, item, "explicit-deliberate"); err != nil {
+		t.Fatal(err)
+	}
+	last, err := client.LastStoredMessage(ctx, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored contracts.Envelope
+	if err := json.Unmarshal(last.Data, &stored); err != nil || stored.DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate ||
+		!strings.Contains(string(last.Data), `"dispatch_deliberate":true`) || strings.Contains(string(last.Data), `"controller_delivery"`) {
+		t.Fatalf("the deliberate publication lost its classification: %+v, %v", stored, err)
+	}
+	raw, err := json.Marshal(item.ForBroker())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PublishRetained(ctx, subject, raw, "raw-deliberate"); err != nil {
+		t.Fatalf("the positive raw deliberate marker was refused: %v", err)
+	}
+	bothClasses := strings.TrimSuffix(string(raw), "}") + `,"controller_delivery":"routine"}`
+	if _, err := client.PublishRetained(ctx, subject, []byte(bothClasses), "raw-conflict"); err == nil {
+		t.Fatal("the raw publisher accepted contradictory delivery classes")
+	}
+}
 
 func TestControllerDeliveryStreamKeepsAtomicPublishingAcrossAnOwnerUpdate(t *testing.T) {
 	t.Parallel()
@@ -116,6 +171,7 @@ func TestGuardedDeliveryRetryNeedsTheSameStoredEffectAndEpoch(t *testing.T) {
 	const recipient = "ses_guarded_retry"
 	subject := contracts.LegacyAgentSubject(recipient)
 	first := contracts.Envelope{Topic: subject, Source: "dispatch", SourceEventID: "47", DedupeKey: "d-47", EventID: "first", Payload: "original", IssuedAt: 1}
+	first.ControllerDelivery = ControllerDeliveryRoutine
 	write := func(item contracts.Envelope) (StoredAck, error) {
 		return client.PublishAutomaticEnvelope(ctx, recipient, subject, item, "guarded-retry", Keep{})
 	}

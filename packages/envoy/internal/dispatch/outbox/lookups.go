@@ -37,6 +37,7 @@ type lookup interface {
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
 	issueArchitect(issueKey, childProject, routeSession string, excludedSubjects ...string) (architectRoute, error)
+	reofferArchitect(issueKey, childProject string, reoffers []architectReoffer, handovers []string) (architectRoute, *architectReoffer)
 	// failedMentionSessions answers the sessions a mention of the comment did not reach
 	// (loadFailedMentionSessions), which is all a comment's edit asks of its mentions: whether a
 	// session a rule would leave out was named by the comment and never reached by that mention
@@ -60,6 +61,7 @@ type wanted struct {
 	approvalAnswers                                                        []int64
 	architects                                                             map[string]struct{}
 	childArchitects                                                        map[childArchitectScope]string
+	reofferScopes                                                          map[childArchitectScope]bool
 	answeredComments, messageRoots, copyRoles                              map[string]struct{}
 	copyPolicy                                                             bool
 }
@@ -144,6 +146,21 @@ func (w *wanted) issueArchitect(issueKey, childProject, routeSession string, _ .
 	return architectRoute{}, nil
 }
 
+func (w *wanted) reofferArchitect(issueKey, childProject string, _ []architectReoffer, _ []string) (architectRoute, *architectReoffer) {
+	scope := childArchitectScope{issueKey, childProject}
+	if w.reofferScopes == nil {
+		w.reofferScopes = make(map[childArchitectScope]bool)
+	}
+	w.reofferScopes[scope] = true
+	if w.childArchitects == nil {
+		w.childArchitects = make(map[childArchitectScope]string)
+	}
+	if _, present := w.childArchitects[scope]; !present {
+		w.childArchitects[scope] = ""
+	}
+	return architectRoute{}, nil
+}
+
 func (w *wanted) failedMentionSessions(commentID string) ([]string, error) {
 	w.mentions[commentID] = struct{}{}
 	return nil, nil
@@ -201,6 +218,7 @@ type lookups struct {
 	privateArchitectProjects map[string]bool
 	privateArchitectErr      error
 	childFactReaders         map[childArchitectScope]childFactReaders
+	reofferScopes            map[childArchitectScope]bool
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -274,11 +292,12 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 }
 
 func (l *lookups) issueArchitect(issueKey, childProject, _ string, excludedSubjects ...string) (architectRoute, error) {
-	if childProject != "" && l.privateArchitectErr != nil {
+	scope := childArchitectScope{issueKey, childProject}
+	if (childProject != "" || l.reofferScopes[scope]) && l.privateArchitectErr != nil {
 		return architectRoute{}, l.privateArchitectErr
 	}
 	route := l.architects[issueKey]
-	readers := l.childFactReaders[childArchitectScope{issueKey, childProject}]
+	readers := l.childFactReaders[scope]
 	if slices.Contains(excludedSubjects, contracts.LegacyAgentSubject(route.session)) {
 		route.session = ""
 	}
@@ -300,6 +319,25 @@ func (l *lookups) issueArchitect(issueKey, childProject, _ string, excludedSubje
 	route.scopePending = readers.outsideScope[route.session]
 	route.routeOutsideScope = readers.routeOutsideScope
 	return route, l.failed["architect:"+issueKey]
+}
+
+func (l *lookups) reofferArchitect(issueKey, childProject string, reoffers []architectReoffer, handovers []string) (architectRoute, *architectReoffer) {
+	route := l.architects[issueKey]
+	readers := l.childFactReaders[childArchitectScope{issueKey, childProject}]
+	for _, candidate := range append([]string{route.session}, route.alternates...) {
+		subject := contracts.LegacyAgentSubject(candidate)
+		_, controller := l.holders[candidate]
+		if controller || !readers.reofferAllowed[candidate] || slices.Contains(handovers, subject) {
+			continue
+		}
+		for _, reoffer := range reoffers {
+			if reoffer.Subject == subject && reoffer.Due {
+				route.session, route.routeOutsideScope = candidate, readers.routeOutsideScope
+				return route, &reoffer
+			}
+		}
+	}
+	return architectRoute{}, nil
 }
 
 func (l *lookups) failedMentionSessions(commentID string) ([]string, error) {
@@ -350,9 +388,10 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		asks: map[string][]string{}, roots: map[string]threadRoot{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
-		leaves:       map[string][]string{},
-		eventIntents: map[int64][]eventIntent{},
-		failed:       map[string]error{},
+		leaves:        map[string][]string{},
+		eventIntents:  map[int64][]eventIntent{},
+		failed:        map[string]error{},
+		reofferScopes: want.reofferScopes,
 	}
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
 	comments := validIDs(want.comments, "comment", "load comment root %q", found.failed)

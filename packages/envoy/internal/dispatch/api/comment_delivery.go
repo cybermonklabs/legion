@@ -92,23 +92,26 @@ func refusedWith(answer *ResolvedMention) sendOutcome {
 }
 
 type resolvedDelivery struct {
-	target         ResolvedMention
-	route          string
-	post           listenerwire.DispatchPost
-	body           string
-	idempotencyKey string
-	urgency        *string
-	wanted         contracts.ExpectsReply
-	frame          []byte
-	connectedOnly  bool
-	searchIntake   bool
-	directSend     *listenerwire.DirectSend
-	beforeSend     func(context.Context, ResolvedMention) error
-	project        string
-	deadline       func() time.Time
+	target             ResolvedMention
+	route              string
+	post               listenerwire.DispatchPost
+	body               string
+	idempotencyKey     string
+	urgency            *string
+	wanted             contracts.ExpectsReply
+	frame              []byte
+	connectedOnly      bool
+	controllerDelivery string
+	directSend         *listenerwire.DirectSend
+	beforeSend         func(context.Context, ResolvedMention) error
+	project            string
+	deadline           func() time.Time
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+	if !contracts.IsDispatchDeliveryClass(d.controllerDelivery) {
+		return sendOutcome{beforeSendErr: fmt.Errorf("Dispatch %s %s has invalid controller_delivery %q", d.post.Kind, d.post.ID, d.controllerDelivery)}
+	}
 	target := d.target
 	role := routeRole(d.route)
 	throughRoleService := role != "" && s.deps.RoleSender != nil && d.beforeSend == nil
@@ -138,20 +141,20 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: contracts.NoLiveSession}
 	}
 	input := listenerSendInput(
-		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly,
+		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly, d.controllerDelivery,
 	)
 	if target.redirect == nil {
 		input.Role = role
 	}
 	input.DirectSend = d.directSend
-	input.SearchIntake = d.searchIntake
+	input.GuardAutomaticDelivery = s.deps.ControllerDeliveryGate
 	if d.beforeSend != nil {
 		if err := d.beforeSend(ctx, target); err != nil {
 			return sendOutcome{beforeSendErr: err}
 		}
 	}
 	send, err := s.deps.Envoy.Send(ctx, input)
-	if d.searchIntake && errors.Is(err, dispatchenvoy.ErrSearchIntakeController) {
+	if d.controllerDelivery == contracts.ControllerDeliverySearch && errors.Is(err, dispatchenvoy.ErrSearchIntakeController) {
 		return sendOutcome{beforeSendErr: errSearchIntakeController}
 	}
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
@@ -214,17 +217,18 @@ func routeRole(route string) string {
 
 func listenerSendInput(
 	sessionID, delivery, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool,
+	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool, controllerDelivery string,
 ) dispatchenvoy.SendInput {
 	carried, _ := model.EventBody(body)
 	return dispatchenvoy.SendInput{
-		TargetSession:  sessionID,
-		Message:        carried,
-		Payload:        frame,
-		IdempotencyKey: idempotencyKey,
-		Urgency:        deref(urgency),
-		ExpectsReply:   deliveryExpectsReply(delivery, wanted),
-		ConnectedOnly:  connectedOnly,
+		TargetSession:      sessionID,
+		Message:            carried,
+		Payload:            frame,
+		IdempotencyKey:     idempotencyKey,
+		Urgency:            deref(urgency),
+		ExpectsReply:       deliveryExpectsReply(delivery, wanted),
+		ConnectedOnly:      connectedOnly,
+		ControllerDelivery: controllerDelivery,
 	}
 }
 
@@ -242,13 +246,14 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 	}
 	carried, _ := model.EventBody(d.body)
 	published, err := s.deps.Envoy.PublishToRole(ctx, dispatchenvoy.RolePublishInput{
-		Role:           kept.keepForRole,
-		Post:           d.post,
-		Message:        carried,
-		Payload:        d.frame,
-		IdempotencyKey: d.idempotencyKey,
-		Urgency:        deref(d.urgency),
-		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
+		Role:               kept.keepForRole,
+		Post:               d.post,
+		Message:            carried,
+		Payload:            d.frame,
+		IdempotencyKey:     d.idempotencyKey,
+		Urgency:            deref(d.urgency),
+		ExpectsReply:       deliveryExpectsReply(d.target.Delivery, d.wanted),
+		ControllerDelivery: d.controllerDelivery,
 	})
 	if err != nil {
 		return sendOutcome{failure: listenerFailureText(err)}

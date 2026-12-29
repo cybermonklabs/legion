@@ -36,6 +36,8 @@ type destination struct {
 	coalescedSubject       string
 	routineSession         string
 	architectNotice        bool
+	architectReoffer       *architectReoffer
+	controllerDelivery     string
 	controllerReplySession string
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
@@ -661,26 +663,42 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			if sessionID := send.dest.routineSession; sessionID != "" && send.intentKey == "" {
-				controllers := readControllerRecipients(ctx, deps)
-				if controllers.unread != nil {
-					send.answer = failedAnswer(controllers.unread)
-					break
-				}
-				if _, controller := controllers.holders[sessionID]; controller {
-					if send.dest.architectNotice {
-						send.event.awaitingArchitect = architectControllerPending
+			if bus.RequiresControllerDeliveryClass(routed.Topic, routed) {
+				if routed.ControllerDelivery == "" {
+					switch {
+					case deliberateMentionCopy(send.event.event, send.intentKey):
+						routed.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+					case send.dest.architectNotice && send.dest.routineSession != "":
+						routed.ControllerDelivery = contracts.ControllerDeliveryArchitect
+					default:
+						routed.ControllerDelivery = send.dest.controllerDelivery
 					}
-					send.state, send.answer = skipped, failedAnswer(nil)
+				}
+				if !validOutboxDeliveryClass(routed.ControllerDelivery) {
+					send.answer = failedAnswer(bus.ControllerDeliveryClassError(routed.Topic, routed))
 					break
 				}
-				if deps.ControllerDeliveryGate {
-					if send.dest.architectNotice {
-						routed.ControllerDelivery = bus.ControllerDeliveryArchitect
+				if ordinaryOutboxDelivery(routed) {
+					sessionID, _ := subjectnames.AgentSession(routed.Topic)
+					controllers := readControllerRecipients(ctx, deps)
+					if controllers.unread != nil {
+						send.answer = failedAnswer(controllers.unread)
+						break
+					}
+					if _, controller := controllers.holders[sessionID]; controller {
+						if routed.ControllerDelivery == contracts.ControllerDeliveryArchitect {
+							send.event.awaitingArchitect = architectControllerPending
+						}
+						send.state, send.answer = skipped, failedAnswer(nil)
+						break
 					}
 					old := routed
 					old.Topic = subjectnames.OldForm(routed.Topic)
-					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, bus.StoredMsgID(old)), plainSendKind(routed.Topic)
+					messageID := bus.StoredMsgID(old)
+					if copy := send.dest.architectReoffer; copy != nil {
+						messageID = fmt.Sprintf("%s:returned:%s:%d", messageID, copy.StreamID, copy.Sequence)
+					}
+					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, messageID), plainSendKind(routed.Topic)
 					break
 				}
 			}
@@ -690,9 +708,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		default:
 			var suppressed bool
 			var err error
+			routed = classifyOutboxRoleCopy(routed, send.event.event, send.dest.role)
 			if forward.service == nil {
 				// The pinned holder can claim a controller role after the batch reads its recipients.
-				suppressed, err = routineRoleCopyToController(ctx, deps, send.dest.role, forward.holder, routed)
+				suppressed, err = routineRoleCopyToController(ctx, deps, forward.holder, routed)
 			}
 			switch {
 			case err != nil:

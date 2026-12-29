@@ -16,26 +16,35 @@ import (
 )
 
 type pendingEvent struct {
-	event         model.Event
-	owner         string
-	due           bool
-	nextAttempt   *time.Time
-	attempts      int
-	destinations  []string
-	refused       map[string]string
-	slug          string
-	routing       routing
-	candidates    []int64
-	windowSize    int
-	ownerSeq      int
-	failure       error
-	failureLog    string
-	record        *recordIssue
-	asksUnfollow  bool
-	architectOnly bool
-	rowVersion    string
+	event                       model.Event
+	owner                       string
+	due                         bool
+	nextAttempt                 *time.Time
+	attempts                    int
+	destinations                []string
+	refused                     map[string]string
+	slug                        string
+	routing                     routing
+	candidates                  []int64
+	windowSize                  int
+	ownerSeq                    int
+	failure                     error
+	failureLog                  string
+	record                      *recordIssue
+	asksUnfollow                bool
+	architectOnly               bool
+	architectCustodyUnavailable bool
+	rowVersion                  string
 
 	architectHandoverSubjects []string
+	architectReoffers         []architectReoffer
+}
+
+type architectReoffer struct {
+	Subject  string `json:"subject"`
+	StreamID string `json:"stream_id"`
+	Sequence uint64 `json:"sequence"`
+	Due      bool   `json:"due"`
 }
 
 type recordIssue struct {
@@ -58,14 +67,26 @@ const architectFactOnly = `array['` + model.OwedIssueArchitect + `']`
 const architectFactEligibility = `(e.owed_keys is distinct from ` + architectFactOnly + `
 	or exists (` + selectIssueArchitect + `e.issue_key` + eligibleIssueArchitect
 const architectFactReady = architectFactEligibility + `))`
+const architectFactNotOwed = `e.owed_keys is distinct from ` + architectFactOnly
 const architectHandoverSubjectsSQL = `select r.subject from public.outbox_architect_returns r
 	where r.event_id = e.id and r.handover and r.processed_at is not null`
 const architectHandoverFactReady = architectFactEligibility + `
 	and ('` + contracts.AgentTopicPrefix + `' || h.session) not in (` + architectHandoverSubjectsSQL + `)))`
+const architectReoffersSQL = `
+	select jsonb_agg(jsonb_build_object('subject', latest.subject, 'stream_id', latest.stream_id,
+		'sequence', latest.stream_sequence, 'due', latest.returned_at <= now() - interval '1 minute'))
+	from (
+		select distinct on (r.subject) r.subject, r.stream_id, r.stream_sequence, r.returned_at
+		from public.outbox_architect_returns r
+		where r.event_id = e.id and r.retry_reason is not null and r.processed_at is not null
+		order by r.subject, r.returned_at desc, r.stream_id desc, r.stream_sequence desc
+	) latest`
 
-var readBatchSQL = fmt.Sprintf(readBatchTemplate, architectFactReady, "null::text[]")
+var readBatchSQL = fmt.Sprintf(readBatchTemplate, architectFactReady, "null::text[]", "null::jsonb")
 var readBatchWithArchitectHandoversSQL = fmt.Sprintf(readBatchTemplate, architectHandoverFactReady,
-	"case when e.issue_key is not null and e.notify then array("+architectHandoverSubjectsSQL+") end")
+	"case when e.issue_key is not null and e.notify then array("+architectHandoverSubjectsSQL+") end",
+	"case when e.issue_key is not null and e.notify then ("+architectReoffersSQL+") end")
+var readBatchBeforeArchitectCustodySQL = fmt.Sprintf(readBatchTemplate, architectFactNotOwed, "null::text[]", "null::jsonb")
 
 const readBatchTemplate = `
 	with fresh as (
@@ -133,7 +154,7 @@ const readBatchTemplate = `
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, coalesce(e.owed_keys = ` + architectFactOnly + `, false),
-	       %[2]s, e.xmin::text
+	       %[2]s, %[3]s, e.xmin::text
 	from ranked r
 	cross join lateral (select candidate.*, candidate.xmin from events candidate where candidate.id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -156,8 +177,18 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
 	query := readBatchSQL
+	var architectCustodyUnavailable bool
 	if deps.ControllerDeliveryGate {
-		query = readBatchWithArchitectHandoversSQL
+		ready, err := architectCustodyReady(ctx, deps.Store.Pool)
+		if err != nil {
+			return nil, false, fmt.Errorf("read whether architect custody is available: %w", err)
+		}
+		if ready {
+			query = readBatchWithArchitectHandoversSQL
+		} else {
+			query = readBatchBeforeArchitectCustodySQL
+			architectCustodyUnavailable = true
+		}
 	}
 	rows, err := deps.Store.Pool.Query(ctx, query, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
 	if err != nil {
@@ -165,7 +196,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var item pendingEvent
+		item := pendingEvent{architectCustodyUnavailable: architectCustodyUnavailable}
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
@@ -196,6 +227,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&recordProject,
 			&item.architectOnly,
 			&item.architectHandoverSubjects,
+			&item.architectReoffers,
 			&item.rowVersion,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)

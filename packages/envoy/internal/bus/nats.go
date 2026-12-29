@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -2193,7 +2194,7 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 }
 
 func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return StoredAck{}, err
 	}
@@ -2216,7 +2217,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(item.Topic, item)
 	if err != nil {
 		return StoredAck{}, err
 	}
@@ -2405,6 +2406,22 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
+	if controllerDeliverySessionSubject(subject) {
+		item, readErr := listenerwire.DecodeDeliveryEnvelope(data)
+		if readErr != nil && (item.ValidateDispatchDeliveryClass() != nil ||
+			header.Get(ControllerDeliveryEpochHeader) != "" || RequiresControllerDeliveryClass(subject, item)) {
+			return StoredAck{}, errors.Join(ControllerDeliveryClassError(subject, item), readErr)
+		}
+		if err := validateDeliveryClass(subject, item); err != nil {
+			return StoredAck{}, err
+		}
+		if item.ControllerDelivery == contracts.ControllerDeliveryDeliberate {
+			return StoredAck{}, fmt.Errorf("a new deliberate broker envelope to %q must use dispatch_deliberate", subject)
+		}
+		if item.DispatchDeliveryClass() == contracts.ControllerDeliveryDeliberate && header.Get(ControllerDeliveryEpochHeader) != "" {
+			return StoredAck{}, ControllerDeliveryClassError(subject, item)
+		}
+	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
 	if err := c.lineFits(msg, muxReply); err != nil {
 		return StoredAck{}, err
@@ -2445,7 +2462,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err := checkSubject(subject); err != nil {
 		return err
 	}
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return err
 	}
@@ -2554,7 +2571,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return nil, err
 	}

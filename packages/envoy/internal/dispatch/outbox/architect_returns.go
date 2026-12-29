@@ -1,6 +1,10 @@
 package outbox
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 const architectReturnsWakePayload = "outbox_architect_returns"
 
@@ -43,6 +47,18 @@ const reopenArchitectReturnsSQL = `
 	select (select count(*) from processed), exists (select 1 from held)
 `
 
+func architectCustodyReady(ctx context.Context, db store.Queryer) (bool, error) {
+	var ready bool
+	err := db.QueryRow(ctx, `select to_regclass('public.outbox_architect_returns') is not null
+		and to_regclass('public.outbox_architect_acceptances') is not null
+		and exists (
+			select from pg_catalog.pg_attribute
+			where attrelid = to_regclass('public.outbox_architect_returns')
+			  and attname = 'retry_reason' and not attisdropped
+		)`).Scan(&ready)
+	return ready, err
+}
+
 func (o *Outbox) reopenArchitectReturns(ctx context.Context, hold fence) (processed int, held bool, err error) {
 	remaining := hold.Deadline().Sub(o.holdTime().Now())
 	if remaining <= 0 {
@@ -50,6 +66,9 @@ func (o *Outbox) reopenArchitectReturns(ctx context.Context, hold fence) (proces
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(remaining, recordTimeout))
 	defer cancel()
+	if ready, err := architectCustodyReady(ctx, o.deps.Store.Pool); err != nil || !ready {
+		return 0, err == nil, err
+	}
 	err = o.deps.Store.Pool.QueryRow(ctx, reopenArchitectReturnsSQL, publisherHold, o.instance, batchSize).Scan(&processed, &held)
 	return processed, held, err
 }

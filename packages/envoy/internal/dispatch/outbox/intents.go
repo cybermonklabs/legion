@@ -29,6 +29,8 @@ import (
 // destinations.seen and in events.published_destinations.
 const intentSubjectPrefix = "intent:"
 
+const searchIntakeIntentLane = model.IntentReasonSearchIntake + ":"
+
 // intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
 // intents and the age at which one is renewed, so a claim is never older than two of them
 // (Decision 1, plan v9 W4: at least every model.DeliveryClaimLapse / 3).
@@ -78,7 +80,11 @@ func intentRole(intent model.DeliveryIntent) string {
 // intentKey is the ordering destination key of intent: the addressee's agent subject for a
 // session target, or the resolved holder's agent subject for a role target (falling back to the
 // role topic when no holder is named).
+// Search keeps its own order so its reservation backlog cannot hold deliberately addressed mail.
 func intentKey(intent model.DeliveryIntent, roleHolder string) string {
+	if intent.Reason == model.IntentReasonSearchIntake {
+		return searchIntakeIntentLane + contracts.LegacyAgentSubject(intent.Addressee)
+	}
 	if role := intentRole(intent); role != "" {
 		if roleHolder != "" {
 			return contracts.LegacyAgentSubject(roleHolder)
@@ -178,6 +184,7 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		        and ` + unread + `
 		        and not ` + intentPastBoundOf("earlier") + `
 		        and earlier.target = d.target
+		        and (earlier.reason = '` + model.IntentReasonSearchIntake + `') = (d.reason = '` + model.IntentReasonSearchIntake + `')
 		        and coalesce(earlier.event_owner, '') = coalesce(d.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id)

@@ -3,22 +3,66 @@ package outbox
 import (
 	"context"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func routineRoleDelivery(item contracts.Envelope) bool {
-	lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
-	if !ok {
+func deliberateMentionCopy(event model.Event, key string) bool {
+	return key != "" && (event.Actor.Kind == "user" || event.Actor.Kind == "session")
+}
+
+func classifyOutboxRoleCopy(item contracts.Envelope, event model.Event, role string) contracts.Envelope {
+	if item.Source != "dispatch" || item.ControllerDelivery != "" || role == "" {
+		return item
+	}
+	switch {
+	case event.Type == model.ControllerFeedEventType:
+		// The publisher checks the canonical feed identity before exempting it.
+	case newAskAnswer(event) && slices.Contains(payloadStrings(event.Payload, "named_targets"), "role:"+role):
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	case event.Notify && ((event.Type != "message.created" && event.Type != "message.answered") || payloadString(event.Payload, "target") == ""):
+		item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+	}
+	return item
+}
+
+func validOutboxDeliveryClass(class string) bool {
+	return contracts.IsDispatchDeliveryClass(class) || class == contracts.ControllerDeliveryArchitect
+}
+
+func ordinaryOutboxDelivery(item contracts.Envelope) bool {
+	if item.Source != "dispatch" {
 		return false
 	}
-	claim, err := contracts.RoleClaimOf(lane)
-	return err == nil && bus.IsRoutineDispatchRoleCopy(item, claim.Role)
+	switch item.ControllerDelivery {
+	case contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch, contracts.ControllerDeliveryArchitect:
+		return true
+	default:
+		return false
+	}
+}
+
+func validateOutboxRoleDelivery(item contracts.Envelope) error {
+	if item.Source == "dispatch" && !validOutboxDeliveryClass(item.ControllerDelivery) {
+		if _, feed := bus.ControllerFeedOf(item); !feed {
+			return bus.ControllerDeliveryClassError(item.Topic, item)
+		}
+	}
+	return nil
+}
+
+func controllerDeliveryGateUnavailable(item contracts.Envelope, subject string) error {
+	return fmt.Errorf("cannot publish %s Dispatch event %q to %q while %s is off",
+		item.ControllerDelivery, item.EventID, subject, bus.ControllerDeliveryGateEnvVar)
 }
 
 func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string, item contracts.Envelope, messageID string) <-chan error {
+	if !deps.ControllerDeliveryGate {
+		return failedAnswer(controllerDeliveryGateUnavailable(item, subject))
+	}
 	publisher, ok := deps.Publisher.(interface {
 		PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error)
 	})

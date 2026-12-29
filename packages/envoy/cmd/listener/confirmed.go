@@ -68,6 +68,36 @@ func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, sub
 	return wait()
 }
 
+func ordinaryRoleDelivery(item contracts.Envelope) bool {
+	if item.Source != "dispatch" {
+		return false
+	}
+	switch item.DispatchDeliveryClass() {
+	case contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch, contracts.ControllerDeliveryArchitect:
+		return true
+	default:
+		return false
+	}
+}
+
+func validRoleForwardDelivery(subject string, item contracts.Envelope) bool {
+	class := item.DispatchDeliveryClass()
+	return item.ValidateDispatchDeliveryClass() == nil &&
+		(!bus.RequiresControllerDeliveryClass(subject, item) ||
+			contracts.IsDispatchDeliveryClass(class) || class == contracts.ControllerDeliveryArchitect)
+}
+
+func (cfg listenerDeliveryHandlerConfig) checkRoleForwardDelivery(subject string, item contracts.Envelope) error {
+	if !validRoleForwardDelivery(subject, item) {
+		return bus.ControllerDeliveryClassError(subject, item)
+	}
+	if ordinaryRoleDelivery(item) && !cfg.controllerDeliveryGate {
+		return fmt.Errorf("cannot forward %s Dispatch event %q to %q while %s is off",
+			item.DispatchDeliveryClass(), item.EventID, subject, bus.ControllerDeliveryGateEnvVar)
+	}
+	return nil
+}
+
 func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
@@ -551,7 +581,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		return
 	}
 	send.hold(first)
-	guarded := d.delivery.controllerDeliveryGate && bus.IsRoutineDispatchRoleCopy(item, role)
 	if send.settledBeforeForward(ctx, first.Entry) {
 		return
 	}
@@ -604,10 +633,14 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				send.refused(err)
 				return
 			}
+			if err := d.delivery.checkRoleForwardDelivery(subject, attempt); err != nil {
+				send.refused(err)
+				return
+			}
 			send.attempts++
 			var ack bus.StoredAck
 			var err error
-			if guarded {
+			if ordinaryRoleDelivery(attempt) {
 				bounded, cancel := clock.WithShownTimeout(d.clk(), ctx, window)
 				ack, err = d.delivery.client.PublishAutomaticEnvelope(bounded, send.holder, subject, attempt, msgID, keep)
 				cancel()

@@ -461,7 +461,10 @@ func messageToSession(frame roleframe.Frame, subject, session string) bool {
 
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, message bus.StoredMessage) error {
 	item := frame.Envelope()
-	if item.ControllerDelivery == bus.ControllerDeliveryArchitect {
+	if item.ValidateDispatchDeliveryClass() != nil {
+		return bus.ControllerDeliveryClassError(message.Subject, item)
+	}
+	if item.DispatchDeliveryClass() == bus.ControllerDeliveryArchitect {
 		streamID, err := cfg.client.StreamID(ctx)
 		if err != nil {
 			return err
@@ -470,13 +473,22 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 			SessionID: previous, StreamID: streamID, Sequence: message.Sequence, Handover: true, MessageID: message.MsgID,
 		})
 	}
-	guarded := item.ControllerDelivery != ""
+	var guarded bool
+	switch item.DispatchDeliveryClass() {
+	case contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch:
+		guarded = true
+	case "", contracts.ControllerDeliveryDeliberate:
+	default:
+		return bus.ControllerDeliveryClassError(message.Subject, item)
+	}
 	if len(message.HeaderBlock) != 0 {
 		header, err := nats.DecodeHeadersMsg(message.HeaderBlock)
 		if err != nil {
 			return fmt.Errorf("read delivery admission for handover of sequence %d: %w", message.Sequence, err)
 		}
-		guarded = guarded || header.Get(bus.ControllerDeliveryEpochHeader) != ""
+		if !guarded && header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+			return bus.ControllerDeliveryClassError(message.Subject, item)
+		}
 	}
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)

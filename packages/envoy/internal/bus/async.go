@@ -314,7 +314,7 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	if !StreamCaptures(subject) {
 		return nil, fmt.Errorf("bus: %w: %q", ErrNotCaptured, subject)
 	}
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +553,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return nil, err
 	}

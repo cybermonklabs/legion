@@ -228,7 +228,8 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			rig := newSizedRoutes(t)
 			rig.live(t, target, nil)
 			return rig.harness, routeSend(rig, sendRoute, bus.KeptRoleForSubject(2*time.Hour, role), contracts.LegacyAgentSubject(target),
-				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h"}, http.StatusAccepted)
+				map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h",
+					"controller_delivery": contracts.ControllerDeliveryDeliberate}, http.StatusAccepted)
 		}},
 		{"the forward retry", originCopyRoute, 1, sizedRetry},
 		{"the kept lane's drain", originCopyDrain, 1, drain},

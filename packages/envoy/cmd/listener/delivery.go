@@ -483,6 +483,16 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		message.finalize(false)
 		return
 	}
+	if item.DispatchDeliveryClass() == contracts.ControllerDeliveryDeliberate {
+		_, err := listenerwire.DecodeDeliveryEnvelope(message.data)
+		if err != nil || message.msg != nil && message.msg.Header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+			cfg.logger.Warn("listener role lane refused a delivery classification",
+				slog.String("topic", item.Topic), slog.String("event_id", item.EventID),
+				slog.Any("error", errors.Join(bus.ControllerDeliveryClassError(message.subject, item), err)))
+			message.finalize(false)
+			return
+		}
+	}
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}

@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -141,8 +142,8 @@ func TestAPrivateChildFactWaitsForAnArchitectWhoCanReadIt(t *testing.T) {
 func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 	t.Helper()
 	ctx := t.Context()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
+	rig := newRoleRig(t)
+	database, broker := rig.database, rig.broker
 	seedIssue(t, database, "TT-1", new("session:limited"))
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -162,9 +163,9 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 		IssueKey: new("TT-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: map[string]any{contracts.DispatchChildKeyField: "PRIV-1", "from": "todo", "to": "in_progress"},
 	})
-	publisher := &recordingPublisher{}
 	expanded := false
-	deps := Deps{Store: database, Broker: broker, Publisher: publisher, Sessions: architectScopeReader{
+	deps := rig.guardedDeps(t, nil)
+	deps.Sessions = architectScopeReader{
 		read: func(_ context.Context, holder string) (roleresolution.SessionEntry, error) {
 			projects := []string{"TT"}
 			if expanded && holder == next {
@@ -172,7 +173,7 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 			}
 			return roleresolution.SessionEntry{Projects: projects, BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}, nil
 		},
-	}}
+	}
 	outbox := holding(t, deps)
 	outbox.scan(ctx, unfenced{})
 	var owed, reached []string
@@ -185,10 +186,20 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 	ownerTopics := []string{"notifications.dispatch.issue.TT-1.child.status", "notifications.dispatch.issue.TT.TT-1.child.status"}
 	topics := func() []string {
 		var got []string
-		for _, envelope := range publisher.all() {
-			got = append(got, envelope.Topic)
+		for sequence := uint64(1); ; {
+			message, err := rig.client.NextStoredMessage(ctx, "notifications.>", sequence)
+			if errors.Is(err, natsgo.ErrMsgNotFound) {
+				return got
+			}
+			if err != nil {
+				t.Fatalf("read notification subjects from sequence %d: %v", sequence, err)
+			}
+			if !strings.HasPrefix(message.Subject, bus.ControllerDeliveryPermits) &&
+				!strings.HasPrefix(message.Subject, bus.ControllerDeliveryDuplicates) {
+				got = append(got, message.Subject)
+			}
+			sequence = message.Sequence + 1
 		}
-		return got
 	}
 	if got := topics(); published || !slices.Equal(owed, []string{model.OwedIssueArchitect}) || !slices.Equal(got, ownerTopics) {
 		t.Fatalf("private fact reached %v, published=%t, owed=%v. Want only %v with custody retained", got, published, owed, ownerTopics)
@@ -235,7 +246,7 @@ func TestAPrivateChildFactKeepsItsOrdinaryRoleRoute(t *testing.T) {
 		IssueKey: new("TT-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: map[string]any{contracts.DispatchChildKeyField: "PRIV-1", "from": "in_progress", "to": "done"},
 	})
-	holding(t, rig.deps()).scan(ctx, unfenced{})
+	holding(t, rig.guardedDeps(t, nil)).scan(ctx, unfenced{})
 	if got := recv.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(fact.ID) {
 		t.Fatalf("the scoped ordinary role holder received %v, want the private child fact %d", got, fact.ID)
 	}
@@ -267,7 +278,7 @@ func TestATopLevelWorkCommentReachesItsArchitectWithoutAPrimaryDocument(t *testi
 		Payload: map[string]any{"id": post, "body": "The repaired pipeline reached staging."},
 	})
 
-	holding(t, rig.deps()).scan(ctx, unfenced{})
+	holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder})).scan(ctx, unfenced{})
 	if got := controller.receivedNow(t, rig.client); len(got) != 0 {
 		t.Fatalf("controller got %d copies of the work comment, want none", len(got))
 	}
@@ -292,7 +303,7 @@ func TestATopLevelWorkCommentWaitsForANonControllerArchitect(t *testing.T) {
 
 	listener := newStandInListener(t, map[string]string{feedHolder: answersStored}, nil)
 	handler, background := relayAPI(t, rig.database, rig.broker, listener.url)
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, map[string]string{feedRole: feedHolder})
 	deps.Intents = background.RelayIntent
 	outbox := holding(t, deps)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -371,7 +382,7 @@ func TestAWorkReplyReachesItsArchitectWhenTheOldRouteNamesAController(t *testing
 		Payload: map[string]any{"id": reply, "reply_to": root, "body": "The pipeline finished staging."},
 	})
 
-	holding(t, rig.deps()).scan(ctx, unfenced{})
+	holding(t, rig.guardedDeps(t, map[string]string{feedRole: feedHolder})).scan(ctx, unfenced{})
 	if got := controller.receivedNow(t, rig.client); len(got) != 0 {
 		t.Errorf("controller got %d automatic replies, want zero", len(got))
 	}
@@ -381,13 +392,13 @@ func TestAWorkReplyReachesItsArchitectWhenTheOldRouteNamesAController(t *testing
 }
 
 type publisherBeforeWindow struct {
-	Publisher
+	*envoybustest.Client
 	beforeWindow func()
 }
 
 func (p publisherBeforeWindow) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	p.beforeWindow()
-	return p.Publisher.WindowUntil(deadline)
+	return p.Client.WindowUntil(deadline)
 }
 
 func TestAReplyStillReachesItsAuthorWhoClaimsControllerJustBeforePublish(t *testing.T) {
@@ -407,7 +418,7 @@ func TestAReplyStillReachesItsAuthorWhoClaimsControllerJustBeforePublish(t *test
 	})
 	deps := rig.deps()
 	claimed := false
-	deps.Publisher = publisherBeforeWindow{Publisher: deps.Publisher, beforeWindow: func() {
+	deps.Publisher = publisherBeforeWindow{Client: rig.client, beforeWindow: func() {
 		if !claimed {
 			rig.claim(t, feedRole, feedHolder, entry)
 			claimed = true
@@ -443,7 +454,7 @@ func TestAnAgentCommentAnswerReachesItsAuthorWhoClaimsTheFirstControllerRoleBefo
 		t.Fatalf("write selection before the first controller claim = %+v (%v), want the addressed author's session", selected, err)
 	}
 	claimed := false
-	deps.Publisher = publisherBeforeWindow{Publisher: deps.Publisher, beforeWindow: func() {
+	deps.Publisher = publisherBeforeWindow{Client: rig.client, beforeWindow: func() {
 		if !claimed {
 			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 			claimed = true
@@ -623,12 +634,15 @@ func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 			const issue, successor = "TT-1", "ses_fact_architect_successor"
 			entry := roleresolution.SessionEntry{SelfSubscribed: true}
 			var route *string
+			initialControllers := map[string]string{}
 			if tc.late {
 				rig.claim(t, "work-architect", feedHolder, entry)
 				route = new("session:" + feedHolder)
 			} else {
 				rig.claim(t, feedRole, feedHolder, entry)
+				initialControllers[feedRole] = feedHolder
 			}
+			gate := rig.serveDeliveryAuthority(t, initialControllers)
 			controller := rig.receiver(t, feedHolder)
 			architect := rig.receiver(t, successor)
 			seedIssue(t, rig.database, issue, route)
@@ -659,11 +673,15 @@ func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 			})
 
 			deps := rig.deps()
+			deps.ControllerDeliveryGate = true
 			claimed := !tc.late
 			if tc.late {
-				deps.Publisher = publisherBeforeWindow{Publisher: deps.Publisher, beforeWindow: func() {
+				deps.Publisher = publisherBeforeWindow{Client: rig.client, beforeWindow: func() {
 					if !claimed {
-						rig.claim(t, feedRole, feedHolder, entry)
+						if err := rig.claimWithDeliveryAuthority(ctx, gate, feedRole, feedHolder, entry); err != nil {
+							t.Error(err)
+							return
+						}
 						claimed = true
 					}
 				}}

@@ -91,6 +91,9 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			call := func(t *testing.T, text string) *httptest.ResponseRecorder {
 				fields := maps.Clone(row.fields)
+				if row.dispatch {
+					fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
+				}
 				fields["message"] = text
 				return inventoryMessageCall(t, rig.mux, row.path, fields, row.dispatch, principal)
 			}
@@ -118,7 +121,11 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					}
 				}
 			} else {
-				size, headers := inventoryEnvelopeBytes(t, row.path, row.fields, calibration)
+				fields := maps.Clone(row.fields)
+				if row.dispatch {
+					fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
+				}
+				size, headers := inventoryEnvelopeBytes(t, row.path, fields, calibration)
 				overhead, headerBytes = size-len(calibration), headers
 				subject, _ = row.fields["topic"].(string)
 				if subject == "" {
@@ -293,12 +300,14 @@ func inventoryEnvelopeBytes(t *testing.T, path string, fields map[string]any, te
 		}
 		item = contracts.AgentSendEnvelope(request.TargetSession, "", listenerMessage(request.MessageBody, contracts.ExpectsReplyUnset))
 		item.Role = request.Role
+		item.ControllerDelivery = request.ControllerDelivery
 	} else {
 		var request listenerwire.PublishRequest
 		if err := json.Unmarshal(encoded, &request); err != nil {
 			t.Fatal(err)
 		}
 		item = contracts.MessageEnvelope(listenerMessage(request.MessageBody, contracts.ExpectsReplyUnset), request.Topic, bus.PublishDedupePrefix+id.New())
+		item.ControllerDelivery = request.ControllerDelivery
 	}
 	headerBytes := 0
 	if path == "send" && contracts.DedupeKeyNamesTheUpstreamEvent(item) {

@@ -1715,6 +1715,9 @@ func (d *destinations) addDirectSession(sessionID, label, id string, routine boo
 	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
 	if routine {
 		dest.routineSession = sessionID
+		dest.controllerDelivery = contracts.ControllerDeliveryRoutine
+	} else {
+		dest.controllerDelivery = contracts.ControllerDeliveryDeliberate
 	}
 	d.markPostIntentCopy(&dest)
 	if sessionID == d.messageReplyRecipient {
@@ -1726,6 +1729,7 @@ func (d *destinations) addDirectSession(sessionID, label, id string, routine boo
 			if existing.subject == dest.subject {
 				if !routine {
 					existing.routineSession = ""
+					existing.controllerDelivery = contracts.ControllerDeliveryDeliberate
 				}
 				return existing
 			}
@@ -1786,6 +1790,7 @@ func eventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr
 			dest := &d.list[index]
 			if dest.routineSession != "" && slices.Contains(d.addressedReplies[:], dest.routineSession) {
 				dest.routineSession = ""
+				dest.controllerDelivery = contracts.ControllerDeliveryDeliberate
 			}
 		}
 		if d.copyErr != nil {

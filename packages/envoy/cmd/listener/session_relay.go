@@ -752,6 +752,9 @@ type relayFrame struct {
 	probeReceipt   bool
 	probeFeedTaken bool
 	nakUntil       time.Time
+	architectID    string
+	architectTaken bool
+	architectHeld  bool
 	noticeReply    string
 	receipt        bus.KeptReceipt
 	feed           bus.ControllerFeedID
@@ -2039,6 +2042,10 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	if incarnation == probeMatches {
 		if frame.probeFeedTaken {
 			nakUntil = m.settleControllerFeedReceipt(bus.WithLockHeld(callCtx), frame)
+		} else if frame.architectTaken {
+			nakUntil = m.settleArchitectAcceptance(bus.WithLockHeld(callCtx), frame)
+		} else if frame.architectHeld {
+			nakUntil = m.settleArchitectWithheld(bus.WithLockHeld(callCtx), frame)
 		} else if frame.probeReceipt {
 			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
 		} else {
@@ -2536,19 +2543,42 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID stri
 	verdict := framePasses()
 	if !afterTakeover {
 		if verdict = m.edgeWithholds(sessionID, msg); verdict.action != framePass {
-			return verdict, roleFrameResult{}
+			return m.keepWithheldArchitect(ctx, sessionID, streamID, msg, verdict), roleFrameResult{}
 		}
 	}
 	if taken := m.takeOverFrame(ctx, sessionID, streamID, msg, reserve); taken.handled {
 		return verdict, taken
 	}
 	if afterTakeover {
-		verdict = m.edgeWithholds(sessionID, msg)
+		verdict = m.keepWithheldArchitect(ctx, sessionID, streamID, msg, m.edgeWithholds(sessionID, msg))
 	}
 	if verdict.action == framePass {
 		verdict = m.controllerDeliveryFrame(ctx, sessionID, streamID, msg)
 	}
 	return verdict, roleFrameResult{}
+}
+
+func (m *sessionRelays) keepWithheldArchitect(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, verdict frameVerdict) frameVerdict {
+	if (verdict.action != frameDrop && verdict.action != frameAnswerUnknown) || msg.Subject != contracts.LegacyAgentSubject(sessionID) {
+		return verdict
+	}
+	var item contracts.Envelope
+	if json.Unmarshal(msg.Data, &item) != nil || item.ControllerDelivery != bus.ControllerDeliveryArchitect {
+		return verdict
+	}
+	if _, valid := bus.ControllerArchitectEventID(msg.Subject, item); !valid || verdict.action != frameDrop {
+		return frameGivesBack()
+	}
+	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
+	defer cancel()
+	if err := returnControllerArchitectCopy(ctx, m.cfg.client, m.machineID, m.cfg.edge != nil, bus.ControllerArchitectReturnRequest{
+		SessionID: sessionID, StreamID: streamID, Sequence: msg.StreamSeq, PrivacyDenied: true,
+	}); err != nil {
+		m.logger.Warn("could not return an architect notice withheld by the project scope check",
+			slog.String("session_id", sessionID), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
+		return frameGivesBack()
+	}
+	return verdict
 }
 
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -2650,6 +2680,14 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	}
 	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
 		frame.receipt = receipt
+	}
+	if msg.Subject == contracts.LegacyAgentSubject(run.sessionID) && bytes.Contains(msg.Data, []byte(`"architect"`)) {
+		var item contracts.Envelope
+		if json.Unmarshal(msg.Data, &item) == nil {
+			if _, valid := bus.ControllerArchitectEventID(msg.Subject, item); valid {
+				frame.architectID = msg.Header.Get(nats.MsgIdHdr)
+			}
+		}
 	}
 	if msg.Subject == contracts.LegacyAgentSubject(run.sessionID) && bytes.Contains(msg.Data, []byte(`\"controller.feed\"`)) {
 		var item contracts.Envelope
@@ -3001,10 +3039,15 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
+	architectWithheld := live && !notice && m.cfg.edge != nil && frame.architectID != "" &&
+		reply == bus.RelayReplyDone && countedWithheld && reason == withheldProjectNotHeld &&
+		msg.Header.Get(relayHeaderWithheld) == "true"
 	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
 		countedWithheld, reason = true, refusalTooLarge
 	}
-	m.replyCountedLocked(receipt.relay, receipt.identity, reply, countedWithheld, reason)
+	if !architectWithheld {
+		m.replyCountedLocked(receipt.relay, receipt.identity, reply, countedWithheld, reason)
+	}
 	var completed session.ExpiryKey
 	switch {
 	case live:
@@ -3012,11 +3055,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	case receipt.identity != nil:
 		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
 	}
-	if reply == bus.RelayReplyDone {
+	if reply == bus.RelayReplyDone && !architectWithheld {
 		receipt.relay.expiryAnsweredLocked(completed)
 	}
 	var write *answerWrite
-	if reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed) {
+	if reply == bus.RelayReplyDone && !architectWithheld && m.expiryAnswerCounts(sessionID, completed) {
 		write = m.writeAnswerLocked(sessionID, completed, live)
 	}
 	if !live {
@@ -3049,10 +3092,12 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		frame.architectTaken = !notice && !withheld && frame.architectID != ""
+		frame.architectHeld = architectWithheld
 		if signedFeed {
 			frame.feedProof = feedProof
 		}
-		if (owesReceipt || feedTaken || write != nil) && !frame.probed {
+		if (owesReceipt || feedTaken || frame.architectTaken || frame.architectHeld || write != nil) && !frame.probed {
 			m.lines.Add()
 		}
 	}
@@ -3092,6 +3137,16 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				defer m.lines.Done()
 				m.settleControllerFeedReceipt(context.Background(), frame)
 			}()
+		case frame.architectTaken:
+			go func() {
+				defer m.lines.Done()
+				m.settleArchitectAcceptance(context.Background(), frame)
+			}()
+		case frame.architectHeld:
+			go func() {
+				defer m.lines.Done()
+				m.settleArchitectWithheld(context.Background(), frame)
+			}()
 		case owesReceipt:
 			go func() {
 				defer m.lines.Done()
@@ -3121,6 +3176,28 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
 		}()
 	}
+}
+
+func (m *sessionRelays) settleArchitectAcceptance(parent context.Context, frame *relayFrame) time.Time {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
+	defer cancel()
+	request := bus.ControllerArchitectReturnRequest{
+		SessionID: frame.run.sessionID, StreamID: frame.streamID, Sequence: frame.streamSeq, MessageID: frame.architectID,
+	}
+	answer, err := callArchitectDelivery[bus.ControllerArchitectReturnAnswer](ctx, m.cfg.client, m.machineID, m.cfg.edge != nil,
+		bus.ControllerDeliveryAcceptArchitectOperation, request)
+	if err == nil && !answer.Recorded {
+		err = errors.New("Dispatch did not record architect acceptance")
+	}
+	if err != nil {
+		m.logger.Warn("could not record an architect notice accepted by its session",
+			slog.String("session_id", request.SessionID), slog.Uint64("sequence", request.Sequence), slog.Any("error", err))
+		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+		return m.clk().Now().Add(delay)
+	}
+	m.acknowledgeAnswered(frame)
+	return time.Time{}
 }
 
 func (m *sessionRelays) settleProofLocked(sessionID, token string) *relaySendProof {

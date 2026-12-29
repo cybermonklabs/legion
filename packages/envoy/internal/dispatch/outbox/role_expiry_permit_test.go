@@ -150,6 +150,56 @@ func TestAnExpirySendHeldAtBrokerCommitCannotReachANewController(t *testing.T) {
 	}
 }
 
+func (r *roleRig) guardedDeps(t *testing.T, holders map[string]string) Deps {
+	t.Helper()
+	r.serveDeliveryAuthority(t, holders)
+	deps := r.deps()
+	deps.ControllerDeliveryGate = true
+	return deps
+}
+
+func (r *roleRig) serveDeliveryAuthority(t *testing.T, holders map[string]string) *store.ControllerDeliveryGate {
+	t.Helper()
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(r.conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(ctx, bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := stream.CachedInfo().Config
+	cfg.AllowAtomicPublish = true
+	if _, err := js.UpdateStream(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	gate := store.NewControllerDeliveryGate(r.database.Pool)
+	if err := gate.Initialize(ctx, holders); err != nil {
+		t.Fatal(err)
+	}
+	serveExpiryPermitAuthority(t, ctx, r.client, gate)
+	return gate
+}
+
+func (r *roleRig) claimWithDeliveryAuthority(ctx context.Context, gate *store.ControllerDeliveryGate, role, holder string, entry roleresolution.SessionEntry) error {
+	change := listenerwire.ControllerClaimChange{
+		ID: "fixture-controller-claim-" + role, Role: role, Key: role, NewHolder: holder,
+		Value: []byte(`{"holder_session_id":"` + holder + `"}`),
+	}
+	permits, err := gate.BeginClaimChange(ctx, change)
+	if err != nil {
+		return err
+	}
+	if len(permits) != 0 {
+		return fmt.Errorf("fixture controller claim for %s met %d active reservations", holder, len(permits))
+	}
+	if err := r.claimUnder(role, holder, entry); err != nil {
+		return err
+	}
+	return gate.CompleteClaimChange(ctx, role, change.ID, holder)
+}
+
 func serveExpiryPermitAuthority(t *testing.T, ctx context.Context, client *bus.Client, gate *store.ControllerDeliveryGate) {
 	t.Helper()
 	sub, err := client.ServeControllerDelivery(ctx, func(ctx context.Context, operation string, body []byte) bus.ControllerDeliveryAnswer {
