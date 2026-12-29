@@ -45,7 +45,9 @@ func (c *CIIntake) recordCopyFetches(ctx context.Context, messages []bus.CIMessa
 // handover waits for the new holder's watch rather than deadlocking with it. The watch may rightly
 // hold the row past the role's default statement_timeout, so the wait lifts it (store.ExecLockWait).
 func lockCopyPosition(ctx context.Context, q store.LockWaiter, positionKey string) error {
-	return store.ExecLockWait(ctx, q, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, positionKey)
+	b := &pgx.Batch{}
+	b.Queue(`select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, positionKey)
+	return q.SendBatch(ctx, b).Close()
 }
 
 // clearCopyFetches deletes, in the transaction that commits their apply, the rows of the copies
