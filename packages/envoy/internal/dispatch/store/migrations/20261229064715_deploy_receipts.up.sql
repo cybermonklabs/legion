@@ -64,3 +64,20 @@ insert into deploy_current (repo, program, deploy_id)
 select distinct on (repo, program) repo, program, id
 from deploys
 order by repo, program, deployed_at desc, id desc;
+
+-- dispatch_reader reads a column only once a migration grants it by name
+-- (20261224052013_dispatch_reader_columns), and none of these columns holds a credential: a
+-- repository, a program, a deploys row id, an Apply's workflow identifiers, its archive digest,
+-- what the write observed about the order, and two times. The block returns where the role is absent,
+-- as every migration that grants it does.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (repo, program, deploy_id) on public.deploy_current to dispatch_reader;
+  grant select (deploy_id, repo, program, origin_repository_id, run_id, run_attempt, record_key,
+    archive_digest, order_outcome, stored_at) on public.deploy_receipts to dispatch_reader;
+  grant select (singleton, switched_at) on public.deploy_current_switch to dispatch_reader;
+end
+$$;

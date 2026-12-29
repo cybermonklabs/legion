@@ -5,7 +5,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 ISOLATED = {
-    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
+    "store_down_files_oldest_test": "TestEveryDownFileOfTheOldestMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_earlier_test": "TestEveryDownFileOfTheEarlierMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_later_test": "TestEveryDownFileOfTheLaterMigrationsRestoresTheSchemaBeforeItsUp",
+    "store_down_files_newest_test": "TestEveryDownFileOfTheNewestMigrationsRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
