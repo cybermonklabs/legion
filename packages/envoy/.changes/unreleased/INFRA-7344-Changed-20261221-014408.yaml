@@ -44,8 +44,12 @@ body: |-
   item once a copy reached the session, and that of a marked event from the write's commit. A message stays listed after a Retry in another mode replaces its attempt,
   until a later attempt's receipt. A message's reply routes refuse, with `400 INVALID_MESSAGE`, an
   error in the exact words that Dispatch writes for a replaced attempt, so a session cannot keep a
-  message that failed on its list. A `/` or `!` command that a person sent to the session itself as
-  a steer or an aside, outside a broadcast copy's thread, has the `command_outcome` `not_known`
+  message that failed on its list. A session's reply to a mention or a message commits the receipt of
+  the attempt it answers (`comment.delivery` or `message.delivery`), where no receipt has said yet
+  that the listener took that attempt for the session. So the event log holds one more event for
+  such a reply. The reply's `write_recipients` does not name it. A `/` or `!` command that a person
+  sent to the session itself as a steer or an aside, outside a broadcast copy's thread, has the
+  `command_outcome` `not_known`
   until its outcome is recorded. Any other Retry's delivery is listed once the listener takes it. A
   copy to a role adds no item to any session's answers, and the holder's taken attempt stays an item
   of the holder's. At a past time the read no longer leaves out `items` and `total`.
