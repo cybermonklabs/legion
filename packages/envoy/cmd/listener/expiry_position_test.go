@@ -131,6 +131,72 @@ func TestAMessageAnsweredWhileItsJudgementIsWrittenIsNotOwed(t *testing.T) {
 	}
 }
 
+// The answer's write lands between a judgement's look at the record and its write, so the judgement tries again with
+// what it had noted. The listener ends before it takes that back.
+func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
+	t.Parallel()
+	probe := &bucketWriteProbe{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	lost := rig.store(t, rig.inbox())
+	rig.setClock(rig.storedAt(t, lost).Add(20 * time.Hour))
+	read, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	standIn := rig.attach(t, answerReceived)
+	frames := standIn.receive(t, 2)
+	rig.awaitStartJudged(t)
+	told := rig.comeBack(t, expiryReturn{confirms: true})
+	if told.key == nil {
+		t.Fatalf("UNKNOWN: the message at %d expired unread and the answer names no notice: %s", lost, told.raw)
+	}
+	key := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: read}
+	if owed := rig.readExpiry(t, rig.sessionID); !owed.Owes(key) {
+		t.Fatalf("UNKNOWN: the record owes %v, want the message at %d that waits for its answer", expirySequences(owed.Owed), read)
+	}
+
+	var writes atomic.Int32
+	probe.set(func() {
+		probe.beforeSend = func(_, sessionID string) error {
+			if sessionID != rig.sessionID {
+				return nil
+			}
+			switch n := writes.Add(1); {
+			case n == 1:
+				standIn.reply(frames[0], bus.RelayReplyDone)
+				awaitAckState(t, rig.consumers, rig.sessionID, 1, read)
+				testwait.Eventually(t, "the write of the answer to land", func() bool {
+					record := rig.readExpiry(t, rig.sessionID)
+					return !record.Owes(key)
+				})
+			case n > 3:
+				return errWalkEnded
+			}
+			return nil
+		}
+	})
+	confirmed := session.ExpiryKey(*told.key)
+	_, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), &confirmed, nil)
+	if n := writes.Load(); n < 3 {
+		t.Fatalf("UNKNOWN: the record was written %d times (%v), want the judgement's first try, the answer and the second try", n, err)
+	}
+	if owed := rig.readExpiry(t, rig.sessionID); owed.Owes(key) {
+		t.Errorf("the session answered the message at %d between two tries of a judgement, and its record owes %v", read, expirySequences(owed.Owed))
+	}
+
+	rig.relays.setOwned(false)
+	standIn.close()
+	next := rig.nextListener(t)
+	next.ageOut(t, waits)
+	answer := next.comeBack(t, expiryReturn{confirms: true})
+	if answer.key == nil {
+		t.Fatalf("the message at %d expired unread and the next listener names no notice: %s", waits, answer.raw)
+	}
+	if named := next.reported(t, next.sessionID, *answer.key); slices.Contains(named, key) {
+		t.Errorf("the next listener's notice names %+v, want no message that the session has read", named)
+	}
+}
+
 // A purge leaves the consumer's acknowledgement floor behind the messages that the session answers next, if it removed
 // mail that had been handed out twice. Mail that leaves by its age does not. The listener reads that floor as mail that
 // it cannot vouch for, so it can tell of a possible loss that was none.

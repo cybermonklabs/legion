@@ -269,7 +269,7 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, r
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
 		}
-		record.Expiry.Reconcile(m.writtenExpiry(read))
+		record.Expiry.Reconcile(m.writtenExpiry(sessionID, read))
 		return nil
 	})
 	if err != nil {
