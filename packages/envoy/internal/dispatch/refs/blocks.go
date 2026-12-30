@@ -1429,9 +1429,8 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	restore()
-	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
-		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
-	`, kind, ownerKey, ids)
+	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey),
+		`select embedding_windows_dequeue($1, $2, $3::text[])`, kind, ownerKey, ids)
 	return nil
 }
 
