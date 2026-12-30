@@ -916,11 +916,15 @@ func TestAClientThatTakesSlowlyStaysConnected(t *testing.T) {
 }
 
 func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
-	for method, params := range map[string]any{
-		"session/unknown":              map[string]any{},
-		legionacp.MethodSessionHistory: map[string]any{"sessionId": session, "from": 1, "to": 3},
+	for name, tc := range map[string]struct {
+		method string
+		params any
+	}{
+		"a refusal":                   {"session/unknown", map[string]any{}},
+		"a part with the newest line": {legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 3}},
+		"a part of older lines":       {legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 1}},
 	} {
-		t.Run(method, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := opened(t)
 				c := r.dial()
@@ -931,7 +935,7 @@ func TestAnAnswerComesAfterTheLinesBeforeIt(t *testing.T) {
 				r.says("one")
 				synctest.Wait()
 				r.says("two", "three")
-				asked := c.ask(method, params)
+				asked := c.ask(tc.method, tc.params)
 				synctest.Wait()
 				c.listen()
 				if got := texts([]line{c.line(), c.line(), c.line()}); got != "one two three" {
@@ -1182,8 +1186,15 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		r.update(session, `{"sessionUpdate":"current_mode_update","currentModeId":"auto"}`)
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
+		offered := call[struct {
+			Can struct {
+				Meta map[string]legionacp.ExtensionSet `json:"_meta"`
+			} `json:"agentCapabilities"`
+		}](r.connect(), acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1}).Can.Meta[legionacp.KeyExtensions]
+		var used strings.Builder
 		asks := func(request string) {
 			t.Helper()
+			used.WriteString(strings.ReplaceAll(request, "L/", "dev.theorem.legion/"))
 			if _, err := conn.Write([]byte(strings.ReplaceAll(request, "L/", "dev.theorem.legion/") + "\n")); err != nil {
 				t.Fatal(err)
 			}
@@ -1209,6 +1220,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			if texts[0] != texts[1] {
 				t.Fatalf("the hub sent\n%s\nwant\n%s", texts[0], texts[1])
 			}
+			used.WriteString(texts[0])
 		}
 
 		asks(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}`)
@@ -1216,6 +1228,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			"auth":{},"mcpCapabilities":{},"promptCapabilities":{},"sessionCapabilities":{},"_meta":{"dev.theorem.legion":{"version":1,
 				"methods":["session/attach","_session/history"],"requests":["L/actingFor","L/access"],"update":["L/line","L/turn"],
 				"prompt":[],"notifications":[],"newSession":[],"loadSession":[]}}}}}`)
+		used.Reset()
 		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
 		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/state":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"},"_meta":{"L/line":3,"L/at":946684800000}}]}}}`)
@@ -1237,6 +1250,12 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
 		r.hub.Close("stopped")
 		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
+
+		for _, word := range slices.Concat(offered.Methods, offered.Requests, offered.Update) {
+			if !strings.Contains(used.String(), `"`+word+`"`) {
+				t.Errorf("the hub offers %s, and nothing here shows it", word)
+			}
+		}
 	})
 }
 

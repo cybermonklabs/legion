@@ -62,12 +62,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Each `session/update` of the program and each start and end of a turn gets a number, the same for every client, so a client that joins late or again asks for exactly the lines that it does not have.
   The lines are in unlinked files, and memory holds where each one ends, so a slow client holds up neither the program nor another client, and it loses its connection when the launcher can write nothing to it for 30 seconds.
   (The kernel takes the next bytes only when there is room for some 30 KB of them, so a client that is behind must read that much in this time.)
-  At the end of the run each client has 5 seconds for the rest.
+  At the end of the run each client has at least 5 seconds for the rest, and the end of the session is its last line, also when the journal cannot be saved.
   The hub keeps at most 128 MiB of them, on the disk with the role's journal, and drops the oldest quarter at that size.
   When that disk is full, it drops all but the newest quarter, and a line that still finds no room is lost and its number stays free: the agent goes on.
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
   A compaction whose end the program did not send before it ended gets a line that says it failed.
+  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes a connection that says that it may write.
