@@ -213,7 +213,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_checksums_and_local_worker_tags(self):
         for filename, job, step_name, directory, assets in (
             ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"}),
             ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
@@ -253,6 +253,26 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         step("worker_version", "true")
         step("worker_version", "true", "true")
         self.assertEqual(calls.read_text().splitlines(), [f"copy docker://{WORKER_IMAGE}@{IMAGE_DIGEST} docker://{WORKER_IMAGE}:{version}"])
+
+    def test_the_listener_release_is_not_created_without_each_grant(self):
+        [publish] = [step["run"] for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
+                     if step.get("name") == "Publish the Listener archives and grants"]
+        grants = ("dispatch-grant.json", "listener-grant.json")
+        for missing in grants:
+            with self.subTest(missing=missing):
+                root = self.work / missing
+                assets, create, created = root / "assets", root / ".github/scripts/release-create.sh", root / "created"
+                assets.mkdir(parents=True)
+                create.parent.mkdir(parents=True)
+                for name in {"legion-envoy-amd64.tar.gz", *grants} - {missing}:
+                    (assets / name).write_text(name)
+                create.write_text('#!/bin/sh\ntouch "$CREATED"\n')
+                create.chmod(0o755)
+                env = os.environ | {"GITHUB_WORKSPACE": str(root), "VERSION": "1.2.3", "CREATED": str(created)}
+                run = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", publish], cwd=root, env=env, capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(missing, run.stderr)
+                self.assertFalse(created.exists())
 
     def test_listener_latest_never_moves_backwards(self):
         [step] = [step for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"] if step.get("name") == "Advance the latest Listener image"]
@@ -317,7 +337,7 @@ esac
         listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
         [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
                       and step.get("with", {}).get("path") == "assets" and "pattern" in step["with"]]
-        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and Dispatch grant"]
+        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and grants"]
         root = self.work / "writer"
         envoy = root / build["working-directory"]
         envoy.mkdir(parents=True)
@@ -392,7 +412,7 @@ esac
             destination = assets if download["with"].get("merge-multiple") else assets / arch
             destination.mkdir(exist_ok=True)
             shutil.copy(archive, destination)
-        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
+        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"):
             (assets / name).write_text(name)
         create = published / ".github/scripts/release-create.sh"
         create.parent.mkdir(parents=True)
