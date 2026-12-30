@@ -34,6 +34,7 @@ fn own(says: Says, since: u64) -> Option<Box<Own>> {
         changed: all(says.changed),
         seen: all(says.seen),
         listed: all(says.listed),
+        lists: None,
         began: says.time.map(|(began, _)| at(began)),
         ended: says.time.map(|(_, ended)| at(ended)),
     }))

@@ -755,6 +755,12 @@ pub struct Own {
     /// The directories that it made and listed after that: whoever makes or removes an entry there changes what it saw.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listed: Vec<String>,
+    /// Every directory whose names it read, whoever made it, also by a program that it started. Not one whose names it read only
+    /// before it changed anything there itself, if what it read was then still there, and is there at the end but for its own. All of
+    /// it is left out where nobody knows all of them. It says nothing without `ended`, and a directory that changed later than 10 ms
+    /// before that was changed by somebody else: whoever compares names at the end takes `ended` before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lists: Option<Vec<String>>,
     /// A moment before it did anything, in nanoseconds of the system clock. Where it is left out, the one counts at which the
     /// engine gave the unit out: units of one request that run one after the other then all count as run at the same time.
     #[serde(default, skip_serializing_if = "Option::is_none")]

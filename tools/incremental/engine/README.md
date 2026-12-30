@@ -284,6 +284,13 @@ Use them only if the new result is the same as one from nothing.
   A directory that it only made ends with `/`; any other path stands for all below it too.
   `/` alone stands for every place: say that for a unit that wrote where you do not know.
   `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
+  `lists` has every directory whose names the unit read, whoever made it, also by a program that it started.
+  A directory need not be named if the unit read its names only before it changed anything there itself, those names were still there right before that change, and they are there at the end but for its own.
+  Leave `lists` out where you do not know all of them, and give `ended` with it: without that it says nothing.
+  A directory that changed later than 10 ms before `ended` was changed by somebody else, so take `ended` before you compare names at the end.
+  With it, what a unit adds to a directory that it needs from another unit does not start it again, as long as all else in there is what it was given and it did not read the names of the directory to which it added.
+  Those names can have had one of somebody else for a while, and the addition hides that.
+  The next run puts the needed directory back as the other unit made it, without the addition.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
   Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.

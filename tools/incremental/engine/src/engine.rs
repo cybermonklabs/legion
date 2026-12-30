@@ -432,8 +432,8 @@ struct Held {
     moved: bool,
     /// The first question of that whose answer the unit did not change itself, as far as it says.
     meanwhile: Option<Question>,
-    /// What it says that it changed ([`Own::changed`]).
-    changed: Vec<String>,
+    /// What it says of its own changes.
+    own: Own,
     /// How many answers the recorder saw it get. They are the first of those that the engine has beside its own word.
     recorded: usize,
 }
@@ -1320,7 +1320,7 @@ impl<'a> Engine<'a> {
     /// Whether what this question asks about can be another one by what this unit did itself: an output, or what it says that it wrote
     /// or changed ([`Own::changed`]). An answer of the plug-in can be so where it rests on that.
     fn is_own_doing(&self, unit: &str, number: QuestionNo) -> bool {
-        let changed = self.held.get(unit).map_or(&[][..], |held| &held.changed);
+        let changed = self.held.get(unit).map_or(&[][..], |held| &held.own.changed);
         let is_by_it = |number| {
             let path = world::path_of(self.store.facts.questions.get(number)).map(|path| self.world.place(path));
             path.is_some_and(|path| self.is_written_by(unit, &path) || self.is_among(changed, &path))
@@ -2751,7 +2751,7 @@ impl<'a> Engine<'a> {
                 let held = match open {
                     Some(old) => Held { kept, is_put_back, record, again, on_load, ..old },
                     None => {
-                        let (ended, moved, meanwhile, changed) = (false, false, None, Vec::new());
+                        let (ended, moved, meanwhile, own) = (false, false, None, Own::default());
                         Held {
                             asker,
                             standpoint,
@@ -2771,7 +2771,7 @@ impl<'a> Engine<'a> {
                             ended,
                             moved,
                             meanwhile,
-                            changed,
+                            own,
                             recorded: 0,
                             on_load,
                         }
@@ -5987,9 +5987,9 @@ impl<'a> Engine<'a> {
             let root = has_own.then(|| root.canonicalize().ok()).flatten().unwrap_or(root.to_owned());
             self.races.ends(&unit, &own, real, |path| root.join(path))
         };
-        self.held.entry(unit.clone()).and_modify(|held| {
-            (held.meanwhile, held.changed, held.recorded) = (None, own.changed, recorded);
-        });
+        self.held
+            .entry(unit.clone())
+            .and_modify(|held| (held.meanwhile, held.own, held.recorded) = (None, own, recorded));
         let (ended, word) = (ran.ended, ran.word.clone());
         self.ran.insert(unit.clone(), (ran, outputs, used));
         raced.into_iter().for_each(|one| self.strike(one));
@@ -6886,12 +6886,19 @@ impl<'a> Engine<'a> {
         let note = self.store.facts.notes.get(note);
         let question = self.store.facts.questions.get(note.question);
         let changed = |question: &Question| Some((Since::Changed, changed_while_it_ran(question)));
+        let moment = as_of.map_or(held.at, |one| one.at);
+        // What the run itself put into a directory was no part of what it was given.
+        let is_but_for_own = |question: &Question, content: &Answer| match content {
+            Answer::Found(content) => self.world.is_but_for_own(question, content, moment, &held.own),
+            _ => false,
+        };
         let of_path = |question: &Question, content: &Answer, is_known: bool| {
             if is_known && self.world.answer_after(question).as_ref() != Some(content) {
-                return changed(question);
+                return if is_but_for_own(question, content) { None } else { changed(question) };
             }
-            match self.world.since(question, as_of.map_or(held.at, |one| one.at), is_known) {
+            match self.world.since(question, moment, is_known) {
                 Since::Same => None,
+                Since::Changed if is_known && is_but_for_own(question, content) => None,
                 Since::Changed => changed(question),
                 Since::CannotTell => {
                     let what = "changed while it ran, because the plug-in does not give the answer that the run got";
