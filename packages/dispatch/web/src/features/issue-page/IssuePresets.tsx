@@ -158,7 +158,7 @@ export function IssuePresets({
                 <MenuMark />
               </>
             }
-            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1 text-sm font-semibold max-md:min-h-9 ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+            triggerClassName={`ds-press flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 text-sm font-semibold md:h-7 ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
           />
         </div>
         {}
