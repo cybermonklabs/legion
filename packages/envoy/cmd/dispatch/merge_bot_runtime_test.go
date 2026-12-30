@@ -69,8 +69,6 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
-		// A print bot opens no broker writer, so a print stager without one is refused its token and
-		// never writes; the planted bot takes the stage profiles too.
 		{"packages/envoy/cmd/dispatch/merge_bot_broker.go", "\tcase mergebot.ModeStage:\n\t\treturn mergeBotStageProfiles", "\tcase mergebot.ModeStage, mergebot.ModePrint:\n\t\treturn mergeBotStageProfiles"},
 	}},
 	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1)`, `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+2)`}}},
@@ -103,10 +101,10 @@ var runtimeControls = map[string]runtimeControl{
 	"results-gap-read-failed-at-head-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
 		"at.undecided = ciCaseRecordUndecided\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)",
 		"at.undecided = ciCaseRecordUndecided\n\t\t\tif issueKey == \"ACME-1\" {\n\t\t\t\tat.undecided = CiCaseReadFailed\n\t\t\t}\n\t\t\ts.logEventRecordCannotDecide(issueKey, head, at.answers)"}}},
-	"results-lists-github-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
-	"results-ordinary-lists-github": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate == nil {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
+	"results-lists-github-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded := records[0]",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded := records[0]"}}},
+	"results-ordinary-lists-github": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "recorded := records[0]",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate == nil {\n\t\t\tif token, tokenErr := s.Deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.Deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded := records[0]"}}},
 	"results-no-undecided-line-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
 		"func (s *Server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
 		"func (s *Server) logEventRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
@@ -197,24 +195,25 @@ var runtimeControls = map[string]runtimeControl{
 	"named-check-everywhere": {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
 	"passing-pull-left-out": {"results-branches", "", "server", []runtimeMutation{{runtimeBot + "ready.go", "\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n",
 		"\tif defaultBranch == \"\" {\n\t\treturn notRead(LeftOutFactDefaultBranch)\n\t}\n\tif pr.Number == 1 || pr.Number == 5 {\n\t\treturn notPassed(\"go-checks\")\n\t}\n"}}},
-	"later-group-results-failing":          runtimeLaterResultsFault("results", "records"),
-	"later-group-results-failing-event":    runtimeLaterResultsFault("results", "event"),
-	"later-group-results-failing-branches": runtimeLaterResultsFault("results-branches", ""),
+	"first-group-results-failing":          runtimeGroupResultsFault("results", "records", false),
+	"first-group-results-failing-event":    runtimeGroupResultsFault("results", "event", false),
+	"first-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", false),
+	"later-group-results-failing":          runtimeGroupResultsFault("results", "records", true),
+	"later-group-results-failing-event":    runtimeGroupResultsFault("results", "event", true),
+	"later-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", true),
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)
 
-// runtimeLaterResultsFault plants a store that leaves each member of a group out for its issue
-// results in every record from the first that finds the bot's judgement row held by another
-// transaction: a decision that changes after the first complete group, which the review of #17093
-// found the results tests did not see. In print mode only nextRecord holds that row, once the test
-// has read a group that decides each head, so the fault cannot change the group that read saw, and
-// the record nextRecord lets go is always one the fault changes.
-func runtimeLaterResultsFault(subtest, scenario string) runtimeControl {
+func runtimeGroupResultsFault(subtest, scenario string, later bool) runtimeControl {
+	failing := "!runtimeRowHeld"
+	if later {
+		failing = "runtimeRowHeld"
+	}
 	return runtimeControl{subtest, scenario, "server", []runtimeMutation{
-		{runtimeBot + "mergebotstore/store.go", "func (s *Store) RecordGroup(", "var runtimeLaterArmed bool\n\nfunc (s *Store) RecordGroup("},
+		{runtimeBot + "mergebotstore/store.go", "func (s *Store) RecordGroup(", "var runtimeRowHeld bool\n\nfunc (s *Store) RecordGroup("},
 		{runtimeBot + "mergebotstore/store.go", "\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`",
-			"\tvar free int\n\tif err := tx.QueryRow(ctx, `select count(*) from (select from merge_bot_judgements where repo = $1 for update skip locked) as free`, g.Repo).Scan(&free); err != nil {\n\t\treturn false, err\n\t}\n\tif free == 0 {\n\t\truntimeLaterArmed = true\n\t}\n\tif runtimeLaterArmed {\n\t\tfor _, m := range g.Members {\n\t\t\tg.LeftOut = append(g.LeftOut, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutIssueResultsNotPassed})\n\t\t}\n\t\tg.Members = nil\n\t}\n\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`"},
+			"\tvar free int\n\tif err := tx.QueryRow(ctx, `select count(*) from (select from merge_bot_judgements where repo = $1 for update skip locked) as free`, g.Repo).Scan(&free); err != nil {\n\t\treturn false, err\n\t}\n\tif free == 0 {\n\t\truntimeRowHeld = true\n\t}\n\tif " + failing + " {\n\t\tfor _, m := range g.Members {\n\t\t\tg.LeftOut = append(g.LeftOut, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutIssueResultsNotPassed})\n\t\t}\n\t\tg.Members = nil\n\t}\n\tvar latest int64\n\tif err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`"},
 	}}
 }
 
