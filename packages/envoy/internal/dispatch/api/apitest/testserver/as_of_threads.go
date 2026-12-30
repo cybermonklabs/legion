@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -102,7 +103,12 @@ func (r *EventReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEnd
 func (r *EventReads) ReadAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut, tables ...string) apitest.RowsRead {
 	t.Helper()
 	r.Take()
+	began := time.Now()
 	response := apitest.CountedGet(t, handler, WithAsOf(t, target, cut))
+	t.Logf("RRC ReadAtTheCut GET %s took %s", target, time.Since(began).Round(time.Millisecond))
+	defer func(began time.Time) {
+		t.Logf("RRC ReadAtTheCut explains of %s took %s", target, time.Since(began).Round(time.Millisecond))
+	}(time.Now())
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()))
 	}

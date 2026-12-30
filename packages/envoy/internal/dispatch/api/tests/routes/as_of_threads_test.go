@@ -29,6 +29,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+type rrcClock struct {
+	t           *testing.T
+	start, last time.Time
+}
+
+func rrcStart(t *testing.T) *rrcClock {
+	now := time.Now()
+	return &rrcClock{t: t, start: now, last: now}
+}
+
+func (c *rrcClock) mark(label string) {
+	c.t.Helper()
+	now := time.Now()
+	c.t.Logf("RRC %s: step %s, total %s", label, now.Sub(c.last).Round(time.Millisecond), now.Sub(c.start).Round(time.Millisecond))
+	c.last = now
+}
+
 func requireNamedAbsent(t *testing.T, place string, object map[string]any, absent []string, members ...string) {
 	t.Helper()
 	for _, member := range members {
@@ -864,12 +881,15 @@ const deliveredPosts = apitest.DeliveredPosts
 // statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
+	clk := rrcStart(t)
+	defer clk.mark("end")
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	clk.mark("server, project, two issues")
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
@@ -880,8 +900,10 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
 	exec(deliveredPosts, world.Issue, 40, now.Add(-time.Minute), apitest.AsOfListenerSession, false)
 	world.Settle(t)
+	clk.mark("700+40 posts and settle")
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	clk.mark("cut and await past")
 	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
@@ -901,9 +923,11 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
 			exec(deliveredPosts, other, added, from, "another-agent", true)
 		}
+		clk.mark("lengthen inserts")
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		clk.mark("lengthen vacuum analyze whole database")
 	}
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
@@ -921,15 +945,20 @@ const askedQuestions = apitest.AskedQuestions
 // of a database that already holds as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
+	clk := rrcStart(t)
+	defer clk.mark("end")
 	recorder := &testserver.EventReads{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
+	clk.mark("server")
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
 		issues[project] = apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Asks at a cut"}).Key
 	}
+	clk.mark("three projects and issues")
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	clk.mark("cut and await past")
 	since := cut.Time().Add(-4 * time.Hour)
 	ask := func(project string, count int, at time.Time, agent string, answered bool) {
 		t.Helper()
@@ -969,6 +998,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) `+written); err != nil {
 			t.Fatal(err)
 		}
+		clk.mark("vacuum analyze " + written)
 	}
 	targets := slices.Sorted(maps.Keys(want))
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead { return read(target, "events") }, func() {
@@ -976,8 +1006,10 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
 		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
 		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
+		clk.mark("3000 asks")
 		analyze("asks, events, issues, projects, people")
 	})
+	clk.mark("first RequireNoMoreWork")
 	newest := 1
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead {
 		t.Helper()
@@ -998,8 +1030,10 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 				{Text: `alter table artifacts enable trigger artifacts_scope_marks`, Arguments: nil},
 				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 			}))
+		clk.mark(fmt.Sprintf("RunCutBulk OTHER-%d to OTHER-%d", first, last))
 		analyze("issues, artifacts")
 	})
+	clk.mark("second RequireNoMoreWork")
 }
 
 const unaskedOwners = `
@@ -1065,14 +1099,18 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 // already holds thousands of each.
 func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	t.Parallel()
+	clk := rrcStart(t)
+	defer clk.mark("end")
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
+	clk.mark("server")
 	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
 	copied := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
 	apitest.AwaitTextShows(t, handler, copied, "its open source", apitest.Contains(`copied_from="`+wave+`"`), nil)
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
 	testserver.SettleServed(t, served)
+	clk.mark("issue, ask block, copy, other project, settle")
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
@@ -1082,6 +1120,7 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	exec(askedQuestions, issue.Key, 300, apitest.DatabaseClock(t, database).Add(-time.Hour), "asks-here", false)
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	clk.mark("300 asks, cut and await past")
 	want := map[string]string{
 		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
 		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
@@ -1113,10 +1152,12 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
 				}))
+			clk.mark(fmt.Sprintf("RunCutBulk OTHER-%d to OTHER-%d", first, last))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		clk.mark("vacuum analyze whole database")
 	})
 }
 

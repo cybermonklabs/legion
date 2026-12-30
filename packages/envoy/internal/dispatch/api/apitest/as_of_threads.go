@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func DecodeAsOfAnswer(t *testing.T, target string, response *httptest.ResponseRecorder) any {
@@ -95,14 +96,22 @@ type RowsRead struct {
 
 func RequireNoMoreWork(t *testing.T, targets []string, spare float64, read func(target string) RowsRead, lengthen func()) {
 	t.Helper()
+	began := time.Now()
 	lengthen()
+	t.Logf("RRC RequireNoMoreWork lengthen 1 took %s", time.Since(began).Round(time.Millisecond))
 	before := map[string]RowsRead{}
 	for _, target := range targets {
+		began = time.Now()
 		before[target] = read(target)
+		t.Logf("RRC RequireNoMoreWork read before %s took %s", target, time.Since(began).Round(time.Millisecond))
 	}
+	began = time.Now()
 	lengthen()
+	t.Logf("RRC RequireNoMoreWork lengthen 2 took %s", time.Since(began).Round(time.Millisecond))
 	for _, target := range targets {
+		began = time.Now()
 		after := read(target)
+		t.Logf("RRC RequireNoMoreWork read after %s took %s", target, time.Since(began).Round(time.Millisecond))
 		if after.Rows > before[target].Rows+spare {
 			t.Errorf("GET %s as of the cut read %.0f rows, and %.0f once the database had thousands more that it is not built from:\n%s\nbefore:\n%s",
 				target, before[target].Rows, after.Rows, strings.Join(after.Scans, "\n"), strings.Join(before[target].Scans, "\n"))
