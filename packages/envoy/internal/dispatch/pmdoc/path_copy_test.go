@@ -285,14 +285,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			kept: without(1, 2), blocks: 6,
 		},
 		{
-			name: "a paragraph retyped by the plain transform",
-			run: func(t *testing.T, doc *Node, _ ValidDocument) (*Node, error) {
-				return RetypeBlock(doc, doc.Children[1].ID(), "callout", map[string]any{"kind": "note"})
-			},
-			kept: without(1), blocks: 7,
-		},
-		{
-			name: "a paragraph retyped by the validated document",
+			name: "a paragraph retyped",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				return valid.RetypeBlock(doc.Children[1].ID(), "callout", map[string]any{"kind": "note"})
 			},
@@ -314,20 +307,6 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 		},
 		{
 			name: "a task item checked",
-			run: func(t *testing.T, doc *Node, _ ValidDocument) (*Node, error) {
-				return SetTaskChecked(doc, quoteRange(t, doc, "one").From, true)
-			},
-			kept: without(2), blocks: 7,
-		},
-		{
-			name: "a heading's level set",
-			run: func(t *testing.T, doc *Node, _ ValidDocument) (*Node, error) {
-				return SetHeadingLevel(doc, quoteRange(t, doc, "Title").From, 2)
-			},
-			kept: without(0), blocks: 7,
-		},
-		{
-			name: "a task item checked through its validated document",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				return valid.SetTaskChecked(quoteRange(t, doc, "one").From, true)
 			},
@@ -339,7 +318,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			},
 		},
 		{
-			name: "a heading's level set through its validated document",
+			name: "a heading's level set",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				return valid.SetHeadingLevel(quoteRange(t, doc, "Title").From, 2)
 			},

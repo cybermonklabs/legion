@@ -87,7 +87,8 @@ func TestSparseBatchReadsEachTouchedBlockOnceAndSeesEarlierOperations(t *testing
 		if err := pmdoc.UpdateDocumentBlocks(txn, fragment, valid, runs); err != nil {
 			return err
 		}
-		_, err = batch.token()
+		marks, _ := anchorMarkSum()
+		_, err = batch.tokenWithMarks(marks)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -199,7 +200,8 @@ func TestSparseBatchOperationsSeeTheirOwnWritesAndKeepOtherBlocksUnread(t *testi
 		if err != nil {
 			return err
 		}
-		before, err := sparse.token()
+		marks, _ := anchorMarkSum()
+		before, err := sparse.tokenWithMarks(marks)
 		if err != nil {
 			return err
 		}
@@ -502,7 +504,8 @@ func BenchmarkAgentBatchTreeRead(b *testing.B) {
 					if err != nil {
 						return err
 					}
-					before, err := sparse.token()
+					marks, _ := anchorMarkSum()
+					before, err := sparse.tokenWithMarks(marks)
 					if err != nil {
 						return err
 					}

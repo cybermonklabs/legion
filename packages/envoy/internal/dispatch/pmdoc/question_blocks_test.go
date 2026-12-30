@@ -89,6 +89,11 @@ func TestAnswerAttributeSpansGiveTheAnswersWordsOfEveryAskOpener(t *testing.T) {
 			want:     []string{"After CORE-1."},
 		},
 		{
+			name:     "an opener after front matter that holds a fence line",
+			markdown: "---\n~~~\n---\n\n:::ask{#q1 answer=\"After CORE-1.\"}\nWhich?\n:::\n",
+			want:     []string{"After CORE-1."},
+		},
+		{
 			name:     "an opener inside a quote, then one at the document's level",
 			markdown: "> :::ask{#q1 answer=\"First CORE-1.\"}\n> Which?\n> :::\n\n:::ask{#q2 answer=\"Second CORE-2.\"}\nWhich?\n:::\n",
 			want:     []string{"First CORE-1.", "Second CORE-2."},

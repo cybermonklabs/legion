@@ -248,14 +248,14 @@ func TestCodepathsSubsystemsCountEachSampleOnceInEach(t *testing.T) {
 		"dispatch/docs (fold, read cache, rooms)": 20, "pmdoc (document tree, render, block tokens)": 20,
 		"API handlers (dispatch/api)": 20, "encoding/json (v1 and v2)": 7, "GC mark (background workers and assists)": 5,
 		"crypto (sha256 of block tokens; TLS)": 11, "pgx / pgconn (database driver)": 3, "runtime.mallocgc (allocation)": 7,
-		"pmdoc.walkNode": 9, "len16": 9, "refreshAnchors": 0, "NATS client": 1,
+		"pmdoc.walkNode": 9, "len16": 9, "ProjectMark": 0, "NATS client": 1,
 	} {
 		if got[name].Samples != want {
 			t.Errorf("%s: %d samples, want %d", name, got[name].Samples, want)
 		}
 	}
-	if s := got["refreshAnchors"]; s.InProfile || s.Share == nil || *s.Share != 0 || !s.WritePath {
-		t.Errorf("refreshAnchors: in profile %v, share %v, write path %v; want absent, 0, a write-path row", s.InProfile, s.Share, s.WritePath)
+	if s := got["ProjectMark"]; s.InProfile || s.Share == nil || *s.Share != 0 || !s.WritePath {
+		t.Errorf("ProjectMark: in profile %v, share %v, write path %v; want absent, 0, a write-path row", s.InProfile, s.Share, s.WritePath)
 	}
 	if s := got["len16"]; !s.InProfile || math.Abs(*s.Share-9.0/52) > 1e-12 {
 		t.Errorf("len16: in profile %v, share %v; want present at 9/52", s.InProfile, *s.Share)
@@ -672,7 +672,7 @@ func TestCodepathsCommand(t *testing.T) {
 		"| heap idle retained (HeapSys - HeapInuse - HeapReleased) | 100 | 0.098 |",
 		"\nHeapReleased, 100 MiB (0.098 GiB): heap pages the runtime has returned to the OS.",
 		"\n## Not reproduced\n\n- Reads assumed at ρ = 1.\n* Embeddings.\n",
-		"| refreshAnchors *(write path, overlapping)* | 0 | 0.00% (not in profile) | 0.00 | 0.00 |",
+		"| ProjectMark *(write path, overlapping)* | 0 | 0.00% (not in profile) | 0.00 | 0.00 |",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("CODEPATHS.md has no %q:\n%s", want, md)

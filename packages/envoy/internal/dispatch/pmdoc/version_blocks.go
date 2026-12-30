@@ -170,11 +170,6 @@ func (b VersionBlocks) Cut(ordinal int) (from, length int) {
 	return from, int(b.ends[ordinal]) - from
 }
 
-func (b VersionBlocks) unheldSpread(ordinal int) bool {
-	_, found := slices.BinarySearch(b.spreads, int32(ordinal))
-	return found
-}
-
 // WithTotalsSince derives a load's totals from a version and only the blocks changed since it.
 func (l *Layout) WithTotalsSince(markdown string, read func(int) (*Node, error), version VersionBlocks, totals DocumentTotals, runs []BlockRun, old func(int) (string, bool)) (out *Layout, cause string) {
 	var err error

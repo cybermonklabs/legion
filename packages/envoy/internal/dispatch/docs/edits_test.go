@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -118,35 +119,33 @@ func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 
 func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing.T) {
 	t.Parallel()
-	tree, err := parseInput("| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
-	if err != nil {
-		t.Fatalf("parse table: %v", err)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n")
+	tree := liveTree(t, service, artifactID)
+	ops := []model.EditOp{{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}}
+	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, notInTransaction)
+	if err != nil || len(snapshots) != 1 {
+		t.Fatalf("prevalidate the unmarked row = %#v, %v, want its one snapshot", snapshots, err)
 	}
-	tableID := tree.Children[0].ID()
-	op := model.EditOp{Op: "delete_row", Block: tableID, Index: []byte("1")}
-	snapshot, marks, table, err := tableAnchorCheck(newBatchTree(tree), op)
-	if err != nil || !table || len(marks) != 0 {
-		t.Fatalf("table snapshot = %#v marks=%#v err=%v", snapshot, marks, err)
+	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
+		Kind: MarkComment, ID: "00000000-0000-4000-8000-000000000009", By: model.Actor{Kind: "user", ID: "alice"},
+	}, "delete", nil); err != nil {
+		t.Fatalf("mark table cell: %v", err)
 	}
-	var markText func(*pmdoc.Node) bool
-	markText = func(node *pmdoc.Node) bool {
-		if node.Type == "text" && node.Text == "delete" {
-			node.Marks = append(node.Marks, pmdoc.Mark{
-				Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("comment-1"), By: pmdoc.Some("user:alice")}},
-			})
-			return true
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	err = joinedWrite(service, func(ctx context.Context) error {
+		write := batchWrite{ops: ops, snapshots: snapshots, working: notInTransaction}
+		var outcome EditOutcome
+		options := write.options()
+		options.batch = func(txn *crdt.Transaction) (writtenOperation, error) {
+			return service.runEditBatch(ctx, artifactID, txn, &write, &outcome)
 		}
-		for _, child := range node.Children {
-			if markText(child) {
-				return true
-			}
+		options.outside = func(err error) error {
+			return service.finishBatch(ctx, artifactID, &write, &outcome, dropperOf(ctx, actor), err)
 		}
-		return false
-	}
-	if !markText(tree) {
-		t.Fatal("delete cell text missing")
-	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
+		return service.applyLiveOperation(ctx, artifactID, actor, options, nil)
+	})
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
 		t.Fatalf("table snapshot validation error = %v", err)
@@ -159,16 +158,14 @@ func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T
 	if err != nil {
 		t.Fatalf("parse the document: %v", err)
 	}
-	deleteRow := model.EditOp{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}
-	snapshot, _, table, err := tableAnchorCheck(newBatchTree(tree), deleteRow)
-	if err != nil || !table {
-		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
+	ops := []model.EditOp{
+		{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")},
+		{Op: "insert", After: "Rule.", Markdown: "## H"},
 	}
-	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
-	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
+	_, err = runBatch(newBatchTree(tree), ops, nil, "", blockReadBacks{}, notInTransaction)
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
-		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
+		t.Fatalf("the batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
 	}
 	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 0 {
 		t.Fatalf("the refusal offers %v, want no anchor: %v", offered, err)

@@ -29,7 +29,7 @@ func TestEditedReadbackDispatchMatchesWholeOnCorpus(t *testing.T) {
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("corpus: paths=%d error=%v", len(paths), err)
 	}
-	shapes := 0
+	writes, verdicts := 0, 0
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			source, err := os.ReadFile(path)
@@ -48,22 +48,25 @@ func TestEditedReadbackDispatchMatchesWholeOnCorpus(t *testing.T) {
 			after := &pmdoc.Node{Type: "doc", Attrs: before.Attrs, Children: append(slices.Clone(before.Children), appended.Children...)}
 			markdown, now := measuredReadbackDocument(t, after)
 			runs := []pmdoc.BlockRun{{Edit: pmdoc.BlockKept, Blocks: len(before.Children)}, {Edit: pmdoc.BlockInserted, Blocks: len(appended.Children)}}
-			for _, candidate := range []*pmdoc.Layout{now, nil} {
-				got := refuseEditedReadback(from, candidate, pmdoc.WholeDocument(before), pmdoc.WholeDocument(after), runs)
-				want := pmdoc.RefuseMisreadWrite(before, after)
-				if fmt.Sprint(got) != fmt.Sprint(want) {
-					t.Fatalf("write verdict %v, whole %v", got, want)
-				}
-				stored, err := storedEditReadback(from, candidate, pmdoc.WholeDocument(before), pmdoc.WholeDocument(after), previous, markdown)
-				whole, wholeErr := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
-				if fmt.Sprint(err) != fmt.Sprint(wholeErr) || fmt.Sprint(stored.Refusal) != fmt.Sprint(whole.Refusal) || stored.Block != whole.Block || !slices.Equal(stored.Excused, whole.Excused) {
-					t.Fatalf("stored verdict %+v, %v; whole %+v, %v", stored, err, whole, wholeErr)
+			if from.WriteReadsBackFromBlocks(pmdoc.WholeDocument(before), pmdoc.WholeDocument(after), runs) {
+				writes++
+				if err := pmdoc.RefuseMisreadWrite(before, after); err != nil {
+					t.Fatalf("the blocks accepted a write the whole check refuses: %v", err)
 				}
 			}
-			shapes++
+			if stored, cause := now.StoredVerdictFromBlocks(from, pmdoc.WholeDocument(before), pmdoc.WholeDocument(after)); cause == "" {
+				verdicts++
+				whole, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+				if err != nil || fmt.Sprint(stored.Refusal) != fmt.Sprint(whole.Refusal) || stored.Block != whole.Block || !slices.Equal(stored.Excused, whole.Excused) {
+					t.Fatalf("stored verdict %+v; whole %+v, %v", stored, whole, err)
+				}
+			}
 		})
 	}
-	t.Logf("corpus shapes=%d", shapes)
+	if writes == 0 || verdicts == 0 {
+		t.Fatalf("over %d corpus documents the blocks decided %d writes and %d stored verdicts, want some of each", len(paths), writes, verdicts)
+	}
+	t.Logf("documents=%d writes=%d stored verdicts=%d", len(paths), writes, verdicts)
 }
 
 func TestEditedReadbackDispatchDoesNotReadUntouchedBlocks(t *testing.T) {
@@ -72,12 +75,12 @@ func TestEditedReadbackDispatchDoesNotReadUntouchedBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous, from := measuredReadbackDocument(t, before)
+	_, from := measuredReadbackDocument(t, before)
 	after, err := pmdoc.Parse("First.\n\nChanged.\n\nThird.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, now := measuredReadbackDocument(t, after)
+	_, now := measuredReadbackDocument(t, after)
 	var bounds []pmdoc.Range
 	position := 0
 	for _, block := range before.Children {
@@ -94,11 +97,11 @@ func TestEditedReadbackDispatchDoesNotReadUntouchedBlocks(t *testing.T) {
 	}
 	candidate := sparse.Replacing(map[int]*pmdoc.Node{1: after.Children[1]})
 	runs, _ := candidate.Runs(len(before.Children))
-	if err := refuseEditedReadback(from, now, sparse, candidate, runs); err != nil {
-		t.Fatalf("touched write verdict wanted an untouched block: %v", err)
+	if !from.WriteReadsBackFromBlocks(sparse, candidate, runs) {
+		t.Fatal("the touched block did not decide the write")
 	}
-	if verdict, err := storedEditReadback(from, now, sparse, candidate, previous, markdown); err != nil || verdict.Refusal != nil {
-		t.Fatalf("touched stored verdict %+v, %v", verdict, err)
+	if verdict, cause := now.StoredVerdictFromBlocks(from, sparse, candidate); cause != "" || verdict.Refusal != nil {
+		t.Fatalf("touched stored verdict %+v, declined for %q", verdict, cause)
 	}
 	if _, read := sparse.Block(0); read {
 		t.Fatal("the first block was read")
@@ -192,11 +195,11 @@ func TestEditedReadbackDispatchUsesCarriedTotalsOnSparseDocument(t *testing.T) {
 	if err := measuredEditRendering(after, markdown, now); err != nil {
 		t.Fatalf("candidate totals triggered a whole measurement: %v", err)
 	}
-	if err := refuseEditedReadback(from, now, sparse, after, runs); err != nil {
-		t.Fatal(err)
+	if !from.WriteReadsBackFromBlocks(sparse, after, runs) {
+		t.Fatal("the carried totals did not decide the write")
 	}
-	if verdict, err := storedEditReadback(from, now, sparse, after, previous, markdown); err != nil || verdict.Refusal != nil {
-		t.Fatalf("sparse stored verdict %+v, %v", verdict, err)
+	if verdict, cause := now.StoredVerdictFromBlocks(from, sparse, after); cause != "" || verdict.Refusal != nil {
+		t.Fatalf("sparse stored verdict %+v, declined for %q", verdict, cause)
 	}
 	for _, index := range []int{0, 2} {
 		if _, read := sparse.Block(index); read {

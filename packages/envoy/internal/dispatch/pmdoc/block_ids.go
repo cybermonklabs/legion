@@ -67,15 +67,6 @@ func EnsureBlockIDs(tree *Node) bool {
 	return ensureBlockIDs(tree, mintBlockID) > 0
 }
 
-// WithBlockIDs repairs block ids without changing nodes shared with another tree.
-func WithBlockIDs(tree *Node) *Node {
-	if tree == nil {
-		return nil
-	}
-	repaired, _ := stampBlockIDsCopy(tree, blockIDSet{}, mintBlockID)
-	return repaired
-}
-
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)

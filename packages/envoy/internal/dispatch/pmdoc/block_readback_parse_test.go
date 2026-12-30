@@ -1,48 +1,31 @@
 package pmdoc
 
 import (
-	"strings"
+	"fmt"
 	"testing"
 )
 
-func TestTouchedParseVerdictMatchesTheWholeReadBack(t *testing.T) {
-	t.Parallel()
-	for _, fixture := range corpusMarkdown(t) {
-		t.Run(fixture.name, func(t *testing.T) {
-			before, err := Parse(fixture.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
-			before.Children = append(before.Children, paragraph("last"))
-			_, _, layout := measuredReadbackLayout(t, before)
-			for index := range before.Children {
-				after := replaceBlocks(before, map[int]*Node{index: paragraph("edited")})
-				runs := changedRuns(len(before.Children), []int{index})
-				_, wholeErr := ReadBack(after)
-				if read, decided := layout.ReadsBackFromBlocks(before, after, runs); decided && read != (wholeErr == nil) {
-					t.Fatalf("block %d: reads=%t, whole=%v", index, read, wholeErr)
-				}
-				if read := layout.ReadsBack(before, after, runs); read != (wholeErr == nil) {
-					t.Fatalf("block %d: fallback reads=%t, whole=%v", index, read, wholeErr)
-				}
-			}
-		})
-	}
-}
-
-func TestTouchedParseDoesNotTurnAMeasurementLimitIntoAReadBackRefusal(t *testing.T) {
+func TestTouchedReadbackLeavesAMeasurementLimitToTheWholeCheck(t *testing.T) {
 	t.Parallel()
 	before := blocksAlone([]*Node{paragraph("first"), paragraph("last")})
 	_, _, layout := measuredReadbackLayout(t, before)
-	after := replaceBlocks(before, map[int]*Node{1: paragraph(strings.Repeat("a\n", nodeGuard*MaxDocumentElements+1))})
-	if _, err := ReadBack(after); err != nil {
-		t.Fatalf("the unlimited whole read-back refused the fixture: %v", err)
-	}
-	runs := changedRuns(2, []int{1})
-	if read, decided := layout.ReadsBackFromBlocks(before, after, runs); decided && !read {
-		t.Fatal("the measurement guard became a whole read-back refusal")
-	}
-	if !layout.ReadsBack(before, after, runs) {
-		t.Fatal("the exact whole fallback refused the fixture")
+	for _, row := range []struct {
+		lines   int
+		decided bool
+	}{{2, true}, {nodeGuard*MaxDocumentElements + 1, false}} {
+		t.Run(fmt.Sprintf("%d lines", row.lines), func(t *testing.T) {
+			hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+			edited := paragraph("a")
+			for range row.lines - 1 {
+				edited.Children = append(edited.Children, hardBreak, &Node{Type: "text", Text: "a"})
+			}
+			after := replaceBlocks(before, map[int]*Node{1: edited})
+			if err := RefuseMisreadWrite(before, after); err != nil {
+				t.Fatalf("the whole check refused the fixture: %v", err)
+			}
+			if got := layout.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), changedRuns(2, []int{1})); got != row.decided {
+				t.Fatalf("the blocks accepted the write: %t, want %t", got, row.decided)
+			}
+		})
 	}
 }

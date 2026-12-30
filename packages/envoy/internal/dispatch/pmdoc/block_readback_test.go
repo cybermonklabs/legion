@@ -29,18 +29,14 @@ func compareBlockReadback(t *testing.T, before, after *Node, runs []BlockRun) {
 	previous, offsets, from := measuredReadbackLayout(t, before)
 	markdown, _, now := measuredReadbackLayout(t, after)
 	wantWrite := RefuseMisreadWrite(before, after)
-	gotWrite := from.RefuseMisreadWrite(WholeDocument(before), WholeDocument(after), runs)
-	if fmt.Sprint(gotWrite) != fmt.Sprint(wantWrite) {
-		t.Fatalf("block write %v, whole write %v", gotWrite, wantWrite)
+	if from.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), runs) && wantWrite != nil {
+		t.Fatalf("the blocks accepted a write the whole check refuses: %v", wantWrite)
 	}
 	want, err := RefuseMisreadStored(before, previous, after, markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check := func(layout *Layout) {
-		if from.WriteReadsBackWithLayout(layout, WholeDocument(before), WholeDocument(after), runs) && wantWrite != nil {
-			t.Fatalf("candidate layout accepted a write the whole check refuses: %v", wantWrite)
-		}
 		got, cause := layout.StoredVerdictFromBlocks(from, WholeDocument(before), WholeDocument(after))
 		if cause == "" && (want.Refusal != nil || got.Refusal != nil || got.Block != want.Block || !slices.Equal(got.Excused, want.Excused)) {
 			t.Fatalf("block stored verdict %+v, whole %+v", got, want)

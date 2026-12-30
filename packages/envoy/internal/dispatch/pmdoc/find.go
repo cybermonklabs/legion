@@ -345,8 +345,6 @@ func (f *QuoteFinder) insideOneTextblock(r Range) bool {
 	return at >= 0 && r.To <= f.textblocks[at].To
 }
 
-func (f *QuoteFinder) SpansBlocks(r Range) bool { return !f.insideOneTextblock(r) }
-
 func (f *QuoteFinder) prepare() error {
 	if f.doc == nil {
 		return fmt.Errorf("%w: FindQuote wants a document", ErrSchema)

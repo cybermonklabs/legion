@@ -11,14 +11,6 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *SparseDocument, first,
 	return doc.derived(out), true
 }
 
-// AgreeWithReadBack uses the exact whole agreement only when the block window is undecided.
-func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
-	if out, decided := l.agreeWithReadBackFromBlocks(before, doc, first, last, halves); decided {
-		return out
-	}
-	return AgreeWithReadBack(before, doc, first, last, halves)
-}
-
 func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
 	if first < 0 || last >= len(doc.Children) || last < first {
 		return nil, false
@@ -86,85 +78,6 @@ func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 	return out, true
 }
 
-func (l *Layout) agreeWithReadBackAt(before, doc *Node, tops [2]*Node) (*Node, bool) {
-	var indexes [2]int
-	count := 0
-	for _, top := range tops {
-		if top == nil {
-			continue
-		}
-		index := childIndex(doc, top)
-		if index == len(doc.Children) || count == 1 && indexes[0] == index {
-			continue
-		}
-		indexes[count] = index
-		count++
-	}
-	touched := indexes[:count]
-	if len(touched) == 0 {
-		return doc, true
-	}
-	if len(doc.Children) != len(before.Children) || !l.blocksDecide(before, doc, inPlaceRuns(len(before.Children), touched)) {
-		return nil, false
-	}
-	for _, index := range touched {
-		if doc.Children[index].unfilled() || before.Children[index].unfilled() {
-			return nil, false
-		}
-	}
-	kept, ok := l.keptMeasurements(inPlaceRuns(len(before.Children), touched))
-	if !ok {
-		return nil, false
-	}
-	if kept.refused != 0 || kept.unrenderable != 0 {
-		return doc, true
-	}
-	padding := kept.written
-	var backs [2][]*Node
-	for at, index := range touched {
-		read := readBackBlock(doc.Children[index], index, maxSpanCells, l.footnoteKeys())
-		if read.read != nil {
-			return doc, true
-		}
-		padding += int64(read.padding)
-		backs[at] = read.nodes
-	}
-	if padding > int64(maxSpanCells) {
-		return doc, true
-	}
-	held := map[string]*Node{}
-	stale := map[string]bool{}
-	known := true
-	for _, index := range touched {
-		Walk(before.Children[index], func(node *Node) bool {
-			if id := node.ID(); id != "" {
-				held[id] = node
-			}
-			return true
-		})
-		spreads, read := l.staleSpreadsIn(before, index, index)
-		known = known && read
-		for id := range spreads {
-			stale[id] = true
-		}
-	}
-	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
-	for at, index := range touched {
-		block := cloneNode(doc.Children[index])
-		out.Children[index] = block
-		window := &Node{Type: "doc", Children: []*Node{block}}
-		back := &Node{Type: "doc", Children: backs[at]}
-		spreadDifferences(window, back, 0, 0, func(node, read *Node) {
-			id := node.ID()
-			if previous, found := held[id]; found && previous.Equal(node) && (!known || stale[id]) {
-				return
-			}
-			setListSpread(node, listSpread(read))
-		})
-	}
-	return out, true
-}
-
 func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*Node, bool) {
 	if !l.BlocksMeasured() && !l.HoldsDocumentTotals() || first < 0 || last >= len(doc.Children) || last < first-1 || beforeLast < first-1 || beforeLast >= len(l.ends) {
 		return nil, false
@@ -203,14 +116,6 @@ func (l *Layout) readBackWindow(doc *Node, first, last, beforeLast int) ([][]*No
 		return nil, false
 	}
 	return backs, true
-}
-
-// StaleSpreads returns list spreads that already differ from the document's own read-back.
-func (l *Layout) StaleSpreads(before *Node) (map[string]bool, bool) {
-	if !l.blocksDecide(before, before, nil) {
-		return staleSpreads(before)
-	}
-	return l.staleSpreadsIn(before, 0, len(before.Children)-1)
 }
 
 func (l *Layout) staleSpreadsIn(before *Node, first, last int) (map[string]bool, bool) {

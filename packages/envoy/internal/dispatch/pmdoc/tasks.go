@@ -93,13 +93,9 @@ func TaskItemAt(doc *Node, position int) bool {
 	return path != nil
 }
 
-func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
-	return setTaskChecked(doc, position, checked, (*Node).Validate)
-}
-
-// SetTaskChecked is SetTaskChecked over d's validated tree: it validates only the top-level block
-// the change copied, and takes d's unread blocks from d's layout. A position inside a block no
-// edit read is refused with ErrStandIn.
+// SetTaskChecked checks or clears the task item whose text starts at position. It validates only
+// the top-level block the change copied, and takes d's unread blocks from d's layout. A position
+// inside a block no edit read is refused with ErrStandIn.
 func (d ValidDocument) SetTaskChecked(position int, checked bool) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("SetTaskChecked")

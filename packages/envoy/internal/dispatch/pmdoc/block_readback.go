@@ -1,10 +1,5 @@
 package pmdoc
 
-import (
-	"errors"
-	"slices"
-)
-
 func (l *Layout) touchedBlocks(runs []BlockRun) ([]int, bool) {
 	if l == nil {
 		return nil, false
@@ -60,40 +55,13 @@ func (l *Layout) keptMeasurements(runs []BlockRun) (blockTotals, bool) {
 	return totals, old == len(l.ends)
 }
 
-// RefuseMisreadWrite uses touched blocks where they decide, otherwise the unchanged whole check.
-func (l *Layout) RefuseMisreadWrite(before, after *SparseDocument, runs []BlockRun) error {
-	if l.WriteReadsBackFromBlocks(before, after, runs) {
-		return nil
-	}
-	wholeBefore, err := before.Whole()
-	if err != nil {
-		return err
-	}
-	wholeAfter, err := after.Whole()
-	if err != nil {
-		return err
-	}
-	return RefuseMisreadWrite(wholeBefore, wholeAfter)
-}
-
 // WriteReadsBackFromBlocks reports whether the touched blocks prove the whole write acceptable.
 func (l *Layout) WriteReadsBackFromBlocks(beforeDoc, afterDoc *SparseDocument, runs []BlockRun) bool {
-	return l.writeReadsBackFromBlocks(nil, beforeDoc.node(), afterDoc.node(), runs)
-}
-
-// WriteReadsBackWithLayout uses the candidate rendering's contextual block classification.
-func (l *Layout) WriteReadsBackWithLayout(next *Layout, beforeDoc, afterDoc *SparseDocument, runs []BlockRun) bool {
-	if next == nil || !next.BlocksMeasured() && !next.HoldsDocumentTotals() || !next.blocksReadAlone() || next.Schema() != l.Schema() {
+	before, after := beforeDoc.node(), afterDoc.node()
+	if len(runs) == 0 || !l.blocksDecide(before, after, runs) || !l.firstPlaceReads(before, after, runs) {
 		return false
 	}
-	return l.writeReadsBackFromBlocks(next, beforeDoc.node(), afterDoc.node(), runs)
-}
-
-func (l *Layout) writeReadsBackFromBlocks(next *Layout, before, after *Node, runs []BlockRun) bool {
-	if len(runs) == 0 || !l.blocksDecideWithLayout(next, before, after, runs) || !l.firstPlaceReads(before, after, runs) {
-		return false
-	}
-	if l.readsAsOthers() || next != nil && next.readsAsOthers() {
+	if l.readsAsOthers() {
 		return false
 	}
 	touched, ok := l.touchedBlocks(runs)
@@ -131,50 +99,7 @@ func (l *Layout) writeReadsBackFromBlocks(next *Layout, before, after *Node, run
 	return l.Schema() == ServedSchema()
 }
 
-// ReadsBackFromBlocks gives the whole read-back's parse verdict when measured blocks decide it.
-func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (readsBack, decided bool) {
-	if !l.blocksDecide(before, after, runs) || !l.firstPlaceReads(before, after, runs) {
-		return false, false
-	}
-	touched, ok := l.touchedBlocks(runs)
-	if !ok {
-		return false, false
-	}
-	kept, ok := l.keptMeasurements(runs)
-	if !ok || kept.unrenderable != 0 || kept.refused != 0 {
-		return false, false
-	}
-	padding := kept.written
-	for _, index := range touched {
-		if index >= len(after.Children) || after.Children[index] == nil || after.Children[index].unfilled() {
-			return false, false
-		}
-		read := readBackBlock(after.Children[index], index, maxSpanCells, l.footnoteKeys())
-		if read.read != nil {
-			return false, !errors.Is(read.read, ErrTooManyElements) && l.Schema() == ServedSchema()
-		}
-		padding += int64(read.padding)
-	}
-	if l.Schema() != ServedSchema() {
-		return false, false
-	}
-	return padding <= int64(maxSpanCells), true
-}
-
-// ReadsBack answers the whole parse verdict, using the exact whole path only when undecided.
-func (l *Layout) ReadsBack(before, after *Node, runs []BlockRun) bool {
-	if ok, decided := l.ReadsBackFromBlocks(before, after, runs); decided {
-		return ok
-	}
-	_, err := ReadBack(after)
-	return err == nil
-}
-
 func (l *Layout) blocksDecide(before, after *Node, runs []BlockRun) bool {
-	return l.blocksDecideWithLayout(nil, before, after, runs)
-}
-
-func (l *Layout) blocksDecideWithLayout(next *Layout, before, after *Node, runs []BlockRun) bool {
 	if before == nil || after == nil || !l.BlocksMeasured() && !l.HoldsDocumentTotals() || !l.blocksReadAlone() || len(l.ends) != len(before.Children) {
 		return false
 	}
@@ -205,7 +130,7 @@ func (l *Layout) blocksDecideWithLayout(next *Layout, before, after *Node, runs 
 				if block == nil || block.unfilled() {
 					return false
 				}
-				if next == nil && VerbatimTextCause(block, index+at == 0) != "" {
+				if VerbatimTextCause(block, index+at == 0) != "" {
 					return false
 				}
 				touchesLabels = touchesLabels || holdsFootnoteDefinition(block)
@@ -213,7 +138,7 @@ func (l *Layout) blocksDecideWithLayout(next *Layout, before, after *Node, runs 
 		}
 		index += run.Blocks
 	}
-	if next == nil && len(l.marked) > 0 && !keepsEvery(runs, len(l.ends)) {
+	if len(l.marked) > 0 && !keepsEvery(runs, len(l.ends)) {
 		return false
 	}
 	return !touchesLabels || l.labelsStand(after, runs)
@@ -285,23 +210,4 @@ func (l *Layout) recordedType(before *Node, index int) string {
 		return block.record.typ
 	}
 	return ""
-}
-
-func inPlaceRuns(blocks int, changed []int) []BlockRun {
-	var runs []BlockRun
-	at := 0
-	for _, index := range slices.Sorted(slices.Values(changed)) {
-		if index < at {
-			continue
-		}
-		if index > at {
-			runs = append(runs, BlockRun{Edit: BlockKept, Blocks: index - at})
-		}
-		runs = AppendBlockRun(runs, BlockChanged, 1)
-		at = index + 1
-	}
-	if blocks > at {
-		runs = append(runs, BlockRun{Edit: BlockKept, Blocks: blocks - at})
-	}
-	return runs
 }
