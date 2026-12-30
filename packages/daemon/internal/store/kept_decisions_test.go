@@ -386,7 +386,8 @@ func TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold
 		t.Fatalf("the catch-up named %v, want %s: the retired task left it KEPT", keptRefs(told), ref)
 	}
 	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ForgetKeptDecisions(r.ctx, tx, tree, told, catchUp)
+		_, err := record.NewStore().ForgetKeptDecisions(r.ctx, tx, tree, told, catchUp)
+		return err
 	}); err != nil {
 		t.Fatalf("tell what the catch-up named: %v", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -118,12 +119,12 @@ func install(args []string, getenv func(string) string, exe string, stdout io.Wr
 	if *url == "" {
 		*url, urlSetting = getenv("AGENT_SECRETS_URL"), "AGENT_SECRETS_URL"
 	}
-	*url = cipherclient.WithoutTrailingSlashes(*url)
+	*url = cipherclient.WithoutTrailingSlashes(strings.TrimSpace(*url))
 	if *url == "" {
 		return errors.New("install needs the broker's URL: pass --url URL or set AGENT_SECRETS_URL")
 	}
-	if cipherclient.ProxiedLocalhost(*url) {
-		return fmt.Errorf("%s %w", urlSetting, cipherclient.ErrProxiedLocalhost)
+	if err := cipheraddr.New(*url).RefuseProxiedLocalhost(urlSetting); err != nil {
+		return err
 	}
 	if strings.ContainsAny(*url, needsEscaping) {
 		return fmt.Errorf("the broker URL holds %s (%s names %s)", unitEscapingRule, urlSetting, redact.URL(*url))

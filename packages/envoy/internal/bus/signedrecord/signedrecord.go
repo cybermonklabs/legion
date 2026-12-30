@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,7 +89,7 @@ func Canonical(value []byte) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("%w: the value is not JSON", ErrBadField)
 	}
-	if decoder.More() {
+	if decoder.Decode(&struct{}{}) != io.EOF {
 		return nil, fmt.Errorf("%w: the value holds more than one JSON value", ErrBadField)
 	}
 	var out bytes.Buffer
