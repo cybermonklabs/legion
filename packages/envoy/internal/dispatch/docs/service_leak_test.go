@@ -111,6 +111,7 @@ func reportLeakedServices() bool {
 		if !told && time.Since(start) >= leakWaitBudget {
 			told = true
 			tellWaiting(live, deadline, bounded)
+			measureHolder(live)
 		}
 		if bounded && !time.Now().Before(deadline) {
 			break
@@ -127,7 +128,7 @@ func reportLeakedServices() bool {
 		}
 	}
 	if len(live) == 0 {
-		return false
+		return heldAtThirty
 	}
 	fmt.Fprintln(os.Stderr, "docs: a service still alive fails this run")
 	return true
@@ -152,3 +153,38 @@ func tellWaiting(live []liveService, deadline time.Time, bounded bool) {
 			service.test, leakWaitBudget, until)
 	}
 }
+
+var heldAtThirty bool
+
+func measureHolder(before []liveService) {
+	heldAtThirty = true
+	fmt.Fprintf(os.Stderr, "HOLDER at 30 s, before any flush: live %s, GOMAXPROCS %d, watch entries %s\n", namesOf(before), runtime.GOMAXPROCS(0), watchEntries())
+	was := runtime.GOMAXPROCS(1)
+	for range 10_000 {
+		time.AfterFunc(time.Hour, func() {}).Stop()
+	}
+	runtime.GC()
+	runtime.GC()
+	_, after := liveServices()
+	fmt.Fprintf(os.Stderr, "HOLDER after the stopped timers were flushed: live %s, watch entries %s\n", namesOf(after), watchEntries())
+	runtime.GOMAXPROCS(was)
+	if len(after) > 0 {
+		dropWatchEntries()
+		runtime.GC()
+		runtime.GC()
+		_, after = liveServices()
+		fmt.Fprintf(os.Stderr, "HOLDER after the watch's entries were dropped: live %s, watch entries %s\n", namesOf(after), watchEntries())
+	}
+}
+
+func namesOf(live []liveService) []string {
+	names := make([]string, 0, len(live))
+	for _, service := range live {
+		names = append(names, service.test)
+	}
+	return names
+}
+
+func watchEntries() string { return "none on main" }
+
+func dropWatchEntries() {}
