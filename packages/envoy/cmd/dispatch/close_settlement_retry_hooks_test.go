@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -178,15 +180,4 @@ func failFirstSettlementCommit(t *testing.T, database *store.Store, artifactID, 
 			t.Fatalf("make the first settlement commit of %s fail: %v\n%s", artifactID, err, statement)
 		}
 	}
-}
-
-const (
-	roomRecoveryHold  = 2 * time.Second
-	heldUntilReleased = 10 * time.Minute
-)
-
-func holdFailedRoomRecovery(t *testing.T, process *dispatchProcess, artifactID string, hold time.Duration) {
-	t.Helper()
-	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/recovery-holds",
-		encodedBody(t, map[string]any{"artifact_id": artifactID, "delay_ms": hold.Milliseconds()}), http.StatusNoContent)
 }

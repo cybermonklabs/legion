@@ -483,6 +483,17 @@ func armBinaryConflict(t *testing.T, process *dispatchProcess, method, path, sta
 	return armed.ID
 }
 
+const (
+	roomRecoveryHold  = 2 * time.Second
+	heldUntilReleased = 10 * time.Minute
+)
+
+func holdFailedRoomRecovery(t *testing.T, process *dispatchProcess, artifactID string, hold time.Duration) {
+	t.Helper()
+	process.call(t, http.MethodPost, "/api/v1/artifacts/_test/recovery-holds",
+		encodedBody(t, map[string]any{"artifact_id": artifactID, "delay_ms": hold.Milliseconds()}), http.StatusNoContent)
+}
+
 func clearBinaryConflict(t *testing.T, process *dispatchProcess, id string) {
 	t.Helper()
 	process.call(t, http.MethodDelete, "/api/v1/writes/_test/conflicts/"+id, "", http.StatusNoContent)
