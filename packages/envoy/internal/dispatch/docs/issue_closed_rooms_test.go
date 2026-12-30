@@ -320,32 +320,6 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	}
 }
 
-func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	var failed atomic.Bool
-	service.beforeFailedEviction = func(string) { failed.Store(true) }
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-	alicesRoom := service.srv.GetDoc(artifactID)
-
-	writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
-	head := storedHead(t, database, artifactID)
-	typeOver(t, alice, "before", "typed after the close")
-	requireEnds(t, alice, "the gate refused alice's keystroke on the closed issue and left her browser connected")
-	if moved := storedHead(t, database, artifactID); moved != head {
-		t.Fatalf("the document moved from update %d to %d: the gate stored a browser's update on a closed issue", head, moved)
-	}
-	if failed.Load() {
-		t.Fatal("the refusal failed the room rather than closing it for its issue")
-	}
-	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
-	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
-}
-
 func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -334,7 +334,7 @@ func TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin(t *testing.T) {
 	}
 
 	completed := rig.complete(linkOrigin, withFlow, "the-code", flow.state)
-	if completed.Code != http.StatusOK || !strings.Contains(completed.Body.String(), `"ok":true`) {
+	if completed.Code != http.StatusOK || completed.Body.String() != "{\"ok\":true}\n" {
 		t.Fatalf("the flow's own completion: %d %s", completed.Code, completed.Body.String())
 	}
 	if cleared := flowCookieOf(completed); cleared == nil || cleared.MaxAge >= 0 {

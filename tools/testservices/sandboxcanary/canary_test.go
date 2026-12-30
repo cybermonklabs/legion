@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +59,52 @@ func TestSandboxHostsMatchMountDigest(t *testing.T) {
 	}
 	if !bytes.Equal(mounted, fixture) {
 		t.Errorf("/etc/hosts differs from the committed fixture %s", runfile)
+	}
+}
+
+// The mounted hosts file names no runner, so the sandbox's hostname must be one it maps to a
+// loopback address in a row musl's resolver reads: musl takes the address from the row's first
+// byte and needs whitespace after the name, so a row that starts with a space maps nothing, and
+// a row that ends without a newline does not map its last name. This test asks every row that
+// names the hostname to end with a newline. Else, where git has no identity configured, its
+// lookup of the hostname goes to a nameserver that no action in a network namespace reaches, and
+// Bazel's musl git waits out a 5 s resolver timeout.
+func TestSandboxHostnameIsMappedByTheMountedHosts(t *testing.T) {
+	want, configured := os.LookupEnv("LEGION_SANDBOX_HOSTNAME")
+	if !configured {
+		t.Skip("LEGION_SANDBOX_HOSTNAME is unset. The sandbox hostname check is inactive. Pull-request CI takes its sandbox options from the comparison base.")
+	}
+	if want == "" {
+		t.Fatal("LEGION_SANDBOX_HOSTNAME is empty")
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("read the hostname: %v", err)
+	}
+	if hostname != want {
+		t.Fatalf("the sandbox hostname is %q, want %q from LEGION_SANDBOX_HOSTNAME", hostname, want)
+	}
+	hosts, err := os.ReadFile("/etc/hosts")
+	if err != nil {
+		t.Fatalf("read /etc/hosts: %v", err)
+	}
+	mapped := false
+	for _, row := range strings.SplitAfter(string(hosts), "\n") {
+		line, _, _ := strings.Cut(row, "#")
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains(fields[1:], hostname) {
+			continue
+		}
+		if !strings.HasPrefix(line, fields[0]) || !strings.HasSuffix(row, "\n") {
+			t.Errorf("/etc/hosts row %q starts with a space or ends without a newline, so musl's resolver may skip it", row)
+		}
+		if address, err := netip.ParseAddr(fields[0]); err != nil || !address.IsLoopback() {
+			t.Errorf("/etc/hosts maps the sandbox hostname %q to %q, which is no loopback address", hostname, fields[0])
+		}
+		mapped = true
+	}
+	if !mapped {
+		t.Errorf("/etc/hosts maps no address to the sandbox hostname %q:\n%s", hostname, hosts)
 	}
 }
 

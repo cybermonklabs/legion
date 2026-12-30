@@ -483,6 +483,31 @@ service_test rule {target}
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
 
+    def test_grant_changes_select_the_core_and_gcp_render_tests(self):
+        grant = 'packages/envoy/natsgrant'
+        core = 'packages/envoy/infra/core'
+        gcp = 'packages/envoy/infra/gcp'
+        for package in (grant, core, gcp):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(grant + '/daemon.go')
+        head = self.commit()
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp))
+        tests = [f'//{grant}:natsgrant_test', f'//{core}:core_test', f'//{gcp}:gcp_test',
+                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4))]
+        rows = builds + ''.join(f'sh_test rule {label}\n' for label in tests + [
+            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test'])
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(sorted(tests + ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+                         result.stdout.splitlines())
+        self.assertNotIn('Changed package: //packages/envoy/infra/', result.stderr)
+        self.assertEqual('', self.select(head, f'source file //{grant}:BUILD.bazel\n', mode=('larger',)).stdout)
+        target = f'//{gcp}:gcp_test_shard_3'
+        self.results(f'source file //{gcp}:BUILD.bazel\nsh_test rule {target}\n', path='present')
+        rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')
@@ -1055,6 +1080,11 @@ sh_test rule //pkg/new:moved
         jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
         self.assertEqual({'ci', 'prepare-packages', 'package-part'}, set(jobs))
         prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
+        for job, selection, expected in [('package-part', 'required', True), ('package-part', 'larger', True),
+                                         ('ci', 'required', True), ('ci', 'larger', False), ('ci', '', False)]:
+            with self.subTest(job=job, selection=selection):
+                context = {'github': {'job': job}, 'env': {'LEGION_PACKAGE_TESTS': selection}}
+                self.assertEqual(expected, github_if(jobs[job]['steps'][0]['if'], context))
         self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && "
                          "(!inputs.selection || inputs.selection == 'required' || "
                          "inputs.selection == 'larger' && inputs.build-service)",
@@ -1090,7 +1120,9 @@ sh_test rule //pkg/new:moved
         chosen = {name: f'${{{{ steps.merge.outputs.{name} }}}}' for name in ('merge', 'base')}
         self.assertEqual({'BASE': chosen['base'], 'MERGE': chosen['merge']},
                          {name: plan['env'][name] for name in ('BASE', 'MERGE')})
+        self.assertEqual('${{ needs.prepare-packages.outputs.attempt }}', worker['env']['LEGION_PLAN_ATTEMPT'])
         self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}',
+                          'attempt': '${{ steps.plan.outputs.attempt }}',
                           'build_service': '${{ steps.plan.outputs.build_service }}',
                           'selection_sha256': '${{ steps.plan.outputs.selection_sha256 }}'} | chosen, prepare['outputs'])
         for job in (ci, worker):
@@ -1157,9 +1189,10 @@ sh_test rule //pkg/new:moved
         output.unlink()
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
                                 env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'BASE': base,
-                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1', 'LEGION_BUILD_SERVICE': 'false'})
+                                           'MERGE': merge, 'GIT_NO_LAZY_FETCH': '1', 'LEGION_BUILD_SERVICE': 'false',
+                                           'GITHUB_RUN_ATTEMPT': '2'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","web","other"]\nbuild_service=false\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\nattempt=2\nbuild_service=false\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
@@ -1256,7 +1289,8 @@ sh_test rule //pkg/new:moved
         per_worker = runpy.run_path(str(SCRIPT.with_name('ci-larger-parts.py')))['LABELS_PER_WORKER']
         labels = [f'//packages/dispatch:e2e_full_shard_{number}' for number in range(1, 9 * per_worker + 20)]
         env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge, BASE=base, MERGE=merge,
-                   GITHUB_WORKSPACE=str(self.root), HELPER_REF='', GIT_NO_LAZY_FETCH='1', SELECTION='larger')
+                   GITHUB_WORKSPACE=str(self.root), HELPER_REF='', GIT_NO_LAZY_FETCH='1', SELECTION='larger',
+                   GITHUB_RUN_ATTEMPT='2')
 
         def run_jobs(outputs, selected, without=''):
             """Run each worker's take and the ci job's check, or its verify without parts, with the env that
@@ -1299,7 +1333,7 @@ sh_test rule //pkg/new:moved
                 parts = json.dumps([str(part) for part in range(1, workers + 1)], separators=(',', ':')) if workers else ''
                 selected = sorted(labels[:count])
                 planned = hashlib.sha256(''.join(label + '\n' for label in selected).encode()).hexdigest()
-                self.assertEqual(f'selection_sha256={planned}\nparts={parts}\nbuild_service={service}\n', output.read_text())
+                self.assertEqual(f'selection_sha256={planned}\nparts={parts}\nattempt=2\nbuild_service={service}\n', output.read_text())
                 self.assertIn('^(medium|large|enormous)$', (self.root / 'query').read_text())
                 outputs = dict(line.split('=', 1) for line in output.read_text().splitlines())
                 if not workers:

@@ -46,6 +46,7 @@ jobs:
         working-directory: ${{ inputs.selection == 'larger' && '.' || 'source' }}
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
+      attempt: ${{ steps.plan.outputs.attempt }}
       merge: ${{ steps.merge.outputs.merge }}
       base: ${{ steps.merge.outputs.base }}
       build_service: ${{ steps.plan.outputs.build_service }}
@@ -107,7 +108,7 @@ jobs:
           else
             parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE")
           fi
-          printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
+          printf 'parts=%s\nattempt=%s\n' "$parts" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           printf 'build_service=%s\n' "$LEGION_BUILD_SERVICE" >> "$GITHUB_OUTPUT"
 
   ci:
@@ -138,10 +139,17 @@ jobs:
     steps: &package_steps
       - name: Check package job results
         id: package-check
-        if: always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        if: always() && (github.job == 'package-part' || env.LEGION_PACKAGE_TESTS == 'required')
         working-directory: .
         run: |
           set -euo pipefail
+          if [[ $GITHUB_JOB == package-part ]]; then
+            if [[ ${LEGION_PLAN_ATTEMPT:-} != "$GITHUB_RUN_ATTEMPT" ]]; then
+              echo '::error::This attempt has no matching package plan. To retry, re-run all jobs.'
+              exit 1
+            fi
+            exit 0
+          fi
           expected=skipped
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
           if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
@@ -1082,6 +1090,7 @@ jobs:
     timeout-minutes: 100
     env:
       LEGION_PACKAGE_TESTS: ${{ inputs.selection || 'required' }}
+      LEGION_PLAN_ATTEMPT: ${{ needs.prepare-packages.outputs.attempt }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
       LEGION_BUILD_SERVICE: ${{ needs.prepare-packages.outputs.build_service || 'false' }}
       LEGION_SELECTION_SHA256: ${{ needs.prepare-packages.outputs.selection_sha256 }}
