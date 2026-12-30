@@ -72,6 +72,10 @@ def write(path, text):
     return step
 
 
+def writes(files):
+    return [write(path, text) for path, text in files.items()]
+
+
 def remove(path):
     return lambda one: (one.tree / path).unlink(missing_ok=True)
 
@@ -260,7 +264,10 @@ class Case:
     time, `kept` what must not compile after a change, by its name, and `packages` are the directories of others whose modules are
     compared too. After the changes `unrecorded` Lake writes no records, so there only `BODIES` are compared. `rights` says that the
     case is about access rights, `found_by` names the faults of `faults.py` with which it has to go wrong, and `needs` the programs
-    without which Lake can't build it: then nothing is built from nothing either, and the case is not judged."""
+    without which Lake can't build it: then nothing is built from nothing either, and the case is not judged. `because` names, by a
+    change, modules that have to compile after it, each with a part of the reason that `leanplug` has to give, or none. `waits` names, by
+    a change, modules that ran in the build after it before something else that they read changed: they do not start again in that
+    build, and `leanplug` has to say that the next one starts them."""
 
     what: str
     files: dict
@@ -276,6 +283,8 @@ class Case:
     rights: bool = False
     found_by: tuple = ()
     needs: tuple = ()
+    because: dict = dataclasses.field(default_factory=dict)
+    waits: dict = dataclasses.field(default_factory=dict)
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -351,7 +360,18 @@ run_cmd do
 {}  unless (← System.FilePath.pathExists "shared/done") do
     IO.FS.writeFile "shared/done" "done"
 """.format
-LISTS = """import Lean.Elab.Command
+# The same for the rights to a file alone: one module sets them, and the other says whether it can open the file to write.
+SHUTS = """import Lean.Elab.Command
+
+run_cmd do
+  IO.FS.createDirAll "shared"
+  unless (← System.FilePath.pathExists "shared/one") do
+    IO.FS.writeFile "shared/one" "one"
+  IO.setAccessRights "shared/one" {{ user := {{ read := true, write := {} }} }}
+  unless (← System.FilePath.pathExists "shared/done") do
+    IO.FS.writeFile "shared/done" "done"
+""".format
+WAITS = """import Lean.Elab.Command
 open Lean Elab Command
 
 run_cmd do
@@ -365,7 +385,12 @@ run_cmd do
       IO.sleep 100
   unless there do
     throwError "the mark of the other module never came"
-  logInfo m!"{(← dir.readDir).size}"
+"""
+OPENS = WAITS + """  match ← (discard <| IO.FS.Handle.mk (dir / "one") .readWrite).toBaseIO with
+  | .ok _ => logInfo "well"
+  | .error e => logInfo m!"{toString e}"
+"""
+LISTS = WAITS + """  logInfo m!"{(← dir.readDir).size}"
 """
 # Each way to put an empty file at a path so that Lean's record of the compile does not hold it, as `put`. No module then says who
 # wrote it, so nothing has the engine decide a module again that listed that directory before. Of the rename the
@@ -390,14 +415,153 @@ opaque make (path : @& String) : UInt32
 """
 
 
+# What can be done once only. All but `Loud` catch their error, and say it. No question stands for what they do, so each of them
+# compiles in every build, and `fill` makes `box` as that compile wants to find it: a second compile in the same build does not.
+ONCE = {
+    "Garden/Move.lean": WITH + TRY('IO.FS.rename "box/old" "box/new"'),
+    "Garden/Remove.lean": WITH + TRY('IO.FS.removeFile "box/gone"'),
+    "Garden/New.lean": WITH + TRY('IO.FS.Handle.mk "box/alone" .writeNew'),
+    "Garden/Folder.lean": WITH + TRY('IO.FS.createDir "box/folder"'),
+    "Garden/Loud.lean": WITH + 'IO.FS.rename "box/loud" "box/louder"\n',
+}
+COUNTS = WITH + SAY('(← System.FilePath.readDir "shared").size')
+# Each does something once and says nothing of it, so that what it says is the same however often it compiles in a build. The record of
+# the first holds all that it did. No record of a compile that renames is used.
+MARKS = '  unless ← System.FilePath.pathExists "box/mark" do\n    IO.FS.writeFile "box/mark" ""\n'
+MOVES = '  discard <| (IO.FS.rename "box/old" "box/new").toBaseIO\n'
+WAITS = "nothing starts twice in one run for that: the next run starts it"
+RAN_TWICE = "it ran twice in this run, and the second time what it wrote the first time was there"
+SECOND = "; it had run in this run already, and this was its second start"
+# This reads an output of `Late`, which imports it and so always compiles after it, and says whether that is the one of an older source
+# of `Late`. A build from nothing finds no such file, so it says no. After an edit of both, a build finds the older file, and only a
+# second compile in that build, once the new one is there, says no as well.
+PEEKS = (
+    WITH
+    + """let there := match ← (IO.FS.readFile ".lake/build/lib/lean/Garden/Late.ilean").toBaseIO with
+    | .ok text => text
+    | .error _ => ""
+  Lean.logInfo m!"an older one: {{decide ((there.splitOn "{}").length > 1)}}"
+"""
+).format
+# Whether some process of this user has the file at this path open.
+IS_OPEN = """def isOpen (path : System.FilePath) : IO Bool := do
+  let there ← IO.FS.realPath path
+  for process in ← System.FilePath.readDir "/proc" do
+    if let .ok all ← (System.FilePath.readDir (process.path / "fd")).toBaseIO then
+      for one in all do
+        if let .ok led ← (IO.FS.realPath one.path).toBaseIO then
+          if led == there then
+            return true
+  return false
+"""
+
+
+def late(name, *peeks):
+    return "".join(f"import Garden.{one}\n" for one in peeks) + f"\ndef Garden.{name} : Nat := 1\n"
+
+
+def peeks(what, steps, acts, **settings):
+    """A case in which each module of `acts` reads an output of a later module, and then does this."""
+    looks_for = lambda older: {f"Garden/{name}.lean": PEEKS(older) + act for name, act in acts.items()}
+    both = also(fill, write("Garden/Late.lean", late("late_two", *acts)), *(write(name, text) for name, text in looks_for("late_one").items()))
+    return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, found_by=("files",), **settings)
+
+
+def changes_meanwhile(what, look, was, change, place, because, fault="during", **more):
+    """A case in which compile-time code of `Reader` looks at something, opens `box/now` and does not end for 10 s, and that of
+    `Writer`, once somebody has `box/now` open, renames a file to `place`, which no record tells. So that changes while `Reader`
+    compiles, whichever of the two is faster. `Reader` writes nothing and looks once only, so that its record holds all that it did,
+    and nothing but that change can have it compile again. Both do so only where `box/now` is there, and only as long as `look`
+    gives what it gave at first."""
+    begins = f"run_cmd do\n  let look : IO String := {look}\n  let first ← look\n"
+    is_first = f'  if first == "{was}" && (← System.FilePath.pathExists "box/now") then\n'
+    reader = f'import Lean.Elab.Command\n\n{begins}  Lean.logInfo first\n{is_first}    let hand ← IO.FS.Handle.mk "box/now" .read\n    IO.sleep 10000\n    discard <| hand.getLine\n'
+    writer = f"""import Lean.Elab.Command
+
+{IS_OPEN}
+{begins}{is_first}    let mut is_so := false
+    for _ in [0:600] do
+      if is_so then
+        break
+      is_so ← isOpen "box/now"
+      if !is_so then
+        IO.sleep 100
+    unless is_so do
+      throwError "nobody opened it"
+    IO.FS.writeFile "aside" "new"
+    IO.FS.rename "aside" "{place}"
+"""
+    return Case(
+        what,
+        files(**{"Garden/Reader.lean": reader, "Garden/Writer.lean": writer}) | more,
+        [
+            # Here `Reader` says what it saw first, in a build from nothing too.
+            ("it changes meanwhile", write("box/now", "")),
+            ("nothing changes after it", lambda one: change(one) if one.name == "nothing" else None),
+            ("nor now", nothing),
+        ],
+        because={"nothing changes after it": {"Garden.Reader": because}},
+        kept={"nor now": ("Garden.A", "Garden.B", "Garden.Reader", "Garden.Writer")},
+        # as in `written-beside`
+        lake=False,
+        found_by=(fault,),
+    )
+
+
+def fill(one):
+    shutil.rmtree(one.tree / "box", ignore_errors=True)
+    for name in ("old", "gone", "loud"):
+        write(f"box/{name}", "")(one)
+
+
+def gives_unsaid(lists, act="pure ()"):
+    """`Give`, which does this once these modules have listed `shared`."""
+    return "".join(f"import Garden.{name}\n" for name in lists) + f"import Lean.Elab.Command\n\n{BY_RENAME}\nrun_cmd do\n  {act}\n"
+
+
+def is_there(one):
+    """A build from nothing finds the file there that `Give` makes. One that lists the directory before that says the same then as a
+    build that begins where the file is there already."""
+    if one.name == "nothing":
+        write("shared/two", "")(one)
+
+
+# `Early` declares `twice` where a file is there. `Late` has that name too, and `Both` imports the two and uses nothing of them.
+DECLARES_WHERE = """import Lean.Elab.Command
+open Lean Elab Command
+
+run_cmd do
+  if ← System.FilePath.pathExists "{}" then
+    elabCommand (← `(def $(mkIdent `twice) : Nat := 1))
+""".format
+BOTH = "import Garden.Early\nimport Garden.Late\n\ndef Garden.both : Nat := 1\n"
+
+
+def late_and_give(number, act):
+    """`Late` with another record for each number, so that what is below `Both` is asked before `Give` compiles, which imports `Both`
+    and does this."""
+    give = f"import Lean.Elab.Command\nimport Garden.Both\n\n{BY_RENAME}\nrun_cmd do\n  {act}\n"
+    return {"Garden/Late.lean": f"def twice : Nat := 2\ndef thrice : Nat := {number}\n", "Garden/Give.lean": give}
+
+
+def the_file_comes(number):
+    # a build from nothing finds it there
+    is_there = lambda one: write("shared/two", "")(one) if one.name == "nothing" else None
+    return also(is_there, *writes(late_and_give(number, 'put "shared/two"')))
+
+
 def unsaid(what, head, more=None, is_said_before=False, **settings):
     """A case in which compile-time code of `List` lists a directory, and that of `Give`, which imports it, then puts a file there by
     the `put` that `head` gives: once after an edit, and once in the first build of all, where no module has a record yet. The import
-    makes the order certain: `List` is always decided on the listing from before. So a build from nothing also lists before that file
-    comes, and what is right is what one gives once the file is there. The first build of `leanplug` in such a project can differ from
-    the first one of Lake in what `List` says, because Lake never lists again. With `is_said_before`, `List` imports a module that
-    writes another file there with `IO.FS.writeFile`, which its record holds: that one says that it wrote in the directory, and it can
-    not speak for what comes after the listing."""
+    makes the order certain: `List` is always decided on the listing from before. After the edit `List` was kept until then, so it
+    compiles in that build, and what is right is what a build from nothing gives once the file is there. In the first build of all it
+    has compiled already. Then it does not start again: it says what it says in a build from nothing in which `Give` makes the file,
+    and the next build compiles it. With `is_said_before`, `List` imports a module that writes another file there with
+    `IO.FS.writeFile`, which its record holds: that one says that it wrote in the directory, and it can not speak for what comes after
+    the listing. Its file is an answer of `List` that is another one, so there `List` has compiled already after the edit too. It
+    writes only where the file is missing, as `put` does: a module that writes a file in each compile is never kept.
+
+    A module that found a file missing and then made it finds it there in the next build, which compiles it once more."""
     runs = lambda imports, act: f"import Lean.Elab.Command\n{imports}\nrun_cmd do\n  {act}\n"
     gives = lambda act: runs("import Garden.List\n" + head, act)
     lists = runs("import Garden.Say\n" if is_said_before else "", SAY('(← System.FilePath.readDir "shared").size').strip())
@@ -407,22 +571,34 @@ def unsaid(what, head, more=None, is_said_before=False, **settings):
     come = ("shared/two", "shared/said") if is_said_before else ("shared/two",)
     edits = [write("Garden/Give.lean", gives('put "shared/two"'))]
     if is_said_before:
-        edits.append(write("Garden/Say.lean", runs("", 'IO.FS.writeFile "shared/said" ""')))
+        edits.append(write("Garden/Say.lean", runs("", 'unless ← System.FilePath.pathExists "shared/said" do\n    IO.FS.writeFile "shared/said" ""')))
     are_there = lambda one: [write(path, "")(one) for path in come] if one.name == "nothing" else None
-    as_at_first = lambda one: [step(one) for step in (*map(remove, come), forget)] if one.name != "nothing" else None
+    others = tuple(name for name in every if name not in ("Garden.List", "Garden.Give", "Garden.Say"))
+    # The builds in which `List` had compiled before the file came, and the ones after them, which compile it for that.
+    waits, late = ["the first build of all writes it"], ["nothing changes after that"]
+    if is_said_before:
+        waits.append("one more entry is written")
+        late.append("nothing changes after it")
     return Case(
         what,
         all_of,
         [
             ("nothing changes", nothing),
-            ("one more entry is written", also(are_there, *edits)),
-            ("nothing changes after it", nothing),
-            ("the first build of all writes it", as_at_first),
-            ("nothing changes after that", nothing),
+            ("one more entry is written", also(*edits) if is_said_before else also(are_there, *edits)),
+            ("nothing changes after it", are_there),
+            ("nor now", nothing),
+            ("the first build of all writes it", also(*map(remove, come), forget)),
+            ("nothing changes after that", are_there),
+            ("nor then", nothing),
         ],
-        kept=dict.fromkeys(("nothing changes", "nothing changes after it", "nothing changes after that"), every),
+        waits=dict.fromkeys(waits, ("Garden.List",)),
+        because=dict.fromkeys(late, {"Garden.List": ""}),
+        kept=dict.fromkeys(("nothing changes", "nor now", "nor then"), every)
+        | {"nothing changes after it": (*others, "Garden.List")}
+        | dict.fromkeys(late, others),
         # as in `written-beside`
         lake=False,
+        found_by=("unlooked",),
         **settings,
     )
 
@@ -626,6 +802,119 @@ CASES = {
         "compile-time code renames a file into a directory in which another module says that it wrote, after a third one has listed it",
         "\n" + BY_RENAME,
         is_said_before=True,
+    ),
+    "declared-in-between": Case(
+        "a file comes that nobody says, and with it a module declares a name that another one has, after a module that imports both was decided",
+        files(**{"Garden/Early.lean": DECLARES_WHERE("shared/two"), "Garden/Both.lean": BOTH, **late_and_give(1, "pure ()")}) | {"shared/one": ""},
+        [
+            ("nothing changes", nothing),
+            ("the file comes", the_file_comes(2)),
+            ("nothing changes after it", nothing),
+            ("it goes", also(remove("shared/two"), write("Garden/Both.lean", BOTH + "#eval Garden.both\n"), *writes(late_and_give(3, "pure ()")))),
+            # now the files that `Early` had with it come back
+            ("it comes again", the_file_comes(4)),
+            ("the other one has another name", write("Garden/Late.lean", "def thrice : Nat := 5\n")),
+            ("the file goes, and it has that name", also(remove("shared/two"), *writes(late_and_give(6, "pure ()")))),
+            # The module that imports both has compiled already when the file comes, and well.
+            ("it comes in a build in which that module has an edit", also(write("Garden/Both.lean", BOTH + "#eval Garden.both + 1\n"), the_file_comes(7))),
+            ("nothing changes after that", nothing),
+        ],
+        kept={"nothing changes": ("Garden.A", "Garden.B", "Garden.Both", "Garden.Early", "Garden.Give", "Garden.Late")},
+        # as in `written-beside`
+        lake=False,
+        found_by=("settled", "answered"),
+    ),
+    "acts-once": Case(
+        "compile-time code moves, removes and makes files, each once, and a file comes that nobody says into a directory that another module lists",
+        files(**{"Garden/List.lean": COUNTS, "Garden/Give.lean": gives_unsaid(["List"])}, **ONCE) | {"shared/one": ""},
+        [("they do it again", fill), ("they do it again, and the file comes", also(fill, is_there, write("Garden/Give.lean", gives_unsaid(["List"], 'put "shared/two"')))), ("they do it once more", fill)],
+        first=[fill],
+        kept=dict.fromkeys(("they do it again", "they do it once more"), ("Garden.A", "Garden.B", "Garden.List")),
+        # as in `written-beside`
+        lake=False,
+        found_by=("unlooked",),
+    ),
+    "lists-and-acts-once": Case(
+        "compile-time code lists a directory and then writes or moves a file once, and after it a file comes there that nobody says",
+        files(**{"Garden/Marks.lean": COUNTS + MARKS, "Garden/Moves.lean": COUNTS + MOVES, "Garden/Give.lean": gives_unsaid(["Marks", "Moves"])}) | {"shared/one": ""},
+        [
+            ("nothing changes", nothing),
+            ("nor now", nothing),
+            # A build from nothing lists before the file comes, too.
+            ("they do it again, and the file comes", also(fill, write("Garden/Give.lean", gives_unsaid(["Marks", "Moves"], 'put "shared/two"')))),
+            ("nothing changes after it", is_there),
+            ("nor then", nothing),
+        ],
+        first=[fill],
+        waits={"they do it again, and the file comes": ("Garden.Marks", "Garden.Moves")},
+        because={"nothing changes after it": {"Garden.Marks": "", "Garden.Moves": ""}},
+        kept=dict.fromkeys(("nor now", "nor then"), ("Garden.A", "Garden.B", "Garden.Give", "Garden.Marks")),
+        # as in `written-beside`
+        lake=False,
+        found_by=("unlooked",),
+    ),
+    "reads-a-later-output": peeks(
+        "compile-time code reads an output of a module that compiles after it, which it does not import, and then writes or moves a file once",
+        lambda both: [
+            ("nothing changes", nothing),
+            ("nor now", nothing),
+            ("both change", both),
+            ("nothing changes after it", nothing),
+            ("nor then", nothing),
+        ],
+        {"Peek": "", "Marks": MARKS, "Moves": MOVES},
+        # An output starts all three a second time, and what the first compile of a module left beside its outputs was there then.
+        because=dict.fromkeys(("nothing changes", "nothing changes after it"), {"Garden.Marks": RAN_TWICE, "Garden.Moves": "no question stands for `rename`"}),
+        kept=dict.fromkeys(("nothing changes", "nothing changes after it"), ("Garden.A", "Garden.B", "Garden.Peek", "Garden.Late"))
+        | dict.fromkeys(("nor now", "nor then"), ("Garden.A", "Garden.B", "Garden.Peek", "Garden.Late", "Garden.Marks")),
+    ),
+    # Here the second compile fails, where a build from nothing has only one. That is known, and `leanplug` has to say it.
+    "reads-a-later-output-and-fails": peeks(
+        "compile-time code reads an output of a module that compiles after it, and moves a file, which can be done once and then fails",
+        lambda both: [("it does it again", fill), ("both change", both), ("it does it once more", fill)],
+        {"Peek": '  IO.FS.rename "box/old" "box/new"\n'},
+        says=SECOND,
+    ),
+    "read-while-renamed": changes_meanwhile(
+        "a file changes, and nobody says so, while a module still compiles that has read it",
+        'IO.FS.readFile "note"',
+        "old",
+        write("note", "new"),
+        "note",
+        'note"} changed while it ran',
+        note="old",
+    ),
+    "listed-while-renamed": changes_meanwhile(
+        "a file comes into a directory, and nobody says so, while a module still compiles that has listed it",
+        'return toString (← System.FilePath.readDir "shared").size',
+        "1",
+        write("shared/two", "new"),
+        "shared/two",
+        'shared"} changed while it ran',
+        **{"shared/one": ""},
+    ),
+    "missed-while-renamed": changes_meanwhile(
+        "a file comes, and nobody says so, while a module still compiles that has not found it",
+        'return toString (← System.FilePath.pathExists "late")',
+        "false",
+        write("late", "new"),
+        "late",
+        "",
+        # Lean's record says that nothing was there, so only what does not ask for it before the end misses the change.
+        fault="late",
+    ),
+    "rights-beside": Case(
+        "compile-time code changes nothing but the rights to a file that compile-time code of another module opens",
+        files(**{"Garden/Give.lean": SHUTS("true"), "Garden/Open.lean": OPENS}),
+        [
+            ("nothing changes", nothing),
+            ("nobody may write it", write("Garden/Give.lean", SHUTS("false"))),
+            ("and its owner may", write("Garden/Give.lean", SHUTS("true"))),
+        ],
+        # Lake keeps `Garden.Open`: it compares what a module read before anything of this build ran, and never the rights.
+        lake=False,
+        rights=True,
+        found_by=("rights-beside",),
     ),
     "outside": Case(
         "a module reads a file above the project",
@@ -1147,13 +1436,13 @@ class World:
                     if count:
                         case.changes[count - 1][1](program)
                     only = BODIES if what in case.unrecorded else None
-                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count), only, case.kept.get(what, ()))))
+                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count), only, case.kept.get(what, ()), case.because.get(what, {}), case.waits.get(what, ()))))
                 except RuntimeError as why:
                     rows.append((name, program.name, what, "NOT JUDGED", str(why), {}))
             program.set = usual
         return rows
 
-    def judge(self, case, ours, right, is_later, only, keeps):
+    def judge(self, case, ours, right, is_later, only, keeps, because, waits):
         """What a build came to, a reason, and what ran."""
         gives, says = right.given(), f": {complaint(ours.said)}"
         if ours.exit < 0:
@@ -1173,6 +1462,11 @@ class World:
             return "WRONG", f"{ {module: (parts, 'compiled' if module in ours.ran else 'KEPT') for module, parts in wrong.items()} }", ours.ran
         if is_later and (kept := [module for module in case.never if module not in ours.ran]) and ours.has is not None:
             return "WRONG", f"kept, and nobody can tell what they read: {kept}", ours.ran
+        if ours.has is not None and (other := {module: ours.ran.get(module, "KEPT") for module, reason in because.items() if module not in ours.ran or reason not in ours.ran[module]}):
+            return "WRONG", f"these have to compile, and for the reason of the case: {other}", ours.ran
+        lines = [line for line in ours.said.splitlines() if WAITS in line]
+        if ours.has is not None and (untold := [module for module in waits if not any(f"{module}: " in line for line in lines)]):
+            return "WRONG", f"it does not say that the next build starts these: {untold}", ours.ran
         if ours.has is not None and (again := sorted(set(keeps) & ours.ran.keys())):
             return "MORE", f"it compiled what it had to keep: {again}", ours.ran
         if has != gives or bool(ours.exit) != bool(right.exit):

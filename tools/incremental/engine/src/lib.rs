@@ -22,6 +22,7 @@ pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod profile;
+pub mod races;
 pub mod reads;
 pub mod say;
 pub mod start;

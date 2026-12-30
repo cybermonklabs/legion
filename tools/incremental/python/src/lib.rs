@@ -16,7 +16,7 @@ use incremental::hidden::Key;
 use incremental::message::{
     Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, WithoutRun, watched};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -133,6 +133,8 @@ struct Inside {
     claims: bool,
     /// Whether the host wants to hear of a unit that ends without a run before `settle` returns.
     hears_ends: bool,
+    /// Whether the host says itself which units the next run starts ([`Plugin::starts_next_run`]).
+    hears_later: bool,
     /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
     foresees: bool,
 }
@@ -363,6 +365,20 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
+        if !self.hears_later {
+            return Ok(false);
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("starts_next_run", (pythonize(py, units)?,))
+                .map(|_| true)
+        })
+        .map_err(python)
+    }
+
     fn foresees(
         &mut self,
         unit: &str,
@@ -482,6 +498,8 @@ fn whole(
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
     let hears_ends =
         Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
+    let hears_later =
+        Python::attach(|py| host.bind(py).hasattr("starts_next_run")).map_err(python)?;
     let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
@@ -516,6 +534,7 @@ fn whole(
             accepted: asked.accepted,
             stamps: store.stamps()?,
             unmarked: false,
+            ..Watch::default()
         }))
     } else {
         Some(Starter::Plain(Plain {
@@ -548,6 +567,7 @@ fn whole(
         clock,
         claims,
         hears_ends,
+        hears_later,
         foresees,
     };
     drop(open);

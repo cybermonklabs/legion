@@ -533,31 +533,83 @@ fn a_unit_that_changes_what_the_load_reads_for_a_question_makes_a_unit_on_it_run
     assert!(!after.errors.contains("load: "), "{}", after.errors);
 }
 
-/// A unit makes anew what the second load of the run read: `count_u` writes a count that the load of `u` reads, and no keep
-/// may rest on the load any more, so it runs once in each pass. `u` then has the count from before. The units are decided
-/// again until the load read what is there at the end (seed 108794 of the search).
+/// What a run says of a unit that ran in it and that the next one starts.
+fn starts_later(errors: &str, unit: &str) -> bool {
+    errors.lines().any(|line| line.starts_with(&format!("{unit}: ")) && line.contains("the next run starts it"))
+}
+
+/// A unit makes anew what the load of the run read: `count_u` writes a count that the load of `u` reads. `u` then has the
+/// count from before, so it starts again, once the load read what is there. `count_u` ran, and stays: what it makes would be
+/// another count each time (seed 108794 of the search). What it was told of itself is the same after the new load, so its
+/// record is good and the next run keeps both.
 #[test]
-fn a_unit_that_makes_anew_what_the_second_load_read_makes_the_run_load_again() {
+fn a_unit_that_makes_anew_what_the_load_read_makes_the_run_load_again() {
     let project = Project::new(&[("u", "p"), ("count_u", "c")]);
     project.scratch.write("state/limit", "2");
+    let has = || (project.scratch.read("given/u.txt"), project.scratch.read("out/u.txt"));
     let ran = project.run();
-    assert_eq!(
-        (project.scratch.read("given/u.txt"), project.scratch.read("out/u.txt")),
-        ("2".to_owned(), "p2in".to_owned())
-    );
-    assert!(ran.errors.contains("decided again: count_u made"), "{}", ran.errors);
-    assert_eq!(project.loads(), 3, "{}", ran.errors);
+    assert_eq!(has(), ("1".to_owned(), "p1in".to_owned()), "{}", ran.errors);
+    assert!(ran.errors.contains(NOT_KEPT), "{}", ran.errors);
+    assert!(!ran.errors.contains("the next run starts it"), "{}", ran.errors);
+    assert_eq!(project.loads(), 2, "{}", ran.errors);
     let after = project.run();
+    assert_eq!(has(), ("1".to_owned(), "p1in".to_owned()), "{}", after.errors);
     assert!(after.units.values().all(|how| how.starts_with("kept")), "{:?} {}", after.units, after.errors);
 }
 
-/// Where that never comes to an end, the run says so and does not end well: it never gives the old value as a success.
+/// A load that does not hold has all units decided once more. Nothing here rests on it. A unit whose record may miss
+/// something starts once in each run all the same: that run says that the next one starts it, and why. So does one that
+/// fails, which needs no word for that. The controls are a load that holds, and a unit that misses nothing.
 #[test]
-fn a_unit_that_makes_anew_in_each_pass_what_the_load_read_ends_the_run_with_an_error() {
+fn a_unit_with_a_gap_in_its_record_starts_once_in_a_run_whose_load_does_not_hold() {
+    let gap = "its record is not used: its record may miss something: it left a process running";
+    for does_hold in [false, true] {
+        let project = Project::new(&[("loose_u", "p"), ("u", "p"), ("fails_u", "p")]);
+        project.scratch.write("apart.txt", "");
+        if !does_hold {
+            project.scratch.write("printed.txt", "");
+        }
+        let mut before = Vec::new();
+        for (run, starts) in [(0, vec!["fails_u", "loose_u", "u"]), (1, vec!["fails_u", "loose_u"])]
+            .into_iter()
+            .chain([(2, vec!["fails_u", "loose_u"])])
+        {
+            let ran = project.engine(&[]);
+            let (said, errors) = (String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+            let what = format!("the load holds {does_hold}, run {run}: {said} {errors}");
+            assert_eq!(errors.contains("nothing that rests on it is kept"), !does_hold, "{what}");
+            let log = project.scratch.read("state/ran.log");
+            let all: Vec<String> = log.lines().map(str::to_owned).collect();
+            let mut started = all[before.len()..].to_vec();
+            started.sort_unstable();
+            assert_eq!(started, starts, "{what}");
+            before = all;
+            let of = |word: &str, unit: &str| {
+                let is_of = |line: &&str| line.starts_with(word) && line.contains(&format!(" {unit}: "));
+                said.lines().find(is_of).unwrap_or_default().to_owned()
+            };
+            // The end that is told is that of the one start.
+            let why = if run == 0 { "it has no record" } else { gap };
+            assert!(of("ran", "loose_u").contains(why), "{what}");
+            assert!(!of("failed", "fails_u").is_empty(), "{what}");
+            assert_eq!(starts_later(&errors, "loose_u"), !does_hold, "{what}");
+            assert!(does_hold || errors.contains(&format!("loose_u: {gap}, and nothing starts twice")), "{what}");
+            assert!(!starts_later(&errors, "u") && !starts_later(&errors, "fails_u"), "{what}");
+        }
+    }
+}
+
+/// A unit that makes another thing at each start, which the load reads, starts once for each edit, and the unit behind it has
+/// what fits at the end of that same run: no run gives the old value as a success, and each comes to an end.
+#[test]
+fn a_unit_that_makes_another_thing_each_time_starts_once_for_each_edit() {
     let project = Project::new(&[("u", "p"), ("count_u", "c")]);
-    let ran = project.engine(&[]);
-    let errors = String::from_utf8_lossy(&ran.stderr);
-    assert_eq!(ran.status.code(), Some(2), "{errors}");
-    assert!(errors.contains("count_u made given/u.txt anew after the load"), "{errors}");
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "", "it told of a unit as if the run had ended well");
+    for run in 1..=3 {
+        let ran = project.run();
+        let has = (project.scratch.read("given/u.txt"), project.scratch.read("out/u.txt"));
+        assert_eq!(has, (run.to_string(), format!("p{run}in")), "{}", ran.errors);
+        let after = project.run();
+        assert!(after.units.values().all(|how| how.starts_with("kept")), "{:?} {}", after.units, after.errors);
+        project.scratch.write("in/count_u.txt", &format!("edit {run}"));
+    }
 }

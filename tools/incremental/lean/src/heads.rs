@@ -49,7 +49,8 @@ struct Whole {
 /// What the starts of the records say, by the places of the modules.
 pub struct Heads {
     of: Vec<Option<Known>>,
-    /// The modules that were looked at since they were settled. Nothing changes them any more in this run.
+    /// The modules whose records were read since they were settled. A record that is there stays as it is until the module is
+    /// decided once more in the same run, and then nothing of this holds ([`Heads::made_anew`]).
     is_settled: Vec<bool>,
     /// Whether a module below this one is Lean's own.
     has_lean: Vec<bool>,
@@ -186,7 +187,17 @@ impl Heads {
         }
     }
 
-    /// Reads the records of all modules below these. All those are settled, so that each is read once in a run.
+    /// This module compiled, or its files come back. Where its record was read before that, the engine decided it a second time
+    /// in this run, and the record can be another one. No module is settled then: [`Heads::settle`] stops at one that is, and
+    /// would not come to this one. Each record that did not change is only looked at again.
+    pub fn made_anew(&mut self, node: usize) {
+        if self.is_settled[node] {
+            self.is_settled.fill(false);
+        }
+    }
+
+    /// Reads the records of all modules below these that are not settled. All those are now, so that each is read once, but for
+    /// a module that is made anew.
     fn settle(&mut self, project: &Project, graph: &Graph, nodes: &[usize]) -> Result<()> {
         let mut new = Vec::new();
         let mut open: Vec<usize> = nodes.to_vec();

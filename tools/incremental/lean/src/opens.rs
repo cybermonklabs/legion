@@ -1,5 +1,6 @@
 //! How a path can be opened. A compile that looks at a path by itself gets that beside the content: whether it may read and
-//! write what is there, and which error it is where nothing is. No question of the engine says it.
+//! write what is there, and which error it is where nothing is. The engine has a question for each of the two rights, on which
+//! this one rests.
 
 use incremental::message::{Answer, Question};
 use incremental::world::{Moment, NO_DIRECTORY, Since, World};
@@ -31,6 +32,13 @@ pub fn answer(path: &Path) -> Answer {
         }
     };
     Answer::Found(format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)))
+}
+
+/// The questions of the engine on which that answer rests: it changes only where one of theirs does. The engine knows of which
+/// path they are, and so it decides a module again that opened something here where another one changed nothing but the rights
+/// to it.
+pub fn rests_on(path: &str) -> Vec<Question> {
+    ["read", "write"].map(|what| Question::May(path.to_owned(), what.to_owned())).into()
 }
 
 /// The engine's answer about the file at `path`, of which a compile says that nothing is there. The compile does not say why,
@@ -92,6 +100,7 @@ impl Began {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
@@ -158,6 +167,38 @@ mod tests {
             dir.mode("deep", 0o600);
             assert_eq!(dir.says("deep/none"), "to read: error 13, to write: error 13");
         }
+    }
+
+    /// The engine keeps the answer for as long as those on which it rests stay the same.
+    #[test]
+    fn no_two_answers_rest_on_the_same() {
+        let dir = Dir::new("rests");
+        std::os::unix::fs::symlink("none", dir.0.join("link")).unwrap();
+        let mut all: BTreeMap<Vec<Answer>, String> = BTreeMap::new();
+        let mut look = |path: &str| {
+            // A new one each time, which remembers nothing.
+            let world = World::new(&dir.0);
+            let rests_on: Option<Vec<Answer>> = rests_on(path).iter().map(|one| world.answer(one)).collect();
+            let rests_on = rests_on.unwrap();
+            assert!(!rests_on.contains(&Answer::Unknown), "{path}");
+            let says = dir.says(path);
+            let before = all.insert(rests_on.clone(), says.clone());
+            assert!(before.is_none_or(|before| before == says), "{path} is {says} for {rests_on:?}, as another one");
+        };
+        for path in ["file", "deep", "none", "none/x", "file/x", "link", "deep/none"] {
+            look(path);
+        }
+        let mut count = 3;
+        if is_bound(&dir) {
+            for mode in [0o444, 0o222, 0] {
+                dir.mode("file", mode);
+                look("file");
+            }
+            dir.mode("deep", 0o600);
+            look("deep/none");
+            count = 6;
+        }
+        assert_eq!(all.len(), count, "{all:?}");
     }
 
     #[test]

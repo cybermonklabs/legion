@@ -1320,7 +1320,10 @@ fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
     assert!(ran_for(&ends["B"], &own("q", "100")), "{ends:?}");
     assert_eq!(ends["C"], KEPT);
     let round = |askers: &[&str], size| askers.iter().map(|asker| ((*asker).to_owned(), size)).collect::<Vec<_>>();
-    assert_eq!(*plugin.many.borrow(), [round(&["A", "B", "C"], 64), round(&["B", "C"], 136)]);
+    // At the end of a run each unit that ran beside others is asked for what its run said, up to what that did not know.
+    let first = round(&["A", "B", "C"], 200);
+    let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200)];
+    assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last]);
 }
 
 #[test]
@@ -1691,7 +1694,8 @@ fn two_units_that_never_settle_end_the_run() {
     }
 }
 
-/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began.
+/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began. It goes back after each of
+/// the two. After the first it starts, and after the second it stays, since it ran: the next run starts it.
 #[test]
 fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let scratch = Scratch::new();
@@ -1719,10 +1723,13 @@ fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let mut plugin = Closures::new(Vec::new(), answer, run);
     runs_then_keeps(&scratch, &mut plugin);
     scratch.write("list", "reads early");
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("seen"), "early first late", "{ends:?}");
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(scratch.read("seen"), "early first", "{ends:?}");
     let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
-    assert_eq!(started, ["reads", "early", "reads", "late", "reads"]);
+    assert_eq!(started, ["reads", "early", "reads", "late"]);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reads"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reads", &later["reads"]);
+    assert_eq!(scratch.read("seen"), "early first late");
 }
 
 /// Units that another one makes: `maker` makes one for each word in `list`.

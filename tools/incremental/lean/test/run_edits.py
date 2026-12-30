@@ -61,6 +61,10 @@ ERROR = re.compile(r"(?:\./)?((?:Garden|Losses)\S*\.lean:\d+:\d+: .*)")
 NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean|a library has the module ([\w.«»-]+), and its file is not there")
 # an import that belongs to no library, or that has no file: the engine says one thing of both, Lake and Lean one of each
 NOBODYS = re.compile(r"failed\s+([\w.«»-]+): unknown module prefix or module: ((?:Garden|Losses)[\w.«»-]*)")
+# Lean has another text for an import without a file where the build directory has a directory of its first name by then. That hangs
+# on whether another module of the library was made before, so in a build from nothing on which of the two was faster. Both are read
+# as the text that Lean has without that directory.
+NO_FILE = re.compile(r"object file '\S+' of module (\S+) does not exist")
 FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed)\s+((?:Garden|Losses)[\w.«»-]*)")
 ENDED = re.compile(r"Lean exited with code \d+")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
@@ -243,7 +247,8 @@ def errors(done, tree):
     for module, wanted in NOBODYS.findall(said):
         there = (pathlib.Path(tree) / (wanted.replace(".", "/") + ".lean")).exists()
         absent.add(f"{module.replace('.', '/')}.lean:1:0: unknown module prefix '{wanted.split('.')[0]}'" if there else f"there is no {wanted}")
-    return sorted({found[1].strip() for part in each if (found := ERROR.search(part))} | crashed | absent)
+    first_text = lambda found: f"unknown module prefix '{found[1].split('.')[0]}'"
+    return sorted({NO_FILE.sub(first_text, found[1]).strip() for part in each if (found := ERROR.search(part))} | crashed | absent)
 
 
 def replace_tree(source, target):

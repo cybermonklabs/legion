@@ -24,6 +24,10 @@
 //!
 //! The param of each unit also ends with what `given/<unit>.txt` holds when the project is loaded. A unit `count_<unit>`
 //! writes there how often it ran, by `state/count`, and no more than `state/limit` says.
+//!
+//! Where `apart.txt` is there, nothing that is asked of a unit rests on the load, only which units there are. A unit
+//! `loose_<unit>` says that its record may miss something, and a unit `fails_<unit>` fails. Each start of a unit adds its
+//! name to `state/ran.log`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -68,7 +72,11 @@ fn answer(units: &[(String, String)], question: &Value, complete: &Value, odd: b
         let all: Vec<Value> = units.iter().map(|(name, _)| unit(name)).collect();
         return full("value", json!(all));
     }
+    let is_apart = Path::new("apart.txt").exists();
     if let Some(unit) = question.get("asks").and_then(Value::as_str) {
+        if is_apart {
+            return json!({"value": {}});
+        }
         if Path::new("deep.txt").exists() {
             let rests_on = json!([{"own": ["param", unit]}]);
             return json!({"value": {}, "rests_on": rests_on, "complete": complete});
@@ -76,7 +84,7 @@ fn answer(units: &[(String, String)], question: &Value, complete: &Value, odd: b
         return full("value", json!({}));
     }
     if question.get("may_keep").is_some() {
-        return full("answer", json!("yes"));
+        return if is_apart { json!("yes") } else { full("answer", json!("yes")) };
     }
     let own = question.get("own").and_then(Value::as_array);
     if let Some([kind, unit]) = own.map(Vec::as_slice)
@@ -100,17 +108,22 @@ fn hello(load: Option<Value>) {
     say(&json!({"plugin": hello}));
 }
 
-/// Waits until a load has read the project, and writes `extra.txt` anew.
-fn touch() {
+fn wait_for_a_load() {
     let began = Instant::now();
     while !Path::new("state/loaded").exists() && began.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Waits until a load has read the project, and writes `extra.txt` anew.
+fn touch() {
+    wait_for_a_load();
     std::fs::write("extra.txt", "touched").expect("extra.txt");
 }
 
-/// Writes to `given/<unit>.txt` how often it did so.
+/// Waits until a load has read the project, and writes to `given/<unit>.txt` how often it did so.
 fn count(unit: &str) {
+    wait_for_a_load();
     let number = |name: &str| std::fs::read_to_string(format!("state/{name}")).ok()?.trim().parse::<u32>().ok();
     let ran = number("count").unwrap_or(0) + 1;
     std::fs::create_dir_all("state").and_then(|()| std::fs::write("state/count", ran.to_string())).expect("its state");
@@ -200,6 +213,9 @@ fn main() {
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
             let name = unit["unit"].as_str().expect("its name");
+            std::fs::create_dir_all("state").expect("its state");
+            let log = std::fs::OpenOptions::new().create(true).append(true).open("state/ran.log");
+            writeln!(log.expect("its log"), "{name}").expect("its log");
             if name == "touch" {
                 touch();
             }
@@ -221,9 +237,16 @@ fn main() {
             std::fs::write(&out, format!("{param}{}", std::fs::read_to_string(&input).unwrap_or_default()))
                 .expect("out");
             incremental::clock::settle(&[PathBuf::from(&out)]);
-            let asked = json!([[{"own": ["param", name]}, param], {"file": input}]);
-            let ran = json!({"unit": name, "ended": "done", "outputs": outputs, "asked": asked,
-                "complete": true, "observed_by": "plug-in"});
+            let mut asked = json!([[{"own": ["param", name]}, param], {"file": input}]);
+            if Path::new("apart.txt").exists() {
+                asked = json!([{"file": input}]);
+            }
+            let complete = if name.starts_with("loose_") { json!("it left a process running") } else { json!(true) };
+            let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs, "asked": asked,
+                "complete": complete, "observed_by": "plug-in"});
+            if name.starts_with("fails_") {
+                (ran["ended"], ran["outputs"]) = (json!("failed"), json!({}));
+            }
             say(&json!({"ran": ran}));
         }
         say(&json!({"done": request["run"]["id"]}));
