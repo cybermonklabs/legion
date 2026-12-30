@@ -343,6 +343,11 @@ interface HeldRequest {
   readonly answer: () => Promise<void>
 }
 
+interface ToolAnswer {
+  readonly id?: number
+  readonly result?: { readonly content: readonly { readonly text?: string }[] }
+}
+
 interface CodexFixtureRegistration {
   readonly instance: string
   readonly topics: readonly string[]
@@ -392,6 +397,7 @@ export function codexConversations() {
     const registrations: CodexFixtureRegistration[] = []
     const confirmedGaps: EnvoyGapKey[] = []
     const releases: string[] = []
+    const removals: (readonly string[])[] = []
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     let gap: EnvoyGapKey | undefined
     let firstRegistration = 0
@@ -417,6 +423,10 @@ export function codexConversations() {
         const interest = { session_id: session(), machine_id: "test", dir: root }
         if (request.method === "DELETE" || pathname === "/v1/interests/unsubscribe") {
           releases.push(`${request.method} ${pathname}`)
+        }
+        if (pathname === "/v1/interests/unsubscribe") {
+          removals.push(read.body["topics"] as string[])
+          return Response.json({})
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
@@ -682,7 +692,7 @@ exit "$(cat "$call/exit")"
     const callTool = async (
       name: string,
       args: Readonly<Record<string, unknown>>,
-    ): Promise<void> => {
+    ): Promise<string> => {
       for (;;) {
         if (server === undefined) throw new Error("no Codex Envoy server runs")
         calls += 1
@@ -691,10 +701,10 @@ exit "$(cat "$call/exit")"
         await server.stdin.flush()
         const answer = await waitUntil(`the answer of ${name}`, () =>
           completeLines(stdout?.text() ?? "")
-            .map((line): { readonly id?: number; readonly result?: unknown } => JSON.parse(line))
+            .map((line): ToolAnswer => JSON.parse(line))
             .find(({ id }) => id === call.id),
         )
-        if (answer.result !== undefined) return
+        if (answer.result !== undefined) return answer.result.content[0]?.text ?? ""
       }
     }
 
@@ -1028,6 +1038,7 @@ exit "$(cat "$call/exit")"
       registrations,
       confirmedGaps,
       releases,
+      removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {

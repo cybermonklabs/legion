@@ -70,7 +70,7 @@ export function createChannelTopics(
         following.clear()
         return
       }
-      for (const subject of expandSubscriptionTopics(topics)) following.delete(subject)
+      for (const subject of topics) following.delete(subject)
     },
     topics() {
       return [...following]

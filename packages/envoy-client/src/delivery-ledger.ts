@@ -30,6 +30,7 @@ export type LedgerEntry = z.infer<typeof LedgerEntrySchema>;
 
 export const LedgerStateSchema = z.object({
   topics: z.array(z.string()).default([]),
+  asked: z.array(z.string()).optional(),
   unfollowed: z.array(z.string()).optional(),
   unreleasedShortKeys: z.array(z.string()).optional(),
 });
@@ -93,6 +94,7 @@ export interface DeliveryLedgerHost {
   sessionID(): string | undefined;
   writeSessionID?(): string | undefined;
   followedSubjects(): readonly string[];
+  askedSubjects?(): readonly string[];
   showFailureNotice(
     sessionID: string,
     notice: FailureNotice
@@ -135,6 +137,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   const now = options.now ?? Date.now;
   const ledger = createLedger(now);
   let topics: string[] = [];
+  let asked: string[] = [];
   let unfollowed = new Set<string>();
   let unreleasedShortKeys = new Set<string>();
   let unwritten: LedgerEntry[] = [];
@@ -176,6 +179,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const currentState = (): LedgerState => ({
     topics: [...topics].sort(),
+    ...(asked.length === 0 ? {} : { asked: [...asked].sort() }),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed].sort() }),
     ...(unreleasedShortKeys.size === 0
       ? {}
@@ -216,6 +220,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const syncFollowed = (unfollowedNow: readonly string[]) => {
     topics = [...new Set(host.followedSubjects())];
+    asked = (host.askedSubjects?.() ?? []).filter((topic) => topics.includes(topic));
     for (const topic of rememberedTopics(unfollowedNow))
       unfollowed.add(normalizeSubscriptionTopic(topic));
     for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
@@ -305,6 +310,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       epoch += 1;
       ledger.restore(snapshot.ledger);
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
+      asked = [...new Set(snapshot.state?.asked)];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
       writtenState = snapshot.state === undefined ? undefined : stateJSON();

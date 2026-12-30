@@ -230,6 +230,7 @@ export const envoyToolSpecs = [
     name: "envoy_unsubscribe",
     description:
       "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
+      "Removing `<subject>.>` also removes `<subject>`, unless you subscribed to `<subject>` by its own name. " +
       "Omit `topics` to remove all subscriptions you can remove. The result lists subscriptions held by another plugin as `kept`.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
