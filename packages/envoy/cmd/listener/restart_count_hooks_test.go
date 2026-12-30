@@ -849,9 +849,9 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 }
 
 // A start that is refused ends what made its restart replace the consumer, as a start that is taken does.
-// So the next restart keeps the consumer that the refused one made, where another listener's session
-// works on a message of it or has a request waiting, and a message that this session confirmed does not
-// come again. A registration heard during the refused restart does not end the wait before the next one.
+// So the next restart keeps the consumer that the refused one made, where another listener's relay of
+// the session works on a message of it or has a request waiting, and a message confirmed through that
+// relay does not come again. A registration heard during the refused restart does not end the wait before the next one.
 // Here the create gets no answer, so the start of the adopted consumer names no stream. Control: a
 // refused start that leaves the run as it was has the next restart make the consumer again.
 func TestARefusedStartEndsWhatMadeItsRestartReplaceTheConsumer(t *testing.T) {
@@ -933,6 +933,169 @@ func TestARefusedStartEndsWhatMadeItsRestartReplaceTheConsumer(t *testing.T) {
 				if came = msg.StreamSeq; came == confirmed {
 					t.Errorf("message %d came again, which the other listener's session had confirmed", came)
 				}
+			}
+		})
+	}
+}
+
+// A restart adopts the consumer of a create that got no answer, and cannot give it the topic that the
+// session has stored since. Another listener's relay passes a message on that topic and leaves the later
+// ones unconfirmed, and the session's row moves meanwhile. The restart leaves the consumer its old filter,
+// so the next one makes it again from its floor, and the message comes. Controls: a correction after a
+// refused update, and one that gets time of its own after an update with no answer, each lose the message.
+func TestAnAdoptedConsumerThatKeepsItsOldFilterLosesNoMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		fails func(r *restartRig) error
+	}{
+		{"the update of its filter is refused", func(*restartRig) error { return errCreateRefused }},
+		{"the update of its filter gets no answer", func(r *restartRig) error {
+			r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+			return context.DeadlineExceeded
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFresh)
+			r.leavesMessage(t)
+			before, consumers, other := r.info(t), r.deps.consumers.consumers, r.otherProcess(t, consumernames.ModeFresh)
+			r.follows(t, heldAdded)
+			r.createThen(t, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, answerLost)
+			takesTo := func(pull *bus.SessionPull, last uint64) map[uint64]bool {
+				came := map[uint64]bool{}
+				for !came[last] {
+					msg, err := pull.Next(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("take the messages up to %d: %v; %v came", last, err, came)
+					}
+					came[msg.StreamSeq] = true
+				}
+				return came
+			}
+			var passed uint64
+			consumers.SetUpdateFault(func(name string) error {
+				consumers.SetUpdateFault(nil)
+				pull, err := other.Pull(testwait.Context(t), landedCreateSession, name)
+				if err != nil {
+					t.Fatalf("pull on another listener's behalf: %v", err)
+				}
+				ack, err := r.harness.client.JS().Publish(heldAddedMessage, marshalListenerEnvelope(t, listenerTestEnvelope(heldAddedMessage, "added-"+id.New())))
+				if err != nil {
+					t.Fatalf("store a message on the topic that was added: %v", err)
+				}
+				_, later := storeAs(t, r.relayRig, landedCreateSession, "later-")
+				if passed = ack.Sequence; takesTo(pull, later)[passed] {
+					t.Fatalf("the plant did not take: the adopted consumer delivers message %d of the topic that it lacks", passed)
+				}
+				pull.Stop()
+				r.requests(t, false)
+				r.follows(t, "notifications.dispatch.issue.HELDLATER.>")
+				return row.fails(r)
+			})
+			if failed := r.restart(t); failed.pull != nil || failed.outcome != relayRetry || passed == 0 {
+				t.Fatalf("the plant did not take: the restart = %+v after message %d was passed, want a retry", failed, passed)
+			}
+			next := r.restart(t)
+			if next.pull == nil {
+				t.Fatalf("the next restart = %+v, want a pull", next)
+			}
+			_, last := storeAs(t, r.relayRig, landedCreateSession, "last-")
+			if came := takesTo(next.pull, last); !came[passed] {
+				t.Errorf("message %d on the added topic never came; %v came", passed, came)
+			}
+		})
+	}
+}
+
+// The session's row is missing for a moment, and the restart's read of it is answered only after the
+// restart's time. The relay starts all the same: where it restarts once more, another listener's relay can
+// have taken a message from the new consumer meanwhile, and that message comes again. Control: a read of
+// the row that gets time of its own finds it missing and holds the start.
+func TestARowFoundMissingAfterTheRestartsTimeHoldsNoStart(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(fmt.Sprintf("%s names", mode), func(t *testing.T) {
+			t.Parallel()
+			const left = 500 * time.Millisecond
+			r := newRestartRig(t, mode)
+			r.holdsMessage(t)
+			rows, err := r.harness.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatalf("open the bucket of the sessions' rows: %v", err)
+			}
+			read, consumers := "$JS.API.DIRECT.GET.KV_"+bus.InterestBucket, r.deps.consumers.consumers
+			consumers.SetCreateFault(func(string) error {
+				consumers.SetCreateFault(nil)
+				if err := rows.Delete(landedCreateSession); err != nil {
+					t.Errorf("delete the session's row: %v", err)
+				}
+				r.fake.Set(r.fake.Now().Add(relayRestartCallBudget() - left))
+				r.landedCreateRig.reads.stallFirst(1, read)
+				return nil
+			})
+			restarted := make(chan landedRestart, 1)
+			go func() {
+				start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
+			}()
+			withheld := testwait.Next(t, "the restart to read the session's row again", &r.landedCreateRig.reads.dropped, func(sent droppedRequest) bool { return strings.HasPrefix(sent.subject, read) })
+			r.fake.Set(r.fake.Now().Add(left))
+			if err := r.admin.PublishRequest(withheld.subject, withheld.reply, nil); err != nil {
+				t.Fatalf("send the read on to the server: %v", err)
+			}
+			made := testwait.Receive(t, "the restart to end", restarted)
+			if made.pull == nil || !made.start.Created {
+				t.Fatalf("the restart = %+v, want a pull on the consumer that it made", made)
+			}
+			made.pull.Stop()
+		})
+	}
+}
+
+// While a replacement of another listener is open, the relay reads its own consumer for a floor to prune
+// its record to. Where the done ranges alone pass the bound, the read goes by the session and gives the
+// replacement up. Where only the entries beside them pass it, the relay reads the consumer by its name and
+// leaves the session's record as it is. Both hand on the consumer's floor. Control: a read by the session
+// in both cases gives the replacement up in the second too.
+func TestAFloorReadForOtherThanDoneRangesLeavesAnOpenReplacement(t *testing.T) {
+	t.Parallel()
+	for _, alone := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the done ranges alone pass the bound: %t", alone), func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFresh)
+			r.stopsElsewhere(t, false)
+			open, before := freshSessionRecord(t, r.admin, landedCreateSession)
+			if open.Op == nil {
+				t.Fatalf("the plant did not take: the session's record %+v names no open replacement", open)
+			}
+			r.relays.doneRangesBound, r.relays.floorReadInterval = 1, time.Minute
+			ended := func() (relayConsumerFloor, bool) {
+				r.relays.framesMu.Lock()
+				defer r.relays.framesMu.Unlock()
+				return r.run.relay.pending, r.run.relay.endFloorRead == nil
+			}
+			r.relays.framesMu.Lock()
+			record := r.run.relay
+			streamID := record.consumer.streamID
+			record.pending, record.floorReadAt = relayConsumerFloor{}, time.Time{}
+			for _, seq := range []uint64{100, 102} {
+				if alone {
+					record.settledOn(streamID).all.add(seq)
+					continue
+				}
+				if record.unacked == nil {
+					record.unacked = map[relayIdentityKey]bool{}
+				}
+				record.unacked[relayIdentityKey{streamID: streamID, seq: seq}] = false
+			}
+			r.relays.floorReadDueLocked(record)
+			r.relays.framesMu.Unlock()
+			if floor := testwait.Until(t, "the relay's read of its consumer to end", ended); !record.consumer.matches(floor) {
+				t.Errorf("the read hands on the floor %+v, want that of the consumer %+v", floor, record.consumer)
+			}
+			if now, revision := freshSessionRecord(t, r.admin, landedCreateSession); (now.Op == nil) != alone || !alone && revision != before {
+				t.Errorf("after the read the session's record is %+v at %d, and it was %+v at %d; want the replacement given up: %t", now, revision, open, before, alone)
 			}
 		})
 	}

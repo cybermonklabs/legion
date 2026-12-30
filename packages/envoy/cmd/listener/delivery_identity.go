@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -106,6 +107,7 @@ type relayToken struct {
 func (t *relayToken) is(state relayTokenState) bool { return t.state&state != 0 }
 
 type relayConsumer struct {
+	name     string
 	created  time.Time
 	streamID string
 }
@@ -295,7 +297,7 @@ func (m *sessionRelays) recordRelayStart(run *relayRun, start bus.SessionConsume
 	for _, stop := range m.stops[record.sessionID] {
 		stop.startedLocked(record)
 	}
-	record.consumer, record.pending = relayConsumer{created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
+	record.consumer, record.pending = relayConsumer{name: start.Name, created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
 	if start.StreamID != "" {
 		m.streamLeftLocked(record, start.StreamID)
 		record.floorLearned(start.StreamID, start.AckFloor)
@@ -727,13 +729,21 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord) {
 	if done := record.done[consumer.streamID]; done != nil {
 		ranges = len(done.all)
 	}
-	if ranges+keptOn(record, consumer.streamID)+len(record.unacked) <= m.doneRangesBound {
-		return
+	read := func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
+		return m.delivery.consumers.Info(ctx, run.sessionID)
+	}
+	if ranges <= m.doneRangesBound {
+		if ranges+keptOn(record, consumer.streamID)+len(record.unacked) <= m.doneRangesBound {
+			return
+		}
+		read = func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
+			return m.delivery.consumers.InfoByName(ctx, consumer.name)
+		}
 	}
 	ctx, end := context.WithCancel(m.ctx)
 	record.floorReadAt, record.endFloorRead = now, end
 	m.runs.Go(func() {
-		m.readFloor(ctx, run, consumer)
+		m.readFloor(ctx, run, consumer, read)
 		m.framesMu.Lock()
 		record.endFloorRead = nil
 		m.framesMu.Unlock()
@@ -741,9 +751,9 @@ func (m *sessionRelays) floorReadDueLocked(record *relayRecord) {
 	})
 }
 
-func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, consumer relayConsumer) {
+func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, consumer relayConsumer, read func(context.Context) (*jetstream.ConsumerInfo, error)) {
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-	info, err := m.delivery.consumers.Info(callCtx, run.sessionID)
+	info, err := read(callCtx)
 	cancel()
 	switch {
 	case err == nil && info.Created.Equal(consumer.created):
