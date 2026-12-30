@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useContext, useState } from "react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 
 import type { PageRead } from "../../api/page-error";
 import type { Artifact, Version } from "../../api/types";
@@ -10,7 +10,7 @@ import { FileLine } from "./FileLine";
 import { TEXT_FILE_BYTES } from "./file-bounds";
 import { fileKind, nameExtension, storedType } from "./file-kind";
 import { loading, otherType, pictureTooLarge, unreadablePicture } from "./file-words";
-import { FileRefreshAtPage, readFailedLine, useFileBytes } from "./useFileBytes";
+import { readFailedLine, useFileBytes } from "./useFileBytes";
 import { artifactVersionUrl } from "./version-address";
 
 const FileText = lazy(() => import("./FileText").then((module) => ({ default: module.FileText })));
@@ -49,27 +49,20 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
     staleTime: Number.POSITIVE_INFINITY,
   });
   const [undrawn, setUndrawn] = useState<string>();
-  const refreshAtPage = useContext(FileRefreshAtPage);
 
   if (tooLarge) return <FileLine words={pictureTooLarge(version.size ?? 0, TEXT_FILE_BYTES)} />;
   if (bytes.replaced) return <PageError message={readFailedLine(bytes.error)} reads={[bytes]} />;
   const src = address.data;
   if (src !== undefined) {
+    if (undrawn === src) return <FileLine words={unreadablePicture} />;
     return (
-      <div className="space-y-2">
-        {refreshAtPage ? null : <RefreshFailed reads={[bytes]} what="this file" />}
-        {undrawn === src ? (
-          <FileLine words={unreadablePicture} />
-        ) : (
-          <img
-            alt={`${artifact.name} version ${version.number}`}
-            className={`h-auto max-w-full rounded-lg border ${borderDefault}`}
-            data-file-view-drawn=""
-            onError={() => setUndrawn(src)}
-            src={src}
-          />
-        )}
-      </div>
+      <img
+        alt={`${artifact.name} version ${version.number}`}
+        className={`h-auto max-w-full rounded-lg border ${borderDefault}`}
+        data-file-view-drawn=""
+        onError={() => setUndrawn(src)}
+        src={src}
+      />
     );
   }
   if (address.isError) {
@@ -88,10 +81,10 @@ export function FilePageReads({
   readonly what: string;
 }): ReactNode {
   return (
-    <FileRefreshAtPage value>
+    <>
       <RefreshFailed reads={reads} what={what} />
       {children}
-    </FileRefreshAtPage>
+    </>
   );
 }
 

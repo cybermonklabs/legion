@@ -1,5 +1,4 @@
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
-import { createContext } from "react";
 
 import { ApiError, api } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
@@ -7,8 +6,6 @@ import type { Artifact, ArtifactVersionContent, Version } from "../../api/types"
 import { readFailed } from "./file-words";
 
 export type FileBytes = Extract<ArtifactVersionContent, { blob: Blob }>;
-
-export const FileRefreshAtPage = createContext(false);
 
 function fileBytesQuery(artifactId: string | undefined, version: number | undefined) {
   return queryOptions({

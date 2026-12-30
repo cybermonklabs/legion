@@ -1,14 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext } from "react";
+import type { ReactNode } from "react";
 
 import type { Artifact, Version } from "../../api/types";
 import { PageError } from "../../components/PageError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { borderDefault } from "../../theme/shell-classes";
 import { FileLine } from "./FileLine";
 import { TEXT_FILE_BYTES } from "./file-bounds";
 import { loading, notUtf8, textTooLarge } from "./file-words";
-import { FileRefreshAtPage, readFailedLine, useFileBytes } from "./useFileBytes";
+import { readFailedLine, useFileBytes } from "./useFileBytes";
 
 async function utf8Text(blob: Blob): Promise<string | null> {
   try {
@@ -37,7 +36,6 @@ export function FileText({
     queryKey: ["artifact", artifact.id, "version", version.number, "utf-8"],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const refreshAtPage = useContext(FileRefreshAtPage);
 
   let shown: ReactNode;
   if (tooLarge) {
@@ -60,10 +58,11 @@ export function FileText({
     shown = <FileLine words={loading(artifact.name)} />;
   }
 
-  return (
+  return lead === undefined ? (
+    shown
+  ) : (
     <div className="space-y-2">
-      {refreshAtPage ? null : <RefreshFailed reads={[bytes]} what="this file" />}
-      {lead === undefined ? null : <FileLine words={lead} />}
+      <FileLine words={lead} />
       {shown}
     </div>
   );

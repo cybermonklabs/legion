@@ -277,7 +277,7 @@ test.each(
     };
     const denied = "Dispatch could not read this file (403).";
     const old = `Could not refresh this ${
-      surface === "project page" ? "document" : surface === "standalone" ? "file" : "artifact"
+      surface === "project page" ? "document" : "artifact"
     }. Showing what was last loaded.`;
     const title =
       surface === "agent page"
@@ -298,8 +298,15 @@ test.each(
         expect(drawn()).toBe(true);
         if (title !== undefined) expect(document.title).toBe(title);
         expect(screen.queryAllByText(/^Could not refresh/).map((line) => line.textContent)).toEqual(
-          [old]
+          surface === "standalone" ? [] : [old]
         );
+        if (surface === "standalone") {
+          getArtifactVersion.mockResolvedValue(content);
+          await readBytes();
+          expect(drawn()).toBe(true);
+          expect(screen.queryAllByText(/^Could not refresh/)).toEqual([]);
+          return;
+        }
 
         const refreshed = Promise.withResolvers<ArtifactVersionContent>();
         const metadata = Promise.withResolvers<ArtifactWithTrees>();
@@ -314,9 +321,7 @@ test.each(
         await afterFrameAndTasks();
         expect(getArtifactVersion.mock.calls.length).toBe(before.bytes + 1);
         expect(getArtifactVersion.mock.calls.at(-1)).toEqual(["artifact-1", 2]);
-        expect(metadataRead.mock.calls.length).toBe(
-          before.metadata + (surface === "standalone" ? 0 : 1)
-        );
+        expect(metadataRead.mock.calls.length).toBe(before.metadata + 1);
         expect(retry.getAttribute("aria-disabled")).toBe("true");
         expect(drawn()).toBe(true);
         await act(async () => metadata.resolve(file));
