@@ -797,6 +797,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
+		reports:             newTestReportKeeper(b, held),
 		now:                 time.Now,
 		consumerGrant:       &consumerGrantAnswer{},
 	})
