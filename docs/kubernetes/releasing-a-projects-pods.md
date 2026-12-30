@@ -113,8 +113,8 @@ The release does five things, in this order:
 
    - Under the pod's launch turn, which the delete holds, and before the delete writes anything, it settles each standing record of a replacement of the pod that an update round or a launch wrote before acting (`pod_replacements`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), reading each act from the Kubernetes API as the next boot's sweep would.
      A record whose act was not made, the pod still running as the issue's own, is forgotten, and the daemon logs one line naming the issue, the pod and the record's operation: such a record is one the release's mark left standing, a launch that read the round's pod as replaced just before the mark and was then refused, or a round's replacement whose call failed, one that ran out waiting for the pod's launch turn among them, which no sweep reads while the mark holds.
-     Left standing, it would read as made once the pod is gone, and the next boot would end its round as replaced, although that replacement never took the pod.
-     A record whose act was made took an earlier pod, and it stands: the next boot finishes it and ends its round.
+     Left standing, it would read as made once the pod is gone, and the next boot would finish it, and end as replaced the round it belongs to, where it has one, although that replacement never took the pod.
+     A record whose act was made took an earlier pod, and it stands: the next boot finishes it and ends the round it belongs to, where it has one.
      A record the daemon cannot say was made, or whose read failed, leaves the pod, with a reason that names the record's operation and what was uncertain or failed, and the release forgets no record of the pod then, since it reads every record of the pod before it forgets any.
      A forget that fails leaves the pod too, with a reason that names that record's operation and the error, and each record the release forgot before it stays forgotten.
      When the daemon cannot read the records from its database, the pod is left with a reason that says the records could not be read, with the error, and names no record.
@@ -178,14 +178,14 @@ So where a read lists a commit or a changed working copy, the daemon reads `orig
 It then reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
 It does so again for each such commit the next read lists, while the read has room for more heads: the merged heads and the origin tips share the request's limit of 100 heads.
 A read lists the first 20 of the commits it counts.
-A commit past them is weighed only once a later read lists it, and a commit past either limit counts as unpushed.
-So does a commit that `origin` holds only below a branch or tag whose own commit no read lists.
+So a commit that `origin` holds can still count as unpushed: where no read lists it, where the request has no room for it, or where `origin` holds it only below a branch or tag whose own commit no read lists.
+A commit below one that is left out is left out with it, listed or not.
 To take such a commit out of the count before a release, first check that `origin` holds it.
 Then delete its local tag with `git tag -d <name>`.
 Where jj still lists it as a side head, run `jj abandon 'commit_id(<commit-id>)'`, but only after you check that no unpushed work descends from it.
 A read of `origin` that fails leaves the count as it is, except where only the read of its notes failed: the branches and tags it read are still weighed.
 A read again that fails leaves the count of the last read that succeeded.
-The one exception is a pod whose reader refuses a 64-digit head: where its first answer was whole, its working copy unchanged and every listed commit a tip that `origin` names, nothing counts as unpushed (`originHoldsWhole`).
+The one exception is a pod whose reader refuses a 64-digit head: nothing counts as unpushed where its last answer lists every commit it counts and says that it read the side heads, its working copy is unchanged, and `origin` names each listed commit (`originHoldsWhole`).
 A launcher of a release that had no such read says nothing of it when it connects, and the daemon sends it none, so the read of that pod fails.
 
 The release lives in the process that started it, and only a boot of the daemon on the same database ends it: the boot stamps it ended (`endedBy` is `boot`), and a later `GET` says so.
