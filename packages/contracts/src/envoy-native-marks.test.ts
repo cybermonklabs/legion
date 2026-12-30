@@ -64,9 +64,12 @@ import {
   MOVE_BACK_REQUEST_MAX_BYTES,
   markRecordVisibility,
   markSubject,
+  type NoneWaits,
+  noneWaitsMsgId,
   parseEndKey,
   parseLaneMsgId,
   parseMarkSubject,
+  parseRoleLaneMsgId,
   RECONCILE_GEN_MAX_BYTES,
   WAKE_KEY_VALUE_MAX_BYTES,
 } from "./envoy-native-marks";
@@ -97,6 +100,16 @@ interface Vectors {
     readonly distinct_from?: string;
   }[];
   readonly lane_msg_id_refused: { readonly name: string; readonly id: string }[];
+  readonly none_waits_msg_ids: (NoneWaits & {
+    readonly name: string;
+    readonly key: string;
+    readonly lane: string;
+    readonly id: string;
+  })[];
+  readonly role_lane_msg_ids: {
+    readonly valid: { readonly id: string; readonly kind: string; readonly part: string }[];
+    readonly refused: { readonly name: string; readonly id: string }[];
+  };
   readonly mark_subjects: {
     readonly valid: { readonly subject: string; readonly owner: string; readonly sid: string }[];
     readonly refused: { readonly name: string; readonly subject: string }[];
@@ -425,6 +438,23 @@ describe("TestEveryMarkVectorRoundTrips", () => {
     }
     for (const row of vectors.lane_msg_id_refused) {
       expect([row.name, parseLaneMsgId(row.id)]).toEqual([row.name, undefined]);
+    }
+  });
+
+  test("NoneWaitsMsgID gives its vector's id for a mark, and ParseRoleLaneMsgID takes the role service's ids alone", () => {
+    expect(vectors.none_waits_msg_ids.length).toBeGreaterThanOrEqual(7);
+    for (const row of vectors.none_waits_msg_ids) {
+      expect([row.name, noneWaitsMsgId(hexBytes(row.key), row.lane, row)]).toEqual([
+        row.name,
+        row.id,
+      ]);
+    }
+    expect(vectors.role_lane_msg_ids.valid.length).toBeGreaterThanOrEqual(2);
+    for (const { id, ...read } of vectors.role_lane_msg_ids.valid) {
+      expect<unknown>(parseRoleLaneMsgId(id)).toEqual(read);
+    }
+    for (const row of vectors.role_lane_msg_ids.refused) {
+      expect([row.name, parseRoleLaneMsgId(row.id)]).toEqual([row.name, undefined]);
     }
   });
 

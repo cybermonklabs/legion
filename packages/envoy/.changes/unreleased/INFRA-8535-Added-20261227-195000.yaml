@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `listenerwire/native` reads and writes `NoneWaits`, the message on an owner's lane which says that
+  no role message waits that the mark of a suspended session may see. It names the mark by its
+  session, its actor, its binding generation and its number. `NoneWaitsMsgID` gives its message id, and
+  `ParseRoleLaneMsgID` reads an id of the role service on that lane. `ParseLaneMsgID` goes on taking
+  the ids of fan-out alone.
+time: 2026-12-27T19:50:00Z
+custom:
+  Issue: INFRA-8535

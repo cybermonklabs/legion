@@ -68,21 +68,31 @@ export const MARK_UNKEYED_END_CASES = ["c", "m"] as const;
 export const MARK_REFUSAL_REASONS = ["off", "not_owner", "full", "bad_publication_id"] as const;
 export type MarkRefusalReason = (typeof MARK_REFUSAL_REASONS)[number];
 
-/** The kinds of message fan-out stores on an owner lane. */
-export const LANE_MESSAGE_KINDS = [
+const FANOUT_LANE_MESSAGE_KINDS = [
   "mark_answer",
   "end_answer",
   "marked_mail",
   "marks_restored",
 ] as const;
+
+/** The kinds of message on an owner lane: those that fan-out stores, and the role service's
+ *  `nonewaits`. The role service stores its wake as a `marked_mail`, as fan-out does. */
+export const LANE_MESSAGE_KINDS = [...FANOUT_LANE_MESSAGE_KINDS, "nonewaits"] as const;
 export type LaneMessageKind = (typeof LANE_MESSAGE_KINDS)[number];
 
 /** The words that begin the `Nats-Msg-Id` of a message fan-out stores on an owner lane: its kind,
  *  except for a re-store. A re-store is stored as a `marked_mail` message, and its id takes the
  *  word `marked_mail_rewake`, since its inputs have the form of a copy wake's and an equal
  *  index would otherwise give the same id. */
-export const LANE_MSG_ID_KINDS = [...LANE_MESSAGE_KINDS, "marked_mail_rewake"] as const;
+export const LANE_MSG_ID_KINDS = [...FANOUT_LANE_MESSAGE_KINDS, "marked_mail_rewake"] as const;
 export type LaneMsgIdKind = (typeof LANE_MSG_ID_KINDS)[number];
+
+/** What begins the `Nats-Msg-Id` of a message that the role service stores on an owner lane. An
+ *  owner tells the two senders apart by it, since both store a `marked_mail`. */
+export const ROLE_LANE_MSG_ID_PREFIX = "envoy-roles:";
+/** The words after that prefix: `nonewaits`, and `wake` for a `marked_mail`. */
+export const ROLE_LANE_MSG_ID_KINDS = ["nonewaits", "wake"] as const;
+export type RoleLaneMsgIdKind = (typeof ROLE_LANE_MSG_ID_KINDS)[number];
 
 /** What a reconcile after a new identity of `envoy_fanout` alone found of the session's record. */
 export const MARK_FANOUT_RECORDS = ["found", "absent", "unread"] as const;
@@ -517,12 +527,23 @@ export type EndAnswerReport =
   | { readonly absent: Empty }
   | { readonly stale: { readonly standing_n: number } };
 
+/** The role service's word to a session's owner that no role message waits which the mark may see.
+ *  `actor`, `binding_generation` and `n` name the mark together, since `n` starts again with each new
+ *  actor and each new binding. */
+export interface NoneWaits {
+  readonly session: string;
+  readonly actor: string;
+  readonly binding_generation: number;
+  readonly n: number;
+}
+
 /** A message on an owner lane, `notifications.envoy.ownerwake.<owner>`. */
 export type LaneMessage =
   | { readonly mark_answer: MarkAnswer & MarkAnswerOutcome }
   | { readonly end_answer: EndAnswer & EndAnswerReport }
   | { readonly marked_mail: { readonly session: string; readonly oldest_waiting_at: string } }
-  | { readonly marks_restored: { readonly bucket: string; readonly stream_id: string } };
+  | { readonly marks_restored: { readonly bucket: string; readonly stream_id: string } }
+  | { readonly nonewaits: NoneWaits };
 
 /** Both stores' identities on one side of a change; an identity whose record was missing is
  *  absent. */
@@ -927,6 +948,26 @@ function hmacSha256Hex(key: Uint8Array, message: Uint8Array): string {
   return sha256Hex(outer);
 }
 
+function keyedMsgId(
+  prefix: string,
+  key: Uint8Array,
+  kind: string,
+  inputs: readonly string[]
+): string {
+  return `${prefix}${kind}:${hmacSha256Hex(key, textBytes(JSON.stringify([kind, ...inputs])))}`;
+}
+
+function readMsgId<K extends string>(
+  prefix: string,
+  kinds: readonly K[],
+  id: string
+): { readonly kind: K; readonly part: string } | undefined {
+  if (!id.startsWith(prefix)) return undefined;
+  const [word, part = "", ...rest] = id.slice(prefix.length).split(":");
+  const kind = kinds.find((known) => known === word);
+  return kind !== undefined && rest.length === 0 && isDigestHex(part) ? { kind, part } : undefined;
+}
+
 /**
  * The `Nats-Msg-Id` of a message that fan-out stores on an owner lane, under `kind`, a word of
  * `LANE_MSG_ID_KINDS`: `envoy-fanout:<kind>:<part>`, where `part` is the lowercase hexadecimal
@@ -941,18 +982,32 @@ function hmacSha256Hex(key: Uint8Array, message: Uint8Array): string {
  * mark's binding generation, since N need not rise across bindings.
  */
 export function laneMsgId(key: Uint8Array, kind: LaneMsgIdKind, inputs: readonly string[]): string {
-  return `${FANOUT_MSG_ID_PREFIX}${kind}:${hmacSha256Hex(key, textBytes(JSON.stringify([kind, ...inputs])))}`;
+  return keyedMsgId(FANOUT_MSG_ID_PREFIX, key, kind, inputs);
 }
 
 export function parseLaneMsgId(
   id: string
 ): { readonly kind: LaneMsgIdKind; readonly part: string } | undefined {
-  if (!id.startsWith(FANOUT_MSG_ID_PREFIX)) return undefined;
-  const [kind = "", part = "", ...rest] = id.slice(FANOUT_MSG_ID_PREFIX.length).split(":");
-  if (rest.length > 0 || !(LANE_MSG_ID_KINDS as readonly string[]).includes(kind)) {
-    return undefined;
-  }
-  return isDigestHex(part) ? { kind: kind as LaneMsgIdKind, part } : undefined;
+  return readMsgId(FANOUT_MSG_ID_PREFIX, LANE_MSG_ID_KINDS, id);
+}
+
+/**
+ * The `Nats-Msg-Id` of a `nonewaits` on the owner lane `lane`: `envoy-roles:nonewaits:<part>`, with
+ * the part of `laneMsgId`, keyed by the role service's own secret, of the kind, the session, the
+ * actor, the binding generation, N and the lane.
+ */
+export function noneWaitsMsgId(key: Uint8Array, lane: string, message: NoneWaits): string {
+  const { session, actor, binding_generation, n } = message;
+  const inputs = [session, actor, String(binding_generation), String(n), lane];
+  return keyedMsgId(ROLE_LANE_MSG_ID_PREFIX, key, "nonewaits", inputs);
+}
+
+/** The kind and the part of an id under `ROLE_LANE_MSG_ID_PREFIX`; undefined for every other id,
+ *  fan-out's included. */
+export function parseRoleLaneMsgId(
+  id: string
+): { readonly kind: RoleLaneMsgIdKind; readonly part: string } | undefined {
+  return readMsgId(ROLE_LANE_MSG_ID_PREFIX, ROLE_LANE_MSG_ID_KINDS, id);
 }
 
 export function decodeMarkSource(subject: string, body: string | Uint8Array): MarkSource {
@@ -1199,6 +1254,16 @@ export function decodeLaneMessage(body: string | Uint8Array): LaneMessage {
         marks_restored: {
           bucket: b.oneOf("bucket", MARK_RESTORED_BUCKETS),
           stream_id: b.streamIdentity("stream_id"),
+        },
+      };
+    case "nonewaits":
+      b.keys(["session", "actor", "binding_generation", "n"]);
+      return {
+        nonewaits: {
+          session: b.session("session"),
+          actor: actor(b),
+          binding_generation: b.integer("binding_generation"),
+          n: n(b),
         },
       };
   }

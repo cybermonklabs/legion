@@ -45,6 +45,27 @@ type markVectors struct {
 		Name string `json:"name"`
 		ID   string `json:"id"`
 	} `json:"lane_msg_id_refused"`
+	NoneWaitsMsgIDs []struct {
+		Name    string `json:"name"`
+		Key     string `json:"key"`
+		Lane    string `json:"lane"`
+		Session string `json:"session"`
+		Actor   string `json:"actor"`
+		Binding uint64 `json:"binding_generation"`
+		N       uint64 `json:"n"`
+		ID      string `json:"id"`
+	} `json:"none_waits_msg_ids"`
+	RoleLaneMsgIDs struct {
+		Valid []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+			Part string `json:"part"`
+		} `json:"valid"`
+		Refused []struct {
+			Name string `json:"name"`
+			ID   string `json:"id"`
+		} `json:"refused"`
+	} `json:"role_lane_msg_ids"`
 	MarkSubjects struct {
 		Valid []struct {
 			Subject string `json:"subject"`
@@ -233,6 +254,8 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 						_, err = native.DecodeMarkRecord(row.body(t))
 					case "MarkCopy":
 						_, err = native.DecodeMarkCopy(row.body(t))
+					case "LaneMessage":
+						_, err = native.DecodeLaneMessage(row.body(t))
 					default:
 						_, err = codec.roundTrip(row, row.body(t))
 					}
@@ -387,6 +410,31 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 		atLeast(t, "lane_msg_ids pairs", pairs, 2)
 		for _, row := range v.LaneMsgIDRefused {
 			if kind, part, err := native.ParseLaneMsgID(row.ID); err == nil {
+				t.Errorf("%s: taken as %q, %q", row.Name, kind, part)
+			}
+		}
+	})
+
+	t.Run("NoneWaitsMsgID gives its vector's id for a mark, and ParseRoleLaneMsgID takes the role service's ids alone", func(t *testing.T) {
+		atLeast(t, "none_waits_msg_ids", len(v.NoneWaitsMsgIDs), 7)
+		for _, row := range v.NoneWaitsMsgIDs {
+			key, err := hex.DecodeString(row.Key)
+			if err != nil {
+				t.Fatalf("%s: key: %v", row.Name, err)
+			}
+			m := native.NoneWaits{Session: row.Session, Actor: row.Actor, BindingGeneration: row.Binding, N: row.N}
+			if id := native.NoneWaitsMsgID(key, row.Lane, m); id != row.ID {
+				t.Errorf("%s: id %s, want %s", row.Name, id, row.ID)
+			}
+		}
+		atLeast(t, "role_lane_msg_ids", len(v.RoleLaneMsgIDs.Valid), 2)
+		for _, row := range v.RoleLaneMsgIDs.Valid {
+			if kind, part, err := native.ParseRoleLaneMsgID(row.ID); err != nil || kind != row.Kind || part != row.Part {
+				t.Errorf("ParseRoleLaneMsgID(%s) = %q, %q, %v", row.ID, kind, part, err)
+			}
+		}
+		for _, row := range v.RoleLaneMsgIDs.Refused {
+			if kind, part, err := native.ParseRoleLaneMsgID(row.ID); err == nil {
 				t.Errorf("%s: taken as %q, %q", row.Name, kind, part)
 			}
 		}

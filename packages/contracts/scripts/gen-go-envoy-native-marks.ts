@@ -59,6 +59,8 @@ import {
   MOVE_BACK_RUN_ID_PATTERN,
   RECONCILE_GEN_KEY,
   RECONCILE_GEN_MAX_BYTES,
+  ROLE_LANE_MSG_ID_KINDS,
+  ROLE_LANE_MSG_ID_PREFIX,
   WAKE_KEY_BYTES,
   WAKE_KEY_KEY,
   WAKE_KEY_VALUE_MAX_BYTES,
@@ -75,6 +77,7 @@ const WORDS = {
   MARK_UNKEYED_END_CASES: ["MarkEndCase", "markUnkeyedEndCases", false, MARK_UNKEYED_END_CASES],
   MARK_REFUSAL_REASONS: ["MarkRefusal", "markRefusalReasons", true, MARK_REFUSAL_REASONS],
   LANE_MSG_ID_KINDS: ["LaneKind", "laneMsgIDKinds", true, LANE_MSG_ID_KINDS],
+  ROLE_LANE_MSG_ID_KINDS: ["LaneKind", "roleLaneMsgIDKinds", true, ROLE_LANE_MSG_ID_KINDS],
   LANE_MESSAGE_KINDS: ["LaneKind", "laneMessageKinds", false, LANE_MESSAGE_KINDS],
   MARK_FANOUT_RECORDS: ["MarkFanoutRecord", "markFanoutRecords", true, MARK_FANOUT_RECORDS],
   MARK_HELD_CHANGES: ["MarkHeldChange", "markHeldChanges", true, MARK_HELD_CHANGES],
@@ -158,6 +161,7 @@ const MAX_BYTES = {
 const RENDERED = new Set<string>([
   "MARK_WIRE_VERSION",
   "MARK_WIRE_TYPES",
+  "ROLE_LANE_MSG_ID_PREFIX",
   ...Object.keys(WORDS),
   ...Object.keys(KEYS),
   ...Object.keys(BOUNDS),
@@ -214,11 +218,19 @@ ${words("MARK_UNKEYED_END_CASES")}
 // The reasons fan-out refuses a mark. Generated from MARK_REFUSAL_REASONS.
 ${words("MARK_REFUSAL_REASONS")}
 
-// The words that begin the Nats-Msg-Id of a message fan-out stores on an owner lane, and the kinds
-// of message among them: a re-store is stored as a marked_mail message, and its id takes the word
+// The words that begin the Nats-Msg-Id of a message fan-out stores on an owner lane: its kind,
+// except that a re-store is stored as a marked_mail message, and its id takes the word
 // marked_mail_rewake, since its inputs have the form of a copy wake's. Generated from
-// LANE_MSG_ID_KINDS and LANE_MESSAGE_KINDS.
+// LANE_MSG_ID_KINDS.
 ${words("LANE_MSG_ID_KINDS")}
+
+// RoleLaneMsgIDPrefix begins the Nats-Msg-Id of a message that the role service stores on an owner
+// lane. Generated from ROLE_LANE_MSG_ID_PREFIX.
+const RoleLaneMsgIDPrefix = ${JSON.stringify(ROLE_LANE_MSG_ID_PREFIX)}
+
+// The words after RoleLaneMsgIDPrefix: LaneKindWake is the word of a marked_mail message there.
+// Generated from ROLE_LANE_MSG_ID_KINDS.
+${words("ROLE_LANE_MSG_ID_KINDS")}
 
 ${words("LANE_MESSAGE_KINDS")}
 

@@ -175,6 +175,7 @@ type LaneMessage struct {
 	EndAnswer     *EndAnswer
 	MarkedMail    *MarkedMail
 	MarksRestored *MarksRestored
+	NoneWaits     *NoneWaits
 }
 
 // MarkEcho is a mark answer's echo of its mark: PublicationID is empty only for a mark refused
@@ -267,6 +268,16 @@ type MarkedMail struct {
 type MarksRestored struct {
 	Bucket   string
 	StreamID string
+}
+
+// NoneWaits is the role service's word to a session's owner that no role message waits which the mark
+// may see. Actor, BindingGeneration and N name the mark together, since N starts again with each new
+// actor and each new binding.
+type NoneWaits struct {
+	Session           string
+	Actor             string
+	BindingGeneration uint64
+	N                 uint64
 }
 
 // MarkIdentities are both stores' identities on one side of a change, each empty where its record
@@ -651,8 +662,27 @@ func ParseEndKey(key string) (EndKey, error) {
 	return EndKey{Owner: parts[0], Session: parts[1], Operator: operator}, nil
 }
 
-// LaneMsgID is the Nats-Msg-Id of a message that fan-out stores on an owner lane, under kind, a
-// LaneKind word: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal
+func keyedMsgID(prefix string, key []byte, kind string, inputs ...string) string {
+	message := appendJSONString([]byte{'['}, kind)
+	for _, input := range inputs {
+		message = appendJSONString(append(message, ','), input)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(append(message, ']'))
+	return prefix + kind + ":" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func readMsgID(prefix string, kinds []string, id string) (kind, part string, err error) {
+	rest, ok := strings.CutPrefix(id, prefix)
+	kind, part, cut := strings.Cut(rest, ":")
+	if !ok || !cut || !slices.Contains(kinds, kind) || !isDigestHex(part) {
+		return "", "", fmt.Errorf("native: %q is not a lane message id under %s", id, prefix)
+	}
+	return kind, part, nil
+}
+
+// LaneMsgID is the Nats-Msg-Id of a message that fan-out stores on an owner lane, under kind, one of
+// fan-out's LaneKind words: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal
 // HMAC-SHA256, keyed by key, the bytes of wake-key, of the JSON array of kind and inputs, each
 // number in its decimal text. A wake's inputs are the session, the lane, P and the lowest
 // unhandled record, and for a presence-lapse wake the presence key's last revision, under
@@ -663,23 +693,25 @@ func ParseEndKey(key string) (EndKey, error) {
 // and envoy_session_ends' stream identity, and where it has none (an end (c) or (m)), the ended
 // mark's binding generation, since N need not rise across bindings.
 func LaneMsgID(key []byte, kind string, inputs ...string) string {
-	message := appendJSONString([]byte{'['}, kind)
-	for _, input := range inputs {
-		message = appendJSONString(append(message, ','), input)
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(append(message, ']'))
-	return FanoutMsgIDPrefix + kind + ":" + hex.EncodeToString(mac.Sum(nil))
+	return keyedMsgID(FanoutMsgIDPrefix, key, kind, inputs...)
 }
 
 // ParseLaneMsgID takes the kind and the part of a LaneMsgID.
 func ParseLaneMsgID(id string) (kind, part string, err error) {
-	rest, ok := strings.CutPrefix(id, FanoutMsgIDPrefix)
-	kind, part, cut := strings.Cut(rest, ":")
-	if !ok || !cut || !slices.Contains(laneMsgIDKinds, kind) || !isDigestHex(part) {
-		return "", "", fmt.Errorf("native: %q is not a lane message id", id)
-	}
-	return kind, part, nil
+	return readMsgID(FanoutMsgIDPrefix, laneMsgIDKinds, id)
+}
+
+// NoneWaitsMsgID is the Nats-Msg-Id of m on an owner's lane: envoy-roles:nonewaits:<part>, with the
+// part of LaneMsgID, keyed by the role service's own secret, of the kind, the session, the actor, the
+// binding generation, N and the lane.
+func NoneWaitsMsgID(key []byte, lane string, m NoneWaits) string {
+	return keyedMsgID(RoleLaneMsgIDPrefix, key, LaneKindNonewaits, m.Session, m.Actor, strconv.FormatUint(m.BindingGeneration, 10), strconv.FormatUint(m.N, 10), lane)
+}
+
+// ParseRoleLaneMsgID takes the kind and the part of an id under RoleLaneMsgIDPrefix, and refuses
+// every other id, fan-out's included.
+func ParseRoleLaneMsgID(id string) (kind, part string, err error) {
+	return readMsgID(RoleLaneMsgIDPrefix, roleLaneMsgIDKinds, id)
 }
 
 // DecodeMarkSource decodes a mark: its owner and session from subject, the rest from body. A
@@ -982,6 +1014,9 @@ func DecodeLaneMessage(raw []byte) (LaneMessage, error) {
 	case LaneKindMarksRestored:
 		b.keys([]string{"bucket", "stream_id"})
 		m.MarksRestored = &MarksRestored{Bucket: b.word("bucket", markRestoredBuckets), StreamID: b.streamIdentity("stream_id")}
+	case LaneKindNonewaits:
+		b.keys([]string{"session", "actor", "binding_generation", "n"})
+		m.NoneWaits = &NoneWaits{Session: b.session("session"), Actor: b.actor(), BindingGeneration: b.integer("binding_generation", JSONSequenceMax), N: b.positive("n")}
 	}
 	if err := r.failed(); err != nil {
 		return LaneMessage{}, err
@@ -1059,6 +1094,9 @@ func EncodeLaneMessage(m LaneMessage) ([]byte, error) {
 	}
 	if m.MarksRestored != nil {
 		o.raw(LaneKindMarksRestored, newJSONObject().text("bucket", m.MarksRestored.Bucket).text("stream_id", m.MarksRestored.StreamID).bytes())
+	}
+	if m.NoneWaits != nil {
+		o.raw(LaneKindNonewaits, newJSONObject().text("session", m.NoneWaits.Session).text("actor", m.NoneWaits.Actor).number("binding_generation", m.NoneWaits.BindingGeneration).number("n", m.NoneWaits.N).bytes())
 	}
 	return checked(o.bytes(), DecodeLaneMessage)
 }
