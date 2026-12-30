@@ -712,6 +712,12 @@ BROWSER_REAL_GROUPS = [
             "e2e/search-tiers.e2e.ts",
         ],
     },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/zz-ff-closed-keys.e2e.ts",
+        ],
+    },
 ]
 
 BROWSER_STUB_GROUPS = [
