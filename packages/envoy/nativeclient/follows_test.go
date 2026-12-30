@@ -241,6 +241,7 @@ func (w *followWorld) notes(r native.SessionListRequest) {
 	add(r.Start, "start")
 	add(r.NewSession, "new")
 	add(r.Whole, "whole [%s]", short(r.Add))
+	add(r.CameBy != 0, "since the move %d", r.CameBy)
 	add(!r.Whole && len(r.Add) > 0, "add %s", short(r.Add))
 	add(len(r.Remove) > 0, "remove %s", short(r.Remove))
 	add(len(r.Saved) > 0, "saved %s", short(r.Saved))

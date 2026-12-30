@@ -397,7 +397,7 @@ func TestFollows_FO12_AWholeListOfTheHostKeepsItsNewFollow(t *testing.T) {
 			c := hostChange(topicC, false, 40)
 			c.wasFollowed = isMarked
 			r.f.hostList([]followChange{hostChange(topicB, false, 41), c}, true, r.now)
-			r.brings("list start, whole [b c], on l1:10")
+			r.brings("list start, whole [b c], since the move 7, on l1:10")
 			for range 2 {
 				r.hears(a)
 				r.f.next(r.now)
@@ -411,7 +411,7 @@ func TestFollows_FO12_AWholeListOfTheHostKeepsItsNewFollow(t *testing.T) {
 			}
 			r.saves()
 			r.now = r.now.Add(time.Minute)
-			r.brings(map[bool]string{false: "list start, whole [b c], on l1:10", true: "list start, whole [b], on l1:10"}[isMarked])
+			r.brings(map[bool]string{false: "list start, whole [b c], since the move 7, on l1:10", true: "list start, whole [b], since the move 7, on l1:10"}[isMarked])
 		})
 	}
 }
@@ -435,7 +435,7 @@ func TestFollows_FO12_AStoredFollowEndsItsRemoval(t *testing.T) {
 			r.beats("l1", 10, namesGone(topicC, topicB))
 			r.brings("save l1:10 [], off b private_project, " + cGone)
 			r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
-			r.brings("list start, whole [c], on l1:10")
+			r.brings("list start, whole [c], since the move 7, on l1:10")
 			r.saves()
 			r.hears(storedList(answer.log, answer.seq, topicC, topicB))
 			at := fmt.Sprintf("%s:%d", answer.log, answer.seq)
@@ -485,7 +485,7 @@ func TestFollows_FO17_AFollowThatANoticeEndsIsNone(t *testing.T) {
 			c := hostChange(topicC, false, 40)
 			c.wasFollowed = isMarked
 			r.f.hostList([]followChange{c, hostChange(topicB, false, 41)}, true, r.now)
-			r.brings("list start, whole [c b], on l1:10")
+			r.brings("list start, whole [c b], since the move 7, on l1:10")
 			a := storedList("l1", 12, topicB)
 			a.Later = &native.SessionTopicsLater{Topics: []string{topicC}, RetryAfterMs: 30000}
 			r.hears(a)
@@ -678,4 +678,56 @@ func TestFollows_FO12_BetweenTwoTriesTheCallIsOpen(t *testing.T) {
 			t.Fatalf("the host is to save %+v, want that c is gone", n)
 		}
 	})
+}
+
+func TestFollows_FO12_ATopicOfTheWholeListThatWasToldAsGoneIsToldAsBack(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, savedList(10, topicC, topicB))
+	r.brings("list start, on l1:10")
+	r.hears(noList())
+	r.beats("l1", 10, namesGone(topicC))
+	r.brings("save marked")
+	r.saves()
+	r.brings("save l1:10 [b], "+cGone, "list start, whole [c b], on l1:10")
+	r.saves()
+	r.hears(storedList("l1", 12, topicC, topicB))
+	r.brings("save l1:12 [c b], on c changed_elsewhere")
+}
+
+func TestFollows_FO12_AnOpenCallKeepsARemovalThatWasTold(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.beats("l1", 11, namesGone(topicC))
+	r.brings("save l1:11 [], " + cGone)
+	r.saves()
+	r.follows(topicC, false)
+	r.brings("list add c, on l1:11")
+	r.beats("l1", 11, namesGone(topicC))
+	r.hears(withoutTopic(changedList("l1", 12), topicC))
+	r.brings("save l1:12 []", "list add c, on l1:12")
+}
+
+func TestFollows_FO12_ATopicThatCameBackIsRefusedOnceMore(t *testing.T) {
+	t.Parallel()
+	refuses := func(seq uint64) native.SessionListResult {
+		a := storedList("l1", seq)
+		a.Refused = []native.SessionTopicRefusal{{Topic: topicC, Reason: native.SessionTopicReasonPrivateProject}}
+		return a
+	}
+	const refused = "private_project c #0"
+	r := sendsWhole(t, topicC)
+	r.hears(refuses(11))
+	r.brings("save l1:11 [], " + refused)
+	r.beats("l1", 12)
+	r.brings("list on l1:11")
+	r.hears(changedList("l1", 12, topicC))
+	r.beats("l1", 0)
+	r.brings("list on l1:12")
+	r.hears(noList())
+	r.saves()
+	r.brings("save l1:12 [c], on c changed_elsewhere")
+	r.saves()
+	r.brings("list start, whole [c], on l1:12")
+	r.hears(refuses(13))
+	r.brings("save l1:13 [], " + refused)
 }

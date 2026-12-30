@@ -380,7 +380,7 @@ func (f *follows) next(now time.Time) (due followDue) {
 		f.news = f.news[1:]
 		f.recovers(n, now)
 	}
-	if f.asksHost && !f.asked && len(f.news) == 0 {
+	if f.asksHost && !f.asked {
 		due.asksHost, f.asked = true, true
 	}
 	for _, c := range f.changes {
@@ -448,7 +448,7 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 		r.PathChangeSaved = f.known.path
 	}
 	if f.hasWhole {
-		r.Whole, r.LastWrite, r.Add = true, f.lastWrite, slices.Clone(f.whole)
+		r.Whole, r.LastWrite, r.CameBy, r.Add = true, f.lastWrite, f.stay, slices.Clone(f.whole)
 		f.sent.isWhole, f.sent.topics, f.sent.base = true, r.Add, r.Base
 		f.sent.changes = slices.Clone(f.wholeChanges)
 	} else if !f.signs.is && !f.owes.is && !f.restate.is {
@@ -574,7 +574,7 @@ func (f *follows) answersChange(n *followNews, c *followChange, no *native.Sessi
 
 func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.Time) {
 	wasSignedIn := f.mail().signedIn
-	n := f.answerNews(r, now)
+	n := f.answerNews()
 	refusals := map[string]*native.SessionTopicRefusal{}
 	for _, no := range r.Refused {
 		refusals[no.Topic] = &no
@@ -736,7 +736,7 @@ func (f *follows) compared(n followNews) *followNews {
 		for _, t := range told {
 			switch {
 			case slices.Contains(n.restored, t):
-			case slices.Contains(n.list.topics, t) || n.takenOff[t] != "" || n.list.takenOff[t] != "" || slices.Contains(n.later, t):
+			case slices.Contains(n.list.topics, t) || n.takenOff[t] != "" || slices.Contains(n.later, t):
 			case explains(t, false):
 			default:
 				n.takenOff[t] = changedElsewhere

@@ -2086,6 +2086,31 @@ func TestInbox_HB6_AnOldStoreHandoverMovesNoPresentNumber(t *testing.T) {
 	}
 }
 
+func TestInbox_HB6_AHeartbeatFromBeforeAMoveBringsNoOldMailboxBack(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(41, 41))
+	w.says(41, boxHandled)
+	sent, first := w.now, w.b.store
+	w.after(time.Second)
+	w.b.receipted(w.b.receipt.number, &native.SessionCallAnswer[native.SessionPlaces]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalOtherMailbox, MailboxID: storeTwo}}, w.now)
+	w.pump()
+	if w.b.store != storeTwo {
+		t.Fatalf("after the answer the mailbox is %q, want the new one", w.b.store)
+	}
+	reads := w.b.calls
+	w.after(time.Second)
+	w.b.beats(boxBeat{at: sent.Add(time.Millisecond), store: first, newest: 60, gaps: true}, w.now)
+	w.pump()
+	if w.b.store != storeTwo || w.b.calls != reads || w.b.gapHeard {
+		t.Fatalf("a heartbeat from before the move leads to the mailbox %q and %d calls more, want the new one and none", w.b.store, w.b.calls-reads)
+	}
+	w.b.beats(boxBeat{at: w.now.Add(time.Millisecond), store: first, newest: 60}, w.now)
+	if w.b.store != first {
+		t.Fatalf("a heartbeat from after the move leaves the mailbox at %q, want the one that it names", w.b.store)
+	}
+}
+
 func TestInbox_HB6_AGapIsNoCopyAtTheHost(t *testing.T) {
 	w := newInboxCase(t, 16)
 	p := pageOf(0)
@@ -2258,6 +2283,86 @@ func TestInbox_HB4_AServiceAnswerResetsTheNextOutageToFiveSeconds(t *testing.T) 
 	w.after(time.Nanosecond)
 	if len(w.calls) != calls+1 || w.mail == nil {
 		t.Fatalf("the calls are %q, want the next read exactly five seconds into the new outage", w.calls)
+	}
+}
+
+func TestInbox_HB4_AnAnswerOfAnotherMailboxResetsTheNextOutageToFiveSeconds(t *testing.T) {
+	t.Parallel()
+	other := &native.SessionCallRefusal{Code: native.SessionCallRefusalOtherMailbox, MailboxID: storeTwo}
+	for call, run := range map[string]struct {
+		store       string
+		goes, moves func(*inboxCase)
+	}{
+		"mail": {
+			store: storeTwo,
+			goes:  func(*inboxCase) {},
+			moves: func(w *inboxCase) {
+				if err := w.b.paged(w.b.read.number, &native.SessionCallAnswer[native.SessionMailPage]{Refusal: other}, w.now); err != nil {
+					w.t.Fatal(err)
+				}
+			},
+		},
+		"receipt": {
+			store: storeTwo,
+			goes: func(w *inboxCase) {
+				w.page(pageOf(1, 1))
+				w.says(1, boxHandled)
+			},
+			moves: func(w *inboxCase) {
+				w.b.receipted(w.b.receipt.number, &native.SessionCallAnswer[native.SessionPlaces]{Refusal: other}, w.now)
+				w.pump()
+				p := pageOf(2, 2)
+				p.MailboxID = storeTwo
+				w.page(p)
+				w.says(2, boxHandled)
+			},
+		},
+		"refuse": {
+			store: storeOne,
+			goes: func(w *inboxCase) {
+				w.page(pageOf(1, 1))
+				w.says(1, boxNever)
+			},
+			moves: func(w *inboxCase) {
+				w.b.refusalAnswered(nameOf(1), w.b.refusals[nameOf(1)].number, &native.SessionCallAnswer[native.SessionRefuseResult]{Refusal: other}, w.now)
+				w.beats(boxBeat{store: storeOne, newest: 1})
+				w.pump()
+				w.page(pageOf(1, 1))
+			},
+		},
+	} {
+		t.Run(call, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			gone := func() (n int) {
+				for _, c := range w.calls {
+					if strings.HasPrefix(c, call+" ") {
+						n++
+					}
+				}
+				return n
+			}
+			run.goes(w)
+			first := gone()
+			w.after(5 * time.Second)
+			if first == 0 || gone() != first+1 {
+				t.Fatalf("the calls are %q, want one %s more after five seconds without an answer", w.calls, call)
+			}
+			run.moves(w)
+			w.pump()
+			again := gone()
+			if w.b.store != run.store || again != first+2 {
+				t.Fatalf("in the mailbox %q the calls are %q, want one %s more in %q", w.b.store, w.calls, call, run.store)
+			}
+			w.after(5*time.Second - time.Nanosecond)
+			if gone() != again {
+				t.Fatalf("the calls are %q, want no %s before five seconds of the new outage", w.calls, call)
+			}
+			w.after(time.Nanosecond)
+			if gone() != again+1 {
+				t.Fatalf("the calls are %q, want the next %s five seconds into the new outage", w.calls, call)
+			}
+		})
 	}
 }
 
@@ -3961,5 +4066,87 @@ func TestInbox_RC8_AMovedMailboxTakesNoHandledCopyAway(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestInbox_HB12_TheHighestPlaceOfTheOldMailboxHoldsBackNoneOfTheNewOne(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(40))
+	w.confirms()
+	w.b.moves(storeTwo, w.now)
+	w.pump()
+	p := pageOf(7)
+	p.MailboxID = storeTwo
+	w.page(p)
+	w.live(7, 8)
+	w.receiptStandsAt(spotOf(0))
+	w.says(8, boxHandled)
+	w.receiptNames(map[string]spot{me: spotOf(8)})
+}
+
+func TestInbox_HB12_ASentPlaceKeepsItsPauseAlsoWhereANewReadingBringsItBack(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(40))
+	w.receiptNames(map[string]spot{me: spotOf(40)})
+	w.opens()
+	p := pageOf(20)
+	p.More = true
+	w.page(p)
+	w.receiptStandsAt(spotOf(20))
+	w.page(pageOf(40))
+	w.after(5*time.Second - time.Nanosecond)
+	if w.receipt != nil {
+		t.Fatalf("the receipt for %d goes again before the pause is over", w.receipt.Places[me].Seq)
+	}
+	w.after(time.Nanosecond)
+	w.receiptNames(map[string]spot{me: spotOf(40)})
+}
+
+func TestInbox_LV7_ACopyThatIsPutOffAfterTheWayBackIsNamedAsHeardOf(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.hears("copy 1")
+	w.b.moves(storeTwo, w.now)
+	w.pump()
+	there, same := pageOf(5), copyOf(5)
+	same.MessageID = nameOf(1)
+	there.MailboxID, there.Copies = storeTwo, []native.SessionMailCopy{same}
+	w.page(there)
+	w.b.moves(storeOne, w.now)
+	w.pump()
+	w.page(pageOf(0))
+	w.says(1, boxNotNow)
+	w.after(5 * time.Second)
+	if w.mail == nil || w.mail.Reach < 1 {
+		t.Fatalf("after the word \"not now\" the read is %+v, want one that has heard of number 1", w.mail)
+	}
+}
+
+func TestInbox_EN5_ACopyThatComesLiveAfterTheStopIsStillMissing(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(40))
+	w.confirms()
+	w.b.ending = true
+	w.live(40, 41)
+	w.beats(boxBeat{store: storeOne, newest: 41, confirms: true})
+	if w.b.number.Seq != 40 || !w.b.nothingMissing.IsZero() {
+		t.Fatalf("the number is %d, and a heartbeat that names copy 41 shows nothing missing %t, want 40 and false: the host never got 41", w.b.number.Seq, !w.b.nothingMissing.IsZero())
+	}
+}
+
+func TestInbox_EN5_ACopyThatTheStopDroppedIsStillMissing(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 1)
+	w.page(pageOf(2, 1, 2))
+	w.b.ending = true
+	w.says(1, boxHandled)
+	w.confirms()
+	w.beats(boxBeat{store: storeOne, newest: 2, confirms: true})
+	if !w.b.nothingMissing.IsZero() {
+		t.Fatal("a heartbeat that names copy 2 shows nothing missing, and the stop dropped copy 2 before the host got it")
 	}
 }

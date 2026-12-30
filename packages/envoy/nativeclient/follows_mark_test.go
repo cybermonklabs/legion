@@ -62,19 +62,39 @@ func TestFollows_FO5_TheLibrarySavesTheMarkBeforeEitherWayOn(t *testing.T) {
 	}
 }
 
-func TestFollows_FO5_TheHostIsAskedOnceItHasSaved(t *testing.T) {
+func TestFollows_FO12_NoOtherSaveHoldsTheQuestionToTheHost(t *testing.T) {
 	t.Parallel()
-	r := signedInWith(t, topicB)
-	followed := r.wishes(topicC, false)
-	r.brings("list add c, on l1:11")
-	r.hears(storedList("l1", 12, topicB, topicC))
-	r.brings("save l1:12 [b c], " + followed)
-	r.wishes(topicA, false)
-	r.brings("list add a, on l1:12")
-	r.hears(changedList("l1", 9, topicB))
-	r.brings()
-	r.saves()
-	r.brings("asks the host")
+	t.Run("a removal is being told", func(t *testing.T) {
+		t.Parallel()
+		r := runsWith(t, savedList(10, topicC, topicB))
+		r.brings("list start, on l1:10")
+		r.beats("l1", 10, namesGone(topicC))
+		r.brings("save l1:10 [b], " + cGone)
+		r.hears(changedList("l1", 9, topicB))
+		r.brings("asks the host")
+		r.f.hostList([]followChange{hostChange(topicB, false, 40)}, true, r.now)
+		r.brings("list start, on l1:9")
+		r.saves()
+		r.brings("save l1:9 [b]")
+	})
+	t.Run("a newer list is being saved", func(t *testing.T) {
+		t.Parallel()
+		r := signedInWith(t, topicB)
+		followed := r.wishes(topicC, false)
+		r.brings("list add c, on l1:11")
+		r.hears(storedList("l1", 12, topicB, topicC))
+		r.brings("save l1:12 [b c], " + followed)
+		r.wishes(topicA, false)
+		r.brings("list add a, on l1:12")
+		r.hears(changedList("l1", 9, topicB))
+		r.brings("asks the host")
+		r.f.hostList([]followChange{hostChange(topicB, false, 40), hostChange(topicC, false, 41)}, true, r.now)
+		r.brings()
+		r.saves()
+		r.brings("save l1:9 [b], on c changed_elsewhere")
+		r.saves()
+		r.brings("list add a b c, on l1:9")
+	})
 }
 
 func TestFollows_FO4_ARemovalMeanwhileTakesTheWordNotAway(t *testing.T) {
@@ -91,7 +111,7 @@ func TestFollows_FO4_ARemovalMeanwhileTakesTheWordNotAway(t *testing.T) {
 	r.saves()
 	r.brings("save gone")
 	r.saves()
-	r.brings("list start, whole [], on l1:10")
+	r.brings("list start, whole [], since the move 7, on l1:10")
 }
 
 func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
@@ -128,9 +148,9 @@ func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
 		again(r, 7)
 		r.brings("asks the host")
 		r.f.hostList([]followChange{hostChange(topicA, false, 40)}, true, r.now)
-		r.brings("list start, whole [a], on l1:10")
+		r.brings("list start, whole [a], since the move 7, on l1:10")
 		again(r, 7)
-		r.brings("list start, whole [a], on l1:10")
+		r.brings("list start, whole [a], since the move 7, on l1:10")
 		again(r, 8)
 		r.brings("asks the host")
 	})
@@ -142,9 +162,9 @@ func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
 		r.f.hostList(nil, false, r.now)
 		r.brings("save gone")
 		r.saves()
-		r.brings("list start, whole [], on l1:10")
+		r.brings("list start, whole [], since the move 7, on l1:10")
 		again(r, 7)
-		r.brings("list start, whole [], on l1:10")
+		r.brings("list start, whole [], since the move 7, on l1:10")
 		again(r, 8)
 		r.brings("asks the host")
 	})
@@ -171,10 +191,10 @@ func TestFollows_FO22_AWholeListNamesTheLastEntry(t *testing.T) {
 		return a
 	}
 	whole := func(r *followRun, lastWrite string) uint64 {
-		t.Helper()
+		r.Helper()
 		due := r.f.next(r.now)
 		if due.list == nil || !due.list.Whole || due.list.LastWrite != lastWrite || due.news != nil || due.asksHost {
-			t.Fatalf("%+v goes, want the whole list after the entry %q alone", due.list, lastWrite)
+			r.Fatalf("%+v goes, want the whole list after the entry %q alone", due.list, lastWrite)
 		}
 		return r.f.call.number
 	}

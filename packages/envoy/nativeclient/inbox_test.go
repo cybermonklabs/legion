@@ -1242,7 +1242,7 @@ func (w *mailWorld) key() string {
 		fmt.Fprint(&s, id, b.done[id])
 	}
 	for _, i := range b.items {
-		fmt.Fprint(&s, ";", i.key, i.seq, i.store, i.page, i.state, i.old, i.slept, i.saved)
+		fmt.Fprint(&s, ";", i.key, i.seq, i.store, i.page, i.state, i.old, i.slept, i.saved, i.had)
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.refusals)) {
 		fmt.Fprint(&s, ";", id, b.refusals[id].seq, b.refusals[id].store, call(b.refusals[id].boxCall))
@@ -1272,7 +1272,7 @@ func (w *mailWorld) key() string {
 	}
 	if w.beat != nil {
 		h := *w.beat
-		fmt.Fprint(&s, h.at.After(b.beatAt))
+		fmt.Fprint(&s, h.at.After(b.beatAt), h.at.Before(b.enteredAt))
 		h.at = time.Time{}
 		fmt.Fprint(&s, h)
 	}

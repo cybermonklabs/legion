@@ -50,17 +50,8 @@ func (f *follows) ownChanges() map[string]ownWish {
 	return own
 }
 
-func (f *follows) answerNews(r *native.SessionListResult, now time.Time) followNews {
-	n := followNews{answer: f.answers, own: f.ownChanges()}
-	if !f.sent.isWhole {
-		for _, t := range f.sent.request.Add {
-			n.own[t] = n.own[t].with(ownWish{follows: true})
-		}
-		for _, t := range f.sent.request.Remove {
-			n.own[t] = n.own[t].with(ownWish{ends: true})
-		}
-	}
-	return n
+func (f *follows) answerNews() followNews {
+	return followNews{answer: f.answers, own: f.ownChanges()}
 }
 
 func (f *follows) reconciled(number uint64, list native.SessionListBase) {
@@ -69,7 +60,7 @@ func (f *follows) reconciled(number uint64, list native.SessionListBase) {
 }
 
 func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time.Time) {
-	n := f.answerNews(r, now)
+	n := f.answerNews()
 	f.reconciled(number, r.List.SessionListBase)
 	b := f.sent.base
 	lower := b != nil && b.LogID == r.List.LogID && r.List.ListSeq < b.ListSeq
@@ -106,6 +97,19 @@ func isSameBase(a, b *native.SessionListBase) bool { return a == b || a != nil &
 
 func (f *follows) hasSavedList() bool { return f.known.at != nil || f.known.topics != nil }
 
+func (f *follows) hadOnceSaved(topic string, cameBy uint64) bool {
+	known, isNone := f.known, f.followsNone
+	for _, n := range f.news {
+		switch {
+		case n.gone:
+			known.topics, isNone = nil, true
+		case n.list != nil:
+			known, isNone = *n.list, false
+		}
+	}
+	return !isNone && known.cameBy == cameBy && slices.Contains(known.topics, topic)
+}
+
 func (f *follows) compares(cameBy uint64) bool {
 	return f.followsNone && f.stay == cameBy || f.known.cameBy == cameBy && f.hasSavedList()
 }
@@ -117,7 +121,7 @@ func (f *follows) restored(l *native.SessionList) []string {
 		if c.ends || slices.Contains(l.Topics, c.topic) || takenOff[c.topic] != "" || f.removals[c.topic] != nil {
 			continue
 		}
-		if c.provesFollow() || f.compares(l.CameBy) && slices.Contains(f.known.topics, c.topic) {
+		if c.provesFollow() || f.hadOnceSaved(c.topic, l.CameBy) {
 			restored = append(restored, c.topic)
 		}
 	}
@@ -212,7 +216,7 @@ func (f *follows) dropsEnds(isOld func(*followNews) bool) (wasNext bool) {
 }
 
 func (f *follows) recoveryOpen() bool {
-	return f.reconcile.is || f.hasWhole || f.asksHost || f.adoption != nil || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listWasAsked || n.gone })
+	return f.reconcile.is || f.hasWhole || f.asksHost || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listWasAsked || n.gone })
 }
 
 func (f *follows) foreignRights() bool {
@@ -232,7 +236,7 @@ func (f *follows) passiveUntil() time.Time {
 		return time.Time{}
 	case f.freshFor == f.latest.context:
 		return f.restateAt
-	case at.IsZero():
+	case at.IsZero(), f.reconcile.is && f.differs.ListSeq == 0:
 		return time.Time{}
 	}
 	return at.Add(10 * time.Minute)
