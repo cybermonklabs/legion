@@ -119,7 +119,7 @@ export interface HeadPlaces {
   readonly actions: HeadActions;
   readonly flow: "line" | "wrap";
   readonly issue?: HeadIssue;
-  readonly kind: {
+  readonly kind?: {
     readonly compact: boolean;
     readonly compactInTightHead: boolean;
     readonly kind: InboxThreadType;
@@ -146,7 +146,11 @@ const KIND_WORDS: Record<InboxThreadType, string> = {
   question: "Question",
 };
 
-function KindLabel({ compact, compactInTightHead, kind }: HeadPlaces["kind"]): ReactNode {
+function KindLabel({
+  compact,
+  compactInTightHead,
+  kind,
+}: NonNullable<HeadPlaces["kind"]>): ReactNode {
   const page = usePageWords();
   const tooltips = useTooltips();
   return (
@@ -286,7 +290,7 @@ function SnoozeRoom({ until }: { until: string | null }): ReactNode {
         ))}
       </span>
       <span className="absolute inset-0 flex items-center">
-        <span className="text-balance" data-ask-snoozed="">
+        <span className="text-balance" data-ask-snoozed="" role="status">
           {until === null ? null : isIndefinite(until) ? (
             "Until you clear it"
           ) : (
@@ -470,6 +474,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
 
 export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { head } = drawn;
+  if (head.kind === undefined) return null;
   return (
     <span
       className={

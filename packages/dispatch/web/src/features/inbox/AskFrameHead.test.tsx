@@ -410,6 +410,7 @@ for (const { name, until, words } of [
         "Until you59 minutes"
       );
       expect(room.querySelector("[data-ask-snoozed]")?.textContent).toBe(words);
+      expect(room.querySelector("[data-ask-snoozed]")).toHaveAttribute("role", "status");
       expect(view.container.querySelector("[data-ask-body] [data-ask-snoozed]")).toBeNull();
       expect(view.container.querySelector("[data-ask-snooze-room]")).toBeNull();
     } finally {

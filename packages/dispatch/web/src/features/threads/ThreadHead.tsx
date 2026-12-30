@@ -21,7 +21,7 @@ export interface ThreadHeadProps {
   ask?: ThreadHeadAsk;
   dismissThread?: MyReplyRow;
   issueStatus?: string;
-  kind: InboxThreadType;
+  kind: InboxThreadType | undefined;
   mark?: {
     marked: boolean;
     onMark: (id: string, range: boolean) => void;
@@ -106,7 +106,7 @@ export function ThreadHead({
                   : { elementTiming: "inbox-content", name: session.name, to: openPage },
             }
           : undefined,
-        kind: { compact: false, compactInTightHead: false, kind },
+        kind: kind === undefined ? undefined : { compact: false, compactInTightHead: false, kind },
         mark: showOwner && mark !== undefined ? { kind: "thread", ...mark } : undefined,
         status:
           opening || (status === undefined && settled?.word === undefined)
