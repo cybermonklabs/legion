@@ -41,6 +41,8 @@ type fakePGStats struct {
 	writeReadings                  []pgWritesReading
 	records                        [][]string
 	recordsFrom, recordsTo         time.Time
+	holdFirstLockRead              func()
+	thirdActivityRead              chan struct{}
 
 	startReadErr, endReadErr, deallocErr, lockErr, sizeErr, graphsErr, activityErr error
 
@@ -164,10 +166,15 @@ func (f *fakePGStats) statementsDealloc(context.Context) (int64, error) {
 
 func (f *fakePGStats) lockWaits(_ context.Context, waitstart bool) ([]pgLockObservation, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.waitstartOn = waitstart
 	i := f.lockReads
 	f.lockReads++
+	f.mu.Unlock()
+	if i == 0 && f.holdFirstLockRead != nil {
+		f.holdFirstLockRead()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waitstartOn = waitstart
 	if f.lockErr != nil {
 		return nil, f.lockErr
 	}
@@ -246,6 +253,9 @@ func (f *fakePGStats) activity(context.Context) (pgActivitySample, error) {
 	defer f.mu.Unlock()
 	i := f.activityReads
 	f.activityReads++
+	if f.activityReads == 3 && f.thirdActivityRead != nil {
+		f.thirdActivityRead <- struct{}{}
+	}
 	if i == 0 && f.activityErr != nil {
 		return pgActivitySample{}, f.activityErr
 	}
@@ -712,8 +722,8 @@ func TestPGStatementsCountsTheActiveBackendsEachInterval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if len(f.Activity.Samples) != 1 || f.Activity.IntervalS != 60 {
-		t.Errorf("at the default interval a 60 ms window holds %d activity samples every %g s, want the one at its start, every 60 s", len(f.Activity.Samples), f.Activity.IntervalS)
+	if len(f.Activity.Samples) != 1 || f.Activity.IntervalS != 1 {
+		t.Errorf("at the default interval a 60 ms window holds %d activity samples every %g s, want the one at its start, every second", len(f.Activity.Samples), f.Activity.IntervalS)
 	}
 
 	db = newFakePGStats()
@@ -725,6 +735,24 @@ func TestPGStatementsCountsTheActiveBackendsEachInterval(t *testing.T) {
 	if f.Activity.Failures != 1 || f.LockSampleFailures != 0 || f.LockSamples == 0 || len(f.Statements) != 2 {
 		t.Errorf("a failed activity read gave %d activity failures, %d lock samples, %d lock failures and %d statements; want 1 failure and the rest whole",
 			f.Activity.Failures, f.LockSamples, f.LockSampleFailures, len(f.Statements))
+	}
+}
+
+// TestPGStatementsSamplesTheActiveBackendsWhileALockReadRuns: the active backends are read on a
+// connection of their own, so a read of pg_locks that takes long costs none of their samples.
+//
+//nolint:paralleltest // it replaces the package hook openPGStats (withFakePGStats).
+func TestPGStatementsSamplesTheActiveBackendsWhileALockReadRuns(t *testing.T) {
+	db := newFakePGStats()
+	db.thirdActivityRead = make(chan struct{}, 1)
+	sampled := false
+	db.holdFirstLockRead = func() { _, sampled = testwait.Within(db.thirdActivityRead, 2*time.Second) }
+	_, f, _, err := runPGStatementsAgainst(t, db, "-window", "1s", "-interval", "1s", "-activity-interval", "20ms")
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if !sampled || f.Activity.Failures != 0 {
+		t.Errorf("the active backends were not read three times while the first lock read ran (%d failures)", f.Activity.Failures)
 	}
 }
 
@@ -778,8 +806,8 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 		q.Seconds[0].At.Before(f.StartedAt) || q.Seconds[0].At.After(f.EndedAt) {
 		t.Fatalf("queue_count is %+v, want one count of 4 at the 60 ms window's start", q)
 	}
-	if db.closes != 2 {
-		t.Errorf("pg-statements closed %d connections, want 2: the watcher's and the count's own", db.closes)
+	if db.closes != 3 {
+		t.Errorf("pg-statements closed %d connections, want 3: the watcher's, the count's own and the active backends' own", db.closes)
 	}
 	if s := f.QueueCountStatements; len(s) != 1 || s[0].QueryID != 3 || s[0].CallsIncrease != 60 || s[0].TotalExecTimeIncrease != 35 {
 		t.Errorf("queue_count_statements are %+v, want the count's 60 calls in 35 ms of the window", s)
