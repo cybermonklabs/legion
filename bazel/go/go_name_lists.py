@@ -377,10 +377,12 @@ def field(problem: str) -> str:
 
 
 def go_code_only(text: str) -> str:
-    """`text` with every comment, string and rune literal (GO_NOT_CODE) blanked out and its
-    newlines kept, in one substitution in the regular expression engine: over the 231 M characters
-    of every .go file git tracks, a Python loop over each character took 35 s, this 7 s."""
-    return GO_NOT_CODE.sub(lambda found: NOT_NEWLINE.sub(" ", found.group()), text)
+    """Blank comments, strings and rune literals, preserving offsets and newlines."""
+    def blank(found):
+        part = found.group()
+        return NOT_NEWLINE.sub(" ", part) if "\n" in part else " " * len(part)
+
+    return GO_NOT_CODE.sub(blank, text)
 
 
 def tests_of(code: str) -> list:
@@ -1093,6 +1095,8 @@ def unread_filter(pattern: str) -> str | None:
         if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
             return "a group with a flag or a name, whose names it does not look up one by one"
         for alternative in alternatives(top):
+            if PLAIN_NAME.fullmatch(alternative):
+                continue
             try:
                 re.compile(alternative)
             except re.error as error:

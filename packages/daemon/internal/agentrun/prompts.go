@@ -1,0 +1,140 @@
+package agentrun
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+)
+
+type call struct {
+	id     acp.ToolCallId
+	title  string
+	closed bool
+	owed   bool
+}
+
+type calls []call
+
+func (c *calls) read(update acpclient.Update, turns bool) {
+	if update.Typed == nil {
+		return
+	}
+	switch kind := update.Typed.Update; {
+	case kind.UserMessageChunk != nil && turns:
+		*c = slices.DeleteFunc(*c, func(known call) bool { return !known.owed })
+	case kind.ToolCall != nil:
+		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCall.ToolCallId })
+		if i < 0 || kind.ToolCall.ToolCallId == "" {
+			i = len(*c)
+			*c = append(*c, call{id: kind.ToolCall.ToolCallId})
+		}
+		(*c)[i].title, (*c)[i].closed = kind.ToolCall.Title, closes(kind.ToolCall.Status)
+	case kind.ToolCallUpdate != nil:
+		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCallUpdate.ToolCallId })
+		if i < 0 {
+			return
+		}
+		if title, set := kind.ToolCallUpdate.Title.Value(); set && title != "" {
+			(*c)[i].title = title
+		}
+		if status, set := kind.ToolCallUpdate.Status.Value(); set {
+			(*c)[i].closed = closes(status)
+		}
+	}
+}
+
+func closes(status acp.ToolCallStatus) bool {
+	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed
+}
+
+func (c calls) open() []journal.Call {
+	var open []journal.Call
+	for _, known := range c {
+		if !known.closed {
+			open = append(open, journal.Call{ID: string(known.id), Title: known.title})
+		}
+	}
+	return open
+}
+
+func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
+	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
+	if len(calls) == 0 {
+		text += "\n\nThis conversation shows no tool call of that turn without an answer."
+	} else {
+		text += "\n\nThe saved records show no answer for these tool calls, so they can have had their effect or not:\n"
+		for _, call := range calls {
+			text += "\n- `" + strings.ReplaceAll(call.Title, "\n", " ") + "`"
+		}
+		text += "\n\nCheck what each of them did, and run it again where that is needed."
+	}
+	text += " A call from right before the end can be missing here. So before you repeat something that has an effect, for example a message that you send, check whether it was done."
+	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
+}
+
+func goOn(taskAgain bool) string {
+	if taskAgain {
+		return "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+	}
+	return "\n\nGo on with your work where it stopped."
+}
+
+func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock {
+	reason := strings.TrimSpace(strings.Join([]string{failure.Code, failure.Message}, " "))
+	if reason == "" {
+		reason = "no reason was given"
+	}
+	return []acp.ContentBlock{acp.TextBlock("A turn of yours failed with an error of the model, which was no fault of yours: " + reason + "\n\nThis is a new try." + goOn(taskAgain))}
+}
+
+func pointer(message string) []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock("A message for you is already in this conversation, above, and no turn was started for it. Its ID is `" + message + "`.")}
+}
+
+func pointingPrompt(message string, place Place, existing *launcherwire.ExistingMessage) []acp.ContentBlock {
+	var where []string
+	switch {
+	case place.Row == "" && existing != nil:
+		place.Row = existing.Row
+		if existing.Turn != "" {
+			where = append(where, "It came during the turn `"+existing.Turn+"`.")
+		}
+	case place.Later == 0:
+		where = append(where, "It is the newest message above.")
+	case place.Later == 1:
+		where = append(where, "One newer message came after it.")
+	default:
+		where = append(where, fmt.Sprintf("%d newer messages came after it.", place.Later))
+	}
+	if place.Row != "" {
+		where = append(where, "In the file of this conversation, its row has the ID `"+place.Row+"`.")
+	}
+	where = append(where, "Read that message, and act on it now. Each newer message that waits gets a turn of its own.")
+	return append(pointer(message), acp.TextBlock(strings.Join(where, " ")))
+}
+
+func missingBlock(block acp.ContentBlock) acp.ContentBlock {
+	kind, detail := "content", ""
+	switch {
+	case block.Image != nil:
+		kind, detail = "an image", block.Image.MimeType
+	case block.Audio != nil:
+		kind, detail = "a sound", block.Audio.MimeType
+	case block.ResourceLink != nil:
+		kind, detail = "a link to a file", block.ResourceLink.Uri
+	case block.Resource != nil && block.Resource.Resource.BlobResourceContents != nil:
+		blob := block.Resource.Resource.BlobResourceContents
+		kind, detail = "a file", blob.Uri
+		if blob.MimeType != nil {
+			detail += ", " + *blob.MimeType
+		}
+	case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
+		kind, detail = "a file", block.Resource.Resource.TextResourceContents.Uri
+	}
+	return acp.TextBlock(fmt.Sprintf("[The message had %s here (%s), which this program does not take. Ask the sender for it in another form if you need it.]", kind, detail))
+}

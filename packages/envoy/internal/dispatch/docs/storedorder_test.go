@@ -706,7 +706,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 			return fmt.Errorf("accept: %w", err)
 		}
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
-		record := MarkRecord{Kind: "suggestion", By: storedOrderAgent.ID, CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "Primary", Resolved: true}
+		record := MarkRecord{Kind: "suggestion", By: MarkAuthorOf(storedOrderAgent), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "Primary", Resolved: true}
 		if err := service.ProjectMark(ctx, artifactID, "s1", record, alice); err != nil {
 			return fmt.Errorf("project the margin record: %w", err)
 		}

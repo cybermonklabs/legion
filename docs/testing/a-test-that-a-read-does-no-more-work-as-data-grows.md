@@ -1,6 +1,6 @@
 # A test that a read does no more work as data grows
 
-`requireNoMoreWork` (`packages/envoy/internal/dispatch/api/as_of_threads_test.go`) counts the rows that a read's statements scan, adds rows that the answer does not need, and counts again.
+`apitest.RequireNoMoreWork` (`packages/envoy/internal/dispatch/api/apitest/as_of_threads.go`) counts the rows that a read's statements scan, adds rows that the answer does not need, and counts again.
 Such a test passes on a statement that reads a whole table unless four things hold.
 
 - **The planner can prefer the whole table.**
@@ -19,4 +19,4 @@ Such a test passes on a statement that reads a whole table unless four things ho
 - **The test fails on the faulty statement.**
   Put the plain join, or the statement without its narrowing condition, back into the code, and watch the test fail.
 
-A small database can hold a sort or a hash in memory that a large one writes to disk, so `readAtTheCut` also counts temporary blocks, and a run at full size still looks for them.
+A small database can hold a sort or a hash in memory that a large one writes to disk, so `ReadAtTheCut` (`packages/envoy/internal/dispatch/api/apitest/testserver/as_of_threads.go`) also counts temporary blocks, and a run at full size still looks for them.

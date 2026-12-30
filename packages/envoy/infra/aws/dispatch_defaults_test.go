@@ -469,6 +469,9 @@ func TestDispatchRefusals(t *testing.T) {
 			a.PrivateDns = &envoyaws.DispatchPrivateDnsArgs{NamespaceId: pulumi.String("ns")}
 		}},
 		{"a login that is the made database's master", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_admin" }},
+		{"a login named as the request role", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_app" }},
+		{"a login named as the row-limited role", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_row_limited" }},
+		{"a login named as the read role", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_reader" }},
 		{"a login that is the named server's master", "databaseUser", func(a *envoyaws.DispatchArgs) {
 			*a = *listenerDispatchArgs()
 			a.ExistingDatabaseServer, a.DatabaseUser = server, server.MasterUsername

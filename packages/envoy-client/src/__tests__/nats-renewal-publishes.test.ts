@@ -8,6 +8,7 @@ import {
   keepNatsCredential,
 } from "../nats-credential";
 import { type CountingNatsServer, startCountingNats } from "./counting-nats-server";
+import { standIn } from "./nats-keeper-stand-ins";
 
 const ended: (() => unknown)[] = [];
 afterEach(async () => {
@@ -24,26 +25,21 @@ async function connected(): Promise<{ nc: NatsConnection; server: CountingNatsSe
 
 function renewing(renewed: () => void): BrokerNatsCredential {
   let generation = 1;
-  return {
-    ready: async () => {},
-    authenticator: () => ({ auth_token: "token" }),
+  const reconnects = () => generation > 1 && !reconnected;
+  return standIn({
     expiresAt: () => new Date(Date.now() + 3_600_000 + generation),
     renewsAt: () => new Date(generation === 1 ? Date.now() : Date.now() + 3_600_000),
     renew: async () => {
       generation += 1;
       renewed();
     },
-    needsReconnect: () => generation > 1 && !reconnected,
-    asksAgain: () => false,
-    awaitsAdmission: () => generation > 1 && !reconnected,
+    needsReconnect: reconnects,
+    awaitsAdmission: reconnects,
     tokenGeneration: () => generation,
-    tokenSession: () => "ses_a",
-    refused: () => undefined,
     admitted: () => {
       reconnected = true;
     },
-    admissions: () => ({ count: 0, dialedAt: undefined }),
-  };
+  });
 }
 let reconnected = false;
 
