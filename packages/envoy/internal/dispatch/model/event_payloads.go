@@ -83,6 +83,16 @@ func DecodeEventPayload(kind string, raw []byte) (any, error) {
 	return payload, nil
 }
 
+// DecodedEventPayload is the Go value of an event's payload, whether just written or read back, for a
+// reader that serves several event types and switches on the value's type. A payload that did not decode
+// is an UndecodedEventPayload, and one of a type with no declaration is the value json.Unmarshal gives.
+func DecodedEventPayload(event Event) any {
+	if stored, ok := event.Payload.(storedEventPayload); ok {
+		return stored.value
+	}
+	return event.Payload
+}
+
 // StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
 func StoredPayloadString(payload any, key string) string {
 	if values, ok := payload.(map[string]any); ok {
