@@ -69,7 +69,7 @@ func takesPrimaryAuthors(event model.Event, routing routing) bool {
 	if kind == model.NodeChangedEventType {
 		return event.Notify && event.IssueKey != nil
 	}
-	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted" && kind != model.NodeChangedEventType) {
+	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted" && kind != model.NodeChangedEventType && !asksAgents(event)) {
 		return false
 	}
 	return event.IssueKey != nil && threadreach.ReachesSpecCredits(routing.route, routing.claimant)
@@ -89,7 +89,12 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 		model.NodeChangedEventType:
 		return true
 	}
-	return false
+	return asksAgents(event)
+}
+
+func asksAgents(event model.Event) bool {
+	return event.Type == "ask.opened" && event.Actor.Kind == "user" &&
+		payloadString(event.Payload, "under") != "" && payloadString(event.Payload, "asked_of") == ""
 }
 
 type recipientFilter struct {
