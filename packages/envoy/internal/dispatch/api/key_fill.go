@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const keyFillLease = "key-fill"
+// KeyFillLease is held by a pass of the key fill from its first step to its end, while it rests between two batches too.
+const KeyFillLease = "key-fill"
 
 const keyFillRetry = 5 * time.Minute
 
@@ -33,7 +34,7 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 		saidPaused = false
 		return keyFillWait(share, walBytesPerSecond, elapsed, walBytes)
 	}
-	runLeasedFill(ctx, c, leases, keyFillLease, fillLoop{
+	runLeasedFill(ctx, c, leases, KeyFillLease, fillLoop{
 		fill: func(ctx context.Context) (int64, error) {
 			err := database.FillKeysInBackground(ctx, slog.Default(), c, wait)
 			if errors.Is(err, store.ErrKeyFillPaused) && !saidPaused {

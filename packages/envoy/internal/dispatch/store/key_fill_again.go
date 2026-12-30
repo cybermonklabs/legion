@@ -13,6 +13,7 @@ const beginKeyFillsAgain = `update key_fills set next_block = 0, stale = 0, done
 
 // BeginKeyFillsAgain makes the fill walk each of KeyFillStepsToBeginAgain again, and returns those steps. started_at stays,
 // because the triggers read from it that the fill has begun.
+// No pass of the fill may go on meanwhile: it could end a later step before the steps that this one reads from.
 func BeginKeyFillsAgain(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	rows, err := tx.Query(ctx, beginKeyFillsAgain, KeyFillStepsToBeginAgain())
 	if err != nil {
@@ -29,11 +30,5 @@ func BeginKeyFillsAgain(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	return begun, nil
 }
 
-// KeyFillStepsLeft names the steps of the key fill that have not ended, in their order.
-func KeyFillStepsLeft(ctx context.Context, q Queryer) ([]string, error) {
-	var left []string
-	if err := q.QueryRow(ctx, `select array(select step `+fromKeyFillStepsLeft+` order by place)`, keyFillSteps()).Scan(&left); err != nil {
-		return nil, fmt.Errorf("read which steps of the key fill have not ended: %w", progressRowGone(ErrKeyFillsGone, err))
-	}
-	return left, nil
-}
+// KeyFillsLeft says what the key fill has still to do, a step that only another release knows and a repair mark included.
+func KeyFillsLeft(ctx context.Context, q Queryer) ([]string, error) { return keyFillsLeft(ctx, q) }

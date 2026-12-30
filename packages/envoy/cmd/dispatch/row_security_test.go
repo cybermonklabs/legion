@@ -10,7 +10,7 @@ import (
 )
 
 func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T) {
-	t.Parallel()
+	stampBuild(t, "counted0commit")
 	ctx := context.Background()
 	database := storetest.Open(t)
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})

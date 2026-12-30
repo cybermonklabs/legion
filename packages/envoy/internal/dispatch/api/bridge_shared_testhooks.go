@@ -373,6 +373,8 @@ const LiveAgentViewForTest = liveAgentView
 
 const LiveEndedBehindForTest = liveEndedBehind
 
+const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
+
 var LiveEventFrameForTest = liveEventFrame
 
 const LiveEventsBufferForTest = liveEventsBuffer
@@ -872,6 +874,8 @@ var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
 var ServerReadGoingStreamForTest = (*server).readGoingStream
 
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
+
+var AnswerCompatibilityCurrencyForTest = answerCompatibilityCurrency
 
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 

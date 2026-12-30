@@ -291,7 +291,8 @@ func (p *roleProof) roleOn(t *testing.T, on connecting, first, last string, argu
 
 // TestTheNextTransactionAsksAgainWhateverAConnectionKept: an answer from before the switch, or from before something was
 // restricted, must not live on in a pooled connection, in a prepared statement with a generic plan or in the plan that the
-// function keeps after a few calls. Each control keeps the answer in that place.
+// function keeps after a few calls. Each control keeps the answer in that place. The server drops every plan of a connection
+// that falls behind the other sessions' changes of the catalogue, so a control may need more than one connection.
 func TestTheNextTransactionAsksAgainWhateverAConnectionKept(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct{ name, statement string }{
@@ -310,12 +311,12 @@ func TestTheNextTransactionAsksAgainWhateverAConnectionKept(t *testing.T) {
 			t.Run(kept.name+" from before "+change.name, func(t *testing.T) {
 				t.Parallel()
 				ctx := context.Background()
-				for _, control := range []bool{false, true} {
+				after := func(control bool) string {
 					p := newRoleProof(t)
 					conn := p.requestConnection(t)
-					ask, want, when := kept.ask, RequestRole, "after "+change.name
+					ask := kept.ask
 					if control {
-						ask, want, when = kept.keptAsk, OpenRole, "control: with the answer kept, after "+change.name
+						ask = kept.keptAsk
 						if strings.HasPrefix(kept.keeps, "alter") {
 							p.exec(t, kept.keeps)
 						} else {
@@ -333,8 +334,15 @@ func TestTheNextTransactionAsksAgainWhateverAConnectionKept(t *testing.T) {
 						}
 					}
 					p.exec(t, change.statement)
-					if role := p.roleOn(t, conn, setsReader, ask); role != want {
-						t.Errorf("%s, the connection works as %s, want %s", when, role, want)
+					return p.roleOn(t, conn, setsReader, ask)
+				}
+				if role := after(false); role != RequestRole {
+					t.Errorf("after %s, the connection works as %s, want %s", change.name, role, RequestRole)
+				}
+				const tries = 5
+				for try := 1; after(true) != OpenRole; try++ {
+					if try == tries {
+						t.Fatalf("control: with the answer kept, after %s, none of %d connections works as %s", change.name, tries, OpenRole)
 					}
 				}
 			})

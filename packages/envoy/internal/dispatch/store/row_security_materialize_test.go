@@ -62,6 +62,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261229080519_content_key_lookups", func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) }, func() (string, error) {
 			return RowSecurityKeyLookupDownSQL(), nil
 		}},
+		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

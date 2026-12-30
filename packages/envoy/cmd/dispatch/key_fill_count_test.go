@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"sync"
@@ -12,9 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
@@ -41,9 +46,35 @@ func endKeyFill(t *testing.T, database *store.Store) {
 	if err := database.NameKeyFillSteps(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update key_fills set started_at = now(), done_at = now()`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `with ended as (update key_fills set started_at = now(), done_at = now())
+		update key_fill_control set paused = false`); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// stampBuild gives this program a commit, as a release has one. The test must not run beside others, which t.Setenv holds.
+func stampBuild(t *testing.T, commit string) {
+	t.Helper()
+	t.Setenv("STAMPED_BUILD", commit)
+	unstamped := buildCommit
+	buildCommit = commit
+	t.Cleanup(func() { buildCommit = unstamped })
+}
+
+// uncountedKeys is how the count ends while a table with a column for a key is not on its list: the exit code, and the last
+// line where no key is wrong.
+func uncountedKeys(t *testing.T, database *store.Store) (int, string) {
+	t.Helper()
+	tables, err := store.KeyTablesNotCounted(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := len(store.KeyCountTables())
+	if len(tables) == 0 {
+		return 0, fmt.Sprintf(": %d of %d tables read, \\d+ rows\nkey-fill count: no wrong key in %d tables\n$", counted, counted, counted)
+	}
+	return 1, fmt.Sprintf(": %d of %d tables read, \\d+ rows\nkey-fill count: the count is not complete: %d tables have key columns, and no part of this program judges them yet: %s\n$",
+		counted, counted+len(tables), len(tables), strings.Join(tables, ", "))
 }
 
 type keyFillOutput struct {
@@ -66,7 +97,7 @@ func (out *keyFillOutput) String() string {
 func countedKeys(t *testing.T, database *store.Store, build string) (int, string) {
 	t.Helper()
 	var out keyFillOutput
-	code := keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, build: build, duty: 1}.run(t.Context(), database.Pool.Config().ConnString(), &out, &out)
+	code := keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, lock: 2 * time.Second, build: build, duty: 1}.run(t.Context(), database.Pool.Config().ConnString(), &out, &out)
 	return code, out.String()
 }
 
@@ -81,13 +112,22 @@ func TestTheKeyCountRefusesEveryServerButItsOwnBuilds(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `update key_fills set done_at = null where table_name in ('comments', 'definitions_answer_author')`); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := countedKeys(t, database, "counted0commit"); code != 4 || !strings.Contains(out, "2 steps of the key fill have not ended: definitions_answer_author, comments") && !strings.Contains(out, "2 steps of the key fill have not ended: comments, definitions_answer_author") || strings.Contains(out, " rows read, ") {
+	if code, out := countedKeys(t, database, "counted0commit"); code != 4 || !strings.Contains(out, "the count is not complete: the key fill of comments has not ended; the key fill of definitions_answer_author has not ended\n") {
 		t.Errorf("before two steps have ended: exit %d with %q, want 4, both steps and no count", code, out)
 	}
 	endKeyFill(t, database)
-	if code, out := countedKeys(t, database, "counted0commit"); code != 0 || !regexp.MustCompile(`: ([1-9]\d\d) of ([1-9]\d\d) tables read, \d+ rows\nkey-fill count: no wrong key in [1-9]\d\d tables\n$`).MatchString(out) || !strings.Contains(out, ", comments: 0 rows read, PostgreSQL has no estimate, ") {
-		t.Errorf("beside a server of its own build: exit %d with %q, want 0 and every table counted", code, out)
+	wantCode, wantEnd := uncountedKeys(t, database)
+	if code, out := countedKeys(t, database, "counted0commit"); code != wantCode || !regexp.MustCompile(wantEnd).MatchString(out) {
+		t.Errorf("beside a server of its own build: exit %d with %q, want %d and %q", code, out, wantCode, wantEnd)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := countedKeys(t, database, "counted0commit"); code != 4 || !strings.Contains(out, "the count is not complete: the key fill is paused\n") {
+		t.Errorf("beside a paused fill: exit %d with %q, want 4 and the pause", code, out)
+	}
+	endKeyFill(t, database)
+
 	registerServer(t, database, olderServer, "another0commit", true)
 	if code, out := countedKeys(t, database, "counted0commit"); code != 4 || !strings.Contains(out, "the server "+olderServer+" runs commit another0commit, and this program is commit counted0commit") || strings.Contains(out, " rows read, ") {
 		t.Errorf("beside a server of another build: exit %d with %q, want 4, both commits and no count", code, out)
@@ -106,39 +146,74 @@ func TestTheKeyCountRepeatsAfterAnOlderServer(t *testing.T) {
 	registerServer(t, database, countedServer, "counted0commit", true)
 	endKeyFill(t, database)
 	tables := store.KeyCountTables()
-	last := tables[len(tables)-1]
+	held := tables[2]
 	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `lock table `+last+` in access exclusive mode`); err != nil {
+	if _, err := holder.Exec(t.Context(), `lock table `+held+` in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
 	var out keyFillOutput
 	ended := make(chan int, 1)
 	go func() {
-		ended <- keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, build: "counted0commit", duty: 1}.run(t.Context(), database.Pool.Config().ConnString(), &out, &out)
+		ended <- keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, lock: 2 * time.Second, build: "counted0commit", duty: 1}.run(t.Context(), database.Pool.Config().ConnString(), &out, &out)
 	}()
 	says := func(what string) {
 		t.Helper()
 		testwait.Eventually(t, "the count to say "+what, func() bool { return strings.Contains(out.String(), what) })
 	}
-	says(tables[len(tables)-2] + ": 0 rows read, ")
+	says(tables[1] + ": 0 rows read, ")
 	registerServer(t, database, olderServer, "older0commit", false)
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	says("at the end of count 1 a server that records no use of agent sessions can write beside the fill: instance " + olderServer + ", commit older0commit. Every table is counted again once it has gone")
-	if text := out.String(); strings.Contains(text, "no wrong key") {
-		t.Errorf("the count ends beside an older server:\n%s", text)
+	says("count 1 of at most 3 ends, because a server that records no use of agent sessions can write beside the fill: instance " + olderServer + ", commit older0commit. Every table is counted again once it has gone")
+	if text := out.String(); strings.Contains(text, " tables read, ") || strings.Contains(text, held+": 0 rows read, ") {
+		t.Errorf("the count goes on beside an older server:\n%s", text)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `delete from server_processes where instance = $1`, olderServer); err != nil {
 		t.Fatal(err)
 	}
 	code := testwait.Receive(t, "the end of the count", ended)
-	if text := out.String(); code != 0 || strings.Count(text, ", "+tables[0]+": ") != 2 || !strings.Contains(text, "no wrong key in ") {
-		t.Errorf("after the older server has gone: exit %d, want 0 with every table counted twice:\n%s", code, text)
+	wantCode, wantEnd := uncountedKeys(t, database)
+	if text := out.String(); code != wantCode || strings.Count(text, ", "+tables[0]+": ") != 2 || strings.Count(text, ", "+held+": ") != 1 || !regexp.MustCompile(wantEnd).MatchString(text) {
+		t.Errorf("after the older server has gone: exit %d, want %d with every table counted from the first one on:\n%s", code, wantCode, text)
+	}
+
+}
+
+// TestTheKeyCountAsksForTheFillAtItsEnd: a step that begins again during the count writes keys into tables already counted.
+func TestTheKeyCountAsksForTheFillAtItsEnd(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registerServer(t, database, countedServer, "counted0commit", true)
+	endKeyFill(t, database)
+	tables := store.KeyCountTables()
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(t.Context(), `lock table `+tables[1]+` in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	var out keyFillOutput
+	ended := make(chan int, 1)
+	go func() {
+		ended <- keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, lock: 2 * time.Second, build: "counted0commit", duty: 1}.run(t.Context(), database.Pool.Config().ConnString(), &out, &out)
+	}()
+	testwait.Eventually(t, "the count to read the first table", func() bool { return strings.Contains(out.String(), tables[0]+": 0 rows read, ") })
+	if _, err := database.Pool.Exec(t.Context(), `update key_fills set done_at = null where table_name = 'comments'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	code := testwait.Receive(t, "the end of the count", ended)
+	if text := out.String(); code != 4 || strings.Contains(text, " tables read, ") || !strings.Contains(text, "the count is not complete: the key fill of comments has not ended\n") {
+		t.Errorf("with a step that begins again: exit %d, want 4, the step and no sum:\n%s", code, text)
 	}
 }
 
@@ -175,13 +250,13 @@ func TestTheKeyFillCommandsGiveAHeldLockAsTheReason(t *testing.T) {
 	var out keyFillOutput
 	ended := make(chan int, 1)
 	go func() {
-		ended <- keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, build: "counted0commit", duty: 1}.run(t.Context(), url, &out, &out)
+		ended <- keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, lock: 2 * time.Second, build: "counted0commit", duty: 1}.run(t.Context(), url, &out, &out)
 	}()
 	var first time.Time
 	testwait.Eventually(t, "the count to ask a second time for the table that is held", func() bool {
 		var asked *time.Time
 		if err := database.Pool.QueryRow(t.Context(), `select max(query_start) from pg_stat_activity where datname = current_database()
-			and application_name = 'envoy-dispatch key-fill count' and wait_event_type = 'Lock'`).Scan(&asked); err != nil || asked == nil {
+			and application_name = 'envoy-dispatch key-fill count' and `+lockwaittest.WaitingOn("relation")).Scan(&asked); err != nil || asked == nil {
 			return false
 		}
 		if first.IsZero() {
@@ -193,15 +268,16 @@ func TestTheKeyFillCommandsGiveAHeldLockAsTheReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := testwait.Receive(t, "the end of the count", ended)
-	if text := out.String(); code != 0 || !regexp.MustCompile(`, `+table+`: 0 rows read, .*, [1-9]\d* statements cancelled and sent again\n`).MatchString(text) {
-		t.Errorf("after a held lock the count exits %d, want 0 and the statements that were sent again:\n%s", code, text)
+	wantCode, _ := uncountedKeys(t, database)
+	if text := out.String(); code != wantCode || !regexp.MustCompile(`, `+table+`: 0 rows read, .*, [1-9]\d* statements cancelled and sent again\n`).MatchString(text) {
+		t.Errorf("after a held lock the count exits %d, want %d and the statements that were sent again:\n%s", code, wantCode, text)
 	}
 }
 
-func TestTheKeyCountCannotWrite(t *testing.T) {
+func TestTheKeyCountCanNeitherWriteNorMissAHiddenRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	conn, err := connectToCount(t.Context(), database.Pool.Config().ConnString())
+	conn, err := connectToCount(t.Context(), database.Pool.Config().ConnString(), keyFillLock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,44 +285,95 @@ func TestTheKeyCountCannotWrite(t *testing.T) {
 	if _, err := conn.Exec(t.Context(), `update key_fill_control set duty = 0.5`); !store.ReadSQLState(err).Is("25006") {
 		t.Errorf("a write in the count's session gives %v, want the refusal of a read-only transaction", err)
 	}
+	if _, err := conn.Exec(t.Context(), `set role dispatch_app`); err != nil {
+		t.Fatal(err)
+	}
+	count, err := store.NewKeyCounter(clock.Real(), slog.New(slog.DiscardHandler), 1).Count(t.Context(), conn, "comments")
+	if err == nil || !strings.Contains(err.Error(), "comments") || !strings.Contains(err.Error(), "row-level security") {
+		t.Errorf("for a login that a policy hides rows from the count is %+v (%v), want a refusal that names the table and the policy", count, err)
+	}
+}
+
+// TestTheKeyCountEndsWithOneForWhatItCannotRead: nothing leads from a table that the count cannot read, or from a wrong row,
+// to an end that says every key is right.
+func TestTheKeyCountEndsWithOneForWhatItCannotRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registerServer(t, database, countedServer, "counted0commit", true)
+	endKeyFill(t, database)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	ends := func(when string, wantCode int, says ...string) {
+		t.Helper()
+		var out keyFillOutput
+		code := keyCounting{clock: clock.Real(), poll: 20 * time.Millisecond, limit: time.Minute, lock: 20 * time.Millisecond, build: "counted0commit", duty: 1}.run(t.Context(), database.Pool.Config().ConnString(), &out, &out)
+		text := out.String()
+		if code != wantCode || strings.Contains(text, "no wrong key") {
+			t.Errorf("%s: exit %d, want %d and no word of right keys:\n%s", when, code, wantCode, text)
+		}
+		for _, part := range says {
+			if !strings.Contains(text, part) {
+				t.Errorf("%s: the count does not say %q:\n%s", when, part, text)
+			}
+		}
+	}
+
+	exec(`insert into projects (key, name, default_assignee) values ('ONE', 'One', 'carol'), ('TWO', 'Two', 'carol')`)
+	exec(`insert into issues (key, project_key, number, title, rank, created_by) values ('ONE-1', 'ONE', 1, 'counted', '00000000000000000001', '{"kind":"user","id":"carol"}')`)
+	exec(`insert into comments (issue_key, author, body) values ('ONE-1', '{"kind":"user","id":"carol"}', 'counted')`)
+	exec(`alter table comments drop constraint if exists comments_row_security_key_check`)
+	exec(`alter table comments disable trigger user`)
+	exec(`update comments set project_key = 'TWO'`)
+	ends("with a wrong row", 1, "comments: 1 rows read, ", " tables, comment", "comments", ": somebody has to look at them\n")
+	exec(`update comments set project_key = 'ONE'`)
+
+	first := store.KeyCountTables()[0]
+	exec(`alter table ` + first + ` rename column project_key to project_keys`)
+	ends("with a renamed column", 1, "the count is not complete: count the keys of "+first+" after 0 rows: ", "project_key")
+	exec(`alter table ` + first + ` rename column project_keys to project_key`)
+
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(t.Context(), `lock table `+first+` in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	ends("with a lock that stays", 4, "the count is not complete: ", first, "lock timeout")
 }
 
 func TestTheKeyCountSaysWhatRepairsAWrongKey(t *testing.T) {
 	t.Parallel()
-	right := store.KeyCount{Table: "issues", Relations: 1, Rows: 5}
+	right := store.KeyCount{Table: "issues", Rows: 5}
+	const notComplete = "key-fill count: the count is not complete: 2 tables have key columns, and no part of this program judges them yet: graph_nodes, graph_tuples\n"
 	for _, c := range []struct {
-		wrong []store.KeyCount
-		code  int
-		says  string
+		counts    []store.KeyCount
+		uncounted []string
+		code      int
+		says      string
 	}{
-		{nil, 0, "1 of 1 tables read, 5 rows\nkey-fill count: no wrong key in 1 tables"},
-		{[]store.KeyCount{{Table: "going_events", Unfinished: 2}}, 1, "left unfinished by the fill: 2 in table going_events\nkey-fill count: 2 of 2 tables read, 5 rows\nkey-fill count: no wrong key in 2 tables"},
-		{[]store.KeyCount{{Table: "definitions", Unfinished: 2, Differs: 1}}, 1, "left unfinished by the fill: 2 in table definitions\nkey-fill count: 2 of 2 tables read, 5 rows\nkey-fill count: wrong keys in 1 of 2 tables, definitions: somebody has to look at them"},
-		{[]store.KeyCount{{Table: "comment_deliveries", Behind: 1}, {Table: "comments", Differs: 1}, {Table: "events", Behind: 2}}, 1, "a server of an older release wrote behind the fill in comment_deliveries, events: run `envoy-dispatch key-fill begin-again`, " +
-			"and count again once its steps have ended\nkey-fill count: wrong keys in 3 of 4 tables, comment_deliveries, comments, events: somebody has to look at them"},
-		{[]store.KeyCount{{Table: "comment_deliveries", Differs: 1}, {Table: "comments", Unjudged: 1}}, 1, "wrong keys in 2 of 3 tables, comment_deliveries, comments: somebody has to look at them"},
+		{nil, nil, 0, "key-fill count: 1 of 1 tables read, 5 rows\nkey-fill count: no wrong key in 1 tables\n"},
+		{[]store.KeyCount{{Table: "messages", Unproven: 7}}, nil, 0, "key-fill count: the row itself does not say which project is right: 7 in table messages\n" +
+			"key-fill count: 2 of 2 tables read, 5 rows\nkey-fill count: no wrong key in 2 tables\n"},
+		{[]store.KeyCount{{Table: "going_events", Unfinished: 2}}, nil, 1, "key-fill count: left unfinished by the fill: 2 in table going_events\nkey-fill count: 2 of 2 tables read, 5 rows\n" +
+			"key-fill count: wrong or unfinished keys in 1 of 2 tables, going_events: somebody has to look at them\n"},
+		{[]store.KeyCount{{Table: "comment_deliveries", Behind: 1}, {Table: "comments", Differs: 1}, {Table: "events", Behind: 2}}, nil, 1, "key-fill count: 4 of 4 tables read, 5 rows\n" +
+			"key-fill count: a server of an older release wrote behind the fill in comment_deliveries, events: run `envoy-dispatch key-fill begin-again`, and count again once its steps have ended\n" +
+			"key-fill count: wrong or unfinished keys in 3 of 4 tables, comment_deliveries, comments, events: somebody has to look at them\n"},
+		{[]store.KeyCount{{Table: "comments", Elsewhere: 1}, {Table: "messages", Unjudged: 1}}, nil, 1, "key-fill count: 3 of 3 tables read, 5 rows\n" +
+			"key-fill count: wrong or unfinished keys in 2 of 3 tables, comments, messages: somebody has to look at them\n"},
+		{nil, []string{"graph_nodes", "graph_tuples"}, 1, "key-fill count: 1 of 3 tables read, 5 rows\n" + notComplete},
+		{[]store.KeyCount{{Table: "comments", Differs: 1}}, []string{"graph_nodes", "graph_tuples"}, 1, "key-fill count: 2 of 4 tables read, 5 rows\n" +
+			"key-fill count: wrong or unfinished keys in 1 of 2 tables, comments: somebody has to look at them\n" + notComplete},
 	} {
 		var out bytes.Buffer
-		for index := range c.wrong {
-			c.wrong[index].Relations = 1
-		}
-		if code := reportKeyCounts(append([]store.KeyCount{right}, c.wrong...), 1+len(c.wrong), &out); code != c.code || !strings.Contains(out.String(), c.says) {
-			t.Errorf("%v: exit %d with %q, want %d and %q", c.wrong, code, out.String(), c.code, c.says)
-		}
-	}
-}
-
-// TestTheKeyCountIsNotCompleteWithoutEachTable: a count that has read nothing of a table finds no wrong key in it.
-func TestTheKeyCountIsNotCompleteWithoutEachTable(t *testing.T) {
-	t.Parallel()
-	read := store.KeyCount{Table: "issues", Relations: 1, Rows: 5}
-	for name, counts := range map[string][]store.KeyCount{
-		"a table that the count left out":        {read, read},
-		"a table of which it opened no relation": {read, read, {Table: "comments"}},
-	} {
-		var out bytes.Buffer
-		if code := reportKeyCounts(counts, 3, &out); code != 1 || !strings.HasSuffix(out.String(), "key-fill count: 2 of 3 tables read, 10 rows\nkey-fill count: the count is not complete: 1 tables were never opened\n") {
-			t.Errorf("%s: exit %d with %q, want 1, both numbers and no word of a clean count", name, code, out.String())
+		if code := reportKeyCounts(append([]store.KeyCount{right}, c.counts...), c.uncounted, &out); code != c.code || out.String() != c.says {
+			t.Errorf("%v without %v: exit %d with %q, want %d and %q", c.counts, c.uncounted, code, out.String(), c.code, c.says)
 		}
 	}
 	for rows, want := range map[int64]string{400: "WARNING: PostgreSQL expects about 1000", 600: "PostgreSQL expects about 1000", 2002: "WARNING: "} {
@@ -256,8 +383,34 @@ func TestTheKeyCountIsNotCompleteWithoutEachTable(t *testing.T) {
 	}
 }
 
-func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
+// In the repository agent-infra, legion/key-count.sh runs these words as a Job and takes a count for whole only by this line, so
+// a word or a line that changes here alone makes that Job refuse the release.
+func TestTheJobOfTheKeyCountFindsItsWordsAndItsLine(t *testing.T) {
 	t.Parallel()
+	for _, args := range [][]string{
+		{"begin-again"},
+		{"clear-stop", "--stop", "the reason", "--repair", "what was repaired"},
+		{"count"},
+		{"count", "--duty", "0.25"},
+	} {
+		var out bytes.Buffer
+		if code := keyFill(t.Context(), args, "postgres://127.0.0.1:1/nowhere", &out, &out); code == 0 || code == 2 {
+			t.Errorf("key-fill %q without a database: exit %d with %q, want the failure to connect, since 2 says that the word is not known", args, code, out.String())
+		}
+		if word := "envoy-dispatch key-fill " + args[0]; !strings.Contains(keyFillUsage, word) {
+			t.Errorf("the usage does not name %q, by which the Job knows what a release can do: %s", word, keyFillUsage)
+		}
+	}
+	var out bytes.Buffer
+	reportKeyCounts([]store.KeyCount{{Table: "comments", Rows: 5}, {Table: "issues"}}, nil, &out)
+	whole := regexp.MustCompile(`(^|\n)key-fill count: ([1-9][0-9]*) of ([0-9]+) tables read, ([0-9]+) rows(\n|$)`)
+	if got := whole.FindStringSubmatch(out.String()); got == nil || got[2] != "2" || got[3] != "2" || got[4] != "5" {
+		t.Errorf("a count of 2 tables with 5 rows says %q, want 2, 2 and 5 where %s looks for them", out.String(), whole)
+	}
+}
+
+func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
+	stampBuild(t, "counted0commit")
 	database := storetest.Open(t)
 	endKeyFill(t, database)
 	left := func() (left int) {
@@ -286,8 +439,29 @@ func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `update server_processes set commit = $1`, buildCommit); err != nil {
 		t.Fatal(err)
 	}
+	pass, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pass.Release()
+	lease := func(statement string) {
+		t.Helper()
+		var done bool
+		if err := pass.QueryRow(t.Context(), statement, duty.LeaseNamespace, api.KeyFillLease).Scan(&done); err != nil || !done {
+			t.Fatalf("%s: %t, %v", statement, done, err)
+		}
+	}
+	lease(`select pg_try_advisory_lock($1, hashtext($2))`)
+	run(4, "nothing begins again: a server makes a pass of the key fill, which holds the lease key-fill", "begin-again")
+	if got := left(); got != 0 {
+		t.Errorf("beside a pass of the fill %d steps begin again, want none", got)
+	}
+	lease(`select pg_advisory_unlock($1, hashtext($2))`)
 	run(0, "steps begin again: ", "begin-again")
 	if got := left(); got == 0 {
 		t.Error("the command begins no step again")
+	}
+	if held, err := duty.LeaseHeld(t.Context(), database.Pool, api.KeyFillLease); err != nil || held {
+		t.Errorf("after the command the lease of the key fill is held: %t (%v), want it free for the next pass", held, err)
 	}
 }

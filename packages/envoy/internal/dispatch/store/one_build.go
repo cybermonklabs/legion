@@ -10,6 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const serverRecordsSessions = `exists (select from public.server_process_session_recording r where r.instance = p.instance and r.session_recording = 1)`
+
+// ErrNoServer is a refusal because server_processes is empty, so nobody can say which build writes.
+var ErrNoServer = errors.New("server_processes names no server, so nobody can say which build writes")
+
 // WritingServer is a server that can write. Every row of server_processes is one, because a server that hung can write again
 // after its heartbeat has lapsed.
 type WritingServer struct {
@@ -54,6 +59,9 @@ func (refusal *ServersInTheWay) Error() string {
 // RequireOneBuild refuses with ServersInTheWay unless every server that can write runs build and records the use of agent
 // sessions: the lists and rules of another build can differ from the ones that the caller judges by.
 func RequireOneBuild(ctx context.Context, q Queryer, build string) error {
+	if build == "" {
+		return errors.New("this program does not know its own commit, so it cannot say whether every server runs the same build")
+	}
 	return requireServers(ctx, q, build, func(server WritingServer) bool { return server.Commit == build })
 }
 
@@ -63,9 +71,8 @@ func RequireSessionRecords(ctx context.Context, q Queryer) error {
 }
 
 func requireServers(ctx context.Context, q Queryer, build string, runsBuild func(WritingServer) bool) error {
-	rows, err := q.Query(ctx, `select p.instance::text, p.commit, exists (
-			select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1)
-		from server_processes p order by p.started_at, p.instance`)
+	rows, err := q.Query(ctx, `select p.instance::text, p.commit, `+serverRecordsSessions+`
+		from public.server_processes p order by p.started_at, p.instance`)
 	if err != nil {
 		return fmt.Errorf("read the servers beside the key fill: %w", err)
 	}
@@ -74,7 +81,7 @@ func requireServers(ctx context.Context, q Queryer, build string, runsBuild func
 		return fmt.Errorf("read the servers beside the key fill: %w", err)
 	}
 	if len(servers) == 0 {
-		return errors.New("server_processes names no server, so nobody can say which build writes")
+		return ErrNoServer
 	}
 	refusal := &ServersInTheWay{Build: build}
 	for _, server := range servers {

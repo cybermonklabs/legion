@@ -468,7 +468,15 @@ var ExternalURLForTest = externalURL
 
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
-var FootnoteParseOfForTest = footnoteParseOf
+func FootnoteParseOfForTest(markdown, artifactID string, ranged bool) footnoteParse {
+	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+	if err != nil {
+		panic(err)
+	}
+	return parse
+}
+
+var NestedBlocksForTest = nestedBlocks
 
 type GoingActionV2ForTest = GoingActionV2
 
@@ -515,6 +523,8 @@ func HubGenerationP0ForTest(v *hubGeneration) map[string]struct{} { return v.p0 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
 func HubGenerationWakeChangesForTest(v *hubGeneration) chan struct{} { return v.wakeChanges }
+
+func HubGenerationWakeFreshnessForTest(v *hubGeneration) chan struct{} { return v.wakeFreshness }
 
 type HubTimerForTest = HubTimer
 

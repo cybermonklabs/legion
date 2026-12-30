@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -14,8 +15,11 @@ func TestOneBuildNamesEachServerInTheWay(t *testing.T) {
 	)
 	database := openTestStore(t)
 	inTheWay := new(*ServersInTheWay)
-	if err := RequireOneBuild(t.Context(), database.Pool, "asked"); err == nil || errors.As(err, inTheWay) {
+	if err := RequireOneBuild(t.Context(), database.Pool, "asked"); !errors.Is(err, ErrNoServer) || errors.As(err, inTheWay) {
 		t.Errorf("without a server the answer is %v, want a refusal that no roll-out ends", err)
+	}
+	if err := RequireOneBuild(t.Context(), database.Pool, ""); err == nil || errors.As(err, inTheWay) || !strings.Contains(err.Error(), "does not know its own commit") {
+		t.Errorf("for a program without a commit the answer is %v, want a refusal that no roll-out ends", err)
 	}
 	for index, instance := range []string{first, second, third} {
 		changeRow(t, database, `insert into server_processes (instance, commit, signing_keys, owner_lock_protocol, started_at)

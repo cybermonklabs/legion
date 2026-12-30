@@ -100,12 +100,13 @@ func TestAStopOfTheKeyFillIsKeptInAServerThatEnds(t *testing.T) {
 	ctx, end := context.WithCancel(t.Context())
 	batches := 0
 	fill := keyFill{table: guardedParent, around: func(_ context.Context, batch func() (bool, error)) (bool, error) {
-		if batches++; batches != 4 {
-			return batch()
+		if batches++; batches == 4 {
+			changeRow(t, database, olderServer)
 		}
-		changeRow(t, database, olderServer)
 		done, err := batch()
-		end()
+		if errors.Is(err, ErrKeyFillOlderServer) {
+			end()
+		}
 		return done, err
 	}}
 	requireOlderServerStop(t, database, database.fillKeys(ctx, discardLog, classes, []keyFill{fill}))
@@ -122,24 +123,53 @@ func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T
 	contentWant(t, database, `select concat_ws(' ', paused, stopped_because like '%server_process_session_recording%', (select count(*) from guarded_parent where project_key is not null)) from key_fill_control`, "t t 0")
 }
 
-func stepsToBeginAgain(t *testing.T) string {
-	t.Helper()
-	guide, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for block := range strings.SplitSeq(string(guide), "```sql\n") {
-		if statement, _, closed := strings.Cut(block, "```"); closed && strings.HasPrefix(statement, "update key_fills set next_block = 0") {
-			return statement
+// TestTheStepsThatBeginAgainFindTheProjectOfASessionThatOnlyAMigrationNamed: a migration made the session's row, so the
+// session's first entry is younger than the row, and the server that stored the entry recorded no use.
+func TestTheStepsThatBeginAgainFindTheProjectOfASessionThatOnlyAMigrationNamed(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	fillClock(t, database)
+	fill := func() {
+		t.Helper()
+		if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			t.Fatal(err)
 		}
 	}
-	t.Fatal("the guide holds no statement that begins steps of the key fill again")
-	return ""
+	fill()
+	for _, statement := range []string{
+		`insert into agent_sessions (id, person, target_project_keys) values ('listed', null, '{SEEDA}'), ('migrated', null, '{}'), ('own', 'carol', '{}')`,
+		`insert into events (type, issue_key, seq, actor, payload, notify)
+			select 'issue.updated', 'KEYCASE-1', 2000 + row_number() over (), jsonb_build_object('kind', 'session', 'id', session, 'project', 'SEEDB'), '{}', false
+			from unnest(array['listed', 'migrated', 'own']) session`,
+		`insert into asks (id, issue_key, author, question) values ('9f000000-0000-4000-8000-000000000004', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Which store?')`,
+		`insert into definitions (id, person, ask_id, words, writer, agent_question, agent_answer, agent_answered_at)
+			values ('9f000000-0000-4000-8000-000000000005', 'carol', '9f000000-0000-4000-8000-000000000004', '{store}', 'migrated', 'What is the store?', 'Words of the agent', now())`,
+	} {
+		contentExec(t, database, statement)
+	}
+	const answer = `select concat_ws(' ', target_project_keys @> '{SEEDB}') from definitions where writer = 'migrated'`
+	contentWant(t, database, answer, "f")
+	beginStepsAgain(t, database)
+	fill()
+	contentWant(t, database, answer, "t")
+	contentWant(t, database, `select string_agg(concat_ws(' ', id, coalesce(person, 'nobody'), target_project_keys), ', ' order by id) from agent_sessions where id in ('listed', 'migrated', 'own')`,
+		"listed nobody {SEEDA,SEEDB}, migrated nobody {SEEDB}, own carol {SEEDB}")
 }
 
-// TestTheGuidesStatementCorrectsWhatAnOlderServerLeft: a server that records no session's use writes behind the ended fill.
+func beginStepsAgain(t *testing.T, database *Store) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := BeginKeyFillsAgain(t.Context(), tx)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheStepsThatBeginAgainCorrectWhatAnOlderServerLeft: a server that records no session's use writes behind the ended fill.
 // The control is the fill without the statement, which passes over all of it.
-func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
+func TestTheStepsThatBeginAgainCorrectWhatAnOlderServerLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
@@ -181,9 +211,9 @@ func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 	fill()
 	contentWant(t, database, words, "f f f f")
 
-	changeRow(t, database, stepsToBeginAgain(t))
+	beginStepsAgain(t, database)
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || done {
-		t.Errorf("after the statement the fill is done: %t (%v), want steps left", done, err)
+		t.Errorf("after the steps began again the fill is done: %t (%v), want steps left", done, err)
 	}
 	fill()
 	contentWant(t, database, words, "t t t t")
@@ -260,21 +290,26 @@ func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	}
 }
 
-func TestTheGuideBeginsTheListedStepsAgain(t *testing.T) {
+func TestTheGuideNamesTheStepsThatBeginAgain(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	if err := database.NameKeyFillSteps(t.Context()); err != nil {
+	guide, err := os.ReadFile("README.md")
+	if err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `update key_fills set started_at = now(), done_at = now(), next_block = 7`)
-	changeRow(t, database, stepsToBeginAgain(t))
-	var begun []string
-	if err := database.Pool.QueryRow(t.Context(), `select array(select table_name from key_fills
-		where done_at is null and next_block = 0 and started_at is not null order by table_name)`).Scan(&begun); err != nil {
-		t.Fatal(err)
+	const begins = "have the fill walk these steps again with `envoy-dispatch key-fill begin-again`"
+	_, sentence, found := strings.Cut(string(guide), begins)
+	if !found {
+		t.Fatalf("the guide does not say %q", begins)
 	}
-	if want := slices.Sorted(slices.Values(KeyFillStepsToBeginAgain())); !slices.Equal(begun, want) {
-		t.Errorf("the guide's statement begins the steps %q again, want those of KeyFillStepsToBeginAgain: %q", begun, want)
+	sentence, _, _ = strings.Cut(sentence, "\n")
+	var named []string
+	for index, part := range strings.Split(sentence, "`") {
+		if index%2 == 1 {
+			named = append(named, part)
+		}
+	}
+	if !slices.Equal(named, KeyFillStepsToBeginAgain()) {
+		t.Errorf("the guide names the steps %q, want those that the command begins again: %q", named, KeyFillStepsToBeginAgain())
 	}
 }
 

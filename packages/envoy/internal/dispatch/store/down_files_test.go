@@ -547,7 +547,7 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 	var modes []downRunMode
 	var waiting []string
 	for _, migration := range migrations[1:] {
-		if deferredIndexVersion(migration.Version) {
+		if _, ok := indexBuildOf(migration); ok {
 			waiting = append(waiting, migration.DownName)
 		}
 		mode, err := downRunModeOf(migration.DownName, migration.Down)
@@ -559,7 +559,7 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downOutsideATransaction}; !slices.Equal(modes, want) {
 		t.Fatalf("the crafted down files run as %v, want %v", modes, want)
 	}
-	if want := []string{"20261221100612_w.down.sql"}; !slices.Equal(waiting, want) {
+	if want := []string{"0003_i.down.sql", "20261221100612_w.down.sql"}; !slices.Equal(waiting, want) {
 		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
 	}
 	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "20261221100612_w.down.sql"}}

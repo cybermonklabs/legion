@@ -35,7 +35,10 @@ RANKERS = {
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
 # keep
-_TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
+_TABLE_CLASSES = [
+    "TestEveryTableStatesItsClass",
+    "TestTheTwoListsOfClassesAgree",
+]
 
 # keep
 _OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]
@@ -68,6 +71,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/versions",

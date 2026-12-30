@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -120,17 +120,19 @@ func TestARunThatStartsAgainTakesIssuesWithNoOtherTable(t *testing.T) {
 			ctx := testwait.Context(t)
 			database := openMigratedTestStore(t, migrationBefore(t, openRoleMigration))
 			seedContentProjects(t, database)
-			failed := errors.New("the run fails here")
-			database.beforeStep = func(_ context.Context, next pgmigrate.Migration) error {
-				if next.Version > stopped {
-					return failed
+			const failed = "the run fails here"
+			failsAfterStopped := func() ([]pgmigrate.Migration, error) {
+				set, err := EmbeddedMigrations()
+				for index := range set {
+					if set[index].Version > stopped {
+						set[index].SQL = `do $$ begin raise exception '` + failed + `'; end $$`
+					}
 				}
-				return nil
+				return set, err
 			}
-			if err := database.Migrate(ctx); !errors.Is(err, failed) {
+			if err := database.migrateSet(ctx, failsAfterStopped, math.MaxInt); err == nil || !strings.Contains(err.Error(), failed) {
 				t.Fatalf("the first run ended with %v, want it stopped after %d", err, stopped)
 			}
-			database.beforeStep = nil
 
 			save, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			for _, statement := range []string{`set local deadlock_timeout = '10ms'`, `select from public.issues where key = 'KEYCASE-1'`} {

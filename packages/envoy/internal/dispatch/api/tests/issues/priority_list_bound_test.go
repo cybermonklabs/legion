@@ -124,6 +124,7 @@ type relationShape struct {
 	ranges int
 	probes int
 	links  int
+	calls  int
 }
 
 var priorityListShapes = map[bool]map[string]relationShape{
@@ -166,6 +167,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 var priorityListV2PageShape = func() map[string]relationShape {
 	shape := maps.Clone(priorityListShapes[true])
 	shape["issues"] = relationShape{walks: []string{"issues_list_order"}, probes: 2, links: 1}
+	shape["projects"] = relationShape{probes: 1, calls: 2}
 	return shape
 }()
 
@@ -221,15 +223,20 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 		named[table] = true
 	}
 	tables := slices.Sorted(maps.Keys(named))
-	for _, row := range shape {
+	for table, row := range shape {
 		for _, index := range row.walks {
 			named[index] = true
+		}
+		if row.calls != 0 {
+			named[table+"_pkey"] = true
 		}
 	}
 	pages := c.pagesOf(t, slices.Collect(maps.Keys(named)))
 	over := []string{}
+	inFunctions := int64(0)
 	for _, table := range tables {
 		row := shape[table]
+		inFunctions += int64(row.calls) * (pages[table] + pages[table+"_pkey"])
 		bound := int64(row.full)*pages[table] + int64((row.ranges+row.probes)*priorityListProbeBlocks*rows) + int64(row.links*priorityListProbeBlocks*links)
 		widest := int64(0)
 		for _, index := range row.walks {
@@ -241,8 +248,8 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 				table, touched[table], bound, row.full, pages[table], row.walks, widest, row.ranges, row.probes, rows, row.links, links, priorityListProbeBlocks))
 		}
 	}
-	if outside := reading.buffers() + reading.serialized - scanned; outside > 0 {
-		over = append(over, fmt.Sprintf("outside every scan of a table: %.0f blocks, over its bound of 0 (%.0f sending the rows read; the rest a node above every scan read: the TOAST of the values it reads, among them)", outside, reading.serialized))
+	if outside := reading.buffers() + reading.serialized - scanned; outside > float64(inFunctions) {
+		over = append(over, fmt.Sprintf("outside every scan of a table: %.0f blocks, over its bound of %d for the functions that read a table (%.0f sending the rows read; the rest a node above every scan read: the TOAST of the values it reads, among them)", outside, inFunctions, reading.serialized))
 	}
 	return over
 }

@@ -127,7 +127,7 @@ func (s *Store) everyServerRecordsSessions(ctx context.Context) error {
 	var instance, commit string
 	var started time.Time
 	err := s.Pool.QueryRow(ctx, `select p.instance::text, p.commit, p.started_at from public.server_processes p
-		where not exists (select from public.server_process_session_recording r where r.instance = p.instance and r.session_recording = 1)
+		where not `+serverRecordsSessions+`
 		order by p.started_at, p.instance limit 1`).Scan(&instance, &commit, &started)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

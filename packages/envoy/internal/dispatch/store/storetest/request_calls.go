@@ -875,7 +875,7 @@ func withoutExceptedReads(faults []OwnerFunctionFault, exceptions []indexExcepti
 }
 
 func proveOwnerFunctions(ctx context.Context, conn *pgx.Conn, proofs map[string]OwnerFunctionProof) ([]OwnerFunctionFault, error) {
-	tx, err := conn.Begin(ctx)
+	tx, err := beginCheck(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("begin the catalogue proof transaction: %w", err)
 	}

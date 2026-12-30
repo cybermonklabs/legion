@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -416,6 +417,65 @@ func TestTheIndexCheckNamesAStatementThatPostgresCannotPlan(t *testing.T) {
 	}
 	if !strings.Contains(faults[0].Place, "TestTheIndexCheckNamesAStatementThatPostgresCannotPlan (request_indexes_test.go:") {
 		t.Errorf("the place is %q, want this test", faults[0].Place)
+	}
+}
+
+type pauseBeforeScanCounters struct {
+	once  sync.Once
+	pause func()
+}
+
+func (p *pauseBeforeScanCounters) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "pg_stat_get_xact_numscans") {
+		p.once.Do(p.pause)
+	}
+	return ctx
+}
+
+func (*pauseBeforeScanCounters) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestTheIndexCheckOutwaitsItsOwnWorkBetweenTwoStatements(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionLimit = 400 * time.Millisecond
+		function     = "dispatch_session_visible"
+	)
+	for _, check := range []struct {
+		name string
+		run  func(ctx context.Context, conn *pgx.Conn) error
+	}{
+		{"of the statements", func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := checkStatements(ctx, conn, []requestStatement{
+				{sql: "select public." + function + "($1)", place: "the call", args: []any{"no-such-session"}, kept: true},
+			}, nil)
+			return err
+		}},
+		{"of the owner-run functions", func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{function: ownerFunctionProofs[function]})
+			return err
+		}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			paused := false
+			pool := Traced(t, Open(t).Pool, &pauseBeforeScanCounters{pause: func() {
+				paused = true
+				testwait.Span(t, 3*sessionLimit, "the check's transaction sits idle while the check works in Go")
+			}}, map[string]string{"idle_in_transaction_session_timeout": strconv.FormatInt(sessionLimit.Milliseconds(), 10)})
+			connection, err := pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer connection.Release()
+
+			if err := check.run(ctx, connection.Conn()); err != nil {
+				t.Errorf("the check paused for %s on a session that may sit idle for %s: %v", 3*sessionLimit, sessionLimit, err)
+			}
+			if !paused {
+				t.Error("the check read no scan counters, so it did not pause")
+			}
+		})
 	}
 }
 

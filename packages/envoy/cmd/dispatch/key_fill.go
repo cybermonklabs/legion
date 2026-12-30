@@ -31,7 +31,7 @@ func keyFill(ctx context.Context, args []string, databaseURL string, stdout, std
 	}
 	switch {
 	case args[0] == "count" && flags.NArg() == 0 && *stop+*repair == "" && *duty > 0 && *duty <= 1:
-		return keyCounting{clock: clock.Real(), poll: keyCountPoll, limit: keyCountLimit, build: buildCommit, duty: *duty}.run(ctx, databaseURL, stdout, stderr)
+		return keyCounting{clock: clock.Real(), poll: keyCountPoll, limit: keyCountLimit, lock: keyFillLock, build: buildCommit, duty: *duty}.run(ctx, databaseURL, stdout, stderr)
 	case args[0] == "begin-again" && len(args) == 1:
 		return beginKeyFillAgain(ctx, databaseURL, buildCommit, stdout, stderr)
 	case args[0] != "clear-stop":
