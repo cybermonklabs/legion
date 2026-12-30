@@ -403,6 +403,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
+	time.Sleep(50 * time.Second)
 	held := testserver.SeedProjectAccess(t, true)
 	absent := testserver.SeedProjectAccess(t, false)
 	vault := held.Items["VAULT"]
