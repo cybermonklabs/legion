@@ -7,13 +7,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const movedIssue = "MOVED-1"
@@ -80,6 +84,7 @@ func embedBaseWindows(t *testing.T, database *store.Store, id string) {
 		update embeddings set embedding = array_fill(0.5::real, array[1536])::vector, model = 'base-model',
 		       embedded_hash = content_hash, embedded_at = clock_timestamp()
 		where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
+	movedExec(t, database.Pool, `delete from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
 }
 
 func inMovedTransaction(t *testing.T, database *store.Store, write func(ctx context.Context, tx pgx.Tx) error) {
@@ -153,9 +158,45 @@ func (e *countedEmbedder) Embed(_ context.Context, texts []string, _ embed.Input
 	return vectors, nil
 }
 
+func queueCommittedTexts(t *testing.T, database *store.Store) {
+	t.Helper()
+	leases := storetest.RawLeases(t, database.Pool)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(ctx, upkeep.Config{Leases: leases})
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the search upkeep to stop", done)
+	}()
+	testwait.Eventually(t, "the search upkeep to queue the committed texts", func() bool {
+		var applied bool
+		if err := database.Pool.QueryRow(ctx, `
+			select activated_at is not null and not exists (select from search_upkeep_marks where source = any($1))
+			from search_upkeep_state where id`, upkeep.OwnSources).Scan(&applied); err != nil {
+			t.Fatalf("read whether the search upkeep applied its marks: %v", err)
+		}
+		return applied
+	})
+}
+
 func embedPendingBatch(t *testing.T, database *store.Store, embedder *countedEmbedder) int {
 	t.Helper()
-	succeeded, failed, _, _, err := embedqueue.ProcessBatch(context.Background(), embedqueue.Deps{Store: database, Embedder: embedder})
+	queueCommittedTexts(t, database)
+	deps := embedqueue.Deps{Store: database, Embedder: embedder, Holder: uuid.New()}
+	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, database.Pool), embedqueue.HoldName, deps.Holder,
+		duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second})
+	if err != nil || hold == nil {
+		t.Fatalf("take the embedding queue's hold: %v", err)
+	}
+	defer func() {
+		if err := hold.Release(context.Background()); err != nil {
+			t.Errorf("release the embedding queue's hold: %v", err)
+		}
+	}()
+	succeeded, failed, _, _, err := embedqueue.ProcessBatch(context.Background(), deps)
 	if err != nil || failed != 0 {
 		t.Fatalf("embed the pending windows: %d failed (%v)", failed, err)
 	}

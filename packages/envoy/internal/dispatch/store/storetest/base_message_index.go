@@ -159,7 +159,7 @@ func IndexBaseMessage(ctx context.Context, w BaseMessageWriter, id string, at ti
 
 // WindowBaseMessage writes in w the windows of message id that a base build's window arm writes
 // from the blocks its index holds: its body's blocks under the title of its issue, or under none
-// for a message of no issue, each window enqueued to be embedded (embeddings_enqueue_window), the
+// for a message of no issue, each window enqueued to be embedded (embedding_windows_enqueue), the
 // windows it no longer holds deleted, its window state stamped with the sum its blocks are indexed
 // at, and the marker that owed them cleared.
 func WindowBaseMessage(ctx context.Context, w BaseMessageWriter, id string) error {
@@ -230,10 +230,14 @@ func writeBaseWindows(ctx context.Context, w BaseMessageWriter, id string, windo
 		dropped as (
 			delete from embeddings where kind = 'message_block' and split_part(id, '#', 1) = $1 and id <> all($3::text[])
 		)
-		select embeddings_enqueue_window('message_block', $1 || '#' || w.suffix, w.text, w.covers)
-		from jsonb_to_recordset($2::jsonb) as w (suffix text, text text, covers text[])`,
+		select embedding_windows_enqueue('message_block', $1, $2::jsonb)`,
 		owner, payload, ids, id); err != nil {
 		return fmt.Errorf("write the windows of base message %s: %w", id, err)
+	}
+	if _, err := w.Exec(ctx, `
+		delete from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = $1 and id <> all($2::text[])`,
+		owner, ids); err != nil {
+		return fmt.Errorf("delete the dropped queued windows of base message %s: %w", id, err)
 	}
 	return nil
 }

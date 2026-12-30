@@ -22,7 +22,8 @@ import (
 // came from inside a trigger (pg_trigger_depth() of 2 or more, the bridge's) and names a moved
 // post: release 1 sends no statement that writes a message, and the base, which serves beside it,
 // reads its deletes and its attempts of a moved post through the bridge alone. One write is allowed: the queue's
-// claim, embed or settle of a message_block window the base left pending (embedQueueColumns).
+// claim, embed or settle of a message_block window the base left pending (embedQueueColumns), and
+// the update or delete of the text that waits for it in embedding_queue.
 //
 // Under -update it writes the frames fixture of cmd/listener before its assertions, so the
 // fixture is written from the run whose frames the assertions judge.

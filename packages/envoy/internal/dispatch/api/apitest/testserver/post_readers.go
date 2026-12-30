@@ -271,9 +271,7 @@ var PostReaders = []postReader{
 	{"", "embedqueue", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		embedder := &apitest.FakeEmbedder{}
 		WindowOwedOwners(t, (*api.ServerDepsForTest(rig.Served)))
-		if err := embedqueue.Cover(context.Background(), embedqueue.Deps{Store: rig.Database, Embedder: embedder}); err != nil {
-			t.Fatalf("the coverage pass: %v", err)
-		}
+		coverSearch(t, rig, embedder)
 		apitest.ProcessAllPending(t, rig.Database, embedder)
 		var windows, embedded int
 		if err := rig.Database.Pool.QueryRow(context.Background(), `
@@ -287,6 +285,16 @@ var PostReaders = []postReader{
 		}
 		return map[string]int{"windows": windows, "embedded": embedded}
 	}},
+}
+
+func coverSearch(t *testing.T, rig *ReleaseOneRig, embedder *apitest.FakeEmbedder) {
+	t.Helper()
+	apitest.ApplySearchUpkeep(t, rig.Database)
+	deps, release := apitest.HeldSearchQueue(t, rig.Database, embedder)
+	defer release()
+	if err := embedqueue.Cover(context.Background(), deps); err != nil {
+		t.Fatalf("the coverage pass: %v", err)
+	}
 }
 
 func (rig *ReleaseOneRig) CommentFields(t *testing.T, id string) map[string]any {

@@ -40,6 +40,8 @@ var BoundedTransactionForTest = boundedTransaction
 
 type BroadcastSummaryForTest = broadcastSummary
 
+type CallerWriterForTest = callerWriter
+
 type CheckResultRecordedForTest = checkResultRecorded
 
 var CliBindingStepsForTest = cliBindingSteps
