@@ -43,7 +43,7 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 			gid := fmt.Sprintf("meaning_stall_%d", pid)
 			prepared := false
 			if tc.prepared {
-				if _, err := ConnForTest(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
+				if _, err := pgxConnOf(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 					t.Fatal(err)
 				}
 				prepared = true

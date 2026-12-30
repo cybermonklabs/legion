@@ -22,6 +22,8 @@ import (
 
 const PoolPing = "-- ping"
 
+const writeOracleMark = "/* dispatch write oracle */"
+
 type SentStatements struct {
 	mu             sync.Mutex
 	sent           []SentStatement

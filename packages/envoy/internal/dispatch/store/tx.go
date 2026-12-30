@@ -115,19 +115,11 @@ type transactionState struct {
 	sending         bool
 	snapshot        bool
 	snapshotStarted bool
+	oracle          oracleStatements
 	savepoints      int
-	statements      []RecordedStatement
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
-
-// RecordedStatement is a statement that a transaction sent, with the class that its record took.
-type RecordedStatement struct {
-	SQL   string
-	Class Class
-}
-
-var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error
 
 func newClassedTx(inner pgx.Tx, state *transactionState) *classedTx {
 	state.root = classedTx{inner: inner, state: state}
@@ -213,11 +205,9 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		return err
 	}
 	wrote := t.state.holdsWrite()
-	if writeOracle != nil {
-		if err := writeOracle(ctx, t.inner.Conn(), wrote, t.state.statements); err != nil {
-			_ = t.Rollback(ctx)
-			return err
-		}
+	if err := t.state.oracle.judge(ctx, t.inner.Conn(), wrote); err != nil {
+		_ = t.Rollback(ctx)
+		return err
 	}
 	if step := t.state.beforeCommit; step != nil && wrote && t.inner.Conn().PgConn().TxStatus() == 'T' {
 		if err := step(ctx, t); err != nil {
@@ -382,9 +372,7 @@ func (s *transactionState) record(sql string, class Class) {
 	if writesRows(class) {
 		s.active.wrote = true
 	}
-	if writeOracle != nil {
-		s.statements = append(s.statements, RecordedStatement{SQL: sql, Class: class})
-	}
+	s.oracle.add(sql, class)
 }
 
 func (s *transactionState) admittedClass(sql string, args []any) (Class, error) {

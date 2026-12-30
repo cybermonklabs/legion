@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package storetest
 
 import (
@@ -14,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 )
-
-const writeOracleMark = "/* dispatch write oracle */"
 
 var tablesWritten = func() string {
 	bookkeeping := sqlclass.BookkeepingTables()
@@ -35,7 +35,8 @@ type writeOracle struct {
 
 // UnderWriteOracle runs the tests of a package under the write oracle, unless
 // DISPATCH_TEST_WRITE_ORACLE is off, and answers their exit code, or 1 where the oracle found a
-// miss. Main and Run do this; a TestMain that calls neither calls it itself.
+// miss. Main and Run do this; a TestMain that calls neither calls it itself. A build without
+// testhooks has no oracle.
 func UnderWriteOracle(run func() int) int {
 	if os.Getenv("DISPATCH_TEST_WRITE_ORACLE") == "off" {
 		return run()

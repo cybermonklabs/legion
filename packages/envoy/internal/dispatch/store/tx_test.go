@@ -313,7 +313,7 @@ func TestRollbackAndReleaseLeavesNoSavepoint(t *testing.T) {
 	if len(opened) != 1 {
 		t.Fatalf("the transaction opened the savepoints %q, want one", opened)
 	}
-	if _, err := store.ConnForTest(tx).Exec(ctx, `release savepoint `+opened[0]); !store.ReadSQLState(err).Is(pgerrcode.InvalidSavepointSpecification) {
+	if _, err := storetest.ConnOf(tx).Exec(ctx, `release savepoint `+opened[0]); !store.ReadSQLState(err).Is(pgerrcode.InvalidSavepointSpecification) {
 		t.Errorf("release the ended savepoint %s: %v, want no such savepoint", opened[0], err)
 	}
 }
