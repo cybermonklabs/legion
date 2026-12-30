@@ -1,5 +1,6 @@
-//! Compiles `watch/watch.c` to a shared object for `watch_library()`. Where the target is not Linux with glibc on x86-64,
-//! or the C compiler fails, the module is built without it.
+//! Compiles `watch/watch.c` to a shared object for `watch_library()`, with the flags of the target's machine:
+//! `watch/cflags` for x86-64, `watch/cflags-aarch64` for arm64. Where the target is not Linux with glibc on one of
+//! the two, or the C compiler fails, the module is built without it.
 //!
 //! Takes the revision of the package `incremental_watch` that lies beside this crate, so that the module can refuse a
 //! package of another build ([`watch_revision`], `incremental_watch/_revision.py`).
@@ -24,14 +25,21 @@ fn main() {
     );
     println!("cargo::rerun-if-changed=watch/watch.c");
     println!("cargo::rerun-if-changed=watch/cflags");
+    println!("cargo::rerun-if-changed=watch/cflags-aarch64");
     println!("cargo::rerun-if-changed=watch/versions");
+    println!("cargo::rerun-if-changed=watch/versions-aarch64");
     println!("cargo::rerun-if-env-changed=CC");
     let target = |key: &str| env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
-    if target("OS") != "linux" || target("ARCH") != "x86_64" || target("ENV") != "gnu" {
+    let flags = match target("ARCH").as_str() {
+        "x86_64" => "watch/cflags",
+        "aarch64" => "watch/cflags-aarch64",
+        _ => return,
+    };
+    if target("OS") != "linux" || target("ENV") != "gnu" {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("watch.so");
-    let flags = std::fs::read_to_string("watch/cflags").expect("watch/cflags is beside build.rs");
+    let flags = std::fs::read_to_string(flags).unwrap_or_else(|error| panic!("{flags}: {error}"));
     let compiler = env::var("CC").unwrap_or_else(|_| "cc".to_owned());
     let built = Command::new(&compiler)
         .args(flags.split_whitespace())

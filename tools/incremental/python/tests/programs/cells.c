@@ -34,25 +34,29 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include "machine.h"
+
 extern char **environ;
 extern int __open_2(const char *, int), __open64_2(const char *, int), __openat_2(int, const char *, int),
     __openat64_2(int, const char *, int), __open(const char *, int, ...), __open64(const char *, int, ...);
 extern char *__realpath_chk(const char *, char *, size_t);
 extern ssize_t __readlink_chk(const char *, char *, size_t, size_t), __readlinkat_chk(int, const char *, char *, size_t, size_t);
-__asm__(".symver old_xstat, __xstat@GLIBC_2.2.5");
-__asm__(".symver old_xstat64, __xstat64@GLIBC_2.2.5");
-__asm__(".symver old_lxstat, __lxstat@GLIBC_2.2.5");
-__asm__(".symver old_lxstat64, __lxstat64@GLIBC_2.2.5");
-__asm__(".symver old_fxstatat, __fxstatat@GLIBC_2.4");
-__asm__(".symver old_fxstatat64, __fxstatat64@GLIBC_2.4");
+__asm__(".symver old_xstat, __xstat@" FIRST);
+__asm__(".symver old_xstat64, __xstat64@" FIRST);
+__asm__(".symver old_lxstat, __lxstat@" FIRST);
+__asm__(".symver old_lxstat64, __lxstat64@" FIRST);
+__asm__(".symver old_fxstatat, __fxstatat@" FXSTATAT);
+__asm__(".symver old_fxstatat64, __fxstatat64@" FXSTATAT);
+#if BEFORE_2_17
 __asm__(".symver old_realpath, realpath@GLIBC_2.2.5");
 __asm__(".symver old_posix_spawn, posix_spawn@GLIBC_2.2.5");
 __asm__(".symver old_posix_spawnp, posix_spawnp@GLIBC_2.2.5");
-__asm__(".symver old_glob, glob@GLIBC_2.2.5");
-__asm__(".symver old_glob64, glob64@GLIBC_2.2.5");
 __asm__(".symver old_nftw, nftw@GLIBC_2.2.5");
 __asm__(".symver old_nftw64, nftw64@GLIBC_2.2.5");
 __asm__(".symver old_secure_getenv, __secure_getenv@GLIBC_2.2.5");
+#endif
+__asm__(".symver old_glob, glob@" FIRST);
+__asm__(".symver old_glob64, glob64@" FIRST);
 extern int old_xstat(int, const char *, struct stat *), old_xstat64(int, const char *, struct stat64 *),
     old_lxstat(int, const char *, struct stat *), old_lxstat64(int, const char *, struct stat64 *),
     old_fxstatat(int, int, const char *, struct stat *, int), old_fxstatat64(int, int, const char *, struct stat64 *, int);
@@ -90,7 +94,11 @@ static int report(long answer) {
 static long spawned(int how, const char *path, posix_spawn_file_actions_t *actions) {
     char *argv[] = {(char *)path, NULL};
     pid_t child;
+#if BEFORE_2_17
     __typeof__(&posix_spawn) way = how == 0 ? posix_spawn : how == 1 ? posix_spawnp : how == 2 ? old_posix_spawn : old_posix_spawnp;
+#else
+    __typeof__(&posix_spawn) way = how == 0 ? posix_spawn : posix_spawnp;
+#endif
     int status = 0, answer = way(&child, path, actions, NULL, argv, environ);
     if (!answer) waitpid(child, &status, 0);
     return answer ? (errno = answer, -1) : status;
@@ -206,7 +214,9 @@ int main(int count, char **a) {
     LOOK(statvfs64, "", statvfs64(P, &v64))
     LOOK(pathconf, "", pathconf(P, _PC_NAME_MAX) < 0 ? -1 : 0)
     LOOK(realpath, "", realpath(P, b) ? 0 : -1)
+#if BEFORE_2_17
     LOOK(old_realpath, "", old_realpath(P, b) ? 0 : -1)
+#endif
     LOOK(__realpath_chk, "", __realpath_chk(P, b, sizeof b) ? 0 : -1)
     LOOK(canonicalize_file_name, "", canonicalize_file_name(P) ? 0 : -1)
     LOOK(name_to_handle_at, "", by_handle(P))
@@ -381,8 +391,10 @@ int main(int count, char **a) {
     CELL(ftw64, "", yes, ftw64("dir", each64, 4))
     CELL(nftw, "", yes, nftw("dir", each_n, 4, 0))
     CELL(nftw64, "", yes, nftw64("dir", each_n64, 4, 0))
+#if BEFORE_2_17
     CELL(old_nftw, "", yes, old_nftw("dir", each_n, 4, 0))
     CELL(old_nftw64, "", yes, old_nftw64("dir", each_n64, 4, 0))
+#endif
     CELL(fts_read, "", yes, walked("dir", 0))
     CELL(fts_read, "", no, walked("absent", 0))
     CELL(fts64_read, "", yes, walked("dir", 1))
@@ -502,9 +514,11 @@ int main(int count, char **a) {
     CELL(posix_spawn, "", error, spawned(0, "plain", NULL))
     CELL(posix_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned(1, "prog2", NULL)))
     CELL(posix_spawnp, "-path", no, (setenv("PATH", "bin1:bin2", 1), spawned(1, "absent", NULL)))
+#if BEFORE_2_17
     CELL(old_posix_spawn, "", yes, spawned(2, "prog", NULL))
     CELL(old_posix_spawn, "", no, spawned(2, "absent", NULL))
     CELL(old_posix_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned(3, "prog2", NULL)))
+#endif
     CELL(system, "", yes, system("./prog"))
     CELL(system, "", no, system("./absent 2>/dev/null"))
     CELL(popen, "", yes, popened("./prog"))
@@ -518,8 +532,10 @@ int main(int count, char **a) {
     CELL(getenv, "", no, getenv("WATCH_ABSENT") ? 0 : -1)
     CELL(secure_getenv, "", yes, secure_getenv("WATCH_SET") ? 0 : -1)
     CELL(secure_getenv, "", no, secure_getenv("WATCH_ABSENT") ? 0 : -1)
+#if BEFORE_2_17
     CELL(__secure_getenv, "", yes, old_secure_getenv("WATCH_SET") ? 0 : -1)
     CELL(__secure_getenv, "", no, old_secure_getenv("WATCH_ABSENT") ? 0 : -1)
+#endif
     CELL(syscall, "-io_uring_setup", yes, ring())
     return 2;
 }

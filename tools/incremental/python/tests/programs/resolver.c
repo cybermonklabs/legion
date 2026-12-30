@@ -4,9 +4,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "machine.h"
+
 void *dlsym(void *handle, const char *name) {
     int fd = open("resolver-input", O_RDONLY);
     if (fd >= 0) close(fd);
-    void *(*theirs)(void *, const char *) = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
+    void *(*theirs)(void *, const char *) = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", FIRST);
     return theirs(handle, name);
 }

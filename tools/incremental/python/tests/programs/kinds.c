@@ -1,5 +1,5 @@
 // Programs of the kinds that the library can't hear, built from this one file:
-//   -DOWN_CALL       kinds cat <path>: opens by an instruction syscall of its own, past the C library
+//   -DOWN_CALL       kinds cat <path>: opens by an instruction of its own (syscall, or svc #0 on arm64), past the C library
 //   -static          kinds cat <path> | kinds run <program> [<word>...]: without the C library beside it
 //   -fsanitize=address  kinds cat <path>: a program whose sanitizer's library has to come before any other
 //   -DLIBRARY        a library whose machine code opens by its own instruction (own_open)
@@ -14,10 +14,17 @@
 extern char **environ;
 
 #if defined(OWN_CALL) || defined(LIBRARY)
+#include <sys/syscall.h>
 long own_open(const char *path) {
+#if defined(__x86_64__)
     long answer;
     __asm__ volatile("syscall" : "=a"(answer) : "a"(257L), "D"((long)AT_FDCWD), "S"(path), "d"((long)O_RDONLY) : "rcx", "r11", "memory");
     return answer;
+#elif defined(__aarch64__)
+    register long x0 __asm__("x0") = AT_FDCWD, x1 __asm__("x1") = (long)path, x2 __asm__("x2") = O_RDONLY;
+    __asm__ volatile("mov x8, #%3\n\tsvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "i"(SYS_openat) : "x8", "memory");
+    return x0;
+#endif
 }
 #endif
 

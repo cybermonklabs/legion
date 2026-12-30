@@ -17,28 +17,32 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "machine.h"
+
 extern int __open_2(const char *, int), __open64_2(const char *, int), __openat_2(int, const char *, int),
     __openat64_2(int, const char *, int), __open(const char *, int, ...), __open64(const char *, int, ...);
 extern char *__realpath_chk(const char *, char *, size_t);
 extern char **environ;
 // The names that stat had before glibc 2.33, as a program that was built then asks for them.
-__asm__(".symver old_xstat, __xstat@GLIBC_2.2.5");
-__asm__(".symver old_xstat64, __xstat64@GLIBC_2.2.5");
-__asm__(".symver old_lxstat, __lxstat@GLIBC_2.2.5");
-__asm__(".symver old_lxstat64, __lxstat64@GLIBC_2.2.5");
-__asm__(".symver old_fxstatat, __fxstatat@GLIBC_2.4");
-__asm__(".symver old_fxstatat64, __fxstatat64@GLIBC_2.4");
+__asm__(".symver old_xstat, __xstat@" FIRST);
+__asm__(".symver old_xstat64, __xstat64@" FIRST);
+__asm__(".symver old_lxstat, __lxstat@" FIRST);
+__asm__(".symver old_lxstat64, __lxstat64@" FIRST);
+__asm__(".symver old_fxstatat, __fxstatat@" FXSTATAT);
+__asm__(".symver old_fxstatat64, __fxstatat64@" FXSTATAT);
 extern int old_xstat(int, const char *, struct stat *), old_xstat64(int, const char *, struct stat64 *),
     old_lxstat(int, const char *, struct stat *), old_lxstat64(int, const char *, struct stat64 *),
     old_fxstatat(int, int, const char *, struct stat *, int), old_fxstatat64(int, int, const char *, struct stat64 *, int);
 // Functions that have two versions in the C library, as a program that was built before the second asks for the first.
+#if BEFORE_2_17
 __asm__(".symver old_realpath, realpath@GLIBC_2.2.5");
 __asm__(".symver old_posix_spawn, posix_spawn@GLIBC_2.2.5");
 __asm__(".symver old_posix_spawnp, posix_spawnp@GLIBC_2.2.5");
-__asm__(".symver old_glob, glob@GLIBC_2.2.5");
-__asm__(".symver old_glob64, glob64@GLIBC_2.2.5");
 __asm__(".symver old_nftw, nftw@GLIBC_2.2.5");
 __asm__(".symver old_nftw64, nftw64@GLIBC_2.2.5");
+#endif
+__asm__(".symver old_glob, glob@" FIRST);
+__asm__(".symver old_glob64, glob64@" FIRST);
 extern char *old_realpath(const char *, char *);
 extern int old_posix_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *,
                            char *const[], char *const[]),
@@ -63,7 +67,12 @@ static int each_n64(const char *p, const struct stat64 *s, int flag, struct FTW 
 static long spawned(int first, int search, const char *path, posix_spawn_file_actions_t *actions) {
     char *argv[] = {(char *)path, NULL};
     pid_t child;
+#if BEFORE_2_17
     __typeof__(&posix_spawn) way = search ? (first ? old_posix_spawnp : posix_spawnp) : first ? old_posix_spawn : posix_spawn;
+#else
+    __typeof__(&posix_spawn) way = search ? posix_spawnp : posix_spawn;
+    (void)first;
+#endif
     int status, answer = way(&child, path, actions, NULL, argv, environ);
     if (!answer) waitpid(child, &status, 0);
     return answer ? (errno = answer, -1) : 0;
@@ -144,8 +153,10 @@ int main(int count, char **a) {
     else if (IS("ftw64")) r = ftw64(p, each64, 4);
     else if (IS("nftw")) r = nftw(p, each_n, 4, FTW_CHDIR);
     else if (IS("nftw64")) r = nftw64(p, each_n64, 4, FTW_CHDIR);
+#if BEFORE_2_17
     else if (IS("old_nftw")) r = old_nftw(p, each_n, 4, FTW_CHDIR);
     else if (IS("old_nftw64")) r = old_nftw64(p, each_n64, 4, FTW_CHDIR);
+#endif
     else if (IS("fts_read")) r = walked(p);
     else if (IS("fts64_read")) r = walked64(p);
     else if (IS("getdents64")) r = entries(p, 0);
@@ -170,8 +181,10 @@ int main(int count, char **a) {
     else if (IS("readlinkat")) r = readlinkat(here, p, b, sizeof b);
     else if (IS("realpath")) r = realpath(p, b) ? 0 : -1;
     else if (IS("__realpath_chk")) r = __realpath_chk(p, b, sizeof b) ? 0 : -1;
+#if BEFORE_2_17
     else if (IS("old_realpath")) r = old_realpath(p, NULL) ? 0 : -1;
     else if (IS("old_realpath-buffer")) r = old_realpath(p, b) ? 0 : -1;
+#endif
     else if (IS("canonicalize_file_name")) r = canonicalize_file_name(p) ? 0 : -1;
     else if (IS("mkdir")) r = mkdir(p, 0755);
     else if (IS("mkdirat")) r = mkdirat(here, p, 0755);
@@ -197,8 +210,8 @@ int main(int count, char **a) {
     else if (IS("fchdir")) r = open(q, O_RDONLY) < 0 || fchdir(open(p, O_RDONLY | O_DIRECTORY)) || open(q, O_RDONLY) < 0 ? -1 : 0;
     else if (IS("cwd-renamed")) r = chdir(p) || close(open("file.txt", O_RDONLY)) || rename(p, q) ? -1 : open("file.txt", O_RDONLY);
     else if (IS("cwd-removed")) r = chdir(p) || rmdir(p) ? -2 : open("file.txt", O_RDONLY);
-    else if (IS("posix_spawn") || IS("old_posix_spawn")) r = spawned(IS("old_posix_spawn"), 0, p, NULL);
-    else if (IS("posix_spawnp") || IS("old_posix_spawnp")) r = spawned(IS("old_posix_spawnp"), 1, p, NULL);
+    else if (IS("posix_spawn") || (BEFORE_2_17 && IS("old_posix_spawn"))) r = spawned(IS("old_posix_spawn"), 0, p, NULL);
+    else if (IS("posix_spawnp") || (BEFORE_2_17 && IS("old_posix_spawnp"))) r = spawned(IS("old_posix_spawnp"), 1, p, NULL);
     else if (IS("posix_spawn_file_actions_addopen")) {
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);

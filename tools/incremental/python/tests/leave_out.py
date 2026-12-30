@@ -13,11 +13,12 @@ import json
 import os
 import pathlib
 import re
-import shlex
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ElementTree
+
+import machine
 
 CRATE = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = CRATE / "watch/watch.c"
@@ -37,7 +38,7 @@ def functions(source: str) -> list[str]:
 def without(source: str, name: str) -> str:
     """The source with `name` taken out."""
     if name == "dlsym":
-        changed = source.replace('{"dlsym", (void *)watch_dlsym, 0}, ', "")
+        changed = re.sub(r'\{"dlsym", \(void \*\)watch_dlsym, [01]\}, ', "", source)
     else:
         changed = re.sub(rf"\bSTAND\({name}, [01]\),? ?", "", source)
         changed = re.sub(rf"^OUT ([^(]*?\b{name}\()", r"\1", changed, count=1, flags=re.M)
@@ -57,7 +58,7 @@ def without(source: str, name: str) -> str:
 def build(source: str, out: pathlib.Path) -> None:
     out = out.resolve()
     out.with_suffix(".c").write_text(source)
-    flags = shlex.split((CRATE / "watch/cflags").read_text())
+    flags = machine.cflags()
     subprocess.run(
         ["cc", *flags, "-Wno-error", "-w", "-o", out, out.with_suffix(".c")], check=True, cwd=CRATE
     )

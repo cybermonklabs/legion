@@ -106,7 +106,11 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <elf.h>
+#if defined(__x86_64__)
 #include <emmintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <fts.h>
@@ -161,18 +165,55 @@ int execveat(int dir, const char *path, char *const argv[], char *const envp[], 
 extern char **environ;
 extern const char __ehdr_start[] __attribute__((visibility("hidden")));
 
+// What differs between the two machines that this library is for, x86-64 and arm64 (AArch64), each with glibc: the machine
+// of a program that it can hear, the name of the loader of the C library (its version follows), the first version of glibc
+// on the machine, which a program built against an old one asks for, the relocations that put the address of a function
+// into a slot of a library's tables, and how the kernel is called. x86-64 has the calls that take no directory (open, stat,
+// rename and the like); arm64 has only those that take one (openat, newfstatat, renameat). The rest that differs is where
+// it is used: the look at machine code (has_mark), the size of a page, and the functions in assembler.
+#if defined(__x86_64__)
+#define MACHINE EM_X86_64
+#define LOADER "/ld-linux-x86-64.so"
+#define FIRST_VERSION "GLIBC_2.2.5"
+#define IS_SLOT(type) ((type) == R_X86_64_JUMP_SLOT || (type) == R_X86_64_GLOB_DAT || (type) == R_X86_64_64)
 static long kernel6(long n, long a, long b, long c, long d, long e, long f) {
     register long r10 __asm__("r10") = d, r8 __asm__("r8") = e, r9 __asm__("r9") = f;
     long answer;
     __asm__ volatile("syscall" : "=a"(answer) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
     return answer;
 }
+#elif defined(__aarch64__)
+#define MACHINE EM_AARCH64
+#define LOADER "/ld-linux-aarch64.so"
+#define FIRST_VERSION "GLIBC_2.17"
+#define IS_SLOT(type) ((type) == R_AARCH64_JUMP_SLOT || (type) == R_AARCH64_GLOB_DAT || (type) == R_AARCH64_ABS64)
+static long kernel6(long n, long a, long b, long c, long d, long e, long f) {
+    register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c;
+    register long x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+    return x0;
+}
+#else
+#error "watch.c is for x86-64 and arm64"
+#endif
+#ifdef SYS_open
+#define OLD_CALLS 1
+#else
+#define OLD_CALLS 0
+#endif
 #define K6(n, a, b, c, d, e, f) kernel6(n, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 #define K4(n, a, b, c, d) K6(n, a, b, c, d, 0, 0)
 #define K3(n, a, b, c) K6(n, a, b, c, 0, 0, 0)
 #define K2(n, a, b) K6(n, a, b, 0, 0, 0, 0)
 #define K1(n, a) K6(n, a, 0, 0, 0, 0, 0)
 #define K0(n) K6(n, 0, 0, 0, 0, 0, 0)
+#if OLD_CALLS
+#define UNLINK(path) K1(SYS_unlink, path)
+#define RENAME(old, new) K2(SYS_rename, old, new)
+#else
+#define UNLINK(path) K3(SYS_unlinkat, AT_FDCWD, path, 0)
+#define RENAME(old, new) K4(SYS_renameat, AT_FDCWD, old, AT_FDCWD, new)
+#endif
 
 // The notes.
 
@@ -1146,6 +1187,7 @@ static uint64_t stamp_key(const struct stat *s) {
     return key & ~7ull ? key : 8;
 }
 
+#if defined(__x86_64__)
 // Where the instruction syscall (0f 05) stands next, or NULL. The libraries that a stage loads can have 50 MB of code, and
 // memmem takes them byte by byte: ten times as long, while the stage waits.
 static const unsigned char *next_syscall(const unsigned char *c, const unsigned char *end) {
@@ -1174,11 +1216,52 @@ static int has_mark(const unsigned char *code, size_t size) {
             }
     return 0;
 }
+#define PAGE 4096l
+#elif defined(__aarch64__)
+#define SVC 0xd4000001u  // svc #0
+
+static uint32_t word_at(const unsigned char *c) {
+    uint32_t word;
+    memcpy(&word, c, sizeof word);
+    return word;
+}
+
+// Where the instruction svc #0 (d4000001) stands next, at an address that is a multiple of 4 as each instruction's is, or
+// NULL. 64 bytes at a time: the libraries that a stage loads can have 50 MB of code, while the stage waits.
+static const unsigned char *next_syscall(const unsigned char *c, const unsigned char *end) {
+    c += -(uintptr_t)c & 3;
+    const uint32x4_t svc = vdupq_n_u32(SVC);
+    for (; end - c >= 64; c += 64) {
+        const uint32_t *w = (const uint32_t *)c;
+        uint32x4_t any = vorrq_u32(vorrq_u32(vceqq_u32(vld1q_u32(w), svc), vceqq_u32(vld1q_u32(w + 4), svc)),
+                                   vorrq_u32(vceqq_u32(vld1q_u32(w + 8), svc), vceqq_u32(vld1q_u32(w + 12), svc)));
+        if (vmaxvq_u32(any)) break;
+    }
+    for (; end - c >= 4; c += 4)
+        if (word_at(c) == SVC) return c;
+    return NULL;
+}
+
+// Does machine code open files by an instruction of its own? Then the C library has no part in it. The mark: the number of
+// openat or openat2 is put into w8 or x8 (movz, 52800008 or d2800008 with the number at bit 5) at most 24 bytes before the
+// instruction svc #0, the nearest such one. That of a call that the number is not is no mark.
+static int has_mark(const unsigned char *code, size_t size) {
+    for (const unsigned char *c = code; (c = next_syscall(c, code + size)); c += 4)
+        for (long back = 4; back <= 28 && c - back >= code; back += 4)
+            if ((word_at(c - back) & 0x7fe0001fu) == 0x52800008u) {
+                uint32_t number = word_at(c - back) >> 5 & 0xffff;
+                if (number == SYS_openat || number == SYS_openat2) return 1;
+                break;
+            }
+    return 0;
+}
+#define PAGE ((long)getauxval(AT_PAGESZ))  // 4 KiB, 16 KiB or 64 KiB, as the kernel was built
+#endif
 
 static int file_has_mark(int fd, const Elf64_Phdr *h, int count) {
     for (int i = 0; i < count; i++) {
         if (h[i].p_type != PT_LOAD || !(h[i].p_flags & PF_X)) continue;
-        size_t before = h[i].p_offset % 4096, size = h[i].p_filesz + before;
+        size_t before = h[i].p_offset % PAGE, size = h[i].p_filesz + before;
         void *code = (void *)K6(SYS_mmap, 0, size, PROT_READ, MAP_PRIVATE, fd, h[i].p_offset - before);
         if ((unsigned long)code > -4096ul) return 1;  // nobody looked: say so rather than nothing
         int found = has_mark((unsigned char *)code + before, h[i].p_filesz);
@@ -1216,7 +1299,7 @@ static int needs_sanitizer(int fd, const Elf64_Phdr *h, int count, unsigned char
 
 static int verdict_of_elf(int fd, unsigned char *room, long n) {
     const Elf64_Ehdr *e = (const void *)room;
-    if (room[EI_CLASS] != ELFCLASS64 || e->e_machine != EM_X86_64) return OTHER_MACHINE;
+    if (room[EI_CLASS] != ELFCLASS64 || e->e_machine != MACHINE) return OTHER_MACHINE;
     if (e->e_phoff + (size_t)e->e_phnum * sizeof(Elf64_Phdr) > (size_t)n) return HEARD;
     const Elf64_Phdr *h = (const void *)(room + e->e_phoff);
     int verdict = NO_LOADER;
@@ -1226,7 +1309,7 @@ static int verdict_of_elf(int fd, unsigned char *room, long n) {
             long m = K4(SYS_pread64, fd, loader, PATH_MAX - 1, h[i].p_offset);
             loader[m > 0 ? m : 0] = 0;
             const char *name = strrchr(loader, '/');
-            verdict = name && !strncmp(name, "/ld-linux-x86-64.so", 19) ? HEARD : OTHER_LOADER;
+            verdict = name && !strncmp(name, LOADER, sizeof LOADER - 1) ? HEARD : OTHER_LOADER;
         } else if (h[i].p_type == PT_NOTE) {
             unsigned char *notes = room + 8192;
             long m = K4(SYS_pread64, fd, notes, 1024, h[i].p_offset);
@@ -1929,8 +2012,9 @@ static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const ch
     return answer;
 }
 
-// A program that was built against an older C library asks for its version of some of these: name@GLIBC_2.2.5.
-#define FIRST(name) __asm__(".symver old_" #name ", " #name "@GLIBC_2.2.5, remove")
+// A program that was built against an older C library asks for its version of some of these: name@GLIBC_2.2.5 on x86-64,
+// name@GLIBC_2.17 on arm64. There glob and glob64 have such a version, and posix_spawn, nftw and realpath have only one.
+#define FIRST(name) __asm__(".symver old_" #name ", " #name "@" FIRST_VERSION ", remove")
 
 OUT int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
                     const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
@@ -1942,6 +2026,7 @@ OUT int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix
     REAL(posix_spawnp, ENOSYS);
     return spawn(real_, 1, pid, file, actions, attr, argv, envp);
 }
+#if defined(__x86_64__)
 OUT int old_posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
                         const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
     REAL_OF(posix_spawn, "GLIBC_2.2.5", ENOSYS);
@@ -1954,6 +2039,7 @@ OUT int old_posix_spawnp(pid_t *restrict pid, const char *restrict file, const p
 }
 FIRST(posix_spawn);
 FIRST(posix_spawnp);
+#endif
 
 // An open that a started program will make: noted where it was asked for, from the directory of the moment.
 OUT int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict actions, int fd, const char *restrict p, int flags, mode_t mode) {
@@ -2076,6 +2162,7 @@ __attribute__((used)) void *dlmopen_first(Lmid_t space, const char *file) {
     return (void *)real_;
 }
 
+#if defined(__x86_64__)
 __asm__(".text\n"
         ".p2align 4\n"
         ".globl dlopen\n"
@@ -2109,6 +2196,50 @@ __asm__(".text\n"
         "    pop %rdi\n"
         "    jmp *%rax\n"
         ".size dlmopen, .-dlmopen\n");
+#elif defined(__aarch64__)
+// The arguments x0 to x2 and the return address x30 come back as they were before the jump. Neither function takes an
+// argument in a register of floating point (q0 to q7) or returns a structure through memory (x8). Each begins with a landing
+// pad (bti c), for a call through a table to a page that the processor guards, and keeps x30 signed while it is in memory.
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl dlopen\n"
+        ".type dlopen, %function\n"
+        "dlopen:\n"
+        "    hint #34\n"  // bti c
+        "    hint #25\n"  // paciasp
+        "    stp x29, x30, [sp, #-32]!\n"
+        "    mov x29, sp\n"
+        "    stp x0, x1, [sp, #16]\n"
+        "    bl dlopen_first\n"
+        "    mov x16, x0\n"
+        "    mov x9, x1\n"
+        "    ldp x0, x1, [sp, #16]\n"
+        "    ldp x29, x30, [sp], #32\n"
+        "    hint #29\n"  // autiasp
+        "    cbz x16, 1f\n"
+        "    br x16\n"
+        "1:  mov x0, x9\n"
+        "    ret\n"
+        ".size dlopen, .-dlopen\n"
+        ".p2align 4\n"
+        ".globl dlmopen\n"
+        ".type dlmopen, %function\n"
+        "dlmopen:\n"
+        "    hint #34\n"
+        "    hint #25\n"
+        "    stp x29, x30, [sp, #-48]!\n"
+        "    mov x29, sp\n"
+        "    stp x0, x1, [sp, #16]\n"
+        "    str x2, [sp, #32]\n"
+        "    bl dlmopen_first\n"
+        "    mov x16, x0\n"
+        "    ldp x0, x1, [sp, #16]\n"
+        "    ldr x2, [sp, #32]\n"
+        "    ldp x29, x30, [sp], #48\n"
+        "    hint #29\n"
+        "    br x16\n"
+        ".size dlmopen, .-dlmopen\n");
+#endif
 
 // Files, directories, looks, variables.
 
@@ -2267,11 +2398,11 @@ OUT int glob64(const char *restrict pattern, int flags, glob_error error, glob64
     GLOBBED(glob64_t, readdir64, lstat64, stat64);
 }
 OUT int old_glob(const char *restrict pattern, int flags, glob_error error, glob_t *restrict g) {
-    REAL_OF(glob, "GLIBC_2.2.5", GLOB_ABORTED);
+    REAL_OF(glob, FIRST_VERSION, GLOB_ABORTED);
     GLOBBED(glob_t, readdir, lstat, stat);
 }
 OUT int old_glob64(const char *restrict pattern, int flags, glob_error error, glob64_t *restrict g) {
-    REAL_OF(glob64, "GLIBC_2.2.5", GLOB_ABORTED);
+    REAL_OF(glob64, FIRST_VERSION, GLOB_ABORTED);
     GLOBBED(glob64_t, readdir64, lstat64, stat64);
 }
 FIRST(glob);
@@ -2318,6 +2449,7 @@ OUT int nftw64(const char *p, __nftw64_func_t f, int n, int flags) {
     REAL(nftw64, -1);
     WALK(f, flags, p, AS(__nftw64_func_t, walk_new), n, flags);
 }
+#if defined(__x86_64__)
 OUT int old_nftw(const char *p, __nftw_func_t f, int n, int flags) {
     REAL_OF(nftw, "GLIBC_2.2.5", -1);
     WALK(f, flags, p, walk_new, n, flags);
@@ -2328,6 +2460,7 @@ OUT int old_nftw64(const char *p, __nftw64_func_t f, int n, int flags) {
 }
 FIRST(nftw);
 FIRST(nftw64);
+#endif
 
 // fts: a directory that it is about to read, by the path from the directory where fts is then; an entry that it could not
 // look at (FTS_NS), what that depended on.
@@ -2436,6 +2569,7 @@ OUT char *realpath(const char *restrict p, char *restrict b) {
     answered(answer != NULL, AT_FDCWD, p, FROM);
     return answer;
 }
+#if defined(__x86_64__)
 OUT char *old_realpath(const char *restrict p, char *restrict b) {
     REAL_OF(realpath, "GLIBC_2.2.5", NULL);
     char *answer = real_(p, b);
@@ -2443,6 +2577,7 @@ OUT char *old_realpath(const char *restrict p, char *restrict b) {
     return answer;
 }
 FIRST(realpath);
+#endif
 extern char *__realpath_chk(const char *, char *, size_t);
 OUT char *__realpath_chk(const char *p, char *b, size_t n) {
     REAL(__realpath_chk, NULL);
@@ -2552,6 +2687,8 @@ OUT int chdir(const char *p) {
 // The calls that are alike, one row each, in the order of their names: the function; the number of the kernel's call that
 // does the same with the same arguments, or NO_NUMBER; where among the arguments a0, a1, ... are the directory (N: none)
 // and the path (N: the directory itself); what the answer tells; the type of the answer and the arguments. A kernel's call that no function of the C library makes is a row of NUMBERS.
+// OLD_CALL(number) is a call that arm64 does not have (it has the one that takes a directory, or getdents64): there the row
+// has NO_NUMBER, and the C library's function makes the other call.
 //
 //   LOOK     l where it worked, else what the failure depended on (failed_at)
 //   SETS     as LOOK, and t where it worked
@@ -2564,20 +2701,25 @@ OUT int chdir(const char *p) {
 //   RING     the program is named (U): what it reads and writes through io_uring is not heard
 enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
 #define NO_NUMBER (-1)
+#if OLD_CALLS
+#define OLD_CALL(number) number
+#else
+#define OLD_CALL(number) NO_NUMBER
+#endif
 #define ROWS(ROW) \
     ROW(__readlink_chk, NO_NUMBER, N, 0, LINK, ssize_t, (const char *a0, char *a1, size_t a2, size_t a3), (a0, a1, a2, a3)) \
     ROW(__readlinkat_chk, NO_NUMBER, 0, 1, LINK, ssize_t, (int a0, const char *a1, char *a2, size_t a3, size_t a4), \
         (a0, a1, a2, a3, a4)) \
-    ROW(chmod, SYS_chmod, N, 0, SETS, int, (const char *a0, mode_t a1), (a0, a1)) \
-    ROW(chown, SYS_chown, N, 0, LOOK, int, (const char *a0, uid_t a1, gid_t a2), (a0, a1, a2)) \
+    ROW(chmod, OLD_CALL(SYS_chmod), N, 0, SETS, int, (const char *a0, mode_t a1), (a0, a1)) \
+    ROW(chown, OLD_CALL(SYS_chown), N, 0, LOOK, int, (const char *a0, uid_t a1, gid_t a2), (a0, a1, a2)) \
     ROW(fchmodat, SYS_fchmodat, 0, 1, SETS, int, (int a0, const char *a1, mode_t a2, int a3), (a0, a1, a2, a3)) \
     ROW(fchownat, SYS_fchownat, 0, 1, LOOK, int, (int a0, const char *a1, uid_t a2, gid_t a3, int a4), (a0, a1, a2, a3, a4)) \
-    ROW(futimesat, SYS_futimesat, 0, 1, LOOK, int, (int a0, const char *a1, const struct timeval a2[2]), (a0, a1, a2)) \
+    ROW(futimesat, OLD_CALL(SYS_futimesat), 0, 1, LOOK, int, (int a0, const char *a1, const struct timeval a2[2]), (a0, a1, a2)) \
     ROW(getdirentries, NO_NUMBER, 0, N, LIST, ssize_t, (int a0, char *a1, size_t a2, off_t *a3), (a0, a1, a2, a3)) \
     ROW(getdirentries64, NO_NUMBER, 0, N, LIST, ssize_t, (int a0, char *a1, size_t a2, off64_t *a3), (a0, a1, a2, a3)) \
     ROW(getxattr, SYS_getxattr, N, 0, LOOK, ssize_t, (const char *a0, const char *a1, void *a2, size_t a3), (a0, a1, a2, a3)) \
     ROW(inotify_add_watch, NO_NUMBER, N, 1, LOOK, int, (int a0, const char *a1, uint32_t a2), (a0, a1, a2)) \
-    ROW(lchown, SYS_lchown, N, 0, LOOK, int, (const char *a0, uid_t a1, gid_t a2), (a0, a1, a2)) \
+    ROW(lchown, OLD_CALL(SYS_lchown), N, 0, LOOK, int, (const char *a0, uid_t a1, gid_t a2), (a0, a1, a2)) \
     ROW(lgetxattr, SYS_lgetxattr, N, 0, LOOK, ssize_t, (const char *a0, const char *a1, void *a2, size_t a3), (a0, a1, a2, a3)) \
     ROW(listxattr, SYS_listxattr, N, 0, LOOK, ssize_t, (const char *a0, char *a1, size_t a2), (a0, a1, a2)) \
     ROW(llistxattr, SYS_llistxattr, N, 0, LOOK, ssize_t, (const char *a0, char *a1, size_t a2), (a0, a1, a2)) \
@@ -2588,7 +2730,7 @@ enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
     ROW(mkdtemp, NO_NUMBER, N, 0, TEMPDIR, char *, (char *a0), (a0)) \
     ROW(mkfifo, NO_NUMBER, N, 0, MAKE, int, (const char *a0, mode_t a1), (a0, a1)) \
     ROW(mkfifoat, NO_NUMBER, 0, 1, MAKE, int, (int a0, const char *a1, mode_t a2), (a0, a1, a2)) \
-    ROW(mknod, SYS_mknod, N, 0, MAKE, int, (const char *a0, mode_t a1, dev_t a2), (a0, a1, a2)) \
+    ROW(mknod, OLD_CALL(SYS_mknod), N, 0, MAKE, int, (const char *a0, mode_t a1, dev_t a2), (a0, a1, a2)) \
     ROW(mknodat, SYS_mknodat, 0, 1, MAKE, int, (int a0, const char *a1, mode_t a2, dev_t a3), (a0, a1, a2, a3)) \
     ROW(mkostemp, NO_NUMBER, N, 0, TEMP, int, (char *a0, int a1), (a0, a1)) \
     ROW(mkostemp64, NO_NUMBER, N, 0, TEMP, int, (char *a0, int a1), (a0, a1)) \
@@ -2609,12 +2751,12 @@ enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
     ROW(statfs64, NO_NUMBER, N, 0, LOOK, int, (const char *a0, struct statfs64 *a1), (a0, a1)) \
     ROW(statvfs, NO_NUMBER, N, 0, LOOK, int, (const char *a0, struct statvfs *a1), (a0, a1)) \
     ROW(statvfs64, NO_NUMBER, N, 0, LOOK, int, (const char *a0, struct statvfs64 *a1), (a0, a1)) \
-    ROW(utime, SYS_utime, N, 0, LOOK, int, (const char *a0, const struct utimbuf *a1), (a0, a1)) \
+    ROW(utime, OLD_CALL(SYS_utime), N, 0, LOOK, int, (const char *a0, const struct utimbuf *a1), (a0, a1)) \
     ROW(utimensat, SYS_utimensat, 0, 1, LOOK, int, (int a0, const char *a1, const struct timespec a2[2], int a3), \
         (a0, a1, a2, a3)) \
-    ROW(utimes, SYS_utimes, N, 0, LOOK, int, (const char *a0, const struct timeval a1[2]), (a0, a1))
+    ROW(utimes, OLD_CALL(SYS_utimes), N, 0, LOOK, int, (const char *a0, const struct timeval a1[2]), (a0, a1))
 #define NUMBERS(NUMBER) \
-    NUMBER(getdents, SYS_getdents, 0, N, LIST) \
+    NUMBER(getdents, OLD_CALL(SYS_getdents), 0, N, LIST) \
     NUMBER(io_uring_setup, SYS_io_uring_setup, N, N, RING)
 
 #define THROUGH_RING "it reads and writes through io_uring, which this library does not hear"
@@ -2718,7 +2860,8 @@ OUT char *secure_getenv(const char *n) {
     note_at('v', 0, AT_FDCWD, n, FROM);
     return real_(n);
 }
-// Only a program built against a C library older than 2.17 asks for __secure_getenv.
+#if defined(__x86_64__)
+// Only a program built against a C library older than 2.17 asks for __secure_getenv. arm64 has none such.
 extern char *__secure_getenv(const char *);
 OUT char *old_secure_getenv(const char *n) {
     REAL_OF(__secure_getenv, "GLIBC_2.2.5", NULL);
@@ -2726,9 +2869,10 @@ OUT char *old_secure_getenv(const char *n) {
     return real_(n);
 }
 __asm__(".symver old_secure_getenv, __secure_getenv@GLIBC_2.2.5, remove");
+#endif
 
 // syscall() with the numbers of the calls above. A vfork or a clone goes past without a frame of its own, since the child
-// may return on the parent's stack or on another.
+// may return on the parent's stack or on another. arm64 has no vfork: its C library makes one by clone.
 static long kernel_answer(long answer) {
     if (answer < 0 && answer > -4096) return errno = (int)-answer, -1;
     return answer;
@@ -2736,6 +2880,7 @@ static long kernel_answer(long answer) {
 
 __attribute__((used)) long syscall_failed(long answer) { return kernel_answer(answer); }
 __attribute__((used)) long watched_syscall(long number, ...);
+#if defined(__x86_64__)
 __asm__(".text\n"
         ".p2align 4\n"
         ".globl syscall\n"
@@ -2763,6 +2908,38 @@ __asm__(".text\n"
         "2:  mov %rax, %rdi\n"
         "    jmp syscall_failed\n"
         ".size syscall, .-syscall\n");
+#elif defined(__aarch64__)
+// The number in x0, the arguments in x1 to x6, as the kernel wants them in x8 and x0 to x5; the return address in x30.
+// 220 is clone and 435 clone3.
+_Static_assert(SYS_clone == 220, "the number of clone");
+#ifdef SYS_clone3
+_Static_assert(SYS_clone3 == 435, "the number of clone3");
+#endif
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl syscall\n"
+        ".type syscall, %function\n"
+        "syscall:\n"
+        "    hint #34\n"  // bti c
+        "    cmp x0, #220\n"
+        "    b.eq 1f\n"
+        "    cmp x0, #435\n"
+        "    b.eq 1f\n"
+        "    b watched_syscall\n"
+        "1:  mov x8, x0\n"
+        "    mov x0, x1\n"
+        "    mov x1, x2\n"
+        "    mov x2, x3\n"
+        "    mov x3, x4\n"
+        "    mov x4, x5\n"
+        "    mov x5, x6\n"
+        "    svc #0\n"
+        "    cmn x0, #4095\n"
+        "    b.hs 2f\n"
+        "    ret\n"
+        "2:  b syscall_failed\n"
+        ".size syscall, .-syscall\n");
+#endif
 
 long watched_syscall(long number, ...) {
     long a[6];
@@ -2780,15 +2957,17 @@ long watched_syscall(long number, ...) {
         char *left = chdir_leaves();
         return went_into(kernel_answer(K1(SYS_chdir, a[0])), left, first, from);
     }
+#if OLD_CALLS
     case SYS_open: if (a[1] & O_CREAT) names_before(AT_FDCWD, first, 0, from); break;
-    case SYS_openat: if (a[2] & O_CREAT) names_before(dir, second, 0, from); break;
-    case SYS_openat2: names_before(dir, second, 0, from); break;  // its flags are in memory that may not be there
     case SYS_creat: case SYS_mkdir: names_before(AT_FDCWD, first, 0, from); break;
-    case SYS_mkdirat: names_before(dir, second, 0, from); break;
     case SYS_rename: names_before(AT_FDCWD, first, 1, from), names_before(AT_FDCWD, second, 1, from); break;
     case SYS_unlink: case SYS_rmdir: names_before(AT_FDCWD, first, 1, from); break;
-    case SYS_unlinkat: names_before(dir, second, 1, from); break;
     case SYS_link: case SYS_symlink: names_before(AT_FDCWD, second, 0, from); break;
+#endif
+    case SYS_openat: if (a[2] & O_CREAT) names_before(dir, second, 0, from); break;
+    case SYS_openat2: names_before(dir, second, 0, from); break;  // its flags are in memory that may not be there
+    case SYS_mkdirat: names_before(dir, second, 0, from); break;
+    case SYS_unlinkat: names_before(dir, second, 1, from); break;
     case SYS_renameat: case SYS_renameat2: names_before(dir, second, 1, from), names_before((int)a[2], (const char *)a[3], 1, from); break;
     case SYS_linkat: names_before((int)a[2], (const char *)a[3], 0, from); break;
     case SYS_symlinkat: names_before((int)a[1], (const char *)a[2], 0, from); break;
@@ -2801,31 +2980,33 @@ long watched_syscall(long number, ...) {
     int error = errno;
     if (row) heard(row->as, answer, at, path, from);
     switch (number) {
+#if OLD_CALLS
     case SYS_open: opened(answer, (int)a[1], AT_FDCWD, first, from); break;
     case SYS_creat: opened(answer, O_WRONLY | O_CREAT | O_TRUNC, AT_FDCWD, first, from); break;
+    case SYS_stat: case SYS_lstat: looked(answer, AT_FDCWD, first, from); break;
+    case SYS_access: asked_rights(answer, (int)a[1], AT_FDCWD, first, from); break;
+    case SYS_readlink: answered(answer >= 0 || errno == EINVAL, AT_FDCWD, first, from); break;
+    case SYS_mkdir: made(answer, 'm', MAKES, AT_FDCWD, first, from); break;
+    case SYS_rename: moved(answer, AT_FDCWD, first, AT_FDCWD, second, 0, from); break;
+    case SYS_link: linked(answer, AT_FDCWD, first, AT_FDCWD, second, from); break;
+    case SYS_symlink: made(answer, 'w', LINKS, AT_FDCWD, second, from); break;
+    case SYS_unlink: case SYS_rmdir: made(answer, 'g', REMOVES, AT_FDCWD, first, from); break;
+#endif
     case SYS_openat: opened(answer, (int)a[2], dir, second, from); break;
     case SYS_openat2:
         if (answer >= 0 || (error != EFAULT && error != EINVAL && error != E2BIG))
             opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
         else left_out(OPENS, dir, from);
         break;
-    case SYS_stat: case SYS_lstat: looked(answer, AT_FDCWD, first, from); break;
     case SYS_newfstatat: case SYS_statx: looked(answer, dir, second, from); break;
-    case SYS_access: asked_rights(answer, (int)a[1], AT_FDCWD, first, from); break;
     case SYS_faccessat: case SYS_faccessat2: asked_rights(answer, (int)a[2], dir, second, from); break;
-    case SYS_readlink: answered(answer >= 0 || errno == EINVAL, AT_FDCWD, first, from); break;
     case SYS_readlinkat: answered(answer >= 0 || errno == EINVAL, dir, second, from); break;
-    case SYS_mkdir: made(answer, 'm', MAKES, AT_FDCWD, first, from); break;
     case SYS_mkdirat: made(answer, 'm', MAKES, dir, second, from); break;
-    case SYS_rename: moved(answer, AT_FDCWD, first, AT_FDCWD, second, 0, from); break;
-    case SYS_link: linked(answer, AT_FDCWD, first, AT_FDCWD, second, from); break;
-    case SYS_symlink: made(answer, 'w', LINKS, AT_FDCWD, second, from); break;
     case SYS_renameat: moved(answer, dir, second, (int)a[2], (const char *)a[3], 0, from); break;
     case SYS_renameat2: moved(answer, dir, second, (int)a[2], (const char *)a[3], (unsigned)a[4], from); break;
     case SYS_linkat: linked(answer, dir, second, (int)a[2], (const char *)a[3], from); break;
     case SYS_symlinkat: made(answer, 'w', LINKS, (int)a[1], (const char *)a[2], from); break;
     case SYS_getdents64: took(answer, 'd', LISTS, dir, ".", from); break;
-    case SYS_unlink: case SYS_rmdir: made(answer, 'g', REMOVES, AT_FDCWD, first, from); break;
     case SYS_unlinkat: made(answer, 'g', REMOVES, dir, second, from); break;
     case SYS_truncate: cut(answer, first, (long long)a[1], from); break;
     }
@@ -2959,8 +3140,8 @@ static void write_kept(struct place *p) {
     if (fd < 0) return;
     long wrote = K3(SYS_write, fd, kept, count * sizeof *kept);
     K1(SYS_close, fd);
-    if (wrote == (long)(count * sizeof *kept)) K2(SYS_rename, path, final);
-    else K1(SYS_unlink, path);
+    if (wrote == (long)(count * sizeof *kept)) RENAME(path, final);
+    else UNLINK(path);
 }
 
 static void end(void) {
@@ -3012,7 +3193,7 @@ OUT int watch_begin(const char *notes) {
     }
     if (at + size >= sizeof path) return ENAMETOOLONG;
     memcpy(path + at, notes, size + 1);
-    K1(SYS_unlink, path);
+    UNLINK(path);
     int fd = (int)K4(SYS_openat, AT_FDCWD, path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd < 0) return -fd;
     uint64_t first = sizeof(struct notes), ready = (first + CHUNK + CHUNK - 1) & ~(CHUNK - 1);
@@ -3021,7 +3202,7 @@ OUT int watch_begin(const char *notes) {
     struct place *p = got < 0 ? NULL : malloc(sizeof *p + sizeof WATCH + strlen(path));
     if (!p || !attach(path, p, sizeof WATCH + strlen(path))) {
         free(p);
-        K1(SYS_unlink, path);
+        UNLINK(path);
         errno = before;
         return got < 0 ? (int)-got : ENOMEM;
     }
@@ -3115,6 +3296,7 @@ struct stand_in {
 };
 
 void *watch_dlsym(void *, const char *);
+#if defined(__x86_64__)
 __asm__(".text\n"
         ".p2align 4\n"
         ".hidden watch_dlsym\n"
@@ -3136,6 +3318,34 @@ __asm__(".text\n"
         "    ret\n"
         "1:  jmp *dlsym@GOTPCREL(%rip)\n"
         ".size watch_dlsym, .-watch_dlsym\n");
+#elif defined(__aarch64__)
+// As dlopen: x0, x1 and x30 come back as they were before the jump to the real one, which reads x30 for RTLD_NEXT.
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".hidden watch_dlsym\n"
+        ".type watch_dlsym, %function\n"
+        "watch_dlsym:\n"
+        "    hint #34\n"  // bti c
+        "    cmn x0, #1\n"
+        "    b.eq 1f\n"
+        "    hint #25\n"  // paciasp
+        "    stp x29, x30, [sp, #-32]!\n"
+        "    mov x29, sp\n"
+        "    stp x0, x1, [sp, #16]\n"
+        "    mov x0, x1\n"
+        "    bl stand_in_for\n"
+        "    mov x9, x0\n"
+        "    ldp x0, x1, [sp, #16]\n"
+        "    ldp x29, x30, [sp], #32\n"
+        "    hint #29\n"  // autiasp
+        "    cbz x9, 1f\n"
+        "    mov x0, x9\n"
+        "    ret\n"
+        "1:  adrp x16, :got:dlsym\n"
+        "    ldr x16, [x16, #:got_lo12:dlsym]\n"
+        "    br x16\n"
+        ".size watch_dlsym, .-watch_dlsym\n");
+#endif
 
 #define STAND(name, goes) {#name, (void *)name, goes}
 static const struct stand_in stand_ins[] = {
@@ -3186,13 +3396,16 @@ __attribute__((used)) void *stand_in_for(const char *name) {
     return one && one->ours != (void *)watch_dlsym ? one->ours : NULL;
 }
 
-// Ours of the first version, for a library that asks for name@GLIBC_2.2.5.
+// Ours of the first version, for a library that asks for name@GLIBC_2.2.5 (x86-64) or name@GLIBC_2.17 (arm64).
 static const struct {
     const char *name;
     void *ours;
 } firsts[] = {
-    {"glob", (void *)old_glob}, {"glob64", (void *)old_glob64}, {"nftw", (void *)old_nftw}, {"nftw64", (void *)old_nftw64},
+    {"glob", (void *)old_glob}, {"glob64", (void *)old_glob64},
+#if defined(__x86_64__)
+    {"nftw", (void *)old_nftw}, {"nftw64", (void *)old_nftw64},
     {"posix_spawn", (void *)old_posix_spawn}, {"posix_spawnp", (void *)old_posix_spawnp}, {"realpath", (void *)old_realpath},
+#endif
 };
 
 // The version that a library asks for of its symbol `index` (DT_VERSYM, DT_VERNEED), or NULL.
@@ -3206,7 +3419,7 @@ static const char *version_needed(uintptr_t strtab, uintptr_t versym, uintptr_t 
 }
 
 static void *ours_for(const struct stand_in *one, const char *version) {
-    for (size_t i = 0; version && !strcmp(version, "GLIBC_2.2.5") && i < sizeof firsts / sizeof *firsts; i++)
+    for (size_t i = 0; version && !strcmp(version, FIRST_VERSION) && i < sizeof firsts / sizeof *firsts; i++)
         if (!strcmp(firsts[i].name, one->name)) return firsts[i].ours;
     return one->ours;
 }
@@ -3247,7 +3460,7 @@ static int put_in_tables(const struct dl_phdr_info *info, int is_interpreter, st
         case DT_VERNEED: verneed = table_address(info, d->d_un.d_ptr); break;
         }
     if (!strtab || !symtab) return 0;
-    long page = 4096;
+    long page = PAGE;
     uintptr_t opened = 0;
     int is_deaf = 0;
     const struct {
@@ -3259,7 +3472,7 @@ static int put_in_tables(const struct dl_phdr_info *info, int is_interpreter, st
         const ElfW(Rela) *r = (const void *)parts[part].table, *end = (const void *)(parts[part].table + parts[part].size);
         for (r += parts[part].skip; r < end; r++) {
             unsigned type = ELF64_R_TYPE(r->r_info), symbol = ELF64_R_SYM(r->r_info);
-            if (!symbol || (type != R_X86_64_JUMP_SLOT && type != R_X86_64_GLOB_DAT && type != R_X86_64_64) || r->r_addend) continue;
+            if (!symbol || !IS_SLOT(type) || r->r_addend) continue;
             const ElfW(Sym) *s = (const ElfW(Sym) *)symtab + symbol;
             if (s->st_shndx != SHN_UNDEF) continue;
             const struct stand_in *one = stand_in_named((const char *)strtab + s->st_name);

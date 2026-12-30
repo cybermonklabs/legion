@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ElementTree
 
 from leave_out import SOURCE, TESTS, build, failed, pytest
 
+import machine
+
 PROGRAMS = TESTS.with_name("test_watch_programs.py")
 
 LOCK = """static void put(char kind, const struct part *parts, int count) {
@@ -237,8 +239,8 @@ FAULTS = {
         "by_a_link or refused_depended",
     ),
     "an open that asks for a directory reads the file that is there": (
-        "int looks = (flags & O_DIRECTORY) && ",
-        "int looks = 0 && (flags & O_DIRECTORY) && ",
+        "int looks = error == EISDIR || ((flags & O_DIRECTORY) && ",
+        "int looks = error == EISDIR || (0 && (flags & O_DIRECTORY) && ",
         "asks_for_a_directory",
     ),
     "a failed call notes s without a look": (
@@ -538,7 +540,7 @@ FAULTS = {
     "syscall() finds no row by its number": (
         "if (numbered[i].number == number) return &numbered[i];",
         "if (0) return &numbered[i];",
-        "cell_of_the_table and syscall-chmod",
+        "cell_of_the_table and (syscall-chmod or syscall-fchmodat)",
     ),
     "a temporary file that was made notes nothing": (
         "if (as == TEMP ? answer >= 0 : answer != 0) note_at(",
@@ -645,6 +647,55 @@ FAULTS = {
         "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'b' \\",
         "write_at_the_end or open_says_how or (cell_of_the_table and (open-append or fopen-a))",
     ),
+    "dlopen on arm64 goes on to the real one from its own return address": (
+        '"    br x16\\n"\n        "1:  mov x0, x9\\n"',
+        '"    hint #25\\n    stp x29, x30, [sp, #-16]!\\n    blr x16\\n    ldp x29, x30, [sp], #16\\n    hint #29\\n'
+        '    ret\\n"\n        "1:  mov x0, x9\\n"',
+        "runpath_and_origin",
+    ),
+    "dlsym on arm64 goes on to the real one from its own return address": (
+        '"    ldr x16, [x16, #:got_lo12:dlsym]\\n"\n        "    br x16\\n"',
+        '"    ldr x16, [x16, #:got_lo12:dlsym]\\n"\n        "    hint #25\\n    stp x29, x30, [sp, #-16]!\\n'
+        '    blr x16\\n    ldp x29, x30, [sp], #16\\n    hint #29\\n    ret\\n"',
+        "go_into_the_tables_of_loaded_libraries",
+    ),
+    "syscall() on arm64 makes clone from a frame of its own": (
+        '"    cmp x0, #220\\n"',
+        '"    cmp x0, #4095\\n"',
+        "syscall_clone",
+    ),
+    "the look at machine code on arm64 takes the number from another register": (
+        "& 0x7fe0001fu) == 0x52800008u)",
+        "& 0x7fe0001fu) == 0x52800009u)",
+        "mark_is_found or can_not_be_heard or own_calls_is_named or calls_the_kernel_itself",
+    ),
+    "the look at machine code on arm64 steps over each 64 bytes": (
+        "if (vmaxvq_u32(any)) break;",
+        "if (0 && vmaxvq_u32(any)) break;",
+        "mark_is_found or can_not_be_heard or own_calls_is_named or calls_the_kernel_itself",
+    ),
+}
+
+# Faults in the code of one machine alone: the machine, and why the other one has no such code.
+ONE_MACHINE = {
+    "dlopen goes on to the real one from its own return address": (
+        "x86_64",
+        "dlopen is other machine code on arm64, with a fault of its own",
+    ),
+    "__secure_getenv of an old program notes no variable": (
+        "x86_64",
+        "glibc on arm64 begins at version 2.17 and has no __secure_getenv",
+    ),
+    **dict.fromkeys(
+        (
+            "dlopen on arm64 goes on to the real one from its own return address",
+            "dlsym on arm64 goes on to the real one from its own return address",
+            "syscall() on arm64 makes clone from a frame of its own",
+            "the look at machine code on arm64 takes the number from another register",
+            "the look at machine code on arm64 steps over each 64 bytes",
+        ),
+        ("aarch64", "it is in the machine code of arm64"),
+    ),
 }
 
 
@@ -660,11 +711,15 @@ def main() -> int:
     scratch.mkdir(parents=True, exist_ok=True)
     source = SOURCE.read_text()
     chosen = sys.argv[2:] or list(FAULTS)
-    unseen = not_run = 0
+    unseen = not_run = elsewhere = 0
     for number, name in enumerate(chosen):
         old, new, tests = FAULTS[name]
         if source.count(old) != 1:
             raise SystemExit(f"{name}: not once in watch.c: {old!r}")
+        if name in ONE_MACHINE and ONE_MACHINE[name][0] != machine.MACHINE:
+            elsewhere += 1
+            print(f"{name}: NOT ON {machine.MACHINE}, as {ONE_MACHINE[name][1]}", flush=True)
+            continue
         started = time.monotonic()
         library = scratch / f"fault-{number}.so"
         build(source.replace(old, new), library)
@@ -682,7 +737,11 @@ def main() -> int:
         print(f"{name} ({time.monotonic() - started:.0f} s): {verdict} by -k {tests!r}", flush=True)
         for test, message in sorted(bad.items()):
             print(f"    {test}: {message[:300]}", flush=True)
-    print(f"{len(chosen) - unseen - not_run} of {len(chosen)} faults seen, {not_run} not run")
+    here = len(chosen) - elsewhere
+    print(
+        f"{here - unseen - not_run} of {here} faults seen, {not_run} not run; {elsewhere} more are in the code of "
+        "another machine"
+    )
     return 1 if unseen or not_run else 0
 
 

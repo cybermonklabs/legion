@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import pathlib
-import shlex
 import shutil
 import socket
 import sqlite3
@@ -25,6 +24,8 @@ import pytest
 
 import incremental_watch as watch
 from incremental_watch import _explain, _library, _stage
+
+import machine
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -53,13 +54,29 @@ for stage in stages:
 print()
 print(json.dumps([records, raw]))
 """
-OWN_CALLS = """
+# A library whose look opens a file by an instruction of its own, past the C library, and that instruction.
+OWN_CALLS, OWN_INSTRUCTION = {
+    "x86_64": (
+        """
 long look(const char *path) {
     long answer;
     __asm__ volatile("syscall" : "=a"(answer) : "a"(257L), "D"(-100L), "S"(path), "d"(0L) : "rcx", "r11", "memory");
     return answer;
 }
-"""
+""",
+        "syscall",
+    ),
+    "aarch64": (
+        """
+long look(const char *path) {
+    register long x0 __asm__("x0") = -100, x1 __asm__("x1") = (long)path, x2 __asm__("x2") = 0;
+    __asm__ volatile("mov x8, #56; svc #0" : "+r"(x0) : "r"(x1), "r"(x2) : "x8", "memory");
+    return x0;
+}
+""",
+        "svc #0",
+    ),
+}[machine.MACHINE]
 
 type Stages = Callable[..., list[watch.Record]]
 
@@ -70,7 +87,7 @@ def library(tmp_path_factory: pytest.TempPathFactory) -> str:
     given = os.environ.get("WATCH_LIBRARY")
     made = pathlib.Path(given or tmp_path_factory.mktemp("library") / "watch.so")
     if not given:
-        flags = shlex.split((CRATE / "watch/cflags").read_text())
+        flags = machine.cflags()
         subprocess.run(["cc", *flags, "-o", made, CRATE / "watch/watch.c"], check=True)
     return watch.write_library(made.read_bytes(), str(tmp_path_factory.mktemp("cache")))
 
@@ -653,7 +670,7 @@ def test_what_python_itself_does_leaves_no_note(root: pathlib.Path, library: str
 
 def test_an_installed_library_leaves_no_note(root: pathlib.Path, library: str) -> None:
     """Which are installed is asked of the interpreter, and not read again for each stage."""
-    own = compiled(root.parent, OWN_CALLS.replace("syscall", "nop"), "-shared", "-fPIC")
+    own = compiled(root.parent, OWN_CALLS.replace(OWN_INSTRUCTION, "nop"), "-shared", "-fPIC")
     _, raw = do(
         root, library, f"import ctypes; ctypes.CDLL('libresolv.so.2'); ctypes.CDLL({own!r})"
     )
@@ -1080,7 +1097,10 @@ def test_what_a_module_keeps_of_a_program_counts_for_a_later_stage(
 def test_a_program_that_is_not_linked_to_the_c_library_is_named(
     root: pathlib.Path, stages: Stages
 ) -> None:
-    text = 'void _start(void) { __asm__("mov $60, %eax\\n xor %edi, %edi\\n syscall"); }\n'
+    text = {
+        "x86_64": 'void _start(void) { __asm__("mov $60, %eax\\n xor %edi, %edi\\n syscall"); }\n',
+        "aarch64": 'void _start(void) { __asm__("mov x8, #93\\n mov x0, #0\\n svc #0"); }\n',
+    }[machine.MACHINE]
     alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
     (one,) = stages(f"import subprocess; subprocess.run([{alone!r}], check=True)")
     assert [line.split(": ")[0] for line in one["unheard"]] == [f"nobody watched what {alone} used"]
@@ -1311,14 +1331,25 @@ def test_a_stage_that_forks_beside_a_process_that_goes_on_is_heard_in_full(
 def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
 ) -> None:
-    text = """
+    # read (0, 63 on arm64) from 0 into one, write (1, 64) it to 1, and exit (60, 93).
+    text = {
+        "x86_64": """
     static long call(long n, long a, long b, long c) {
         long answer;
         __asm__ volatile("syscall" : "=a"(answer) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
         return answer;
     }
     void _start(void) { char one; while (call(0, 0, (long)&one, 1) == 1) call(1, 1, (long)&one, 1); call(60, 0, 0, 0); }
-    """
+    """,
+        "aarch64": """
+    static long call(long n, long a, long b, long c) {
+        register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x8 __asm__("x8") = n;
+        __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
+        return x0;
+    }
+    void _start(void) { char one; while (call(63, 0, (long)&one, 1) == 1) call(64, 1, (long)&one, 1); call(93, 0, 0, 0); }
+    """,
+    }[machine.MACHINE]
     alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
     starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
     first, second, third = tool(library, starts, "import tool; tool.ask('b'); tool.end()", "1")
@@ -1572,6 +1603,12 @@ def rights(root: pathlib.Path) -> Iterator[pathlib.Path]:
 
 
 ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
+# The numbers of access, faccessat and faccessat2: arch/x86/entry/syscalls/syscall_64.tbl of the kernel, and the table of
+# include/uapi/asm-generic/unistd.h on arm64, which has no access.
+NUMBER = {
+    "x86_64": {"access": 21, "faccessat": 269, "faccessat2": 439},
+    "aarch64": {"faccessat": 48, "faccessat2": 439},
+}[machine.MACHINE]
 
 
 @pytest.mark.parametrize(
@@ -1599,9 +1636,14 @@ ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
         ("mv -f open.txt shut/new", {"shut": {"write": False}}, {}),
         ("ln -s there shut/new", {"shut": {"write": False}}, {}),
         ("test -w open.txt; chmod 444 open.txt", {"open.txt": {"write": False}}, {}),
-        (f"python3 -c \"{ACCESS}(21, b'closed.txt', 2)\"", {"closed.txt": {"write": False}}, {}),
-        (f"python3 -c \"{ACCESS}(269, -100, b'closed.txt', 6)\"", {"closed.txt": {"read": True, "write": False}}, {}),
-        (f"python3 -c \"{ACCESS}(439, -100, b'open.txt', 2, 0x200)\"", {"open.txt": {"write": True}}, {}),
+        pytest.param(
+            f"python3 -c \"{ACCESS}({NUMBER.get('access')}, b'closed.txt', 2)\"",
+            {"closed.txt": {"write": False}},
+            {},
+            marks=machine.marks("syscall-access"),
+        ),
+        (f"python3 -c \"{ACCESS}({NUMBER['faccessat']}, -100, b'closed.txt', 6)\"", {"closed.txt": {"read": True, "write": False}}, {}),
+        (f"python3 -c \"{ACCESS}({NUMBER['faccessat2']}, -100, b'open.txt', 2, 0x200)\"", {"open.txt": {"write": True}}, {}),
     ],
 )
 def test_which_rights_a_program_was_given(

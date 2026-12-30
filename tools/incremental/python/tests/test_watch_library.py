@@ -14,7 +14,6 @@ import os
 import pathlib
 import re
 import resource
-import shlex
 import shutil
 import struct
 import subprocess
@@ -25,6 +24,8 @@ from collections.abc import Iterator
 import pytest
 
 from incremental_watch import _library
+
+import machine
 
 CRATE = pathlib.Path(__file__).parent.parent
 PROGRAMS = CRATE / "tests/programs"
@@ -99,6 +100,30 @@ def compile_c(out: pathlib.Path, *words: str | os.PathLike) -> pathlib.Path:
     return out
 
 
+def arm32(out: pathlib.Path) -> pathlib.Path:
+    """A static program of 32 bits for Arm (EABI5) that ends at once: mov r0, #0; mov r7, #1 (exit); svc #0. The
+    assembler for arm64 makes none, so its ELF header, one segment and three instructions are written here."""
+    code = struct.pack("<3I", 0xE3A00000, 0xE3A07001, 0xEF000000)
+    size, base = 52 + 32 + len(code), 0x10000
+    head = b"\x7fELF" + bytes([1, 1, 1, 0]) + bytes(8)  # 32 bits, little-endian
+    head += struct.pack(
+        "<HHIIIIIHHHHHH", 2, 40, 1, base + 84, 52, 0, 0x05000000, 52, 32, 1, 40, 0, 0
+    )
+    head += struct.pack("<8I", 1, 0, base, base, size, size, 5, base)  # PT_LOAD, read and run
+    out.write_bytes(head + code)
+    out.chmod(0o755)
+    return out
+
+
+def starts(program: pathlib.Path) -> bool:
+    """Whether the kernel starts the program: one of 32 bits, where the processor has no mode for it, it does not."""
+    try:
+        subprocess.run([program], capture_output=True, timeout=60)
+    except OSError:
+        return False
+    return True
+
+
 @pytest.fixture(scope="session")
 def programs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, pathlib.Path]:
     at = tmp_path_factory.mktemp("programs")
@@ -121,16 +146,21 @@ def programs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, pathlib.Path
             "-Wl,-rpath,$ORIGIN",
         )
     made["musl"] = compile_c(
-        at / "musl", PROGRAMS / "calls.c", "-Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1"
+        at / "musl",
+        PROGRAMS / "calls.c",
+        f"-Wl,--dynamic-linker=/lib/ld-musl-{machine.MACHINE}.so.1",
     )
     made["resolver.so"] = compile_c(at / "resolver.so", "-shared", "-fPIC", PROGRAMS / "resolver.c")
     try:
         made["asan"] = compile_c(at / "asan", "-fsanitize=address", PROGRAMS / "kinds.c")
     except subprocess.CalledProcessError:
         pass
-    subprocess.run(["as", "--32", "-o", at / "bits32.o", PROGRAMS / "bits32.s"], check=True)
-    subprocess.run(["ld", "-m", "elf_i386", "-o", at / "bits32", at / "bits32.o"], check=True)
-    made["bits32"] = at / "bits32"
+    if machine.MACHINE == "x86_64":
+        subprocess.run(["as", "--32", "-o", at / "bits32.o", PROGRAMS / "bits32.s"], check=True)
+        subprocess.run(["ld", "-m", "elf_i386", "-o", at / "bits32", at / "bits32.o"], check=True)
+        made["bits32"] = at / "bits32"
+    else:
+        made["bits32"] = arm32(at / "bits32")
     if shutil.which("go"):
         subprocess.run(
             ["go", "build", "-o", at / "go_cat", "."],
@@ -282,7 +312,7 @@ def test_a_process_that_has_no_library_takes_no_time_for_ctypes():
 def test_watch_library_is_the_compiled_source(library: str, tmp_path: pathlib.Path):
     if os.environ.get("WATCH_LIBRARY"):
         pytest.skip("another build of the library is under test")
-    flags = shlex.split((CRATE / "watch/cflags").read_text())
+    flags = machine.cflags()
     subprocess.run(
         ["cc", *flags, "-o", tmp_path / "watch.so", "watch/watch.c"], cwd=CRATE, check=True
     )
@@ -497,19 +527,21 @@ WALKS = ("ftw", "ftw64", "nftw", "nftw64", "old_nftw", "old_nftw64", "fts_read",
 
 @pytest.mark.parametrize(
     "function",
-    [
-        "opendir",
-        "fdopendir",
-        "scandir",
-        "scandir64",
-        "scandirat",
-        "glob",
-        "glob64",
-        "old_glob",
-        "old_glob64",
-        "getdents64",
-        *WALKS,
-    ],
+    machine.calls(
+        [
+            "opendir",
+            "fdopendir",
+            "scandir",
+            "scandir64",
+            "scandirat",
+            "glob",
+            "glob64",
+            "old_glob",
+            "old_glob64",
+            "getdents64",
+            *WALKS,
+        ]
+    ),
 )
 def test_a_listing_is_noted(function: str, stage: Stage, programs, tmp_path: pathlib.Path):
     (tmp_path / "folder/sub").mkdir(parents=True)
@@ -609,7 +641,7 @@ def test_two_names_that_were_swapped_are_both_written(stage: Stage, programs, tm
 
 
 @uses("link", "linkat", "syscall")
-@pytest.mark.parametrize("how", ["link", "linkat", "syscall-link", "syscall-linkat"])
+@pytest.mark.parametrize("how", machine.calls(["link", "linkat", "syscall-link", "syscall-linkat"]))
 def test_a_hard_link_hands_on_the_file_that_it_gives_a_new_name(
     how: str, stage: Stage, programs, tmp_path: pathlib.Path
 ):
@@ -628,15 +660,17 @@ def test_a_hard_link_hands_on_the_file_that_it_gives_a_new_name(
 @uses("rename", "renameat", "renameat2", "syscall")
 @pytest.mark.parametrize(
     "how",
-    [
-        "rename",
-        "renameat",
-        "renameat2",
-        "syscall-rename",
-        "syscall-renameat",
-        "syscall-renameat2",
-        "renameat2-exchange",
-    ],
+    machine.calls(
+        [
+            "rename",
+            "renameat",
+            "renameat2",
+            "syscall-rename",
+            "syscall-renameat",
+            "syscall-renameat2",
+            "renameat2-exchange",
+        ]
+    ),
 )
 def test_a_rename_hands_on_the_old_name_before_it_takes_it_away(
     how: str, stage: Stage, programs, tmp_path: pathlib.Path
@@ -720,7 +754,7 @@ MAKE_A_NAME = (
 
 
 @pytest.mark.parametrize(
-    "function", [*MAKE_A_FILE, "mkdir", "mkdirat", "syscall-mkdir", *MAKE_A_NAME]
+    "function", machine.calls([*MAKE_A_FILE, "mkdir", "mkdirat", "syscall-mkdir", *MAKE_A_NAME])
 )
 def test_the_names_from_before_a_new_one_are_noted(
     function: str, stage: Stage, programs, makes: pathlib.Path
@@ -734,8 +768,10 @@ def test_the_names_from_before_a_new_one_are_noted(
 
 @pytest.mark.parametrize(
     "function",
-    "unlink unlinkat remove rmdir rename renameat renameat2 syscall-unlink syscall-unlinkat "
-    "syscall-rmdir syscall-rename syscall-renameat2".split(),
+    machine.calls(
+        "unlink unlinkat remove rmdir rename renameat renameat2 syscall-unlink syscall-unlinkat "
+        "syscall-rmdir syscall-rename syscall-renameat2".split()
+    ),
 )
 def test_the_names_from_before_one_is_taken_away_are_noted(
     function: str, stage: Stage, programs, makes: pathlib.Path
@@ -844,6 +880,8 @@ def test_a_relative_name_in_the_root(stage: Stage, programs, tmp_path):
 
 @uses("old_realpath", "old_posix_spawn", "old_posix_spawnp")
 def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, tmp_path):
+    if reason := machine.missing("old_realpath"):
+        pytest.skip(reason)
     (tmp_path / "file.txt").write_text("")
     (tmp_path / "script").write_text("true\n")
     (tmp_path / "script").chmod(0o755)
@@ -881,7 +919,7 @@ SYSCALLS = {
 }
 
 
-@pytest.mark.parametrize("how", sorted(SYSCALLS))
+@pytest.mark.parametrize("how", machine.calls(sorted(SYSCALLS)))
 @uses("syscall")
 def test_syscall_with_a_number_of_these_calls_is_noted(
     how: str, stage: Stage, programs, tmp_path: pathlib.Path
@@ -1055,7 +1093,9 @@ def test_a_program_that_can_not_be_heard_is_named(
         programs[kind],
         "cat",
         tmp_path / "file.txt",
-        check=kind != "musl",
+        # One for musl or of 32 bits can fail to start (no loader of musl, or a processor for arm64 without the mode
+        # of 32 bits, as Neoverse V2): it is named all the same.
+        check=kind != "musl" and (kind != "bits32" or starts(programs[kind])),
         env={"ASAN_OPTIONS": "detect_leaks=0"},
     )
     assert stage.kinds("U") == [f"{programs[kind]}: {KINDS[kind]}"]
@@ -1153,7 +1193,10 @@ def test_a_library_with_own_calls_loaded_by_the_stage_is_named(
 def test_the_mark_is_found_wherever_it_stands(tmp_path: pathlib.Path):
     looks = compile_c(tmp_path / "looks", PROGRAMS / "mark_places.c")
     done = subprocess.run([looks], capture_output=True, text=True)
-    assert (done.returncode, done.stdout) == (0, f"{sum(range(1, 75))}\n")
+    # Each place of the mark from 7 bytes to 80 on x86-64; on arm64, where each instruction is a word of 4 bytes at an
+    # address that is a multiple of 4, from 8 bytes to 80.
+    places = {"x86_64": sum(range(1, 75)), "aarch64": sum(range(1, 20))}[machine.MACHINE]
+    assert (done.returncode, done.stdout) == (0, f"{places}\n")
 
 
 def installed(path: str) -> bool:
@@ -1637,7 +1680,7 @@ def standalone_python() -> str | None:
         return given
     for found in sorted(
         pathlib.Path.home().glob(
-            ".local/share/uv/python/cpython-3.1*-linux-x86_64-gnu/bin/python3.1?"
+            f".local/share/uv/python/cpython-3.1*-linux-{machine.MACHINE}-gnu/bin/python3.1?"
         )
     ):
         if (
@@ -1871,7 +1914,7 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     refused = subprocess.run([*fixed, "true"], capture_output=True, text=True)
     if refused.returncode != 0:
         pytest.skip(f"setarch -R is refused here: {refused.stderr.strip()[-200:]}")
-    flags = shlex.split((CRATE / "watch/cflags").read_text())
+    flags = machine.cflags()
     built = tmp_path / "watch-tsan.so"
     subprocess.run(
         ["cc", *flags, "-fsanitize=thread", "-o", built, "watch/watch.c"], cwd=CRATE, check=True
@@ -2258,7 +2301,27 @@ def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
     stood_in = set(re.findall(r"(?<!#define )STAND\((\w+),", source))
     assert stood_in, "no STAND( in watch.c"
-    assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
+    here = {row.split(" ")[0] for row in rows() if not machine.missing(row.split(" ")[0])}
+    assert sorted(stood_in - {name.split("-")[0] for name in here}) == []
+
+
+def test_what_arm64_has_not_is_named_alike_in_c_and_in_python():
+    """The calls that tests/machine.py skips on arm64 are those that the programs leave out there: the old system calls
+    of programs/machine.h, and the rows of cells.c under `#if BEFORE_2_17`."""
+    header = (PROGRAMS / "machine.h").read_text()
+    assert (
+        sorted(set(re.findall(r"^#define SYS_(\w+) -1$", header, re.M)) ^ machine.NOT_ON_ARM64)
+        == []
+    )
+    text = (PROGRAMS / "cells.c").read_text()
+    blocks = re.findall(r"^#if BEFORE_2_17\n(.*?)^#endif", text, re.M | re.S)
+    assert (
+        sorted(
+            {function for block in blocks for _, function, _, _ in ROW.findall(block)}
+            ^ machine.BEFORE_2_17
+        )
+        == []
+    )
 
 
 @pytest.fixture(scope="session")
@@ -2337,7 +2400,13 @@ class NotNoted(Exception):
 @pytest.mark.parametrize(
     ("row", "function", "also"),
     [
-        pytest.param(row, row.split(" ")[0].split("-")[0], ALSO.get(row, ""), id=row)
+        pytest.param(
+            row,
+            row.split(" ")[0].split("-")[0],
+            ALSO.get(row, ""),
+            id=row,
+            marks=machine.marks(row.split(" ")[0]),
+        )
         for row in rows()
     ],
 )
@@ -2380,6 +2449,7 @@ def test_a_cell_of_the_table(
         if (place / "closed").exists():
             (place / "closed").chmod(0o755)
     (answers, variables), (heard_answers, heard_variables) = got(bare), got(heard)
+    assert answers != ["exit 2"], "cells.c has no such row on this machine"
     assert heard_answers == answers
     assert sorted({name for _, name, _ in variables ^ heard_variables}) == [], (
         "variables that differ with the library"
