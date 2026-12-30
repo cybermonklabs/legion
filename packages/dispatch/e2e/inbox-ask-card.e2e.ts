@@ -1,5 +1,5 @@
 /** @stack real the card draws the server's ask, its thread, its issue and its approval request */
-import { type FakeSession, setLiveSessions } from "./agents";
+import { type FakeSession, setLiveSessions, setSessionSendState } from "./agents";
 import {
   answerAsk,
   createAsk,
@@ -25,7 +25,7 @@ import { recordClipboard } from "./clipboard";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
-import { drawer } from "./inbox-drawer";
+import { attachShot, drawer } from "./inbox-drawer";
 import {
   DONE,
   dragDividerTo,
@@ -2379,6 +2379,64 @@ for (const type of CARD_TYPES) {
       await expect(foot.getByText("Reply sent")).toHaveCount(0);
     });
   }
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one thread to an agent seeded, then three replies sent from its foot.
+  test(`at ${width} px a reply to an agent says Reply sent only once the agent's session took it, and else that it waits or why it failed`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "HOLD", name: "Hold" });
+    const issue = await createIssue({ project: "HOLD", title: "Lease handover" });
+    const root = await createMessage(issue.key, {
+      body: "Which mirror holds the lease?",
+      delivery: "steer",
+      target: `session:${THREAD_SESSION.session_id}`,
+    });
+    await createMessage(issue.key, { body: "The second one.", in_reply_to: root.id }, asSession());
+    const card = await openType(page, width, {
+      card: "article[data-inbox-thread-card]",
+      row: replyRowId(root.id),
+    });
+    const foot = heldFoot(card);
+    const said = foot.getByRole("status");
+    const send = async (body: string) => {
+      await foot.getByRole("textbox").fill(body);
+      await expect(said.filter({ hasText: /\S/ })).toHaveCount(0);
+      await foot.getByRole("button", { name: /^(Reply|Send)$/ }).click();
+      await expect(foot.getByRole("textbox")).toHaveValue("");
+    };
+    const expectWhole = async (words: string | RegExp) => {
+      const line = said.filter({ hasText: words });
+      await expect(line).toBeVisible();
+      await expect(said.filter({ hasText: "Reply sent" })).toHaveCount(0);
+      expect(
+        await line.evaluate((node) => {
+          const { left, right } = node.getBoundingClientRect();
+          return {
+            cut: node.scrollWidth - node.clientWidth,
+            inside: left >= 0 && right <= window.innerWidth,
+          };
+        }),
+        "the whole line is drawn"
+      ).toEqual({ cut: 0, inside: true });
+    };
+
+    await send("Keep it there.");
+    await expect(said.filter({ hasText: "Reply sent" })).toBeVisible();
+
+    await setSessionSendState(THREAD_SESSION.session_id, "stopped");
+    await send("Hand it back tonight.");
+    await expectWhole(
+      /^Queued: .+ is stopped; it gets the message if it runs again within 72 hours$/
+    );
+    await attachShot(page, test.info(), `reply-queued-${width}`);
+
+    await setLiveSessions([{ ...THREAD_SESSION, capabilities: ["btw"] }]);
+    await send("Then tell the ledger.");
+    await expectWhole(/^Failed: .*does not advertise steer/);
+  });
 }
 
 // SLOW(>=2s): one snoozed question, read beside the list and then in the drawer.

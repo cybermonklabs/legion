@@ -13,7 +13,7 @@ import {
   secondaryButtonText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { type AgentPart, AgentParts } from "../refs/AgentName";
+import { type AgentPart, AgentParts, sessionPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
 import {
@@ -124,6 +124,16 @@ function deliveryHeadline(
   }
   if (delivery?.duplicate === true) return { parts: [duplicateText], asking: false };
   return { parts: ["Sent to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
+}
+
+export function unsentParts(
+  deliveries: readonly TargetedMessageAttempt[]
+): readonly AgentPart[] | undefined {
+  const latest = deliveries.at(-1);
+  if (latest === undefined || (latest.state === "sent" && latest.withdrawnAt == null)) {
+    return undefined;
+  }
+  return deliveryHeadline(undefined, latest, latest.targetName ?? sessionPart(null), false).parts;
 }
 
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
