@@ -708,13 +708,17 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 	if err := checkRecipient(); err != nil {
 		return err
 	}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
-		return err
+	for {
+		if err := m.awaitGrantWriters(ctx, grantID, checked.enrollmentID); err != nil {
+			return err
+		}
+		if err := checkRecipient(); err != nil {
+			return err
+		}
+		if err := m.auditGrantUsed(ctx, grantID, checked, use, read); !errors.Is(err, errGrantRowBusy) {
+			return err
+		}
 	}
-	if err := checkRecipient(); err != nil {
-		return err
-	}
-	return grantReleaseLive(ctx, m.Store.Pool, grantID, checked.enrollmentID)
 }
 
 // grantLocations is the target granted names recorded, as the request signed it

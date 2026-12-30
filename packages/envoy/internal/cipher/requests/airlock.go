@@ -1216,12 +1216,12 @@ type AirlockSecret struct {
 // AirlockConnection has already checked that the grant and its enrollment are live. A grant the
 // checks refuse is ended exactly as Values ends it, since they are the same checks, and a grant
 // whose chain fails is logged as Values logs it, under at=airlock (GrantChainInvalidMessage),
-// since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does. Its checks end
-// with the transaction that writes its grant.used row (auditGrantUsed), the recipient check after
-// it, and a last read of the grant's liveness (auditRelease): a grant that ended while its values
-// were minted writes no row, and one that ended while that recipient check waited on the worker
-// is refused too; each answers ErrGrantNotLive and gives back what the read minted, so nothing
-// minted for an ended grant stays live with nobody holding it.
+// since the proxy refuses it GRANT_CHAIN_INVALID as the session's release does. The last of its
+// checks is the transaction that writes its grant.used row (auditGrantUsed), after a wait for every
+// writer of the grant's row and a recipient check that follows that wait (auditRelease): a grant
+// that ended while its values were minted or while that check ran writes no row, answers
+// ErrGrantNotLive, and gives back what the read minted, so nothing minted for an ended grant stays
+// live with nobody holding it.
 //
 // It is fenced as Values is (Values, preflight, auditGrantUsed): every check and end runs under
 // the one set it captured and only while that set is the committed head's, with the head's shared
