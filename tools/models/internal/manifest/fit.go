@@ -956,19 +956,30 @@ func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, 
 		s.series(bounds, faulted)
 	}
 	testing := func() {
-		var tests []GoTest
+		// The runner runs the Go tests of one module, package and tag set in series, in one tree;
+		// only separate groups run side by side.
+		var groups [][]time.Duration
 		if goTests {
+			shared := map[[3]string]int{}
 			for _, test := range m.GoTests {
-				if named(test) {
-					tests = append(tests, test)
+				if !named(test) {
+					continue
 				}
+				key := [3]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
+				group, ok := shared[key]
+				if !ok {
+					group = len(groups)
+					shared[key] = group
+					groups = append(groups, nil)
+				}
+				groups[group] = append(groups[group], leanGoChecks(test, "")...)
 			}
 		}
-		tested := s.countdown(len(tests), fuzzing)
-		p := s.newPool(1, len(tests))
-		for _, test := range tests {
+		tested := s.countdown(len(groups), fuzzing)
+		p := s.newPool(1, len(groups))
+		for _, bounds := range groups {
 			p.add(func(done func()) {
-				s.series(leanGoChecks(test, ""), func() {
+				s.series(bounds, func() {
 					done()
 					tested()
 				})
