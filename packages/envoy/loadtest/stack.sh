@@ -756,7 +756,7 @@ start_nats() {
   wait_for "NATS /varz to name the stack" 30 nats "$log" nats_named
   set_pid nats "$(pid_of nats)"
   note "nats pid $(pid_of nats) on 127.0.0.1:$(port nats), monitor $(port nats_monitor), store $store"
-  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" >"$LOGS/fixturebuckets.out" 2>&1 ||
+  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" -private-projects >"$LOGS/fixturebuckets.out" 2>&1 ||
     die "fixturebuckets could not provision NATS on 127.0.0.1:$(port nats); see $LOGS/fixturebuckets.out"
 }
 

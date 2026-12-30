@@ -110,7 +110,7 @@ trap cleanup EXIT
 pids+=($!)
 provisioned=false
 for _ in $(seq 1 30); do
-  if "$bin/fixturebuckets" -url "nats://127.0.0.1:$nats_port" >"$run/fixturebuckets.log" 2>&1; then provisioned=true; break; fi
+  if "$bin/fixturebuckets" -url "nats://127.0.0.1:$nats_port" -private-projects >"$run/fixturebuckets.log" 2>&1; then provisioned=true; break; fi
   sleep 1
 done
 [ "$provisioned" = true ] || die "fixturebuckets could not provision NATS (see $run/fixturebuckets.log)"
