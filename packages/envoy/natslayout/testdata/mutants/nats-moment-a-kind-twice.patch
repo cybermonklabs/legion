@@ -1,0 +1,16 @@
+# nats-moment-a-kind-twice: the setting takes a kind twice, and which of its two words holds is nobody's to tell.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_kind_twice
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_kind_with_a_moment_and_without
+# must fail: TestNATSCalloutSettings/changed_kinds_with_a_kind_with_a_moment_there_and_one_back
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -135,7 +135,7 @@
+ 		if !slices.Contains(known, kind) {
+ 			return Kinds{}, fmt.Errorf("natslayout: %s names %q, which is no kind with an account of its own; the kinds, with a space between them, are %s", KindsVariable, text, strings.Join(known, " "))
+ 		}
+-		if slices.ContainsFunc(k.words, func(other kindWord) bool { return other.kind == kind }) {
++		if slices.ContainsFunc(k.words, func(other kindWord) bool { return other.kind == "" }) {
+ 			return Kinds{}, fmt.Errorf("natslayout: %s names %s twice", KindsVariable, kind)
+ 		}
+ 		if timed {

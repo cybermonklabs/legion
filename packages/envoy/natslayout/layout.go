@@ -236,7 +236,7 @@ type Layout struct {
 // Place is the account the layout places o in while changed are the kinds that have changed over:
 // its placement's once changed names o's kind, or whatever changed names for a placement that
 // always holds, and CalloutAccount for every other, which is "" with no layout.
-func (l Layout) Place(o Occupant, changed Kinds) string {
+func (l Layout) Place(o Occupant, changed Changed) string {
 	i := slices.IndexFunc(l.Placements, func(p Placement) bool { return p.Occupant == o })
 	if i >= 0 && (l.Placements[i].Always || changed.Has(o.Kind)) {
 		return l.Placements[i].Account
