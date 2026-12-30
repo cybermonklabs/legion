@@ -42,6 +42,7 @@ type specs struct {
 	copies                  *instructionsCopies
 	planGuidance            string
 	secrets                 map[string]string
+	modelKeyCommand         string
 	prompts                 *prompts.Composer
 	gitBase                 string
 	models                  []string
@@ -101,6 +102,12 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	spec.KeepIssueVolume = kept
+	if spec.Backend == runtime.BackendClaude && s.modelKeyCommand != "" {
+		if spec.Secrets == nil {
+			spec.Secrets = make(map[string]string)
+		}
+		spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = s.modelKeyCommand
+	}
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
