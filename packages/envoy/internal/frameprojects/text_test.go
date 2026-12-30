@@ -40,6 +40,7 @@ func TestTheTextAloneSaysWhichProjectsARoleMessageNames(t *testing.T) {
 		{"an agent subject under a mark", []byte(`{"topic":"` + agent + `","role":"PRIV.reviewer"}`), []string{"PRIV"}, nil},
 		{"a worker's role on another project's issue", []byte(`{"topic":"` + agent + `","role":"legion-acme-priv-7-tester"}`), []string{"ACME", "PRIV"}, nil},
 		{"an issue's topic", []byte(`{"topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created"}`), []string{"PRIV"}, nil},
+		{"a private record's topic", []byte(`{"topic":"private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"}`), []string{"PRIV"}, nil},
 		{"an agent subject and no mark", []byte(`{"topic":"notifications.agent.PRIV.ses_v","source":"agent"}`), nil, nil},
 		{"a mark that stands twice", []byte(`{"topic":"` + lane + `","role":"ACME.reviewer","role":"PRIV.reviewer"}`), nil, roleframe.ErrAmbiguousKey},
 		{"a mark that is no text", []byte(`{"topic":"` + agent + `","role":7}`), nil, roleframe.ErrUnreadable},

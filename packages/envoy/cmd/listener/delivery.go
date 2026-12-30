@@ -64,6 +64,7 @@ type listenerDeliveryHandlerConfig struct {
 	originsDropped             *metrics.FixedCounter
 	mailList                   *mailList
 	edge                       *edgeGrant
+	private                    *privateProjects
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
@@ -71,7 +72,6 @@ type listenerDeliveryHandlerConfig struct {
 	sessions                   *session.SessionRegistry
 	sessionAccess              *bus.DispatchSessionAccess
 	privacy                    *privacyAnswer
-	private                    *privateProjects
 	waiting                    *waitingItems
 	followedWakes              *followedWakeMemo
 	reports                    *reportKeeper

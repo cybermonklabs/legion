@@ -313,15 +313,24 @@ func OperatorUser(storeAccount string) string {
 	return natscred.OperatorUserPrefix + AccountWord(storeAccount)
 }
 
-// OperatorUsers are the operator users of every store account of every declared step.
-func OperatorUsers() []string {
-	var users []string
+// StoreAccountWords are the words (AccountWord) of every store account of every declared step.
+func StoreAccountWords() []string {
+	var words []string
 	for _, step := range []Step{StepFirstHold, StepContainment} {
 		for _, account := range storeAccountsOf(step) {
-			if user := OperatorUser(account); !slices.Contains(users, user) {
-				users = append(users, user)
+			if word := AccountWord(account); !slices.Contains(words, word) {
+				words = append(words, word)
 			}
 		}
+	}
+	return words
+}
+
+// OperatorUsers are the operator users of every store account of every declared step.
+func OperatorUsers() []string {
+	users := StoreAccountWords()
+	for i, word := range users {
+		users[i] = natscred.OperatorUserPrefix + word
 	}
 	return users
 }

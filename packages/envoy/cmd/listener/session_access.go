@@ -158,9 +158,9 @@ func (r *receivingReports) finish(sessionID string, credential listenerwire.Sess
 
 func receivingCredential(r *http.Request) listenerwire.SessionCredential {
 	caller, broker := brokerCaller(r)
-	credential := listenerwire.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r), Broker: broker}
-	if (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1 {
-		credential.HeldTo = caller.Projects[0]
+	credential := listenerwire.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r).Named, Broker: broker}
+	if (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(credential.Projects) == 1 {
+		credential.HeldTo = credential.Projects[0]
 	}
 	return credential
 }
@@ -362,18 +362,18 @@ func (cfg listenerDeliveryHandlerConfig) judgeKeptRecipient(ctx context.Context,
 }
 
 func (cfg listenerDeliveryHandlerConfig) judgePrivateProjects(sessionID string, item contracts.Envelope, origin string) (recipientOutcome, error) {
-	if cfg.private == nil && cfg.recipientAccess().public() {
+	subject := contracts.LegacyAgentSubject(sessionID)
+	record := privateSubject(subject, origin) != ""
+	if cfg.private == nil && !record && cfg.recipientAccess().public() {
 		return recipientAllowed, nil
 	}
 	data, err := json.Marshal(item)
 	if err != nil {
 		return recipientUndecided, err
 	}
-	verdict := cfg.private.withholds(cfg.sessions, sessionID, func() copyScope {
-		scope := copyScopeOf(sessionID, contracts.LegacyAgentSubject(sessionID), origin, data)
-		scope.dispatchJudges = cfg.dispatchJudges()
-		return scope
-	})
+	scope := copyScopeOf(sessionID, subject, origin, data)
+	scope.dispatchJudges = cfg.dispatchJudges()
+	verdict := cfg.private.withholds(cfg.sessions, scope)
 	switch verdict.action {
 	case framePass:
 		return recipientAllowed, nil
@@ -396,7 +396,7 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 			return framePasses()
 		}
 		source, _, sourceErr := roleframe.Field(msg.Data, "source")
-		if sourceErr != nil || source == "dispatch" || strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix) {
+		if sourceErr != nil || source == "dispatch" || strings.HasPrefix(contracts.PublicForm(msg.Subject), bus.DispatchTopicPrefix) {
 			return frameGivesBack()
 		}
 		return framePasses()
@@ -433,9 +433,9 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 func followsDispatchTopic(sessionID string, msg bus.SessionMessage) bool {
 	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
 	if origin != msg.Subject && !contracts.UnderPerSessionFormPrefix(origin) {
-		return strings.HasPrefix(origin, bus.DispatchTopicPrefix)
+		return strings.HasPrefix(contracts.PublicForm(origin), bus.DispatchTopicPrefix)
 	}
-	return strings.HasPrefix(msg.Subject, bus.DispatchTopicPrefix) && !ownPerSessionForm(msg.Subject, sessionID)
+	return strings.HasPrefix(contracts.PublicForm(msg.Subject), bus.DispatchTopicPrefix) && !ownPerSessionForm(msg.Subject, sessionID)
 }
 
 func ownPerSessionForm(subject, sessionID string) bool {

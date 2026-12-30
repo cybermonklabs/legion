@@ -7,6 +7,7 @@ depends_on:
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-pmdoc: build
   dispatch-search: build
   dispatch-store: build
@@ -23,6 +24,8 @@ paths:
   - packages/envoy/cmd/dispatch/settings_command_bar.go
   - packages/envoy/cmd/dispatch/settings_decision.go
   - packages/envoy/cmd/dispatch/settings_command_bar_test.go
+  - packages/envoy/cmd/dispatch/boot_config_going.go
+  - packages/envoy/cmd/dispatch/settings_decision_test.go
   - packages/envoy/internal/dispatch/api/deps_going.go
   - packages/envoy/internal/dispatch/api/core/deps_going.go
   - packages/envoy/internal/dispatch/api/server_going_state.go

@@ -172,6 +172,84 @@ func TestAnUnsettledReportLeavesTheNextListenerToReportTheCredential(t *testing.
 	}
 }
 
+// TestARegistrationWithFewerProjectsReportsItsOwnCredential: the use of a credential with three
+// projects is reported and stored so. A registration whose token names two of them narrows the stored
+// credential to those two before it is admitted, and still reports the use of its own.
+func TestARegistrationWithFewerProjectsReportsItsOwnCredential(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	reported := make(chan listenerwire.SessionCredential, 4)
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil {
+			reported <- request.Credential.Clone()
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	credential := func(projects ...string) listenerwire.SessionCredential {
+		return listenerwire.SessionCredential{Person: "outside@example.com", Projects: projects, Broker: true}
+	}
+	register := func(what string, projects ...string) {
+		t.Helper()
+		token := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", projects...)
+		requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, what)
+		awaitReceivingReports(t, rig)
+	}
+	wide, narrow := []string{"INFRA", "OPS", "PRIV"}, []string{"INFRA", "OPS"}
+	register("the registration with three projects", wide...)
+	register("the heartbeat that stores its report", wide...)
+	if got := testwait.Receive(t, "the report of three projects", reported); !got.Equal(credential(wide...)) {
+		t.Fatalf("the first registration reported %+v, want %+v", got, credential(wide...))
+	}
+	if entry, _ := rig.deps.sessions.Lookup(privIntruder); entry.Receiving == nil || !entry.Receiving.Settled || len(reported) != 0 {
+		t.Fatalf("precondition: the entry receives under %+v with %d reports more, want one report, stored", entry.Receiving, len(reported))
+	}
+
+	register("the registration with two projects", narrow...)
+
+	select {
+	case got := <-reported:
+		if !got.Equal(credential(narrow...)) {
+			t.Errorf("the registration with two projects reported %+v, want %+v", got, credential(narrow...))
+		}
+	default:
+		t.Error("the registration with two projects reported no use of its credential")
+	}
+}
+
+func TestARegistrationRefusedAfterItsAdmissionReportsNoUse(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	var withoutToken atomic.Int32
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil && !request.Credential.Broker {
+			withoutToken.Add(1)
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+	})
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, privTopic), http.StatusOK, "the registration with a token")
+	records, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := records.Delete(privOwner); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, sessionID string
+		status          int
+		reports         int32
+	}{
+		{"a registration without a token over the token's entry", privOwner, http.StatusForbidden, 0},
+		{"control: one of a new session", "ses_registers_without_a_token", http.StatusOK, 1},
+	} {
+		requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(row.sessionID, "epoch-1")), row.status, row.name)
+		awaitReceivingReports(t, rig)
+		if got := withoutToken.Load(); got != row.reports {
+			t.Errorf("after %s, %d uses without a token were reported, want %d", row.name, got, row.reports)
+		}
+	}
+}
+
 func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -648,7 +726,7 @@ func TestAServiceClaimOnATokensRegistrationNeedsNoReceivingStorage(t *testing.T)
 	}{
 		{"public service", bus.PrivacyAnswerOpen, false, http.StatusOK},
 		{"restricted service", bus.PrivacyAnswerRestricted, false, http.StatusOK},
-		{"unknown service", "", false, http.StatusOK},
+		{"unknown service, whose session's project the list does not hold", "", false, http.StatusServiceUnavailable},
 		{"public broker", bus.PrivacyAnswerOpen, true, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -681,6 +759,9 @@ func TestAServiceClaimOnATokensRegistrationNeedsNoReceivingStorage(t *testing.T)
 					fmt.Sprintf(`{"session_id":%q,"role":%q}`, privIntruder, role))
 			}
 			requireStatus(t, response, row.want, "the claim with failed receiving storage")
+			if row.mode == "" {
+				requireEdgeRefusal(t, response, row.want, privateProjectsUnknown, "the claim under an unread privacy answer")
+			}
 			if row.broker && failures.Load() == 0 {
 				t.Fatal("the claim did not reach the receiving storage failure")
 			}
@@ -741,21 +822,22 @@ func TestAServiceClaimKeepsTheScopeAndCredentialOfATokensRegistration(t *testing
 	if use := testwait.Receive(t, "the report of the registration's use", uses); !use.Equal(registered) {
 		t.Errorf("the registration reported %+v, want %+v", use, registered)
 	}
-	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, privOwner, role)),
-		http.StatusOK, "the shared bearer's claim of a free role for PRIV's session")
+	claim := fmt.Sprintf(`{"session_id":%q,"role":%q}`, privOwner, role)
+	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", claim), http.StatusNotFound, "the shared bearer's claim of a free role for PRIV's session")
+	requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", claim), http.StatusOK, "Dispatch's claim of a free role for PRIV's session")
 	if holder := rig.holder(t, role); holder != privOwner {
 		t.Fatalf("the claim of %s names %q, want %s", role, holder, privOwner)
 	}
-	requireNoUse("the shared bearer's claim")
+	requireNoUse("Dispatch's claim")
 
 	entry, found, err := rig.deps.sessions.StoredByWriter(ctx, privOwner)
 	credential, recorded := entry.ReceivingCredential()
 	if err != nil || !found || !entry.BrokerToken || !slices.Equal(entry.Projects, []string{"PRIV"}) || !recorded || !credential.Equal(registered) {
-		t.Errorf("the shared bearer's claim left the registration %+v (found=%t err=%v), want its token's projects, broker mark and credential", entry, found, err)
+		t.Errorf("Dispatch's claim left the registration %+v (found=%t err=%v), want its token's projects, broker mark and credential", entry, found, err)
 	}
 	record, found, err := rig.deps.known.Read(ctx, privOwner)
 	if err != nil || !found || !record.ScopeRecorded() || !slices.Equal(record.ScopeProjects(), []string{"PRIV"}) {
-		t.Errorf("the shared bearer's claim left the known-session record %+v (found=%t err=%v), want PRIV's scope", record, found, err)
+		t.Errorf("Dispatch's claim left the known-session record %+v (found=%t err=%v), want PRIV's scope", record, found, err)
 	}
 
 	outsider, reader := rig.namedToken(privIntruder, "INFRA"), rig.personToken("ses_priv_reader", "INFRA", "PRIV")

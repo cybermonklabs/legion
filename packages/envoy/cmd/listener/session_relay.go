@@ -303,9 +303,12 @@ type sessionRelays struct {
 	forgotten                      map[string]relayReceipt
 	openReceipts, awaitingReceipts int
 	refusals                       map[string]map[relayRefusal]relayRefused
+	leftAnswers                    map[string]map[string]seqRanges
 	heldAnswers                    map[string]map[session.ExpiryKey]*heldRelayAnswer
+	waitingAnswers                 map[string]*answerBatch
 	stops                          map[string][]*stopEvidence
 	judgingAnswers                 map[string]bool
+	answerWrites                   sessionLocks
 	lines                          inflight
 	runStarts                      uint64
 
@@ -1497,6 +1500,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 		} else {
 			outcome = m.relayNATS(ctx, run)
 		}
+		if outcome != relayRewind {
+			m.forgetWithheld(run)
+		}
 		probeNext, probeWoken = false, false
 		if !run.heardAt.IsZero() && run.heardAt.Sub(run.lockedAt) >= relayRetryMax {
 			retry = relayRetryFirst
@@ -2443,6 +2449,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		return outcome
 	}
 	run.pull = pull
+	m.expiryPulls(run, pull)
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()
@@ -2561,7 +2568,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		}
 		if !found {
-			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
+			if m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent") {
+				m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
+			}
 			continue
 		}
 		if gap.owed == "" {
@@ -2782,16 +2791,29 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if m.repositories == nil {
 		return m.privateWithholds(sessionID, msg)
 	}
-	projects, admitted := m.delivery.admissions.of(sessionID)
-	if !admitted {
-		return frameHolds()
+	projects, verdict := m.edgeProjects(sessionID)
+	if verdict.action != framePass {
+		return verdict
 	}
 	scope := m.scopeOf(sessionID, msg)
-	verdict := edgeFrameVerdict(m.repositories, projects, scope)
+	verdict = edgeFrameVerdict(m.repositories, projects, scope)
 	if verdict.action == framePass && scope.text.Event != nil {
 		verdict.judgedBy = oauthwire.JoinProjects(projects)
 	}
 	return verdict
+}
+
+func (m *sessionRelays) edgeProjects(sessionID string) ([]string, frameVerdict) {
+	projects, admitted := m.delivery.admissions.of(sessionID)
+	if !admitted {
+		return nil, frameHolds()
+	}
+	if m.sessions != nil {
+		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entryScope(entry).mail().receives) {
+			return nil, frameGivesBack()
+		}
+	}
+	return projects, framePasses()
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

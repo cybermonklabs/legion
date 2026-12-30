@@ -60,7 +60,7 @@ func newAnswerHub(t *testing.T, servers int, logins map[string]natsgrant.Permiss
 	for name, grant := range logins {
 		admit(name, grant)
 	}
-	admit("the reading listener", natsgrant.Listener("reading"))
+	admit("the reading listener", natsgrant.Listener("reading", storeWords))
 	hub := &answerHub{served: func(testing.TB) {}, streams: map[string]string{}, subjects: map[string][]string{}}
 	adminURL := ""
 	if servers == 1 {
@@ -308,7 +308,7 @@ func loginsMakeAListenerReadOpen(t *testing.T, servers int, tries func(forgery) 
 		"WebhookListenerHost(login)": {"direct get", true},
 		"Measure()":                  {"direct get", false},
 	}
-	logins, err := natsgrant.Grants("login-session", []string{machine}, tableProjects, tableDaemonAccount, tableGeneration)
+	logins, err := natsgrant.Grants("login-session", []string{machine}, tableProjects, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	for _, name := range []string{"Listener(login)", "ListenerHost(login)", "Dispatch(login)"} {
 		require.Contains(t, logins, name)

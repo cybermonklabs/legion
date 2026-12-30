@@ -30,9 +30,9 @@ func newPrivacyLiveRig(t *testing.T) *edgeLiveRig {
 	}
 	rig.edgeLiveHub = startEdgeLiveHub(t, map[string]natsgrant.Permissions{
 		"edge":       edgeLiveGrant(t),
-		"shared":     natsgrant.ListenerHost("example-shared"),
+		"shared":     natsgrant.ListenerHost("example-shared", storeWords),
 		"host":       natsgrant.Host("example-host"),
-		dispatchUser: natsgrant.Dispatch(dispatchUser),
+		dispatchUser: natsgrant.Dispatch(dispatchUser, storeWords),
 		provisioner:  {Publish: []string{">"}, Subscribe: []string{">"}},
 	}, provisioner, append(bus.ListenerBuckets(), bus.PrivacyAnswerBucket))
 	answer := sessionAnswer(edgeLiveSession, "outside-person@example.test", rig.caller.JKT())

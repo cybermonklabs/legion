@@ -130,10 +130,10 @@ func (projection DispatchEventProjection) Needed() bool { return projection != "
 // It may change the decoded fields, not stored, the JSON they were decoded from, whose member
 // order the replacement keeps. An event of any kind has its references_changed filtered, and the
 // member goes with its last entry: the event of a text that names no item has none. The members
-// that say that a list was cut go too, unless the reader sees every project.
+// that say that a list was cut go too, unless seesCutReferences answers that the reader sees every project.
 // RedactDispatchActors hides the session actors.
-func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource, seesUnplaced func() bool) (json.RawMessage, error) {
-	referencesHidden, err := redactEventReferences(payload, sees, seesUnknownReplySource, seesUnplaced)
+func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource, seesCutReferences, seesUnplaced func() bool) (json.RawMessage, error) {
+	referencesHidden, err := redactEventReferences(payload, sees, seesCutReferences, seesUnplaced)
 	if err != nil {
 		return nil, err
 	}
@@ -348,19 +348,14 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	return changed, nil
 }
 
-// HideReferenceCuts takes out of a payload what says that it does not list all of an event's items, unless seesEverything,
-// which it asks only about such a payload. It reports a change.
-func HideReferenceCuts(payload map[string]json.RawMessage, seesEverything func() bool) bool {
-	if _, cut := payload[referencesChangedTruncated]; !cut || seesEverything != nil && seesEverything() {
-		return false
+func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesCutReferences, seesUnplaced func() bool) (bool, error) {
+	allowed := func(answer func() bool) bool { return answer != nil && answer() }
+	changed := false
+	if _, cut := payload[referencesChangedTruncated]; cut && !allowed(seesCutReferences) {
+		delete(payload, referencesChangedTruncated)
+		delete(payload, referencesChangedTruncatedKinds)
+		changed = true
 	}
-	delete(payload, referencesChangedTruncated)
-	delete(payload, referencesChangedTruncatedKinds)
-	return true
-}
-
-func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool, seesEverything, seesUnplaced func() bool) (bool, error) {
-	changed := HideReferenceCuts(payload, seesEverything)
 	raw := payload[referencesChanged]
 	if len(raw) == 0 {
 		return changed, nil
@@ -379,7 +374,7 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 			return false, fmt.Errorf("reference change has no kind")
 		}
 		if !slices.ContainsFunc(reference.NamedProjects(), func(project string) bool {
-			return project == "" && (seesUnplaced == nil || !seesUnplaced()) || project != "" && !sees(project)
+			return project == "" && !allowed(seesUnplaced) || project != "" && !sees(project)
 		}) {
 			kept = append(kept, value)
 		}
