@@ -92,7 +92,7 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
-var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
+var MeOfForTest = meOf
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
@@ -137,6 +137,8 @@ type ReadWritesForTest = readWrites
 type ReferenceRowV2ForTest = referenceRowV2
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
+
+var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
 var RequestKeyExpiredForTest = requestKeyExpired
 
@@ -209,6 +211,8 @@ var ServerReadV2BodyForTest = (*server).readV2Body
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+
+var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
