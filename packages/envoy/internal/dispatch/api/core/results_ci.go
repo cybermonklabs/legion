@@ -401,6 +401,9 @@ func (c *ComparisonReader) readCIEvidence(ctx context.Context, asked []cievents.
 		_, held := c.ciEvidence[ciHeadKeyOf(head.Repo, head.SHA)]
 		return held
 	})
+	if len(missing) == 0 {
+		return
+	}
 	heads, err := c.server.Deps.CiEvidence().ReadHeads(ctx, missing)
 	for index, head := range missing {
 		read := ciEvidenceObservation{err: err}
