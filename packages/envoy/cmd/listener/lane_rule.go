@@ -79,14 +79,17 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	stored, err := storedMessageOn(ctx, cfg.laneReader(), message.subject, message.storedSeq())
 	if err != nil {
 		line, again := laneReadAgainLine, message.metadata == nil || !cfg.lastTry(message)
-		if again {
-			cfg.messagesNAKed.Inc()
-		} else {
+		if !again {
 			line = laneReadGivenUpLine
 		}
 		cfg.logger.Warn(line,
 			slog.String("session_id", session), slog.String("subject", message.subject), slog.Uint64("stream_seq", message.storedSeq()), slog.String("error", err.Error()))
-		message.finalize(again)
+		if !again {
+			message.answer(durableGiveUp, 0)
+			return true
+		}
+		cfg.messagesNAKed.Inc()
+		message.finalize(true)
 		return true
 	}
 	reason := bus.LaneMessageRefusal(stored)
