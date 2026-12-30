@@ -242,11 +242,15 @@ func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
 	return RouteRosterOrUnknown(ctx, roster, err)
 }
 
+func warnRoutesUnknown(ctx context.Context, err error) {
+	if ctx.Err() == nil {
+		slog.Warn("dispatch: routes read unknown", "error", err)
+	}
+}
+
 func RouteRosterOrUnknown(ctx context.Context, roster RouteRoster, err error) RouteRoster {
 	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: routes read unknown", "error", err)
-		}
+		warnRoutesUnknown(ctx, err)
 		roster.Answered = false
 		roster.Reason = model.RouteReasonUnreachable
 	}

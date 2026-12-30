@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -157,8 +158,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
-			unknownKey, _ := core.RenderCodeForTest(route.Version, apicode.QueryKeyUnknown, 0)
-			invalidQuery, _ := core.RenderCodeForTest(route.Version, apicode.InvalidQuery, 0)
+			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
+			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
 			if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), unknownKey)

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -605,7 +606,11 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+}
+
+type okAnswer struct {
+	OK bool `json:"ok"`
 }
 
 type whoamiAnswer struct {
@@ -1048,16 +1053,21 @@ func contentType(path string) string {
 }
 
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
-	code, status, hint := apicode.NotFound.V1Name(), apicode.NotFound.V1Status(), "GET /api/v1 lists every route"
-	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
+	form := routeRefusalForm(req)
+	code, hint := apicode.NotFound, "GET /api/v1 lists every route"
+	if form == apirefusal.V2 {
+		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
 	}
 	w.Header().Set("Connection", "close")
-	core.WriteJSON(w, status, map[string]string{
-		"code":  code,
-		"error": "no route for " + req.Method + " " + req.URL.Path,
-		"hint":  hint,
+	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
+		return hintedBody{Code: name, Error: "no route for " + req.Method + " " + req.URL.Path, Hint: hint}
 	})
+}
+
+type hintedBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	Hint  string `json:"hint"`
 }
 
 func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
@@ -1169,7 +1179,8 @@ const (
 
 var apiV2Roots = []string{"/api/v2"}
 
-// RefuseWhileStarting answers an application request before the server opens its routes.
+// RefuseWhileStarting answers an application request before the server opens its routes, and after
+// a stop has closed them.
 func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
 }
@@ -1179,11 +1190,14 @@ func writeCodeError(w http.ResponseWriter, status int, message, code string) {
 }
 
 func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code, message string) {
-	name, status := code.V1Name(), code.V1Status()
+	apirefusal.Write(w, req, routeRefusalForm(req), code, message)
+}
+
+func routeRefusalForm(req *http.Request) apirefusal.Form {
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		name, status = code.Name(), code.Status()
+		return apirefusal.V2
 	}
-	writeCodeError(w, status, message, name)
+	return apirefusal.V1
 }
 
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)

@@ -3671,6 +3671,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil
 	})
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
+		process.awaitLinesQueuedSoFar(t)
 		if failed := strings.Count(process.Output.String(), "suggestion outcome sweep failed"); failed != 0 {
 			t.Errorf("process %s logged %d failed suggestion-outcome passes:\n%s", name, failed, process.Output.String())
 		}

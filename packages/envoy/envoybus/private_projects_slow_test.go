@@ -32,16 +32,12 @@ func TestMain(m *testing.M) {
 
 func TestSixtyLostCommittedEntriesContinueWithoutTheNormalInterval(t *testing.T) {
 	t.Parallel()
-	testSixtyLostEntries(t, false)
+	testSixtyLostEntries(t, nil)
 }
 
-func TestSixtyLostEntriesRepairARestoreWhileOneProjectStaysLocked(t *testing.T) {
-	t.Parallel()
-	testSixtyLostEntries(t, true)
-}
-
-func testSixtyLostEntries(t *testing.T, locked bool) {
+func testSixtyLostEntries(t *testing.T, whileLocked func(*privateprojects.Writer)) {
 	t.Helper()
+	locked := whileLocked != nil
 	hub := startPrivateProjectsHub(t, true)
 	database := storetest.Open(t)
 	ctx := testnats.Context(t)
@@ -101,6 +97,9 @@ func testSixtyLostEntries(t *testing.T, locked bool) {
 	writer := &privateprojects.Writer{
 		Bucket: bucket, DB: database.Pool, Events: broker, Admins: []string{by.ID},
 		Clock: hub.clock, Interval: time.Hour, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if locked {
+		whileLocked(writer)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})

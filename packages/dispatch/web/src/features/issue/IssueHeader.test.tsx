@@ -18,7 +18,7 @@ import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -1319,6 +1319,8 @@ test("Save route is held while the rule refuses the route, says why, and saves i
     expect(save).not.toHaveAttribute("aria-disabled");
     await view.user.type(box, "nobody{Enter}");
     expectRefused(save, routeRule);
+    await view.user.tab();
+    expect(view.q.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await view.user.click(save);
     expect(document.activeElement === save).toBe(true);
     await view.user.keyboard("{Enter}");
@@ -1329,6 +1331,8 @@ test("Save route is held while the rule refuses the route, says why, and saves i
     await view.user.type(box, "role:a");
     expect(save).not.toHaveAttribute("aria-disabled");
     expect(save).not.toHaveAttribute("title");
+    await view.user.tab();
+    expect(save).toHaveFocus();
   } finally {
     await view.finish();
   }
@@ -1349,6 +1353,7 @@ test.each([
       expect(save).not.toHaveAttribute("aria-disabled");
       view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
       expectRefused(save, reason);
+      expect(await tabComesBackTo(view.user, save)).toBe(false);
       await view.user.click(save);
       expect(save).toBeInTheDocument();
       expect(view.patch).not.toHaveBeenCalled();
@@ -1376,6 +1381,7 @@ test.each([
       const save = view.q.getByRole("button", { name });
       expect(save).toHaveAttribute("aria-disabled", "true");
       expect(save).toHaveAttribute("aria-busy", "true");
+      expect(await tabComesBackTo(view.user, save)).toBe(true);
       await view.user.click(save);
       expect(save).toBeInTheDocument();
       await view.user.type(view.q.getByRole("textbox", { name: field }), "1{Enter}");
@@ -1403,6 +1409,9 @@ test.each([
       await view.user.keyboard("{Enter}");
       await view.user.click(opener);
       expect(view.q.queryByRole("textbox", { name: "Parent" })).toBeNull();
+      expect(await tabComesBackTo(view.user, opener)).toBe(false);
+      view.rerender(<Header shown={{ ...issue, parent }} state={unpinnedState} />);
+      expect(await tabComesBackTo(view.user, opener)).toBe(true);
     } finally {
       await view.finish();
     }
