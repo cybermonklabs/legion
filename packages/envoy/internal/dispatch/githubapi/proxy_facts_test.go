@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -59,7 +58,7 @@ func (f *fakeFacts) wasAsked() []string {
 func factsRequest(client *githubapp.Client, facts Facts, cache *responseCache, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-	request = request.WithContext(githubrate.WithCaller(request.Context(), api.GitHubProxyCaller))
+	request = request.WithContext(githubrate.WithCaller(request.Context(), GitHubProxyCaller))
 	proxyREST(response, request, client, facts, cache)
 	return response
 }
