@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -57,8 +58,9 @@ func (s launchGatedStore) AdmitClaim(ctx context.Context, c supervise.Claim) (su
 
 func acceptanceArchitectInWorkflow(ctx context.Context, client dispatch.Client, issue record.Issue) (bool, error) {
 	current, err := client.IssueRow(ctx, issue.Key)
+	var refusal *dispatch.Error
 	switch {
-	case dispatch.Missing(err):
+	case errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound:
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("read Dispatch before resuming the architect of %s: %w", issue.Key, err)

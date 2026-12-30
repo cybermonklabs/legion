@@ -3,6 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,6 +179,7 @@ type releaseBootScenario int
 
 const (
 	releaseBootStaysInWorkflow releaseBootScenario = iota
+	releaseBootBacklogBeforePrediction
 	releaseBootBacklogBeforeBoot
 	releaseBootBacklogBeforeProcess
 	releaseBootBacklogAlreadyRecorded
@@ -190,6 +195,9 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 
 func TestProjectReleaseBootLeavesBackloggedAcceptanceArchitectStopped(t *testing.T) {
 	t.Parallel()
+	t.Run("Dispatch moved it before either release prediction", func(t *testing.T) {
+		testReleaseBootAtStoppedAcceptance(t, releaseBootBacklogBeforePrediction)
+	})
 	t.Run("moved before boot", func(t *testing.T) {
 		testReleaseBootAtStoppedAcceptance(t, releaseBootBacklogBeforeBoot)
 	})
@@ -261,7 +269,19 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 	}
 
 	var boot *workflowRuntime
-	var board releaseBootDispatch
+	listedRoot := dispatch.IssueSummary{Key: issue.Key, Title: issue.Title, Status: issue.Status, Rank: issue.Rank,
+		HandedOver: true, Labels: []string{"legion"}, ResolvedRepo: issue.Repo, LastSeq: 1}
+	liveRoot := listedRoot.Issue()
+	liveRoot.Project = cfg.Project
+	board := releaseBootDispatch{bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{},
+		listing: []dispatch.IssueSummary{listedRoot}, shown: map[string]dispatch.Issue{issue.Key: liveRoot}}}
+	if scenario == releaseBootBacklogBeforePrediction {
+		if held.Status != "in_progress" || !held.HandedOver {
+			t.Fatalf("the daemon records %s with legion label %t, want in_progress with its label before prediction", held.Status, held.HandedOver)
+		}
+		board.updateStanding(issue.Key, "backlog", true)
+	}
+	rig.runner.dispatch = &board
 	rig.sup.deps.CheckProcessStart = func(ctx context.Context, c supervise.Claim) error {
 		if scenario == releaseBootBacklogBeforeProcess && c.Token == architect.Token {
 			board.updateStanding(c.Issue, "backlog", true)
@@ -271,10 +291,11 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 	machine := rig.supervise(t, architect)
 	stopSet := []store.ProjectReleaseClaim{{Token: architect.Token, Tree: architect.Tree, Issue: architect.Issue, Role: architect.Role,
 		Session: architect.Session, State: supervise.StateWorking}}
-	startsIt := func(t *testing.T, lines []api.ReleasedClaim) {
+	predictsStart := func(t *testing.T, lines []api.ReleasedClaim) {
 		t.Helper()
-		if len(lines) != 1 || lines[0].Token != architect.Token || lines[0].Ended != api.ReleasedClaimStopped || !lines[0].BootStarts {
-			t.Errorf("the claim lines are %+v, want the architect's alone, ended project_release, which the next boot starts", lines)
+		want := scenario != releaseBootBacklogBeforePrediction
+		if len(lines) != 1 || lines[0].Token != architect.Token || lines[0].Ended != api.ReleasedClaimStopped || lines[0].BootStarts != want {
+			t.Errorf("the claim lines are %+v, want the architect's alone, ended project_release, with BootStarts=%t", lines, want)
 		}
 	}
 	t.Run("the dry run", func(t *testing.T) {
@@ -285,11 +306,11 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 		if err != nil || dry || !view.DryRun {
 			t.Fatalf("the dry run answered %+v, started %v, %v; want a dry run", view, dry, err)
 		}
-		startsIt(t, view.Result.Claims)
+		predictsStart(t, view.Result.Claims)
 	})
 	t.Run("the release", func(t *testing.T) {
 		released := &releaseRecord{claims: rig.sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1), stop: stopSet}
-		startsIt(t, runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) { r.bootLeaves = rig.runner.bootLeaves }).Claims)
+		predictsStart(t, runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) { r.bootLeaves = rig.runner.bootLeaves }).Claims)
 	})
 
 	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
@@ -316,19 +337,12 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 			t.Fatalf("%s has a start before boot: %+v", key, before)
 		}
 	}
-	listed := []dispatch.IssueSummary{
-		{Key: issue.Key, Title: issue.Title, Status: issue.Status, Rank: issue.Rank, HandedOver: true,
-			Labels: []string{"legion"}, ResolvedRepo: issue.Repo, LastSeq: 1},
-		{Key: control.Key, Title: control.Title, Status: control.Status, Rank: control.Rank, HandedOver: true,
-			Labels: []string{"legion"}, ResolvedRepo: control.Repo, LastSeq: 1},
-	}
-	board = releaseBootDispatch{bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, listing: listed,
-		shown: make(map[string]dispatch.Issue, len(listed))}}
-	for _, item := range listed {
-		row := item.Issue()
-		row.Project = cfg.Project
-		board.shown[item.Key] = row
-	}
+	listedControl := dispatch.IssueSummary{Key: control.Key, Title: control.Title, Status: control.Status, Rank: control.Rank,
+		HandedOver: true, Labels: []string{"legion"}, ResolvedRepo: control.Repo, LastSeq: 1}
+	liveControl := listedControl.Issue()
+	liveControl.Project = cfg.Project
+	board.listing = append(board.listing, listedControl)
+	board.shown[control.Key] = liveControl
 	switch scenario {
 	case releaseBootBacklogBeforeBoot, releaseBootBacklogAlreadyRecorded:
 		board.updateStanding(issue.Key, "backlog", true)
@@ -352,7 +366,6 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 					Actor: dispatch.Actor{Kind: "session", ID: architect.Session}}}},
 		}
 	}
-	rig.runner.dispatch = board
 	boot = &workflowRuntime{pool: rig.pool, records: rig.records, bootStore: rig.st, dispatchProject: cfg.Project,
 		engine: engine, admission: admission, handlers: handlers, log: quietLogger(), gatedSteps: engine.GatedSteps(),
 		dispatch: board, taskIssues: &taskIssueQueue{client: board}, now: rig.clock.Now,
@@ -481,5 +494,75 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 	}
 	if left := outboxRows(t, rig.pool); left != 0 {
 		t.Fatalf("once the architect is back: outbox rows left = %d, want the row finished", left)
+	}
+}
+
+func TestProjectReleaseBootDistinguishesIssueAbsenceFromABare404(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		code      string
+		wantRetry bool
+	}{
+		{name: "bare 404", wantRetry: true},
+		{name: "coded issue absence", code: dispatch.IssueNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			architect := stoppedByRelease(t, claim.RoleArchitect)
+			rig := newReleaseDeliveryRig(t, architect)
+			issue := record.Issue{Key: architect.Issue, Tree: architect.Tree, Project: "LEGION", Repo: "acme/widgets",
+				DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: "Workflow", Rank: "U", Generation: architect.ServingGeneration,
+				Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, HandedOver: true,
+				Phase: phase.Held, Hold: &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}}
+			putOutboxIssue(t, rig.pool, rig.records, issue)
+			openTree(t, rig.pool, "LEGION", issue.Tree)
+			if _, err := rig.st.PutClaim(ctx, architect); err != nil {
+				t.Fatalf("store the released architect: %v", err)
+			}
+			machine := rig.supervise(t, architect)
+			rig.sup.deps.Conns.(*fake.Conns).Register(architect.Token, fake.NewConn())
+
+			var reads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet || (req.URL.Path != "/api/v2/issues/"+issue.Key && req.URL.Path != "/api/v1/issues/"+issue.Key) {
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				reads.Add(1)
+				if tc.code == "" {
+					http.NotFound(w, req)
+					return
+				}
+				answerRefusal(w, http.StatusNotFound, tc.code, "issue not found")
+			}))
+			t.Cleanup(server.Close)
+			rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport, dispatch.Logs(quietLogger()))
+
+			rig.enqueue(t, record.ReleaseStoppedStart(issue.Tree, claim.RoleArchitect, architect.Token, issue.GenerationOf("start", claim.RoleArchitect)))
+			rig.run(t)
+			if reads.Load() == 0 {
+				t.Fatal("the outbox did not ask Dispatch for the released architect's issue")
+			}
+			row, present := readHeldRow(t, rig.pool, issue.Key)
+			if tc.wantRetry {
+				if !present || row.attempts != 1 || row.leased || !row.nextAt.After(rig.clock.Now()) || !strings.Contains(row.lastError, "404") {
+					t.Errorf("outbox row present=%t, %v, want a released lease and one 404 attempt scheduled to retry", present, row)
+				}
+			} else if present {
+				t.Errorf("outbox row remains after Dispatch confirmed the issue is missing: %v", row)
+			}
+			stored, found, err := rig.st.ClaimOfProject(ctx, architect.Project, architect.Token)
+			if err != nil || !found || !stored.ProjectReleased() || !machine.Claim().ProjectReleased() {
+				t.Fatalf("claim %s after Dispatch answered: stored %+v (found %t, %v), supervised %+v, want both still marked release-stopped",
+					architect.Token, stored, found, err, machine.Claim())
+			}
+			for _, call := range rig.sup.deps.Runtime.(*fake.Runtime).Calls() {
+				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == architect.Token {
+					t.Errorf("%s reached runtime %s after Dispatch answered 404", architect.Token, call.Method)
+				}
+			}
+		})
 	}
 }
