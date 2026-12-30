@@ -6,7 +6,6 @@ import {
   isHostAsked,
   isMailHeld,
   newFollows,
-  type PendingChange,
   reconnect as reconnectFollows,
   type SessionMailOptions,
   signIn,
@@ -25,6 +24,7 @@ import {
   callRefusals,
   restLanes,
 } from "./session-calls";
+import type { PendingChange } from "./session-changes";
 import { confirm } from "./session-confirmation";
 import {
   forgetMail,

@@ -9,6 +9,7 @@ import {
   STORED,
   saveAll,
   session,
+  under,
 } from "../../test/native/session-bench";
 import { Actor, type TimeEvent } from "../native/actor";
 import { hasEnded, newSession, openCalls, step } from "../native/session";
@@ -29,7 +30,10 @@ class Program extends Actor<Session, SessionEvent, SessionAct> {
   #given = 0;
 
   constructor() {
-    const first = newSession({ session, options: { changes: [], isNew: false } });
+    const first = newSession({
+      session,
+      options: { changes: [], isNew: false, listConfirmedAt: 0 },
+    });
     super({ now: () => this.now, setTimer: () => () => {} }, first);
   }
 
@@ -69,7 +73,7 @@ class Program extends Actor<Session, SessionEvent, SessionAct> {
 function program(): Program {
   const one = new Program();
   one.on({ kind: "capabilities", capabilities: ["steer"] });
-  one.on({ kind: "up" });
+  one.on({ kind: "up", under });
   return one.answers(STORED).answers(page([copy(1)]));
 }
 
