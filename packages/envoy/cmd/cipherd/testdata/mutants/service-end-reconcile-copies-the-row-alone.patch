@@ -3,7 +3,7 @@
 # must fail: TestStoredEndsAcrossCopiesAndRestores/ends-of-the-login-alone-and-a-restored-broker
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -113,7 +113,7 @@
+@@ -117,7 +117,7 @@
  
  func (r reconciler) endAtBroker(ctx context.Context, end serviceends.End) (met enroll.Inspection, err error) {
  	err = pgx.BeginTxFunc(ctx, r.broker.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {

@@ -1,0 +1,15 @@
+# service-end-reconcile-unread-database-leaves-with-1: a database that cannot be read leaves with 1, the code of a run that is done in part.
+# package: ./cmd/cipherd/
+# must fail: TestReconcileServiceEndsNamesWhatItCannotUse/the_login_database_has_no_table
+# must fail: TestReconcileServiceEndsNamesWhatItCannotUse/the_broker_database_has_no_table
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -60,7 +60,7 @@
+ 	changed, failed, err := r.run(ctx)
+ 	if err != nil {
+ 		fmt.Fprintf(stderr, "%s: changed nothing: %v\n", reconcileServiceEndsCommand, err)
+-		return exitUnknown
++		return 1
+ 	}
+ 	fmt.Fprintf(stdout, "ends stored in the login's database: %d\nends stored in the broker's database: %d\nmachine logins ended: %d\nenrollments ended: %d\n",
+ 		changed.login, changed.broker, changed.logins, changed.enrollments)

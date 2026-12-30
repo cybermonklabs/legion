@@ -3,7 +3,7 @@
 # must fail: TestAnEndThatCannotBeStoredLeavesTheOthersStoredAndTheCommandUnfinished
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -93,7 +93,7 @@
+@@ -97,7 +97,7 @@
  	for _, end := range mergeEnds(atLogin, atBroker) {
  		met, err := r.endAtBroker(ctx, end)
  		if err != nil {

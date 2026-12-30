@@ -3,7 +3,7 @@
 # must fail: TestEachDatabaseGetsTheEndsOfTheOther/two_databases
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -112,6 +112,7 @@
+@@ -116,6 +116,7 @@
  }
  
  func (r reconciler) endAtBroker(ctx context.Context, end serviceends.End) (met enroll.Inspection, err error) {
