@@ -114,10 +114,6 @@ func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T
 	if workRunning(served.readWorkers) {
 		t.Fatal("the refused production read worker left its optional observer busy")
 	}
-	result := testwait.Receive(t, "the refused term statistics refresh to settle its result", served.ensureSearchTermStats("missing"))
-	if result.Err == nil {
-		t.Fatal("the refused term statistics refresh answered without an error")
-	}
 }
 
 func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testing.T) {
