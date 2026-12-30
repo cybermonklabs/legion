@@ -53,7 +53,14 @@ import {
   subscribeKeptRuns,
   takeBarDraft,
 } from "./run-store";
-import { errorWords, type Run, type RunLocal, STOPPED_BEFORE_CHANGES, useRun } from "./useRun";
+import {
+  errorWords,
+  type Run,
+  type RunLocal,
+  STOPPED,
+  STOPPED_BEFORE_CHANGES,
+  useRun,
+} from "./useRun";
 
 export const DO_OPTION_ID = "search-option-do";
 export const ASK_OPTION_ID = "search-option-ask";
@@ -66,6 +73,8 @@ export interface StepRow extends OfferRow {
 }
 
 const SAY_WHAT_TO_CHANGE = "Follow up, or say what to change…";
+
+const PLAN_GONE = "The plan you were reading is gone: Continue asks for it again.";
 
 const ANSWER_OR_SAY = "Answer, or say what to change…";
 
@@ -1160,8 +1169,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                     },
               own: live.own,
               text:
-                shown.lostPlan && failure.text === STOPPED_BEFORE_CHANGES
-                  ? PLAN_GONE_WITH_THE_STOP
+                shown.lostPlan &&
+                (failure.text === STOPPED_BEFORE_CHANGES || failure.text === STOPPED)
+                  ? `${failure.text}. ${PLAN_GONE}`
                   : failure.text,
             };
   const shownPhase: RunPhase =

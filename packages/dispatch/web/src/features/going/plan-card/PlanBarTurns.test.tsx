@@ -419,9 +419,53 @@ test("a person's own Stop before any change is drawn as a stop, not a failure, a
     if (end === null) throw new Error("the stopped run says nothing");
     expect(end.getAttribute("data-plan-end")).toBe("stopped");
     expect(end.className).not.toContain("bg-callout-danger");
-    expect(end.textContent).toContain("Stopped · nothing was changed");
+    expect(end.querySelector("p")?.textContent).toBe("Stopped");
     expect(end.textContent).not.toContain("The plan you were reading is gone");
     expect(within(end).getByRole("button", { name: "Continue" })).toBeDefined();
+  } finally {
+    bar.restore();
+  }
+});
+
+function endWords(): string | undefined {
+  return runView().querySelector("[data-plan-end] p")?.textContent ?? undefined;
+}
+
+function stoppedRun(bar: Bar, plan: ChangeRun["plan"]): void {
+  bar.runs.set("run-1", {
+    ...runOf(bar, "run-1"),
+    plan,
+    state: "stopped",
+    stop_reason: "STOPPED: its person stopped it",
+    undoable: false,
+  });
+}
+
+test("a person's Stop on a run whose plan Dispatch no longer shows says Stopped and nothing about changes", async () => {
+  const bar = openBar();
+  try {
+    await approve(bar);
+    expect(planFoot().textContent).toContain("Making the changes");
+    stoppedRun(bar, undefined);
+    await give(bar, "run-1", "end", { reason: "STOPPED", state: "stopped" });
+    await tick(300, 50);
+    expect(runView().querySelector("[data-plan-end]")?.getAttribute("data-plan-end")).toBe(
+      "stopped"
+    );
+    expect(endWords()).toBe("Stopped");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a person's Stop on a run whose shown plan made no change says nothing was changed", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    stoppedRun(bar, changePlan(threeRows));
+    await give(bar, "run-1", "end", { reason: "STOPPED", state: "stopped" });
+    await tick(300, 50);
+    expect(endWords()).toBe("Stopped · nothing was changed");
   } finally {
     bar.restore();
   }
@@ -440,8 +484,8 @@ test("a correction stopped after the server named its run says the plan is gone 
     await tick(300, 50);
     const end = runView().querySelector<HTMLElement>("[data-plan-end]");
     if (end === null) throw new Error("the stopped correction says nothing");
-    expect(end.textContent).toContain(
-      "Stopped · nothing was changed. The plan you were reading is gone: Continue asks for it again."
+    expect(end.querySelector("p")?.textContent).toBe(
+      "Stopped. The plan you were reading is gone: Continue asks for it again."
     );
   } finally {
     bar.restore();

@@ -144,6 +144,8 @@ const PERSON_STOP = "STOPPED";
 
 export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
+export const STOPPED = "Stopped";
+
 const HIDDEN_PLAN: EndWords = {
   action: "new",
   continueInDeep: false,
@@ -183,7 +185,9 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             ""
           );
   const failure =
-    own && !made && ending !== undefined ? { ...ending, text: STOPPED_BEFORE_CHANGES } : ending;
+    own && !made && ending !== undefined
+      ? { ...ending, text: plan === undefined ? STOPPED : STOPPED_BEFORE_CHANGES }
+      : ending;
   if (plan !== undefined && (plan.state === "done" || plan.state === "approved" || made)) {
     return { ended, failure, own, phase: "result" };
   }
