@@ -21,6 +21,15 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   fi
   if [[ ! -f "$restored" ]]; then
     restore=1
+    timeout -k 1s 8s bash -c '
+      bytes=$(stat -Lc %s -- "$1") || exit 1
+      blocks=$(((bytes + 1048575) / 1048576))
+      span=$(((blocks + 15) / 16))
+      for ((part = 0; part < 16; part++)); do
+        dd if="$1" of=/dev/null bs=1M skip=$((part * span)) count="$span" status=none &
+      done
+      wait
+    ' bash "$runfiles/$CLICKHOUSE" || echo 'ClickHouse: could not finish reading the server program before startup' >&2
   fi
 fi
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
