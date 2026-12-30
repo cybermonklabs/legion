@@ -6998,16 +6998,16 @@ function installAgentStream(
         sessionID: turn.session,
       });
     };
-    const saves: Promise<void>[] = [];
-    for (const messageID of aborted ? unplaced : []) {
-      const stopped = unwritten.turnStopped(messageID);
-      if (owner === undefined || stopped === undefined) continue;
-      saves.push(
-        within(saveStop(owner, stopped, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
-          () => undefined
-        )
+    const save = async (met: HandedTurn): Promise<void> => {
+      if (owner === undefined) return;
+      owner.stoppedAttempts.add(handledAttemptKey(met.delivery.id, met.delivery.attempt));
+      await within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
+        () => undefined
       );
-    }
+    };
+    const saves = (aborted ? unplaced : []).map((messageID) =>
+      unwritten.turnStopped(messageID, save)
+    );
     for (const taken of removed) {
       const { messageID, input } = taken;
       try {
@@ -7016,13 +7016,6 @@ function installAgentStream(
           else input.claim.release();
           continue;
         }
-        const save = async (met: HandedTurn): Promise<void> => {
-          if (owner === undefined) return;
-          owner.stoppedAttempts.add(handledAttemptKey(met.delivery.id, met.delivery.attempt));
-          await within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
-            () => undefined
-          );
-        };
         const recorded =
           input === undefined
             ? unwritten.turnWithdrawn(messageID, WITHDRAWN_UNHANDED, save)

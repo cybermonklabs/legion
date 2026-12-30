@@ -52,7 +52,7 @@ export interface HandedTurn extends Unwritten {
 
 interface UnwrittenTurn extends HandedTurn {
   handedAt: number | undefined;
-  stopped: boolean;
+  stop: "saving" | "saved" | undefined;
 }
 
 interface WithdrawnTurn extends HandedTurn {
@@ -188,7 +188,7 @@ export class UnwrittenFrames {
     this.#turns.set(messageID, {
       ...turn,
       handedAt: turn.via === "text" ? this.#moments : undefined,
-      stopped: false,
+      stop: undefined,
     });
   }
 
@@ -207,10 +207,14 @@ export class UnwrittenFrames {
     if (turn !== undefined) turn.handedAt = this.#moments;
   }
 
-  turnStopped(messageID: string): HandedTurn | undefined {
+  async turnStopped(messageID: string, save?: (turn: HandedTurn) => Promise<void>): Promise<void> {
     const turn = this.#turns.get(messageID);
-    if (turn !== undefined) turn.stopped = true;
-    return turn;
+    if (turn === undefined) return;
+    if (save !== undefined) {
+      turn.stop = "saving";
+      await save(turn);
+    }
+    turn.stop = "saved";
   }
 
   async turnEnded(messageID: string, outcome: HandledOutcome): Promise<void> {
@@ -327,7 +331,8 @@ export class UnwrittenFrames {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
         continue;
       }
-      if (turn.stopped) void this.#tellUnplaced(messageID, turn);
+      if (turn.stop === "saving") continue;
+      if (turn.stop === "saved") void this.#tellUnplaced(messageID, turn);
       else this.releaseTurn(messageID);
     }
     for (const turn of this.#untold) {

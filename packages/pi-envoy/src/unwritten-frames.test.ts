@@ -902,7 +902,7 @@ describe("a person's turn withdrawn by Stop", () => {
     expect(became).toEqual(["withdrawn", "reopened"]);
 
     state.refuseTell = false;
-    frames.turnStopped("m-1");
+    void frames.turnStopped("m-1");
     frames.runAborted();
     frames.handBackWithdrawn();
     await settled();
@@ -993,7 +993,7 @@ describe("a person's turn a Stop found neither queued nor written", () => {
   const stopped = (frames: UnwrittenFrames, claim: TurnClaim): void => {
     frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
     frames.turnSubmitted("m-1");
-    frames.turnStopped("m-1");
+    void frames.turnStopped("m-1");
     frames.runAborted();
   };
 
@@ -1015,6 +1015,28 @@ describe("a person's turn a Stop found neither queued nor written", () => {
     frames.handBackWithdrawn();
     await settled();
     expect(told).toEqual(["event-1"]);
+  });
+
+  test("is neither told nor released while its Stop is being saved", async () => {
+    const { frames, told } = harness();
+    const { claim, became } = notingClaim();
+    const saving = Promise.withResolvers<void>();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+    frames.turnSubmitted("m-1");
+    const saved = frames.turnStopped("m-1", () => saving.promise);
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual([]);
+    expect(became).toEqual([]);
+
+    saving.resolve();
+    await saved;
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(became).toEqual(["stop-not-known"]);
   });
 
   test("asks Dispatch again at the next settled moment when it did not answer", async () => {
@@ -1084,7 +1106,7 @@ describe("two attempts of one message under one Stop", () => {
     state.refuseTell = true;
     frames.awaitTurn("m-1", turnOf(frameOf(1), attempts[0].claim));
     frames.turnSubmitted("m-1");
-    if (first === "unplaced") frames.turnStopped("m-1");
+    if (first === "unplaced") void frames.turnStopped("m-1");
     await Promise.all([
       first === "withdrawn" ? frames.turnWithdrawn("m-1", REASON) : undefined,
       frames.withdrawUnhanded("m-1", turnOf(frameOf(2), attempts[1].claim), REASON),

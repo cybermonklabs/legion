@@ -50,7 +50,7 @@ export const names = (row: JournalRow, id: string): boolean => JSON.stringify(ro
 
 export type Reached = "nothing" | "stored" | "answered";
 
-export function dispatchReaching(step: "accept" | "reply", reached: Reached) {
+export function dispatchReaching(step: "accept" | "state" | "reply", reached: Reached) {
   const dispatch = new RecordedDispatch();
   const answer = dispatch.answer.bind(dispatch);
   const asked = Promise.withResolvers<void>();

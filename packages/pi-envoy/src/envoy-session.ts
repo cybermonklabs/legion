@@ -4,6 +4,7 @@ import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
+import { CHILD_STOPPED_UNANSWERED, ChildHoldsMailError } from "./ended-subagent-mail";
 
 type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
 
@@ -172,6 +173,7 @@ type DirectWaiters = Map<number, PromiseWithResolvers<string>>;
 const WORKER_ADDRESS_MS = 10_000;
 const WORKER_DELIVERY_MS = 5_000;
 const WORKER_CLOSE_MS = 1_000;
+const LINK_CLOSED = "the worker reply link closed";
 
 function isRequestID(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
@@ -231,8 +233,8 @@ function acceptDirectResult(data: unknown, kind: string, waiters: DirectWaiters)
   else if (typeof value === "string") waiter.resolve(value);
 }
 
-function rejectDirectWaiters(waiters: DirectWaiters): void {
-  for (const waiter of waiters.values()) waiter.reject(new Error("the worker reply link closed"));
+function rejectDirectWaiters(waiters: DirectWaiters, words: string): void {
+  for (const waiter of waiters.values()) waiter.reject(new Error(words));
   waiters.clear();
 }
 
@@ -241,14 +243,14 @@ async function waitForDirectResult(
   requestID: number,
   send: () => void,
   timeoutMs: number,
-  timeoutMessage: string,
+  timedOut: () => Error,
   late?: PromiseWithResolvers<string>
 ): Promise<string> {
   const waiter = Promise.withResolvers<string>();
   waiters.set(requestID, waiter);
   const timer = setTimeout(() => {
     if (late !== undefined) waiters.set(requestID, late);
-    waiter.reject(new Error(timeoutMessage));
+    waiter.reject(timedOut());
   }, timeoutMs);
   try {
     send();
@@ -334,14 +336,14 @@ function openMainWorkerDirectLink(
             render,
           }),
         WORKER_DELIVERY_MS,
-        "the worker did not write its direct Envoy message in time",
+        () => new ChildHoldsMailError(late.promise),
         late
       );
     },
   };
   const stop = () => {
     open = false;
-    rejectDirectWaiters(pending);
+    rejectDirectWaiters(pending, CHILD_STOPPED_UNANSWERED);
   };
   const link: MainWorkerDirectLink = {
     owner,
@@ -479,7 +481,7 @@ export function createWorkerDirectReplyLink(
       message.requestID,
       () => discovery.postMessage(message),
       timeoutMs,
-      `the main thread did not answer the worker's ${kind} request in time`
+      () => new Error(`the main thread did not answer the worker's ${kind} request in time`)
     );
   };
   try {
@@ -493,10 +495,10 @@ export function createWorkerDirectReplyLink(
     address: () =>
       closing === undefined
         ? ask("direct-address", WORKER_ADDRESS_MS)
-        : Promise.reject(new Error("the worker reply link closed")),
+        : Promise.reject(new Error(LINK_CLOSED)),
     close: () =>
       (closing ??= (async () => {
-        rejectDirectWaiters(pending);
+        rejectDirectWaiters(pending, LINK_CLOSED);
         // The parent stops listening at the close, so each answer goes out before it.
         await Promise.allSettled(answering);
         try {

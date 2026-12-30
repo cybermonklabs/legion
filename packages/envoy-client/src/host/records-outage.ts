@@ -107,9 +107,10 @@ export function recordsOutage({
       if (!closed && !stopping()) show(RESTORED);
     },
     close() {
+      waiting.clear();
+      if (opening && !stopping()) return;
       closed = true;
       cancel();
-      waiting.clear();
     },
   };
 }

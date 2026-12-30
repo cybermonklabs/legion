@@ -728,6 +728,58 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
     })()
 );
 
+test(
+  "a Stop of a message that Oh My Pi had taken without a line is saved before its person is told, and stays saved across a kill",
+  inRow(async () => {
+    const raw = personMail();
+    const journal = new ConfirmedJournal();
+    const dispatch = new RecordedDispatch();
+    const tell = holdRequest(dispatch, "/reply");
+    const host = await bootRecordedHost("taken-stop", journal, { dispatch });
+    await host.startTurn();
+    const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
+    host.loseQueued(RECORDED_MESSAGE);
+    journal.hold((row) => attemptsIn([row]).some(({ stoppedAt }) => stoppedAt !== undefined));
+    const withdrawn = await host.pressStop();
+    await host.abortTurn();
+    await until(
+      "the Stop's save to start",
+      rowProbe(() => journal.waiting().length > 0)
+    );
+    await host.beat();
+    await host.beat();
+    expect(tell.isAsked()).toBe(false);
+    expect(host.stopAnswers()).toEqual([]);
+    expect(host.settled(inbox)).toEqual([]);
+    expect(completionsIn(journal.reopened().rows)).toEqual([]);
+
+    journal.release();
+    await until("the person to be told", async () => {
+      await host.beat();
+      return tell.isAsked();
+    });
+    expect(withdrawn()).toEqual([]);
+    expect(host.settled(inbox)).toEqual([]);
+    const kept = journal.reopened();
+    expect(attemptsIn(kept.rows)).toContainEqual(
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          person: expect.objectContaining({ id: RECORDED_MESSAGE, attempt: 1 }),
+        }),
+        stoppedAt: expect.any(Number),
+      })
+    );
+    expect(dispatch.replies).toEqual([]);
+
+    await host.kill();
+    const next = new RecordedDispatch(dispatch);
+    const back = await bootRecordedHost("taken-stop-back", kept, { dispatch: next });
+    await staysAway(back, raw, "stop-not-known");
+    expect(next.accepts).toEqual([]);
+    expect(next.replies).toEqual([toldNotKnown()]);
+  })
+);
+
 async function killedWhileAsked(label: string, raw = personMail()) {
   const dispatch = service();
   dispatch.stores(raw);
