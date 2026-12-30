@@ -137,3 +137,47 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
     reopen.mockRestore();
   }
 });
+
+test("a press while a queued act's failure stands, Retry or another act, clears the lost Accept's notice under it", async () => {
+  for (const press of ["Retry", "Reopen"] as const) {
+    const client = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const accepted = Promise.withResolvers<Comment & { lost: boolean }>();
+    const accept = spyOn(api, "acceptComment").mockReturnValue(accepted.promise);
+    const resolve = spyOn(api, "resolveComment")
+      .mockRejectedValueOnce(new ApiError(409, { error: "The comment changed." }))
+      .mockResolvedValue({} as Comment);
+    const reopen = spyOn(api, "reopenComment").mockResolvedValue({} as Comment);
+    const hook = renderHook(() => useCommentActionQueue({ issue: "CORE-1" }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
+      await act(async () => hook.result.current.mutateItem({ id: "other", kind: "resolve" }));
+      await act(async () =>
+        accepted.resolve({ id: "gone", lost: true } as Comment & { lost: boolean })
+      );
+      await tick(1_000, 100);
+      expect(hook.result.current.actionFailure?.message).toBe("The comment changed.");
+
+      await act(async () =>
+        press === "Retry"
+          ? hook.result.current.retryItem()
+          : hook.result.current.mutateItem({ id: "third", kind: "reopen" })
+      );
+      await tick(1_000, 100);
+      expect(press === "Retry" ? resolve : reopen).toHaveBeenCalledTimes(press === "Retry" ? 2 : 1);
+      expect(hook.result.current.actionFailure, `after ${press}`).toBeUndefined();
+    } finally {
+      hook.unmount();
+      client.clear();
+      accept.mockRestore();
+      resolve.mockRestore();
+      reopen.mockRestore();
+    }
+  }
+});
