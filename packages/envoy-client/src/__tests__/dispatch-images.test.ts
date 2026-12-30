@@ -394,7 +394,7 @@ describe("sending pictures", () => {
     expect(storedQuestion).toBe(original);
   });
 
-  test("an older v1 server refuses a reference-only edit visibly", async () => {
+  test("a reference-only edit for an older v1 server is refused before any write", async () => {
     const id = "a5c42000-0000-4000-8000-000000000042";
     const route = `/api/v1/asks/${id}`;
     const ref = "dispatch://DSP-42/artifact/southern-route-md";
@@ -412,8 +412,9 @@ describe("sending pictures", () => {
 
     const failure = await refusal(run("dispatch_edit_ask", { ask: id, ref }, server.fetchImpl));
 
-    expect(failure).toMatchObject({ status: 400, code: "INVALID_ASK" });
-    expect(server.requests).not.toContain("GET /api/v2");
+    expect(failure).toBeInstanceOf(ToolInputError);
+    expect(server.requests).toContain("GET /api/v2");
+    expect(server.requests.filter((request) => request.startsWith("PATCH "))).toEqual([]);
   });
 
   test.each([

@@ -600,19 +600,16 @@ const PICTURES_NEED_WORDING =
   "This Dispatch server changes an ask's pictures only together with new wording. Send --question too, or retry after the server update. Nothing was uploaded or changed.";
 
 const REFERENCE_NEEDS_WORDING =
-  "This Dispatch server would apply --option, --multiple or --urgency and drop the reference change, because it changes an ask's reference only together with new wording. Send --question too, so the reference goes into the new wording, or retry after the server update. Nothing was changed.";
+  "This Dispatch server changes an ask's reference only together with new wording: it would refuse an edit of the reference alone, and apply --option, --multiple or --urgency without the reference change. Send --question too, so the reference goes into the new wording, or retry after the server update. Nothing was changed.";
 
-// An edit asks which server it writes to when it changes pictures, or when it changes the
-// reference with no new wording but with other fields: an older server, one that lists no edit
-// preflight, would apply those fields and silently drop the picture or reference change.
+// An edit asks which server it writes to when it changes pictures, or the reference with no new
+// wording: an older server, one that lists no edit preflight, would refuse a reference change
+// alone as an empty edit, and drop a picture or reference change made with other fields.
 function editAsksTheServer(args: ToolArguments): boolean {
   if (args.images !== undefined) return true;
   return (
     (typeof args.ref === "string" || args.ref === null) &&
-    optionalString(args, "question") === undefined &&
-    (Array.isArray(args.options) ||
-      optionalBoolean(args, "multiple") !== undefined ||
-      askUrgency(args) !== undefined)
+    optionalString(args, "question") === undefined
   );
 }
 
