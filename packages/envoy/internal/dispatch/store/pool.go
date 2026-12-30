@@ -2258,7 +2258,7 @@ type snapshotKey struct{}
 // connection that is free at once: where it would wait for one or open one, it answers ErrAcquireWait
 // or the end of acquireCtx.
 func (p *Pool) BeginReadBeside(ctx, acquireCtx context.Context, snapshot string) (pgx.Tx, error) {
-	return p.BeginTxWithAcquireBound(context.WithValue(ctx, snapshotKey{}, snapshot), acquireCtx,
+	return p.BeginTxWithAcquireBound(ctx, acquireCtx,
 		pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 }
 
