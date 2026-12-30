@@ -11,7 +11,7 @@ import {
   inSightWhole,
   useFocusLossOwner,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
@@ -72,6 +72,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     lastRowAtPress.current = drawnRows().at(-1) ?? null;
     void log.fetchNextPage();
   };
+  const olderPress = useReadPress(log.isFetchingNextPage, loadOlder);
   useFocusLossOwner(section, () => {
     if (lastRowAtPress.current === null) return false;
     const rows = drawnRows();
@@ -169,10 +170,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       ) : null}
       {log.hasNextPage ? (
         <div className="flex items-center justify-center">
-          <Button
-            onClick={heldPress(log.isFetchingNextPage, loadOlder).onClick}
-            pending={log.isFetchingNextPage}
-          >
+          <Button onClick={olderPress.onClick} pending={log.isFetchingNextPage}>
             {log.isFetchingNextPage ? "Loading…" : "Load older"}
           </Button>
         </div>

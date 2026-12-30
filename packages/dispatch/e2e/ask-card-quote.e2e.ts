@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { AskOption } from "../web/src/api/types";
-import { setLiveSessions } from "./agents";
+import { setLiveSessions, toggleAgentGroup } from "./agents";
 import {
   answerAsk,
   createArtifactComment,
@@ -37,6 +37,7 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { setModelRules } from "./fake-model-helpers";
 import { describeFocus, frameAndTask } from "./focus";
 import { nextFrames, scrollOffsets } from "./frames";
+import { holdRequests } from "./held-press";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -187,12 +188,33 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
     .toBe(true);
 }
 
+const TYPED_ON = "one\ntwo\nthree\nfour\nfive\nsix";
+
+async function expectToFitWhatIsTyped(box: Locator, quoted: string): Promise<void> {
+  const height = () => box.evaluate((field) => field.getBoundingClientRect().height);
+  const start = await box.evaluate((field) => {
+    const empty = field.cloneNode() as HTMLTextAreaElement;
+    empty.value = "";
+    field.after(empty);
+    const { height: own } = empty.getBoundingClientRect();
+    empty.remove();
+    return own;
+  });
+  await box.page().keyboard.insertText(TYPED_ON);
+  await expect(box).toHaveValue(quoted + TYPED_ON);
+  expect(await height()).toBe(18 + 20 * (quoted + TYPED_ON).split("\n").length);
+  await box.fill("x");
+  expect(await height()).toBe(start);
+}
+
 async function releaseFocus(page: Page): Promise<void> {
   await page.evaluate(() => {
     const active = document.activeElement;
     if (active instanceof HTMLElement) active.blur();
   });
 }
+
+const AGENT_READ = new RegExp(`/api/v1/me/agents/${THREAD_SESSION.session_id}/state$`);
 
 const ABSENT_READS = 6;
 
@@ -996,6 +1018,45 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   );
 });
 
+for (const how of ["a drag, which focuses the agent", "a touch, which focuses nothing"] as const) {
+  test(`words selected in an agent by ${how}, are no longer selected when the agent goes to a folded group`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(WIDE);
+    await setLiveSessions([THREAD_SESSION]);
+    await seedProject();
+    await seedAgentThread({
+      body: "Which checks have you read?",
+      replies: ["Both hold: the mirror keeps **one lease per shard**."],
+    });
+    await page.goto("/agents");
+    await toggleAgentGroup(page, "active");
+    const read = await holdRequests(page, "PUT", AGENT_READ);
+    const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
+    await row.locator("[data-agent-toggle]").click();
+    const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
+    await expect(reply).toBeVisible();
+    await expect(row).toHaveAttribute("data-agent-section", "needs-you");
+    if (how.startsWith("a drag")) {
+      await dragOver(page, reply, "Both hold", ".");
+      await expect(row).toBeFocused();
+    } else {
+      await releaseFocus(page);
+      await selectAcross(reply, "Both hold", reply, ".");
+    }
+    expect(await barActions(page)).toEqual(["Quote replyq"]);
+
+    await read.release();
+    await expect(row).toHaveAttribute("data-agent-section", "active");
+    await expect(row).toBeHidden();
+    expect(
+      await page.evaluate(() => document.getSelection()?.isCollapsed ?? true),
+      "words in a row that is not drawn are selected"
+    ).toBe(true);
+    await expect(bar(page), "the bar stays though nothing is selected").toHaveCount(0);
+  });
+}
+
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
 test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
   page,
@@ -1041,21 +1102,27 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   );
   await expect(docked).toContainText("Replying to");
 
+  const read = await holdRequests(page, "PUT", AGENT_READ);
   await page.goto("/agents");
   const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
   await row.locator("[data-agent-toggle]").click();
   const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
   await expect(reply).toBeVisible();
   await releaseFocus(page);
-  await selectAcross(reply, "Both hold", reply, ".");
+  await expect(row).toHaveAttribute("data-agent-section", "needs-you");
+  await dragOver(page, reply, "Both hold", ".");
+  await read.release();
+  await expect(row, "the agent read on this page stays in Needs you").toHaveAttribute(
+    "data-agent-section",
+    "active"
+  );
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   const composer = row.locator("[data-agent-composer]");
-  await expectQuoted(
-    composer.locator("textarea"),
-    "> Both hold: the mirror keeps **one lease per shard**.\n\n"
-  );
+  const leases = "> Both hold: the mirror keeps **one lease per shard**.\n\n";
+  await expectQuoted(composer.locator("textarea"), leases);
   await expect(composer).toContainText("Replying to");
+  await expectToFitWhatIsTyped(composer.locator("textarea"), leases);
 
   await page.goto("/");
   await selectRow(page, replyRowId(conversation));
@@ -1065,7 +1132,9 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   await selectAcross(answer, "It moved", answer, "runner.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(thread.locator("textarea"), "> It moved to the `north` runner.\n\n");
+  const runner = "> It moved to the `north` runner.\n\n";
+  await expectQuoted(thread.locator("textarea"), runner);
+  await expectToFitWhatIsTyped(thread.locator("textarea"), runner);
 });
 
 // SLOW(>=2s): an agent thread opened in the Inbox's column, and a quote into its composer.

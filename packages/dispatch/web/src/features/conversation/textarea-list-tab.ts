@@ -6,6 +6,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
 import { refusesTyping, replaceNatively, selectionOf } from "./textarea-edit";
+import { revealCaret } from "./textarea-history";
 
 boundBlockNesting();
 
@@ -287,6 +288,7 @@ export function textareaListKey(
     return false;
   }
   moveTheBox(field, scrollTop - field.scrollTop);
+  revealCaret(field);
   event.preventDefault();
   event.stopPropagation();
   return true;

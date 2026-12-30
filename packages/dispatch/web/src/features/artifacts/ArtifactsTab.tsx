@@ -21,6 +21,7 @@ import type {
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
@@ -386,6 +387,7 @@ function PagedReferenceDisclosure({
     ...issueReferencesPageQuery(issueKey, direction),
     enabled: open,
   });
+  const morePress = useReadPress(page.isFetching, () => void page.fetchNextPage());
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
     const byKey = new Map<string, ReferenceDisclosureItem>();
@@ -425,7 +427,7 @@ function PagedReferenceDisclosure({
             />
           ) : page.hasNextPage ? (
             <Button
-              onClick={() => void page.fetchNextPage()}
+              onClick={morePress.onClick}
               pending={page.isFetching}
               type="button"
               variant="ghost"
