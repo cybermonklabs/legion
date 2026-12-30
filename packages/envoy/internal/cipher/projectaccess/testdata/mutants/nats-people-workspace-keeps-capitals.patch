@@ -1,0 +1,16 @@
+# nats-people-workspace-keeps-capitals: an address with capitals from A to Z is no colleague's.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/capitals
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/international-domain-ascii-capitals
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/international-domain-in-a-labels
+--- a/packages/envoy/internal/cipher/projectaccess/member.go
++++ b/packages/envoy/internal/cipher/projectaccess/member.go
+@@ -42,7 +42,7 @@
+ 	if !utf8.ValidString(address) || !isDotAtom(local) {
+ 		return false
+ 	}
+-	domain = fold.ASCII(domain)
++	_ = fold.ASCII
+ 	return slices.ContainsFunc(workspace, func(configured string) bool {
+ 		return oidc.IsDomainName(configured) && (domain == configured || domain == oidc.DomainInLetters(configured))
+ 	})

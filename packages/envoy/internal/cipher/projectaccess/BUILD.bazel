@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

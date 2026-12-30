@@ -1,0 +1,15 @@
+# nats-people-workspace-lowers-letters-outside-ascii: the domain is lowered beyond ASCII, so an address that misses its row at Dispatch counts as a colleague's.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/kelvin-sign-in-the-domain
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/international-domain-with-a-capital-outside-ascii
+--- a/packages/envoy/internal/cipher/projectaccess/member.go
++++ b/packages/envoy/internal/cipher/projectaccess/member.go
+@@ -42,7 +42,7 @@
+ 	if !utf8.ValidString(address) || !isDotAtom(local) {
+ 		return false
+ 	}
+-	domain = fold.ASCII(domain)
++	domain = strings.ToLower(fold.ASCII(domain))
+ 	return slices.ContainsFunc(workspace, func(configured string) bool {
+ 		return oidc.IsDomainName(configured) && (domain == configured || domain == oidc.DomainInLetters(configured))
+ 	})

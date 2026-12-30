@@ -1,0 +1,15 @@
+# nats-people-workspace-own-letters-lost: a configured domain counts by its A-labels alone.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/international-domain
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/international-domain-ascii-capitals
+--- a/packages/envoy/internal/cipher/projectaccess/member.go
++++ b/packages/envoy/internal/cipher/projectaccess/member.go
+@@ -44,7 +44,7 @@
+ 	}
+ 	domain = fold.ASCII(domain)
+ 	return slices.ContainsFunc(workspace, func(configured string) bool {
+-		return oidc.IsDomainName(configured) && (domain == configured || domain == oidc.DomainInLetters(configured))
++		return oidc.IsDomainName(configured) && domain == configured
+ 	})
+ }
+ 
