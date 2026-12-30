@@ -50,6 +50,13 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A copy on another session's per-session form that a follow brings in is withheld at the relay and acknowledged undelivered (`another_session_form`), and the listener's own durable, whose filter is every subject, takes both envoy lanes from the capture that a deployment makes, which the stream's carried subjects leave to it.
   The session sends `done` after writing the message or deliberately skipping it.
   A filter built from a stored row (a relay restart, an unsubscribe, a takeover of the session's role) holds only the topics the row's rule keeps and the filter itself takes (`sessionDelivery.storedRowFilter`: `store.LaneHolders.Keeps`, then `sessionFilter` with the row's merges): it drops another session's private stream subject (its inbox, a failed-delivery lane, or a wildcard reaching one), each session's list (`native.SessionListPrefix`), the session's own too, a Legion controller notice lane whose role the session does not hold now, as that role's claim record on the role bucket stream's leader says (`store.Registry.ReadLaneHolders`, `store.LaneHolders.Keeps`), a role lane, a topic the server refuses as a filter subject, a topic that does not begin with `notifications.`, and a wildcard that feeds a merge reaching another session's subjects; it drops no topic for what the deployed stream captures now. Of those drops only the last two are logged. A publish's `recipients` counts a session only through a topic that filter would hold, asked the same way: the row's rule and whether the filter takes the topic (`recipientJudgment.filtered`, `filterTakes`), then the row's merges (`carriedFor`). A claim that takes a Legion controller role from another session filters that session's consumer on its stored row again before the claim is answered, inside the claim route's budget (`sendRequestBudget` in `cmd/listener/api.go`), so a notice published on the role's lane after the answer reaches the new holder alone; a narrowing that did not land is logged at WARN. That consumer is the only way a message reaches a session: no plain NATS subscription of the session's own and no fallback path carries one.
+  A relay's pull asks for little until its session answers, since the server searches the stream for each request's next message, and a search over a long distance holds up the consumer's other requests for seconds.
+  The first request of a pull asks for exactly the messages that the restart had the server put back (`bus.PullRequeued`), which the server delivers without a search, and for one message where it put none back (`bus.SessionConsumers.Pull`).
+  Once the session answers a frame of that pull, each request asks for 1,024 messages (`sessionPullBatch`), and the server stops earlier where the consumer's `MaxAckPending` is lower; an answer that the listener gave for the session, marked withheld, does not count (`bus.SessionPull.FrameAnswered`).
+  Until then the pull sends no request while one of its frames waits for an answer.
+  Where none waits, since the listener settled every message itself, the next request asks for twice as many as one that was filled, and for as many as one that ran out.
+  So a session that answers nothing costs one search, up to its first unread message, and none at a restart that puts that message back.
+  A request for more than one message, after the listener settled a silent session's first messages itself, can still search past the message that the session is then sent.
   When the oldest unanswered frame reaches the receipt deadline, the relay stops its pull and retains only that frame's metadata and server acker.
   At the existing doubled and capped pause times, and at once at a registration with the same epoch (or at the edge a role claim) heard after that frame went out, it reads the exact stored sequence again and checks its stream identity, store time, consumer incarnation, ownership, stored filter, whose consumer filters (`bus.SessionConsumerFilters`, the session's own subjects among them) take the message's subject, and current edge permissions before resending that one frame, or, for a message too large to relay, its notice.
   A probe whose stored filter is no longer the one the relay last restarted on takes the full rewind instead, and so does one whose reads answer that the consumer, the stream or the stored message is gone or replaced; a read that fails without such an answer sends nothing and waits for the next pause time.
@@ -3302,7 +3309,11 @@ The listener's log holds the forward of that event id, `listener role forwarded`
 the drop line `listener dropped a kept role message older than the keep window`. The sender's
 session holds the dead letter that names that event id, when the publish named that session.
 
-A role taken by a different session gets the role messages its previous holder did not read. A
+A role that a session claims straight from another gets the role messages its previous holder did
+not read. A role claimed after its holder gave it up, or after the reaper took it, has no takeover
+record. Of the messages stored on the former holder's own subject, its new holder then gets only
+those that a relay of the former holder reads. Until the former holder answers, that relay reads no
+further than the messages that its pull has asked for by then ("Runtime shape", above). A
 holder stays live for five minutes after its last registration, and every role route judges it by
 that age alone, so a message sent to the role while the holder had crashed inside that window is
 stored on the holder's own subject (`notifications.agent.<holder>`), where only that session
@@ -3349,8 +3360,8 @@ never read `role` from an inbound frame, so the rule for it is the listener's ow
 `"TOPIC"` key, an event id written as a number, or a value nested deeper than the 10,000 levels
 `encoding/json` reads does not change what it is. That read keeps the event id beside the two and
 no other field, so the relay's read of a frame makes no allocation for each key the frame holds,
-and its error names a field and its JSON type, or a key quoted and cut to 40 characters of the
-quote, never a whole value: the walk logs it. Only for a role message to copy is the envelope then
+and its error names the `topic` or `role` field and its JSON type, or the byte the read stopped at,
+and quotes nothing of the message: the walk logs it. Only for a role message to copy is the envelope then
 read, field by field from every field, a field whose value its type does not take left unset, so
 the message is still copied whatever the listener's wire rules or the envelope's own say of it.
 An `urgency` or `source` word a newer build adds is kept in the copy, for the holder's reader to

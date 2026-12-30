@@ -544,7 +544,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		defer cfg.reports.raising.Done()
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(message.data, &item); err != nil {
-			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
+			cfg.logger.Error("listener decode failed", slog.String("topic", message.subject), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 			message.finalize(false)
 			return
 		}
