@@ -308,7 +308,7 @@ var relatedTermShownCountsSQL = relatedTermCountsOf(relatedHiddenKeysOf("$6")+`,
        and (not (s.kind = 'comment' and `+refs.StatusCommentAuthorSQL("s.author")+` and `+refs.ViewerHidesProjectsSQL("$6")+`
                  and (coalesce(s.search @@ (select h.query from hidden_keys h), false) or (select h.keyless from hidden_keys h)))
             or exists (select 1 from comments c where c.id = `+store.CastableUUID("s.id")+`
-                         and `+searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("c.body", "$6"))+` @@ quote_literal(l.lexeme)::tsquery))`)
+                         and `+searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL("c.body", "$6"))+` @@ quote_literal(l.lexeme)::tsquery))`)
 
 func relatedTermCountsOf(hidden, status string) string {
 	return `
@@ -377,7 +377,7 @@ var relatedTermShownSetSQL = relatedTermSetOf(`,
   select u.lexeme, -1 from unread r cross join lateral unnest(`+relatedTermPickedOf("r.stored")+`) u (lexeme)
   union all
   select u.lexeme, 1 from unread r
-   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("r.body", "$5"))+")")+`) u (lexeme)
+   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL("r.body", "$5"))+")")+`) u (lexeme)
    where r.body is not null`)
 
 func relatedTermSetOf(unread, changes string) string {
