@@ -533,6 +533,81 @@ func TestHistoricalInstalledParentMovesWaitForOneBuildAndUseStoredEvidence(t *te
 	}
 }
 
+func TestAnInstalledParentMoveTransfersOnlyPendingUnreadMarks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		pending bool
+	}{
+		{name: "answered fork mark"},
+		{name: "pending fork mark", pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			const number = 66
+			checkedAt := time.Now().UTC().Truncate(time.Microsecond)
+			storeForkKeyedRow(t, ctx, pool, number, parentURL(number), "open", issue, checkedAt.Add(-time.Minute))
+			storeMatchingParentMoveHead(t, ctx, pool, number, checkedAt)
+
+			var parentMark, forkMark int64
+			if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = $1 and number = $2`,
+				parentRepo, number).Scan(&parentMark); err != nil {
+				t.Fatal(err)
+			}
+			attributor := NewAttributor()
+			if marked, err := attributor.LeaveClosedHeadsUnread(ctx, pool, forkRepo, "main", strings.Repeat("0", 40), ""); err != nil || marked != 1 {
+				t.Fatalf("a push marked %d fork rows, error %v, want one", marked, err)
+			}
+			if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = $1 and number = $2`,
+				forkRepo, number).Scan(&forkMark); err != nil || forkMark <= parentMark {
+				t.Fatalf("fork mark %d, error %v, want higher than parent mark %d", forkMark, err, parentMark)
+			}
+			forkReadAt := checkedAt.Add(time.Minute)
+			if !tc.pending {
+				if err := MarkPullRequestHeadChecked(ctx, pool, forkRepo, number, forkMark, forkReadAt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source, held := readParentRow(t, ctx, pool, forkRepo, number)
+			if !held || (source.checkedAt == nil) != tc.pending ||
+				source.checkedAt != nil && !source.checkedAt.Equal(forkReadAt) {
+				t.Fatalf("fork before the move = %+v (held %t), want pending = %t", source, held, tc.pending)
+			}
+
+			client, sent := recordedClient(t, newFakeGitHub(t))
+			reconcile := NewReconcile(pool, client, events.NewBroker(), attributor)
+			if moved, _, err := reconcile.moveParentPullRequests(ctx); err != nil || moved != 1 {
+				t.Fatalf("installed parent move answered %d, %v, want one move", moved, err)
+			}
+			if got := sent(); !slices.Equal(got, []string{"GET /repos/" + parentRepo + "/installation"}) {
+				t.Errorf("the move sent %q, want only the parent installation lookup", got)
+			}
+			if _, held := readParentRow(t, ctx, pool, forkRepo, number); held {
+				t.Fatal("the fork row survived the move")
+			}
+			row, held := readParentRow(t, ctx, pool, parentRepo, number)
+			if !held || row.readVia != nil || creditedTo(row.issueKey) != issue || row.headRepoText() != forkRepo {
+				t.Fatalf("parent after the move = %+v (held %t), want the installed parent row with fork identity and credit to %s", row, held, issue)
+			}
+			var mark int64
+			if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = $1 and number = $2`,
+				parentRepo, number).Scan(&mark); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pending {
+				if row.checkedAt != nil || mark != forkMark {
+					t.Errorf("parent has checked_at %v and mark %d, want pending with fork mark %d", row.checkedAt, mark, forkMark)
+				}
+			} else if row.checkedAt == nil || !row.checkedAt.Equal(checkedAt) || mark != parentMark {
+				t.Errorf("parent has checked_at %v and mark %d, want the survivor's original stamp %s and mark %d",
+					row.checkedAt, mark, checkedAt, parentMark)
+			}
+		})
+	}
+}
+
 func TestHistoricalInstalledParentMovesLeaveUnverifiedRowsOwedWithoutCalls(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

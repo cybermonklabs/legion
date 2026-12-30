@@ -1686,24 +1686,42 @@ func TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove(t *testing.T) {
 	}
 	r.seed(survivor, writerSeed{headRepo: forkRepo, headRepoID: writerForkID})
 	r.serve(survivor)
-	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
-	if moved, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil || moved != 1 {
-		t.Fatalf("the parent move answered %d, %v; want one moved row", moved, err)
+	client, sent := recordedClient(t, r.fake)
+	reconcile := NewReconcile(r.pool, client, events.NewBroker(), NewAttributor())
+	if err := reconcile.ReadParentPullRequests(r.ctx, readAt.Add(time.Second)); err != nil {
+		t.Fatalf("the parent pass with a freshly checked survivor: %v", err)
 	}
+	requests := sent()
+	pullReads := 0
+	for _, request := range requests {
+		if request == fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number) {
+			pullReads++
+		}
+	}
+	if pullReads != 1 {
+		t.Errorf("the parent pass read %s %d times, want only the move guard: %q", survivor.key(), pullReads, requests)
+	}
+	t.Logf("parent pass requests: %q", requests)
 	if after := len(attributionEvents(t, r.ctx, r.pool, r.issue)); after != 0 {
 		t.Errorf("the move recorded %d attribution events, want zero before refresh", after)
 	}
-	row := r.row(parentRepo, number)
-	if !row.found || row.read || row.issue != r.issue || row.source != string(sourceTitleBody) {
-		t.Errorf("after the move, the survivor %s = %+v, want it credited to %s from the old title and unread", survivor.key(), row, r.issue)
+	row, held := readParentRow(t, r.ctx, r.pool, parentRepo, number)
+	if !held || row.checkedAt == nil || !row.checkedAt.Equal(readAt) || creditedTo(row.issueKey) != r.issue ||
+		row.source != string(sourceTitleBody) || row.readViaText() != forkRepo {
+		t.Errorf("after the move, %s = %+v (held %t), want checked at %s and credited to %s from the old title, read via %s",
+			survivor.key(), row, held, readAt, r.issue, forkRepo)
 	}
 	if r.row(forkRepo, number).found {
 		t.Error("the fork-keyed row is still stored")
 	}
 
 	due, err := listDueParentPullRequests(r.ctx, r.pool, readAt.Add(-time.Second), ParentPullRequestBatch)
-	if err != nil || len(due) != 1 || due[0].Repo != parentRepo || due[0].Number != number || due[0].CheckedAt != nil {
-		t.Fatalf("parent heads due immediately after the move = %+v, %v; want only %s", due, err, survivor.key())
+	if err != nil || len(due) != 0 {
+		t.Fatalf("parent heads due immediately after the move = %+v, %v; want none", due, err)
+	}
+	due, err = listDueParentPullRequests(r.ctx, r.pool, readAt, ParentPullRequestBatch)
+	if err != nil || len(due) != 1 || due[0].Repo != parentRepo || due[0].Number != number {
+		t.Fatalf("parent heads due at the next read period = %+v, %v; want only %s", due, err, survivor.key())
 	}
 	if err := r.refresh(survivor); err != nil {
 		t.Fatalf("refresh the surviving parent row: %v", err)
