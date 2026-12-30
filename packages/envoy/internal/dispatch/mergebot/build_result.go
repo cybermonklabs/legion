@@ -326,6 +326,8 @@ type bepTargetEvent struct {
 	TestSummary *struct {
 		OverallStatus  string     `json:"overallStatus"`
 		TotalRunCount  int        `json:"totalRunCount"`
+		RunCount       int        `json:"runCount"`
+		ShardCount     int        `json:"shardCount"`
 		AttemptCount   int        `json:"attemptCount"`
 		TotalNumCached int        `json:"totalNumCached"`
 		Passed         []struct{} `json:"passed"`
@@ -378,7 +380,11 @@ type bepTarget struct {
 	buildSetup                  bepSetupTransition
 	cached, ran                 bool
 	positions                   map[buildTestPosition]bool
-	configurations              map[string]bepConfiguration
+	// summaryPositions is the number of run and shard positions the test summary names
+	// (runCount times shardCount, each at least 1). A target with fewer observed positions
+	// has lost a test result, however consistent its other events are.
+	summaryPositions int
+	configurations   map[string]bepConfiguration
 }
 
 type bepConfiguration struct {
@@ -660,6 +666,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				if t.status == "" || t.status == "PASSED" {
 					t.status = e.TestSummary.OverallStatus
 				}
+				t.summaryPositions = max(t.summaryPositions, max(e.TestSummary.RunCount, 1)*max(e.TestSummary.ShardCount, 1))
 				if e.TestSummary.OverallStatus == "PASSED" {
 					t.recordConfiguration(e.ID.TestSummary.Configuration.ID, bepConfiguration{passedSummary: true})
 				} else {

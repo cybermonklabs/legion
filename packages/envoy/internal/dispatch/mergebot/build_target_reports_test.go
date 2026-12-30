@@ -164,6 +164,40 @@ func TestBuildTargetReportsDistinguishPartialAndCompleteShards(t *testing.T) {
 	}
 }
 
+// A shard whose test result and XML are both gone, with no announcement left to miss, still
+// leaves the summary's run and shard counts. The report then has missing output and no result,
+// so it proves nothing.
+func TestBuildTargetReportsCountTheShardsTheSummaryNames(t *testing.T) {
+	t.Parallel()
+	const shard1 = `{"id":{"testResult":{"label":"//a:a_test","configuration":{"id":"k8"},"run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":"file:///worker/bazel-out/testlogs/a/a_test/shard_1_of_2/test.xml"}]}}` + "\n"
+	const shard2 = `{"id":{"testResult":{"label":"//a:a_test","configuration":{"id":"k8"},"run":1,"shard":2,"attempt":1}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":"file:///worker/bazel-out/testlogs/a/a_test/shard_2_of_2/test.xml"}]}}` + "\n"
+	const tail = `{"id":{"targetCompleted":{"label":"//a:a_test","configuration":{"id":"k8"}}},"completed":{"success":true}}
+{"id":{"testSummary":{"label":"//a:a_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"PASSED","totalRunCount":2,"runCount":1,"shardCount":2,"attemptCount":1}}
+`
+	const first = `<testsuite name="first"><testcase classname="pkg.Suite" name="first"/></testsuite>`
+	const second = `<testsuite name="second"><testcase classname="pkg.Suite" name="second"/></testsuite>`
+	for _, row := range []struct {
+		name        string
+		bep         string
+		xmls        map[string]string
+		wantResult  string
+		wantMissing bool
+	}{
+		{"both_shards", shard1 + shard2 + tail, map[string]string{"testlogs/a/a_test/shard_1_of_2/test.xml": first, "testlogs/a/a_test/shard_2_of_2/test.xml": second}, "PASSED", false},
+		{"second_shard_gone", shard1 + tail, map[string]string{"testlogs/a/a_test/shard_1_of_2/test.xml": first}, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			report, read := buildTargetReportFixture(t, 0, row.bep, row.xmls)
+			if report["result"] != row.wantResult || (report["missing_output"] == true) != row.wantMissing {
+				t.Fatalf("report = %v, want result %q and missing_output %t", report, row.wantResult, row.wantMissing)
+			}
+			if got := read.forDecision(); row.wantMissing && (got.State != BuildNoResult || got.MissingTestOutput != "//a:a_test") {
+				t.Fatalf("recorded result = %+v; want no authority while a shard the summary names is missing", got)
+			}
+		})
+	}
+}
+
 func TestBuildTargetReportSelectionKeepsEveryPlannedTest(t *testing.T) {
 	t.Parallel()
 	plan := []buildTarget{

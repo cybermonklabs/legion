@@ -350,6 +350,14 @@ export function putProjectDefaultRepository(
   );
 }
 
+export function putProjectAccessPerson(project: string, email: string, options: ApiOptions = {}) {
+  return put(
+    "/api/v2/projects/{key}/access/persons/{email}",
+    { params: { email, key: project } },
+    options
+  );
+}
+
 export async function mintAgentToken(name: string, login: string): Promise<string> {
   const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
   return minted.token;
@@ -1322,6 +1330,27 @@ export function publishAgentStreamHistory(
   return publishAgentStream(
     sessionID,
     { earlier, frames, kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+    { as: "history", before },
+    options
+  );
+}
+
+export function publishAgentStreamImagePiece(
+  sessionID: string,
+  before: string,
+  data: string,
+  next?: string,
+  options: ApiOptions = {}
+) {
+  return publishAgentStream(
+    sessionID,
+    {
+      frames: [],
+      image: { data, ...(next === undefined ? {} : { next }) },
+      kind: "history",
+      session_id: sessionID,
+      v: AGENT_STREAM_PROTOCOL,
+    },
     { as: "history", before },
     options
   );
