@@ -1,0 +1,109 @@
+package docs
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *testing.T) {
+	t.Parallel()
+	const (
+		fox, foxEdited     = "The red fox jumps over the dog.\n\n", "The red fox leaps over the dog.\n\n"
+		blue, blueEdited   = "My blue phrase stands in this line.\n\n", "My blue phrase stands in that line.\n\n"
+		third, thirdEdited = "A third one reads so.\n\n", "A third one reads thus.\n\n"
+		added              = "Words that nobody wrote before.\n\n"
+		address            = "See https://example.com/a today.\n\n"
+		follows            = "My blue phrase stands in that line."
+	)
+	for _, row := range []struct {
+		name, live, upload string
+		quote, where       string
+		occurrence         *int
+		typed              bool
+	}{
+		{name: "the paragraph below changes too", live: blue + fox, upload: blueEdited + foxEdited, where: follows},
+		{name: "the paragraph above changes too", live: fox + blue, upload: foxEdited + blueEdited, where: follows},
+		{name: "the paragraphs above and below change too", live: fox + blue + third, upload: foxEdited + blueEdited + thirdEdited, where: follows},
+		{name: "changed and moved", live: blue + fox + third, upload: fox + third + blueEdited, where: follows},
+		{name: "changed and swapped with a changed one", live: fox + blue, upload: blueEdited + foxEdited, where: follows},
+		{name: "a paragraph added above", live: blue, upload: added + blueEdited, where: follows},
+		{name: "a paragraph added below", live: blue, upload: blueEdited + added, where: follows},
+		{name: "the paragraph above deleted", live: fox + blue, upload: blueEdited, where: follows},
+		{name: "the paragraph below deleted", live: blue + fox, upload: blueEdited, where: follows},
+		{name: "beside a copy of the paragraph above", quote: "alpha beta", occurrence: new(1),
+			live:   "one two alpha beta five five six\n\none two alpha beta seven five six\n\n",
+			upload: "one two alpha beta five five six\n\none two alpha beta five five six\n\nalpha beta seven five six\n\n",
+			where:  "alpha beta seven five six"},
+		{name: "a typed web address is kept, and the paragraph below changes", quote: "today", typed: true,
+			live: address + third, upload: address + thirdEdited, where: "See https://example.com/a today."},
+		{name: "a typed web address is kept, and the paragraph above changes", quote: "today", typed: true,
+			live: fox + address, upload: foxEdited + address, where: "See https://example.com/a today."},
+		{name: "the block of a comment becomes code", live: fox + blue, upload: foxEdited + "```\n" + follows + "\n```\n\n", where: follows},
+		{name: "deleted, and a paragraph as alike changed", quote: "Q", occurrence: new(0),
+			live: "The red Q is good.\n\nThe blue Q is good.\n\n", upload: "The blue Q is good!\n\n"},
+		{name: "deleted, and the paragraph above takes its quote", live: fox + blue, upload: "The red fox jumps over the blue phrase.\n\n"},
+		{name: "two uploaded paragraphs as alike", live: blue, upload: blueEdited + "My blue phrase stands in one line.\n\n"},
+		{name: "another uploaded paragraph as alike without its quote", live: blue, upload: blueEdited + "My red phrase stands in this line.\n\n"},
+		{name: "rewritten, and a new one more alike also holds its quote", quote: "Q",
+			live: fox + "a1 a2 a3 a4 a5 a6 a7 Q\n\n", upload: foxEdited + "b1 b2 b3 a4 b5 b6 b7 Q\n\na1 a2 b3 a4 a5 a6 b7 Q\n\n"},
+		{name: "half of its words left", live: fox + blue, upload: foxEdited + "My blue phrase sits where nobody looks.\n\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if row.quote == "" {
+				row.quote = "blue phrase"
+			}
+			service, artifactID := newUploadOccurrenceService(t, "Start here.\n\n"+row.live+"End here.\n")
+			if row.typed {
+				editLiveTree(t, service, artifactID, withoutLinks)
+			}
+			placed := markOccurrence(t, service, artifactID, uploadCommentID(0), row.quote, row.occurrence)
+			uploadOver(t, service, artifactID, "Start here.\n\n"+row.upload+"End here.\n")
+			if row.where == "" {
+				requireClearedByTheUpload(t, service, artifactID, placed)
+				return
+			}
+			requireMarkedIn(t, service, artifactID, placed, "after the upload", row.where)
+		})
+	}
+
+	t.Run("the block of an ask becomes code", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := newUploadOccurrenceService(t, "Start here.\n\n"+fox+blue+"End here.\n")
+		id := insertAnchoredAsk(t, service, artifactID, "blue phrase")
+		uploadOver(t, service, artifactID, "Start here.\n\n"+foxEdited+"```\n"+follows+"\n```\n\nEnd here.\n")
+		if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkAsk), id); found || !loadAnchor(t, service, "asks", id).Orphaned {
+			t.Errorf("after the upload the ask is marked: %t, and orphaned: %t; want no mark in a code block and an orphan",
+				found, loadAnchor(t, service, "asks", id).Orphaned)
+		}
+	})
+}
+
+func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
+	for _, block := range tree.Children {
+		block.Children = []*pmdoc.Node{{Type: "text", Text: blockTextOf(block)}}
+	}
+	return tree
+}
+
+func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	parse := func(markdown string) *pmdoc.Node {
+		tree, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatalf("parse %q: %v", markdown, err)
+		}
+		return tree
+	}
+	live, uploaded := parse("My blue phrase stands in this line.\n"), parse("My blue phrase stands in that line.\n")
+	alike := newAlikeBlocks(uploadAnchors{live: live, target: uploaded})
+	own := live.Children[0]
+	alike.left = 1
+	if _, found := alike.standInFor(own, string(MarkComment), "blue phrase"); !found || alike.undecided[own] {
+		t.Errorf("with one word left the search finds a block: %t, and gives up: %t; want the block", found, alike.undecided[own])
+	}
+	if _, found := alike.standInFor(own, string(MarkComment), "blue phrase"); found || !alike.undecided[own] {
+		t.Errorf("with %d words left the search finds a block: %t, and gives up: %t; want it to give up", alike.left, found, alike.undecided[own])
+	}
+}

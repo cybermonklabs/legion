@@ -132,6 +132,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block a comment may follow come from the same comparison.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
+  Two changed neighbours can each stand in the other's place, so such readings never agree; there the comment follows the one uploaded block left that holds its quote, if the two share more than half of their words and neither has another block as alike, and no block id moves with it.
   When a matched span changes, its marked text must occur exactly once in each span, at the marked range in the live span, without Markdown interpretation.
   The document service reads the parse's stand-ins rather than aligning again, so one work budget covers both operations.
   Each step of the search is charged to that budget before it is built, so an upload's alignment stops at its share instead of after the work that passes it.

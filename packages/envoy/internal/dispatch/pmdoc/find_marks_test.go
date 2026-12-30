@@ -646,7 +646,7 @@ func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 	authors := []string{"user:alice", "user:bob", "session:01a0"}
 	fit := func(markType string, indexes ...int) string {
 		for _, index := range indexes {
-			if !markAllowedInTextblock(markType, blocks[index].node.Type) {
+			if !MarkAllowedInTextblock(markType, blocks[index].node.Type) {
 				return "proofComment"
 			}
 		}
@@ -724,7 +724,7 @@ func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 				overlapType := earlier.mark.Type
 				if overlaps%2 == 1 {
 					for _, other := range types {
-						if other != earlier.mark.Type && markAllowedInTextblock(other, blocks[earlier.block].node.Type) {
+						if other != earlier.mark.Type && MarkAllowedInTextblock(other, blocks[earlier.block].node.Type) {
 							overlapType = other
 							break
 						}
@@ -747,7 +747,7 @@ func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 							return false
 						}
 					}
-					return markAllowedInTextblock(again.mark.Type, candidate.node.Type)
+					return MarkAllowedInTextblock(again.mark.Type, candidate.node.Type)
 				})
 				if block >= 0 {
 					from, to := within(blocks[block].length)

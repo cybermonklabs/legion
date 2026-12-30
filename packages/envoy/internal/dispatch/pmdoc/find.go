@@ -208,6 +208,9 @@ func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
 	return match.Range, nil
 }
 
+// QuotableText returns the text of block as a quote of it reads: a space stands where something else than text parts two runs.
+func QuotableText(block *Node) string { return buildFlattenedText(block, false).value }
+
 // FindPlainIn returns the only literal match wholly inside span.
 // A match counts only where its first and last characters are the document's own text:
 // the space that stands between two separated text runs may lie inside a match, never at its edge.
@@ -1613,7 +1616,7 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	first := sort.Search(len(spans), func(index int) bool { return spans[index].To > r.From })
 	last := first
 	for ; last < len(spans) && spans[last].From < r.To; last++ {
-		if !markAllowedInTextblock(mark.Type, spans[last].textblock) {
+		if !MarkAllowedInTextblock(mark.Type, spans[last].textblock) {
 			return &MarkNotAllowedError{Mark: mark.Type, Textblock: spans[last].textblock, At: spans[last].From}
 		}
 	}
@@ -1630,7 +1633,8 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	return nil
 }
 
-func markAllowedInTextblock(markType, textblock string) bool {
+// MarkAllowedInTextblock says whether a textblock of this type can hold a mark of markType.
+func MarkAllowedInTextblock(markType, textblock string) bool {
 	if textblock != "code_block" {
 		return textblock == "paragraph" || textblock == "heading"
 	}

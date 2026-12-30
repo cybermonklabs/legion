@@ -46,20 +46,24 @@ body: |-
   first place in the document; else the first place that holds the quote, which can be a copy;
   else, where all marked text is one run, that run from the comment's block on, or all of it
   where the comment names no block. Without such a place the comment becomes an orphan.
-  An upload marks an anchor again only in the block that stands for its
-  own, judged by the content Markdown can write. An unchanged block needs agreement from every
-  strict and loose best reading. A changed block needs agreement from every strict and edited
-  best reading, membership in every longest in-order run with no edit pinned, and no loose best
-  reading that keeps its live block unchanged elsewhere. Containers follow the same rule.
-  For changed blocks, the marked text must have one exact occurrence inside each matched span,
-  at its live marked range. Uploads do not reinterpret that text as Markdown. No comment
-  whose mark covers one place moves to other text; ambiguous blocks and unfinished comparisons
-  can leave comments orphaned.
-  An upload that rewrites a commented paragraph as
-  front matter is taken and the comment orphaned, where it was refused with a 400: the two blocks
-  differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins
-  a row only to the block that holds its own mark, and pins no row whose mark covers
-  several places, nor a closed row whose mark covers other words than its quote. A background pass under the lease
+  An upload marks an anchor again only in the block that stands for its own, judged by the
+  content Markdown can write. An unchanged block needs agreement from every strict and loose
+  best reading. A changed block needs agreement from every strict and edited best reading,
+  membership in every longest in-order run with no edit pinned, and no loose best reading that
+  keeps its live block unchanged elsewhere. Containers follow the same rule. Where no block
+  stands for it so, as when an upload changes two neighbouring paragraphs, the one uploaded
+  block left that holds the quote stands for it, if the two share more than half of their words
+  and neither has another block as alike. A second such block that holds the quote leaves the
+  comment an orphan. For changed blocks, the marked text must have one exact occurrence inside
+  each matched span, at its live marked range. Uploads do not reinterpret that text as Markdown.
+  A comment whose mark covers one place moves to other text in one case: the upload deletes its
+  block, and a similar block that is new or changed holds its quote. Ambiguous blocks and
+  unfinished comparisons can leave comments orphaned.
+  An upload that rewrites a commented paragraph as front matter is taken and the comment
+  orphaned, where it was refused with a 400: the two blocks differ in type and in text, so
+  nothing stands for the paragraph. `backfill-anchor-blocks` pins a row only to the block that
+  holds its own mark, and pins no row whose mark covers several places, nor a closed row whose
+  mark covers other words than its quote. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
   form into its canonical spelling, so a process whose roles include worker opens one more
   connection, which the Pulumi component's `dispatchConnectionsPerPod` counts.
