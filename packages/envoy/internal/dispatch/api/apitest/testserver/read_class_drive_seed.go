@@ -55,6 +55,7 @@ type DriveWorld struct {
 	Entries                                            *clocktest.Fake
 	reportRead                                         stepReportRead
 	taskReportRead                                     report.Receipt
+	Rows                                               *http.ServeMux
 }
 
 func (w *DriveWorld) Fill(t *testing.T, target string) string {
@@ -70,14 +71,19 @@ func (w *DriveWorld) Fill(t *testing.T, target string) string {
 
 func NewDriveRig(t *testing.T) *DriveWorld {
 	t.Helper()
+	return NewDriveRigServing(t, nil)
+}
+
+func NewDriveRigServing(t *testing.T, register RegisterServer) *DriveWorld {
+	t.Helper()
 	raw := storetest.Open(t)
-	world := NewDriveRigOn(t, raw, apitest.NewDriveKeys(t), 1, true)
+	world := NewDriveRigOn(t, raw, apitest.NewDriveKeys(t), 1, true, register)
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	world.MintTokens(t)
 	return world
 }
 
-func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, samples int, trace bool) *DriveWorld {
+func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, samples int, trace bool, register RegisterServer) *DriveWorld {
 	t.Helper()
 	world := &DriveWorld{Raw: raw, Tracer: &apitest.PoolStatements{}, Github: &DriveGitHub{}, Values: map[string]string{}, Entries: clocktest.New(time.Now())}
 	key, err := x509.ParseECPrivateKey(keys.Caller)
@@ -118,6 +124,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		MergeWindowQueueCaps:  windowCaps,
 		DashboardAssets:       HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:              StampedCIStamps{},
+		Register:              register,
 	})
 	(*api.ServerReadWorkersForTest(world.Rig.Served)) = &duty.Work{}
 	world.Tracer.WaitWork = world.WaitReadWork

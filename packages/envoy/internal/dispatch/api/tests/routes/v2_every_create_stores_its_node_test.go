@@ -24,11 +24,15 @@ import (
 // any row left without a node, with no project, or with another than its row's.
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewStoreWriterRig(t)
+	everyV2CreateStoresItsNode(t, tableInventory(t, composedTable(true)))
+}
+
+func everyV2CreateStoresItsNode(t *testing.T, inventory routeInventory) {
+	rig := testserver.NewStoreWriterRigServing(t, inventory.register)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
-	calls := v2CreateCalls
+	calls := inventory.v2Creates
 	names := slices.Sorted(maps.Keys(calls))
 
 	var blocks []string

@@ -115,7 +115,7 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 
 func credentialMounts() []string {
 	var mounts []string
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range composedTable(true) {
 		if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 			mounts = append(mounts, route.Method+" "+route.Pattern)
 		}

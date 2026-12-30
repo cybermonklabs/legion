@@ -170,10 +170,10 @@ func (tally *readOnlyTally) Count(want string) {
 
 func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: registerGitHubRoutes})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
-	table := testserver.ReadOnlyTable()
+	table := composedTable(true)
 	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
 
 	for _, token := range tokens {

@@ -52,9 +52,9 @@ var traversalWords = []string{
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else. Each sub-test holds one half of that.
-func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, inventory routeInventory) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, inventory) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
@@ -236,17 +236,18 @@ func routesBeforeThisChild(t *testing.T, table []core.ApiRouteForTest) []core.Ap
 	return rows
 }
 
-func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
+func threeBadRequests(t *testing.T, inventory routeInventory) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.StoredSourceMapName),
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		Register:                 inventory.register,
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	handler, served := broker.Handler, broker.Served
-	rows := routesBeforeThisChild(t, table)
+	rows := routesBeforeThisChild(t, inventory.routes)
 
 	for _, route := range rows {
 		if route.Caller.Kind == routing.CallerNone {

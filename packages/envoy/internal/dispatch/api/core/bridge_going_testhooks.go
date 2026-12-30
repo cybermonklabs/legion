@@ -15,6 +15,8 @@ import (
 
 var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
+var AgentListenerServeReadForTest = (*AgentListener).serveRead
+
 type AgentResponseForTest = AgentResponse
 
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites

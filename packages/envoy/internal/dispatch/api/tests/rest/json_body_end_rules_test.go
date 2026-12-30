@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -56,7 +57,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 		return state
 	}
 	ruled, heldByTheRoute := 0, 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.Table(true) {
 		if route.Version != core.ApiV2ForTest {
 			continue
 		}
@@ -149,7 +150,7 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 func TestADelegatedListBodyIsNoStateRequest(t *testing.T) {
 	t.Parallel()
 	walked := 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.Table(true) {
 		if route.Version != core.ApiV2ForTest || route.DelegationState == "" {
 			continue
 		}
