@@ -925,8 +925,8 @@ func routes() []apiRoute {
 		// (Deps.ProxyReady); 503 POLICY_STALE once the committed policy head is one this process
 		// cannot reach, whose every decision it would refuse (Deps.PolicyReady); and, on a pod that
 		// was not ready before and runs the NATS auth service, 503 LOGIN_LEVEL_PENDING until the hub
-		// answers, for 10 seconds at most, and 503 LOGIN_LEVEL_REFUSED while the hub refuses each login
-		// level this release offers, or the auth service's key (Deps.LoginReady). From SIGTERM
+		// answers, for 10 seconds at most once the pod has joined it, and 503 LOGIN_LEVEL_REFUSED while the
+		// hub refuses each login level this release offers, or the auth service's key (Deps.LoginReady). From SIGTERM
 		// onward it answers 503 SHUTTING_DOWN instead
 		// (Deps.Draining) while the process goes on serving every other route, which is what takes
 		// a stopping pod out of its Service's endpoints before it stops accepting connections. So
