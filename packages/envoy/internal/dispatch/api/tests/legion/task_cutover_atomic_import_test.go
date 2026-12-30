@@ -25,7 +25,7 @@ import (
 )
 
 func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
-	apitest.UseQualifiedNeedWriterSchema(t, 26)
+	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	rig := testserver.NewTaskWorkflowRig(t)
 	source := testserver.NewDependencyPlanIssue(t, rig.RouteTour, "source")
 	reference := "dispatch://" + source.Issue.Key
@@ -783,12 +783,15 @@ func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
 }
 
 func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
-	for _, mode := range []string{"live", "earlier pass", "native winner", "empty plan"} {
+	for mode, tester := range map[string]testserver.EarlierTester{
+		"live": testserver.TesterRunning, "earlier pass": testserver.TesterPassed,
+		"native winner": testserver.TesterRunning, "empty plan": testserver.TesterWithEmptyPlan,
+	} {
 		t.Run(mode, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			actor := rig.Worker(t, "session-0123456789abcdef")
-			continuation := testserver.PrepareTaskContinuation(t, rig, actor.Token, mode != "empty plan", mode == "earlier pass")
+			continuation := testserver.PrepareTaskContinuation(t, rig, actor.Token, tester)
 			attempt := continuation.Attempt
 			launch := attempt["launches"].([]map[string]any)[0]
 			place := launch["placement"].(map[string]any)
