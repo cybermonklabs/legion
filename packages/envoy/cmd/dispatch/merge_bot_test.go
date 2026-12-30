@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -153,6 +154,44 @@ func TestTheBootsSnapshotTakesDispatchVerificationOnlyFromTheSettingsApp(t *test
 				if got := mergewindow.GitHubAdmission(p, "base", s.Producer, s.Admission); got.Ready != (app == dispatchApp) {
 					t.Fatalf("a Dispatch verification success of App %d beside DISPATCH_APP_ID=%d, producer %+v: readiness %+v", app, dispatchApp, s.Producer, got)
 				}
+			}
+		})
+	}
+}
+
+func TestTheBrokerBackedWindowLoadsItsSnapshotWithoutAnAppKey(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
+		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{}',false,clock_timestamp(),clock_timestamp())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	client, err := githubapp.NewRepositoryReader("http://127.0.0.1:1", func(context.Context, string, string) (string, int64, time.Time, error) {
+		t.Error("loading the stored window facts asked the broker for a GitHub token")
+		return "", 0, time.Time{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
+		t.Run(mode, func(t *testing.T) {
+			boot := bootConfig{MergeBotModes: mergebot.Modes{repo: mode}}
+			e := mergeWindowEvaluator(boot, pool, client, []string{repo}, nil, delivery.NewAttributor(), nil)
+			e.ReadOnly = true
+			s, err := e.Load(t.Context(), repo, time.Now())
+			if err != nil || s.BaseSHA != "base" || s.Unread != "" {
+				t.Fatalf("the keyless reader's snapshot of %s in %s mode: base=%q unread=%q error=%v", repo, mode, s.BaseSHA, s.Unread, err)
+			}
+			p := mergewindow.PullRequest{Number: 7, Head: "head", BaseRef: "main"}
+			mergewindowtest.SetGitHubInputs(&p, "base")
+			o := p.GitHubReadiness
+			o.Rules.Required = append(o.Rules.Required, checknames.DispatchVerificationCheck)
+			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+				Name: checknames.DispatchVerificationCheck, App: 4343, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS"})
+			if got := mergewindow.GitHubAdmission(p, "base", s.Producer, s.Admission); got.Ready || got.Failed != checknames.DispatchVerificationCheck {
+				t.Fatalf("a Dispatch verification success where no setting names Dispatch's App, producer %+v: readiness %+v", s.Producer, got)
 			}
 		})
 	}
