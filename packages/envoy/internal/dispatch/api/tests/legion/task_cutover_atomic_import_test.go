@@ -61,7 +61,7 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 
 //nolint:paralleltest // it installs a process-wide document writer schema.
 func TestTaskCutoverRefusesACycleThroughAHiddenIssue(t *testing.T) {
-	apitest.UseQualifiedNeedWriterSchema(t, 26)
+	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	for _, step := range []struct {
 		name string
 		sees int
