@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -405,8 +406,23 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	t.Parallel()
 	const title, query = "Celestial navigation device maintenance", "navigation"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	probe := &statementTrace{}
+	database := storetest.Open(t)
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, probe)
+	})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, store: database})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
+	mark := len(probe.recorded())
+	defer func() {
+		served.detached.Wait()
+		for _, event := range probe.recorded()[mark:] {
+			t.Logf("meaning-fallback-probe ended=%t pid=%d error=%v sql=%q", event.ended, event.pid, event.err, event.sql)
+		}
+		for _, record := range searchRecordsWhere(t, database, "words = $1", query) {
+			t.Logf("meaning-fallback-probe record=%+v", record)
+		}
+	}()
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))

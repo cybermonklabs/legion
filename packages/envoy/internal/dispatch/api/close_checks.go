@@ -43,7 +43,7 @@ type closeCheckHead struct {
 	repo, pullRepo, sha, branch, linkedRepo string
 	base, merge                             string
 	number, rank, attribution               int
-	open, mergedTimeKnown                   bool
+	open, mergedTimeKnown, proven           bool
 	mergedAt                                int64
 }
 
@@ -135,7 +135,7 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 	if err != nil {
 		return false, false, err
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
 	if err != nil {
 		return false, false, err
 	}
@@ -148,7 +148,7 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
 	var basis closeCheckBasis
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return basis, err
 	}
@@ -173,6 +173,7 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 			repo: head.Repo, pullRepo: head.PullRepo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
 			base: head.BaseRef, merge: head.MergeCommitSHA,
 			number: head.Number, rank: head.MergeRank, attribution: head.AttributionRule, open: head.Open,
+			proven: head.Proven,
 		}
 		if head.MergedAt != nil {
 			identity.mergedTimeKnown, identity.mergedAt = true, head.MergedAt.UnixMicro()
@@ -217,6 +218,8 @@ type closeCheckRead struct {
 	deploys      map[string]currentDeploysAnswer
 	commits      map[[3]string]comparedBranchCommit
 	defaults     map[string]defaultBranchAnswer
+	headProofs   map[headProof]struct{}
+	answers      delivery.HeadAnswers
 	refusal      error
 }
 
@@ -253,7 +256,10 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if reader != nil {
 		read.deploys = reader.deploys
 		read.commits = reader.commits
-		if !reader.readOnly {
+		read.headProofs = reader.headProofs
+		if reader.readOnly {
+			read.answers = reader.answers
+		} else {
 			read.defaults = reader.defaults
 		}
 	}
@@ -278,6 +284,20 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	}
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
+	}
+	proofs := make(map[headProofScope]map[headProof]struct{})
+	for used := range read.headProofs {
+		current, held := proofs[used.scope]
+		if !held {
+			current, err = s.currentHeadProofs(ctx, q, used.scope, read.answers)
+			if err != nil {
+				return false, err
+			}
+			proofs[used.scope] = current
+		}
+		if _, holds := current[used]; !holds {
+			return false, errStaleCloseChecks
+		}
 	}
 	for repo, before := range read.deploys {
 		if before.err != nil {
@@ -310,6 +330,38 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		}
 	}
 	return recheck, read.refusal
+}
+
+func (s *server) currentHeadProofs(ctx context.Context, q queryer, scope headProofScope, answers delivery.HeadAnswers) (map[headProof]struct{}, error) {
+	proofs := map[headProof]struct{}{}
+	if scope.origin == headProofAttributed {
+		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, scope.issue, answers, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, head := range heads {
+			if head.Proven {
+				proofs[headProofKey(scope, head.RowRepo(), head.HeadSHA, head.Number)] = struct{}{}
+			}
+		}
+		return proofs, nil
+	}
+	var pulls []delivery.MergedPullRequest
+	var err error
+	if scope.origin == headProofLinkedMerge {
+		pulls, err = s.deps.Attributor.MergeIn(ctx, q, scope.issue, scope.repo, answers)
+	} else {
+		pulls, err = s.deps.Attributor.MergeOfIssue(ctx, q, scope.issue, answers)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, pull := range pulls {
+		if pull.Proven {
+			proofs[headProofKey(scope, pull.Repo, pull.HeadSHA, pull.Number)] = struct{}{}
+		}
+	}
+	return proofs, nil
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {

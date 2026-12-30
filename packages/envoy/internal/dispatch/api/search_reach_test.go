@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -95,7 +94,7 @@ select count(*) from ` + source
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
+					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "boolean", "bigint")
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
 				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)

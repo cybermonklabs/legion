@@ -121,16 +121,21 @@ type privateProjectRig struct {
 
 func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
 	t.Helper()
-	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
+	broker := newBrokerTokenRigOn(t, serving, options...)
+	serving.boundPhases.mark("caller_key_start")
+	rig := &privateProjectRig{brokerTokenRig: broker, caller: newBrokerCaller(t)}
+	serving.boundPhases.mark("caller_key_end")
 	for token, project := range map[string]string{scopedToken: brokerTestProject, namingToken: privateTestProject} {
 		answer := liveNamedToken(rig.caller.jkt)
 		answer.Projects = []string{project}
 		rig.broker.Says(token, answer)
 	}
 	for _, project := range []string{brokerTestProject, privateTestProject} {
+		serving.boundPhases.mark("fixture_project_start:" + project)
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
+		serving.boundPhases.mark("fixture_project_end:" + project)
 	}
 	return rig
 }

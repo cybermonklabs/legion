@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -64,10 +65,15 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
+	boundPhaseTracer   pgx.QueryTracer
 	budget             int
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+}
+
+func WithBoundPhaseTracer(tracer pgx.QueryTracer) OpenOption {
+	return func(options *openOptions) { options.boundPhaseTracer = tracer }
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -102,10 +108,10 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.boundPhaseTracer)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, boundPhaseTracer pgx.QueryTracer) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -128,6 +134,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	if boundPhaseTracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, boundPhaseTracer)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

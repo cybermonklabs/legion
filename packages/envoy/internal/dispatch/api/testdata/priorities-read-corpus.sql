@@ -413,8 +413,12 @@ from corpus_issues i;
 -- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
 -- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
 -- parent the second writes: the parent's foreign key is deferred to the end of this file, which
--- checks every row then and makes the key immediate again. The rows, their order and every
--- trigger's writes are those of one write of them all.
+-- checks every row then and makes the key immediate again.
+-- The boot fills write priority_members and issue_resolved once over the complete graph,
+-- rather than repeating their projection work for each insert.
+alter table issues disable trigger issues_priority_members_insert;
+alter table issues disable trigger issues_issue_resolved_insert;
+alter table priority_tuples disable trigger priority_tuples_priority_members;
 alter table issues alter constraint issues_parent_key_fkey deferrable initially deferred;
 
 insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
@@ -728,12 +732,12 @@ join corpus_vectors v on v.class = c.vector
 join events e on e.issue_key = c.key and e.seq = c.events
 where i.key = c.key;
 
--- The deferred triggers run here, in the order they would at commit: priority_members' and
--- issue_resolved's recomputes, issue_sessions', and the check of every issue's parent, deferred
--- above. Once none is left to run, the parent's key is made immediate again, as its migration
--- made it.
+-- ALTER TABLE refuses pending trigger events, so the remaining deferred work must finish first.
 set constraints all immediate;
 alter table issues alter constraint issues_parent_key_fkey not deferrable;
+alter table issues enable trigger issues_priority_members_insert;
+alter table issues enable trigger issues_issue_resolved_insert;
+alter table priority_tuples enable trigger priority_tuples_priority_members;
 
 drop view corpus_issue_rows;
 

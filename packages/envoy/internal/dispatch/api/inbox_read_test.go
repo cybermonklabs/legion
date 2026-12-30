@@ -357,7 +357,6 @@ func TestInboxReadRefusesWhatItCannotMark(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestInboxReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -398,7 +397,6 @@ func TestInboxReadRacingASessionReply(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -732,17 +730,25 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	}
 }
 
-// A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
-// bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
-// threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
-// it marks nothing. The test holds the row until the press has answered, so only the bound can end
-// the wait, and its server runs on production's bound, so the bound it proves is the one production
-// runs. It reads how that statement ended from a tracer (statementTrace) once the press has
-// answered, rather than watching the press queue, so none of its own reads has to land inside that
-// bound.
+type inboxReadBatchTrace struct {
+	statementTrace
+}
+
+func (*inboxReadBatchTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (s *inboxReadBatchTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	s.mu.Lock()
+	s.events = append(s.events, statementTraceEvent{ended: true, pid: conn.PgConn().PID(), sql: data.SQL, err: data.Err})
+	s.mu.Unlock()
+}
+
+func (*inboxReadBatchTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
-	trace := &statementTrace{}
+	trace := &inboxReadBatchTrace{}
 	seed := seedInboxReadOn(t, testServerOptions{tracer: trace})
 	awaitSettledDocuments(t, seed.database)
 	unread := []string{seed.first, seed.second, seed.other, seed.document, seed.agent}

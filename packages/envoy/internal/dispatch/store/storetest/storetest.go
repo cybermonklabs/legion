@@ -167,6 +167,22 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
+type boundPhaseOpen struct {
+	tracer pgx.QueryTracer
+	phase  func(string)
+}
+
+func (o *boundPhaseOpen) mark(phase string) {
+	if o != nil {
+		o.phase(phase)
+	}
+}
+
+func OpenBoundPhases(t testing.TB, tracer pgx.QueryTracer, phase func(string)) *store.Store {
+	t.Helper()
+	return openTemplate(t, openKey, makeOpen, resolveOpen, &boundPhaseOpen{tracer: tracer, phase: phase})
+}
+
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set (store.Migrations), runs each of templateSteps on it, in order (migrateWith), then
 // builds the search indexes (store.Store.BuildSearchIndexes) and drops the indexes this release
@@ -522,17 +538,29 @@ func serverFromEnv() (raw string, set bool, err error) {
 // and clones what it answers (createFrom says when that comes true). A clone already running
 // when a drop starts finishes first: drop database waits for the lock the clone's create database
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
-func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
+func clone(t testing.TB, template string, again func() (string, error), observation ...*boundPhaseOpen) *store.Store {
 	t.Helper()
+	var observed *boundPhaseOpen
+	if len(observation) != 0 {
+		observed = observation[0]
+	}
 	name := newPrivateDatabaseName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
+	observed.mark("clone_and_settings_start")
 	template = createTestDatabase(t, name, template, again, &timing)
+	observed.mark("clone_and_settings_end")
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url)
+	var options []store.OpenOption
+	if observed != nil {
+		options = append(options, store.WithBoundPhaseTracer(observed.tracer))
+	}
+	observed.mark("original_store_open_start")
+	database, err := store.Open(context.Background(), url, options...)
+	observed.mark("original_store_open_end")
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
@@ -899,11 +927,17 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 // failing t where it could not be made, and returns a store on a new database cloned from it,
 // dropped after t ends. again, Open's alone, answers the template once more under the same end
 // where the clone finds it gone (clone).
-func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error)) *store.Store {
+func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error), observation ...*boundPhaseOpen) *store.Store {
 	t.Helper()
+	var observed *boundPhaseOpen
+	if len(observation) != 0 {
+		observed = observation[0]
+	}
+	observed.mark("template_ready_start")
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
 	name, err := maker(end, bounded)
+	observed.mark("template_ready_end")
 	if err != nil {
 		t.Fatalf("prepare template database %q: %v", key, err)
 	}
@@ -911,7 +945,7 @@ func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bou
 	if again != nil {
 		resolveAgain = func() (string, error) { return again(end, bounded) }
 	}
-	return clone(t, name, resolveAgain)
+	return clone(t, name, resolveAgain, observation...)
 }
 
 // makeFrom answers the template of key, made where no caller has made it yet (makeTemplate): a new

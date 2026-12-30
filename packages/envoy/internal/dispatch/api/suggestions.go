@@ -238,6 +238,7 @@ func (s *server) runRelatedCheck(
 ) (*displaymodel.Suggestions, relatedRecord) {
 	bounded, cancel, allowance := s.relatedBounds(ctx)
 	defer cancel()
+	v131RelatedPhase(bounded, "check_start", 0, nil)
 	record := relatedRecord{project: input.project, terms: []string{}}
 	suggestions := &displaymodel.Suggestions{Related: []displaymodel.WriteSuggestion{}}
 	notMade := func(reason, text string) (*displaymodel.Suggestions, relatedRecord) {
@@ -409,7 +410,9 @@ func (s *server) runRelatedCheck(
 		answer.otherProjects = s.awaitCrossProject(meaningCtx, answer.cross)
 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	}
+	v131RelatedPhase(meaningCtx, "meaning_cancel_before", 0, nil)
 	endMeaning()
+	v131RelatedPhase(meaningCtx, "meaning_cancel_after", 0, nil)
 	if callerGone(bounded) {
 		return notMade(relatedReasonCancelled, relatedCancelledMissing)
 	}
@@ -495,6 +498,7 @@ func (s *server) relatedMeaningStage(
 		return failed(relatedReasonMeaningTimeout, err)
 	}
 	response, err := s.relatedMeaningSearch(ctx, project, pick.terms, vector, excluded, trees)
+	v131RelatedPhase(ctx, "same_meaning_return", 0, err)
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
@@ -515,15 +519,20 @@ func crossProjectDropReason(ctx context.Context, err error) string {
 func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []displaymodel.SearchResult) []displaymodel.SearchResult {
 	grace, endGrace := s.clock().WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
 	defer endGrace()
+	v131RelatedPhase(grace, "grace_armed", 0, nil)
 	select {
 	case results := <-cross:
+		v131RelatedPhase(grace, "grace_result", 0, nil)
 		return results
 	case <-grace.Done():
+		v131RelatedPhase(grace, "grace_done", 0, nil)
 	}
 	select {
 	case results := <-cross:
+		v131RelatedPhase(grace, "grace_late_result", 0, nil)
 		return results
 	default:
+		v131RelatedPhase(grace, "grace_drop", 0, nil)
 		return nil
 	}
 }

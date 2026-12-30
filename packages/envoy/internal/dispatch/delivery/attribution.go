@@ -48,6 +48,12 @@ import (
 // another repository: a branch's or a mention's key of such an issue is no candidate, so the walk
 // goes on past it, and a trailer's key that names no issue is one, so the walk stops there and
 // credits nobody. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
+// 18 is the rule of 16 with a title that names exactly one issue of the pull request's repository
+// above the body's and the commits' trailers (rankSingleTitle).
+// 20 is the rule of 18 with a pull request's whole history read where GitHub cuts its commit list
+// at 250 (fetchCommitMessagesWithToken). The commit keys a row stores (attribution_commit_keys,
+// UpsertPullRequestHead) are read under 20, so a later raise that changes how commit keys are read
+// clears them in its migration. It is 20, not 19, for the reason 16 is not 15.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -70,7 +76,7 @@ import (
 // read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
 // another version equals no event's. A change to prtext's readings raises prtext.Version, and those
 // inputs are read again from GitHub rather than judged by this rule.
-const AttributionRuleVersion = 18
+const AttributionRuleVersion = 20
 
 type attributionSource string
 
@@ -139,10 +145,6 @@ type attributionFacts struct {
 	commits        *commitKeys
 }
 
-type commitKeys struct {
-	keys, trailerKeys []string
-}
-
 func (f *attributionFacts) bodyInputs() prtext.BodyInputs {
 	if f.body != nil {
 		return *f.body
@@ -172,7 +174,7 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
 	}
 	if facts.commits != nil {
-		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.keys, facts.commits.trailerKeys
+		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.mentions, facts.commits.trailers
 	}
 	return inputs
 }
@@ -402,8 +404,9 @@ func resolvedCandidatesQuery() string {
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
 // (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
 // none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
+// default, waits the clock its own reads wait on between a page's tries (WithPageWaits), the
+// real clock by default, and histories the process's memo of whole histories
+// (WithCommitHistories), none by default.
 type Attributor struct {
 	mergeWindow        []string
 	mergeBotClaims     []string
@@ -415,6 +418,7 @@ type Attributor struct {
 	windowQuery        string
 	windowClaimsQuery  string
 	waits              pageClock
+	histories          *CommitHistories
 }
 
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
@@ -457,6 +461,13 @@ func (a *Attributor) readsMergeBotClaims(repo string) bool {
 // (askGitHubPage). waits is a clock, never nil. It answers a.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
+	return a
+}
+
+// WithCommitHistories gives a the process's memo of whole histories (CommitHistories). With none,
+// as NewAttributor leaves it, no memo of whole histories answers a's reads. It answers a.
+func (a *Attributor) WithCommitHistories(histories *CommitHistories) *Attributor {
+	a.histories = histories
 	return a
 }
 

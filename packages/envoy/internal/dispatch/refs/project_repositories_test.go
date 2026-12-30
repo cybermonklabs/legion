@@ -57,10 +57,10 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
 			('WID-1', 'WID', 1, 'Takes the default', 'todo', '{"kind":"user","id":"alice"}', '00000001'),
 			('OTH-1', 'OTH', 1, 'Another project''s', 'todo', '{"kind":"user","id":"alice"}', '00000001')`,
-		`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
-			('Acme/Heads', 1, '1111111111111111111111111111111111111111', 'closed', 'WID-1'),
-			('other/heads', 2, '2222222222222222222222222222222222222222', 'open', 'OTH-1'),
-			('nobody/heads', 3, '3333333333333333333333333333333333333333', 'merged', null)`,
+		`insert into pull_request_heads (repo, number, head_sha, state, issue_key, attribution_whole_read_at) values
+			('Acme/Heads', 1, '1111111111111111111111111111111111111111', 'closed', 'WID-1', clock_timestamp()),
+			('other/heads', 2, '2222222222222222222222222222222222222222', 'open', 'OTH-1', clock_timestamp()),
+			('nobody/heads', 3, '3333333333333333333333333333333333333333', 'merged', null, clock_timestamp())`,
 		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key) values
 			('acme/merged', 4, 'Merged', 'https://example.test/pull/4', 'alice', now(), 'WID-1'),
 			('other/merged', 5, 'Merged', 'https://example.test/pull/5', 'alice', now(), 'OTH-1')`,

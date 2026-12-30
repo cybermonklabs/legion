@@ -51,7 +51,7 @@ case "${1:-}" in
       { echo "multiprocess-run: $previous holds no web directory beside a COMMIT file" >&2; exit 2; }
     bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
-    export DISPATCH_E2E_WEB_DIST_B="$previous/web"
+    export DISPATCH_E2E_WEB_DIST_B="$previous/web" DISPATCH_E2E_MODELS=fake
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
     ;;

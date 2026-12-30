@@ -4,6 +4,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -533,14 +534,27 @@ export function IssueTree({
     question?: string;
     row?: HTMLElement;
   }>({ done: false });
+  const [openingDraw, setOpeningDraw] = useState(0);
+  const drawnBefore = useRef(false);
+  useLayoutEffect(() => {
+    if (drawnBefore.current) setOpeningDraw((draw) => draw + 1);
+    else drawnBefore.current = true;
+  }, []);
   useEffect(() => {
+    opening.current = { done: false };
+    holdOnFocus.current = undefined;
+    setUnplaced(undefined);
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
       holdOnFocus.current = undefined;
       setUnplaced(undefined);
     });
-    return () => settle.abort();
-  }, []);
+    return () => {
+      settle.abort();
+      const held = opening.current;
+      if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    };
+  }, [addressKey, openingDraw]);
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
@@ -657,7 +671,19 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [
+    addressActs,
+    addressKey,
+    goToNode,
+    openingDraw,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    targetId,
+    unfoldTo,
+  ]);
 
   const presses = useRef(0);
   useEffect(() => {

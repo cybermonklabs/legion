@@ -345,7 +345,18 @@ func cutScenarioName(crossing bool) string {
 }
 
 func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
-	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+	started := time.Now()
+	diagnostic := !crossing && c.every == 0
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=case_begin at=%s", started.Format(time.RFC3339Nano))
+		testcleanup.Add(t, func() {
+			t.Logf("SEARCH_NO_CHANGES phase=case_cleanup_end elapsed=%s", time.Since(started))
+		})
+	}
+	database := storetest.OpenFilled(t, cutScenarioFilled(crossing))
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=clone_end elapsed=%s", time.Since(started))
+	}
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
@@ -402,9 +413,21 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 		}
 	}
 	cutReadsCaseChanges(t, database, c)
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=case_changes_end elapsed=%s", time.Since(started))
+	}
 	sampler := cutReadsSampler{database: database}
 	if !crossing {
 		sampler = holdCutPlannerInputs(t, database)
+	}
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=planner_fence_end elapsed=%s", time.Since(started))
+		testcleanup.Add(t, func() {
+			t.Logf("SEARCH_NO_CHANGES phase=case_cleanup_begin elapsed=%s", time.Since(started))
+		})
+		defer func() {
+			t.Logf("SEARCH_NO_CHANGES phase=case_body_end elapsed=%s", time.Since(started))
+		}()
 	}
 	label := cutScenarioName(crossing) + " " + c.label()
 	holdScoped := func(t *testing.T) {
@@ -442,11 +465,17 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 	t.Run("naming_the_project", func(t *testing.T) {
 		t.Parallel()
+		if diagnostic {
+			t.Logf("SEARCH_NO_CHANGES phase=child_begin case_elapsed=%s", time.Since(started))
+		}
 		holdScoped(t)
 	})
 	for _, other := range others {
 		t.Run(other.name, func(t *testing.T) {
 			t.Parallel()
+			if diagnostic {
+				t.Logf("SEARCH_NO_CHANGES phase=child_begin case_elapsed=%s", time.Since(started))
+			}
 			caseLabel := label + " " + other.name
 			arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
 			statusFiltered := other.query.Get("status") != ""
@@ -464,14 +493,10 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 	}
 }
 
-func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
-	counts := cutReadsCounts
-	counts.issues, counts.issueWindows = 700, 700
-	counts.documents, counts.issueComments = 400, 600
-	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
-		Fill: func(_ context.Context, database *store.Store) error {
+func cutScenarioFilled(crossing bool) storetest.Filled {
+	corpus := cutScenarioCorpusFilled()
+	return corpusFilledFrom(fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), &corpus,
+		func(t testing.TB, database *store.Store) error {
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -486,7 +511,15 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 			stop()
 			recordCutScenario(t, database, written)
 			return nil
-		}}
+		})
+}
+
+func cutScenarioCorpusFilled() storetest.Filled {
+	counts := cutReadsCounts
+	counts.issues, counts.issueWindows = 700, 700
+	counts.documents, counts.issueComments = 400, 600
+	counts.documentWindows, counts.commentWindows = 320, 320
+	return cutReadsCorpusFilled(counts, true)
 }
 
 type cutScenarioWrites struct {
@@ -508,7 +541,7 @@ func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 	}
 }
 
-func recordCutScenario(t *testing.T, database *store.Store, written cutScenarioWrites) {
+func recordCutScenario(t testing.TB, database *store.Store, written cutScenarioWrites) {
 	t.Helper()
 	named := map[string]string{cutScenarioCut: written.cut.String()}
 	for name, text := range cutScenarioTexts(&written) {
@@ -664,7 +697,12 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 
 func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
 	t.Helper()
+	started := time.Now()
+	diagnostic := strings.HasPrefix(t.Name(), "TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges/")
 	head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=oracle_sides_end elapsed=%s", time.Since(started))
+	}
 	arms := cutWalksHold(t, database, search.raw, search.main, head.sides, main.sides, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		cutStageHolds(t, fmt.Sprintf("%s representative windows of the %s arm", label, kind),
@@ -673,7 +711,13 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 	for at, stage := range cutStageReads {
 		cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
 	}
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=walks_and_stages_end elapsed=%s", time.Since(started))
+	}
 	pages := cutRoutedPages(t, database, search.routes, cut, search.live, main.rows, search.query, label)
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=routed_pages_end pages=%d elapsed=%s", len(pages), time.Since(started))
+	}
 	for _, page := range pages {
 		cutStageHolds(t, label+" "+page.stage, cutResponseRows(t, page.head), cutResponseRows(t, page.main))
 		cutStageHolds(t, label+" "+page.stage+" "+contracts.DispatchAsOfAbsentHeader,
@@ -1407,7 +1451,7 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
+func cutReadsCrossingFixture(t testing.TB, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
 	var issue string
@@ -1444,7 +1488,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	return cut
 }
 
-func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
+func cutReadsDocumentAsk(t testing.TB, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
 	t.Helper()
 	document := createProjectDocument(t, handler, project, "Reef notes", "# Reef notes\n\nThe passages of the reef.\n")
 	asked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks",
@@ -1488,7 +1532,7 @@ type cutEventlessIssue struct {
 	issue, message, noBlock, blockHere, blockElsewhere, otherIssue, otherAsk string
 }
 
-func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) cutEventlessIssue {
+func cutReadsEventlessIssue(t testing.TB, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) cutEventlessIssue {
 	t.Helper()
 	ctx := t.Context()
 	var other string
@@ -1563,7 +1607,7 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 	return row
 }
 
-func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
+func cutWriteLabelledWindow(t testing.TB, database *store.Store, embedder *fakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
 	t.Helper()
 	var labelled string
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -1684,7 +1728,7 @@ func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {
 		cutStageProblems(stage, arm.head.representativeRows(), arm.main.representativeRows()))
 }
 
-func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
+func cutReadsCutNow(t testing.TB, database *store.Store) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
 	var now time.Time
@@ -1773,8 +1817,19 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 
 func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
+	started := time.Now()
+	diagnostic := strings.HasPrefix(t.Name(), "TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges/")
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=samples_begin at=%s", started.Format(time.RFC3339Nano))
+	}
 	mainReads = sampler.armBlocks(t, main)
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=main_samples_end elapsed=%s", time.Since(started))
+	}
 	headReads = sampler.armBlocks(t, live)
+	if diagnostic {
+		t.Logf("SEARCH_NO_CHANGES phase=head_samples_end elapsed=%s", time.Since(started))
+	}
 	problems := cutReadsCostProblems(t, headReads, mainReads, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		if problem, found := problems[kind]; found {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -46,22 +47,36 @@ func (p *gatePulls) carry(commit string, number int) {
 	p.carried[commit] = append(p.carried[commit], number)
 }
 
+func (p *gatePulls) pull(number int) (map[string]any, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pull, held := p.pulls[number]
+	return pull, held
+}
+
 func (p *gatePulls) routes() []gitHubRoute {
+	notFound := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	}
 	return []gitHubRoute{
 		{pattern: "GET /repos/acme/widgets/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
 			number, _ := strconv.Atoi(r.PathValue("number"))
-			p.mu.Lock()
-			pull, held := p.pulls[number]
-			p.mu.Unlock()
+			pull, held := p.pull(number)
 			if !held {
-				w.WriteHeader(http.StatusNotFound)
-				fmt.Fprint(w, `{"message":"Not Found"}`)
+				notFound(w)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(pull)
 		}},
-		{pattern: "GET /repos/acme/widgets/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, `[]`)
+		{pattern: "GET /repos/acme/widgets/pulls/{number}/commits", handler: func(w http.ResponseWriter, r *http.Request) {
+			number, _ := strconv.Atoi(r.PathValue("number"))
+			pull, held := p.pull(number)
+			if !held {
+				notFound(w)
+				return
+			}
+			fmt.Fprint(w, commitListAt(pull["head"].(map[string]any)["sha"].(string)))
 		}},
 		{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
 			named := []map[string]any{}
@@ -311,5 +326,26 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 				t.Fatalf("an unread unlinked fork changed #71's checks: results=%+v readiness=%+v", results, ready)
 			}
 		})
+	}
+}
+
+// TestTheResultsReadTakesALinkedHeadAsTheIssues holds GET's read to its linked arm: a pull request
+// the issue links in a repository it does not resolve to is the issue's by the link, whatever
+// wrote its row's attribution. #7 of acme/gadgets, which the issue of acme/widgets links, is on
+// k1's branch, unproven and credited to nobody, and k1 passes at its head: GET's read lets the
+// pass stand.
+func TestTheResultsReadTakesALinkedHeadAsTheIssues(t *testing.T) {
+	t.Parallel()
+	const linked, linkedHead = "acme/gadgets", "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	r := newGateRig(t, gateBranchCheck, linked)
+	r.headIn(t, linked, 7, gateBranch, linkedHead, nil)
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `
+		update pull_request_heads set issue_key = null, attribution_source = 'none', attribution_complete = false
+		where repo = $1 and number = 7`, linked); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(t, "k1", linkedHead)
+	if stands := checkOf(t, readResults(t, r.handler, r.issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+		t.Fatalf("GET's read answers k1 %+v; want its pass at %s#7's head to stand", stands, linked)
 	}
 }

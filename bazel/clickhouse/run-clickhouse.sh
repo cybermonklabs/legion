@@ -4,6 +4,9 @@ set -euo pipefail
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
 runtime=${CLICKHOUSE_RUNTIME_DIR:-$dir}
+if [[ -n ${CLICKHOUSE_STATE:-} && -z $LEGION_REPLICA && -z ${CLICKHOUSE_RUNTIME_DIR:-} ]]; then
+  runtime=$(mktemp -d "$dir.XXXXXX")
+fi
 restored="$runtime/.restored"
 export CLICKHOUSE_DATA="$runtime/data/"
 export CLICKHOUSE_ACCESS="$runtime/access/"
@@ -11,7 +14,7 @@ export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
 restore=
-if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
+if [[ -n ${CLICKHOUSE_STATE:-} && -z $LEGION_REPLICA ]]; then
   export CLICKHOUSE_BACKUP_ROOT="$runfiles/$CLICKHOUSE_STATE"
   if [[ "$runtime" != "$dir" ]]; then
     ln -sfnT -- "$restored" "$dir/.restored"

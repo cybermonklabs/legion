@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -136,6 +138,72 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	}
 }
 
+func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedHeadIssue(t, ctx, pool, 12)
+	const sha = "2241822418224182241822418224182241822418"
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/upstream/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.permissions})
+	})
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	pull := parentPullJSON(22418, "Fix the popup", "popup-fix", sha, "open")
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{pull})
+	})
+	var forkReads atomic.Int32
+	fake.handle("GET /repos/upstream/widgets/pulls/22418/commits", func(w http.ResponseWriter, r *http.Request) {
+		if got := installationIDFromToken(r); got != 2 {
+			t.Errorf("parent commits read used installation %d, want 2", got)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"message":"parent history unavailable"}`)
+	})
+	fake.handle("GET /repos/upstream/widgets/pulls/22418", func(w http.ResponseWriter, r *http.Request) {
+		if got := installationIDFromToken(r); got != 2 {
+			t.Errorf("parent pull read used installation %d, want 2", got)
+		}
+		mustEncode(t, w, pull)
+	})
+	for _, route := range []string{"GET /repos/acme/widgets/pulls/22418", "GET /repos/acme/widgets/pulls/22418/commits"} {
+		fake.handle(route, func(w http.ResponseWriter, _ *http.Request) {
+			forkReads.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		})
+	}
+	client := fake.newTestClient()
+	attributor := NewAttributor().WithPageWaits(noPageWaits{})
+
+	var readThrough CommitMessageReads
+	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, &readThrough, HeadAnswers{}, forkRepo, sha, time.Now())
+	if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].Repo != forkRepo || pulls.Heads[0].HistoryRepository() != parentRepo || pulls.Heads[0].AttributionComplete {
+		t.Fatalf("read-through pulls=%+v err=%v; want one incomplete fork-keyed head", pulls, err)
+	}
+	source, readErr := readThrough.HistoryReadError(forkRepo, 22418, sha)
+	var statusErr *githubapp.StatusError
+	if source != parentRepo || !errors.As(readErr, &statusErr) || statusErr.Status != http.StatusBadGateway {
+		t.Fatalf("read-through HistoryReadError(%s, 22418, %s) = (%q, %v); want (%q, 502)", forkRepo, sha, source, readErr, parentRepo)
+	}
+	if _, err := StoreCommitPulls(ctx, pool, nil, pulls, nil); err != nil {
+		t.Fatalf("store fork-keyed parent head: %v", err)
+	}
+
+	var refresh CommitMessageReads
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, &refresh, forkRepo, 22418, time.Now()); err != nil {
+		t.Fatalf("refresh (%s, 22418): %v", forkRepo, err)
+	}
+	source, readErr = refresh.HistoryReadError(forkRepo, 22418, "")
+	statusErr = nil
+	if source != parentRepo || !errors.As(readErr, &statusErr) || statusErr.Status != http.StatusBadGateway {
+		t.Fatalf("refresh HistoryReadError(%s, 22418, \"\") = (%q, %v); want (%q, 502)", forkRepo, source, readErr, parentRepo)
+	}
+	if reads := forkReads.Load(); reads != 0 {
+		t.Errorf("the fork's routes of #22418 were read %d times, want none", reads)
+	}
+}
+
 // TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL shows which reads of
 // a row keyed under the fork whose url names the parent's pull request of the same number follow
 // that url. The refresh does, also where the parent was renamed (GitHub answers the old name's
@@ -197,7 +265,7 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 					mustEncode(t, w, []any{})
 				})
 			}
-			if _, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode); err != nil {
+			if _, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), silentLog, pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode); err != nil {
 				t.Fatalf("read (%s, 22417): %v", forkRepo, err)
 			}
 			mu.Lock()

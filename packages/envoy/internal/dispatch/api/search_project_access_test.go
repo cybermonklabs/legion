@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,69 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type v131RelatedPhaseEvent struct {
+	request                int
+	phase                  string
+	elapsed                time.Duration
+	pid                    uint32
+	err, contextErr, cause string
+}
+
+type v131RelatedPhases struct {
+	mu          sync.Mutex
+	requests    int
+	n, overflow int
+	events      [128]v131RelatedPhaseEvent
+}
+
+func (p *v131RelatedPhases) handler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		p.mu.Lock()
+		p.requests++
+		request := p.requests
+		p.mu.Unlock()
+		note := func(ctx context.Context, phase string, pid uint32, err error) {
+			event := v131RelatedPhaseEvent{request: request, phase: phase, elapsed: time.Since(started),
+				pid: pid, err: v131RelatedError(err), contextErr: v131RelatedError(ctx.Err()), cause: v131RelatedError(context.Cause(ctx))}
+			p.mu.Lock()
+			if p.n < len(p.events) {
+				p.events[p.n] = event
+				p.n++
+			} else {
+				p.overflow++
+			}
+			p.mu.Unlock()
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), "v131-related-phases", note)))
+	})
+}
+
+func v131RelatedError(err error) string {
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, errRelatedAllowanceEnded):
+		return "allowance"
+	default:
+		return "other"
+	}
+}
+
+func (p *v131RelatedPhases) dump(t *testing.T) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, event := range p.events[:p.n] {
+		t.Logf("V131_RELATED_PHASE request=%d phase=%s elapsed_us=%d pid=%d error=%s context=%s cause=%s",
+			event.request, event.phase, event.elapsed.Microseconds(), event.pid, event.err, event.contextErr, event.cause)
+	}
+	t.Logf("V131_RELATED_PHASE_SUMMARY requests=%d events=%d overflow=%d", p.requests, p.n, p.overflow)
+}
 
 const projectAccessWord = "quillwortage"
 
@@ -435,6 +499,8 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
+	v131Phases := &v131RelatedPhases{}
+	testcleanup.Add(t, func() { v131Phases.dump(t) })
 	held := seedProjectAccess(t, true)
 	absent := seedProjectAccess(t, false)
 	vault := held.items["VAULT"]
@@ -648,7 +714,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 
 	t.Run("an ask's check", func(t *testing.T) {
 		for _, writer := range []string{"bob", "alice"} {
-			response := dispatchRequest(t, held.handler, http.MethodPost, "/api/v1/issues/OPEN-1/asks",
+			response := dispatchRequest(t, v131Phases.handler(held.handler), http.MethodPost, "/api/v1/issues/OPEN-1/asks",
 				map[string]any{"question": projectAccessWord}, writer)
 			if response.Code != http.StatusCreated {
 				t.Fatalf("%s asks on OPEN-1: status=%d body=%s", writer, response.Code, response.Body.String())

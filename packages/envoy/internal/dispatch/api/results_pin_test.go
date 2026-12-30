@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,6 +88,15 @@ func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
 
 func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 	t.Parallel()
+	parentStarted := time.Now()
+	var observations []*apiBoundPhases
+	t.Cleanup(func() {
+		parentCleanups := time.Now()
+		for _, phases := range observations {
+			phases.markAt("parent_original_outcome_and_cleanups_complete", parentCleanups)
+			phases.publish(t)
+		}
+	})
 	rewordedSibling := strings.Replace(siblingChecks, "A sibling check nobody reworded.", "A sibling check somebody reworded.", 1)
 	for _, tc := range []struct {
 		name, route, edit                  string
@@ -111,16 +121,24 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 		{name: "first write after grant removal with unchanged pinned words", route: "/results", edit: rewordedSibling, removeGrant: true},
 		{name: "write loses person sight during refresh", route: "/results", personScope: true, holdRefresh: true},
 	} {
+		phases := &apiBoundPhases{started: parentStarted}
+		observations = append(observations, phases)
+		phases.mark("scenario_start:" + tc.name)
 		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() { phases.mark("scenario_cleanups_complete:" + tc.name) })
+			defer phases.mark("scenario_body_return:" + tc.name)
 			const repo = "acme/widgets"
 			const linkedRepo = "acme/tools"
 			held := make(chan struct{})
 			release := make(chan struct{})
 			stop := t.Context().Done()
+			phases.mark("github_fixture_start")
 			options := resultsGitHubOptions(t, map[string]bool{repo: true, linkedRepo: tc.lookupRefusal == http.StatusBadGateway}, nil, "main",
 				nil, gitHubRoute{
 					pattern: "GET /repos/" + repo + "/commits/" + headCommit,
 					handler: func(w http.ResponseWriter, _ *http.Request) {
+						phases.mark("commit_lookup_enter")
+						defer phases.mark("commit_lookup_return")
 						select {
 						case <-release:
 						default:
@@ -128,6 +146,7 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 								return
 							}
 						}
+						phases.mark("commit_gate_passed")
 						if tc.lookupRefusal != 0 {
 							w.WriteHeader(http.StatusUnprocessableEntity)
 							fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, headCommit)
@@ -142,6 +161,8 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 						fmt.Fprint(w, `{"message":"Server Error"}`)
 					},
 				})
+			phases.mark("github_fixture_end")
+			options.boundPhases = phases
 			var read *heldResultVersionRead
 			unpinnedRetry := tc.unpinned && !tc.noEdit
 			if tc.holdRefresh || unpinnedRetry {
@@ -151,20 +172,33 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 				}
 				options.tracer = read
 			}
+			phases.mark("private_rig_start")
 			rig := newPrivateProjectRig(t, options)
+			phases.mark("private_rig_end")
+			rig.handler = phases.handler(rig.handler)
 			token := scopedToken
 			if tc.personScope {
 				token = "person-scoped-token"
 				rig.broker.Says(token, personScopedTokenAnswer(rig.caller.jkt))
 			}
+			phases.mark("repository_setup_start")
 			setDefaultRepository(t, rig.handler, privateTestProject, repo)
+			phases.mark("repository_setup_end")
+			phases.mark("parent_issue_start")
 			parent := rig.issue(t, privateTestProject, "Holds the pinned check", map[string]any{"spec": "# Spec"})
+			phases.mark("parent_issue_end")
 			if tc.lookupRefusal == http.StatusBadGateway {
+				phases.mark("linked_pull_setup_start")
 				linkPullRequests(t, rig.handler, parent, "https://github.com/"+linkedRepo+"/pull/7")
+				phases.mark("linked_pull_setup_end")
 			}
+			phases.mark("child_issue_start")
 			child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
+			phases.mark("child_issue_end")
 			owner := "/api/v1/issues/" + parent
+			phases.mark("initial_document_start")
 			document := uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks).Artifact.ID
+			phases.mark("initial_document_end")
 			var checkReads *heldCheckReads
 			if unpinnedRetry {
 				unblocked := make(chan struct{})
@@ -177,8 +211,10 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 				rig.served.deps.Docs = checkReads
 			}
 			if tc.removeGrant {
+				phases.mark("grant_setup_start")
 				seedMember(t, rig.database, rig.deps, accessRestricted, string(model.MemberRestricted), brokerTestProject)
 				seedMember(t, rig.database, rig.deps, accessRestricted, string(model.MemberRestricted), privateTestProject)
+				phases.mark("grant_setup_end")
 			}
 			api := "/api/v1"
 			if tc.v2 {
@@ -197,18 +233,29 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 				return rig.caller.presenting(t, http.MethodPost, path, token, body)
 			}
 			request := present().WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
-			done := startResultRequest(rig.handler, request)
+			phases.mark("initial_request_start")
+			done := startResultRequest(rig.handler, request, phases)
+			t.Cleanup(func() {
+				storetest.AwaitStopped(t, "the original access-loss result request goroutine to return", phases.joined)
+				phases.mark("initial_request_joined")
+			})
 
 			awaitResultStep(t, "look up the commit", held, done)
+			phases.mark("commit_hold_observed")
 			if !tc.noEdit {
 				edit := tc.edit
 				if edit == "" {
 					edit = siblingChecksReworded
 				}
+				phases.mark("edit_upload_start")
 				uploadDocument(t, rig.handler, owner, "verification.md", edit)
+				phases.mark("edit_upload_end")
+				phases.mark("edit_index_assertion_start")
 				requireIndexedAt(t, rig.database, document, 2)
+				phases.mark("edit_index_assertion_end")
 			}
 			if tc.edit != "" {
+				phases.mark("unchanged_words_assertions_start")
 				for _, stamp := range []struct {
 					block   string
 					version int
@@ -218,20 +265,30 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 						t.Fatalf("indexed %s at v%d, want v%d: %v", stamp.block, indexed.Version, stamp.version, err)
 					}
 				}
+				phases.mark("unchanged_words_assertions_end")
 			}
 			if tc.restore {
+				phases.mark("restore_upload_start")
 				uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks)
+				phases.mark("restore_upload_end")
+				phases.mark("restore_index_assertion_start")
 				requireIndexedAt(t, rig.database, document, 3)
+				phases.mark("restore_index_assertion_end")
 			}
 			if read != nil {
+				phases.mark("refresh_or_rollback_arm")
 				read.armed.Store(true)
+				phases.mark("commit_release_call")
 				close(release)
+				phases.mark("commit_release_return")
 				step := "read the newer document version"
 				if unpinnedRetry {
 					step = "roll back the stale first attempt"
 				}
 				awaitResultStep(t, step, read.held, done)
+				phases.mark("refresh_or_rollback_hold_observed")
 			}
+			phases.mark("access_loss_start")
 			if tc.removeGrant {
 				accessWrite(t, rig.database, "remove the restricted member's grant", func(tx pgx.Tx) error {
 					_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson,
@@ -241,26 +298,30 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			} else {
 				rig.makePrivate(t)
 			}
+			phases.mark("access_loss_end")
 			unblock := release
 			if read != nil {
 				unblock = read.release
 			}
 			requireResultRefusedAfterAccessLoss(t, rig, parent, child, unblock, done, func() *httptest.ResponseRecorder {
 				return rig.serve(present())
-			})
+			}, phases)
 			if tc.lookupRefusal != 0 {
 				wantCode, wantRepo := "RESULT_COMMIT_UNKNOWN", repo
 				if tc.lookupRefusal == http.StatusBadGateway {
 					wantCode, wantRepo = "GITHUB_UNREADABLE", linkedRepo
 				}
+				phases.mark("authorized_negative_control_start")
 				visible := rig.asPerson(t, http.MethodPost, path, body)
 				code, message := refusalOf(t, visible)
 				if visible.Code != tc.lookupRefusal || code != wantCode || !strings.Contains(message, wantRepo) {
 					t.Errorf("caller who still sees the check: status=%d body=%s, want %d %s naming %s",
 						visible.Code, visible.Body, tc.lookupRefusal, wantCode, wantRepo)
 				}
+				phases.mark("authorized_negative_control_end")
 			}
 			if checkReads != nil {
+				phases.mark("unpinned_read_assertions_start")
 				select {
 				case <-checkReads.resolved:
 				default:
@@ -271,8 +332,10 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 					t.Error("the unpinned retry read the live check after access was lost")
 				default:
 				}
+				phases.mark("unpinned_read_assertions_end")
 			}
 		})
+		phases.mark("scenario_run_return:" + tc.name)
 	}
 }
 
@@ -370,15 +433,28 @@ func awaitResultStep(t *testing.T, step string, held <-chan struct{}, done <-cha
 	}
 }
 
-func requireResultRefusedAfterAccessLoss(t *testing.T, rig *privateProjectRig, parent, child string, release chan struct{}, done <-chan *httptest.ResponseRecorder, fresh func() *httptest.ResponseRecorder) {
+func requireResultRefusedAfterAccessLoss(t *testing.T, rig *privateProjectRig, parent, child string, release chan struct{}, done <-chan *httptest.ResponseRecorder, fresh func() *httptest.ResponseRecorder, observation ...*apiBoundPhases) {
 	t.Helper()
+	var phases *apiBoundPhases
+	if len(observation) != 0 {
+		phases = observation[0]
+	}
+	phases.mark("before_rows_start")
 	before := rig.written(t, parent, child)
+	phases.mark("before_rows_end")
+	phases.mark("result_release_call")
 	close(release)
+	phases.mark("result_release_return")
 	response := testwait.Receive(t, "the result after the caller lost project access", done)
+	phases.mark("initial_response_received")
+	phases.mark("after_rows_start")
 	if after := rig.written(t, parent, child); after != before {
 		t.Errorf("the request changed %s to %s, want nothing written", before, after)
 	}
+	phases.mark("after_rows_end")
+	phases.mark("fresh_refusal_start")
 	missing := fresh()
+	phases.mark("fresh_refusal_end")
 	if code, message := refusalOf(t, missing); missing.Code != http.StatusBadRequest ||
 		code != "UNKNOWN_CHECK" || strings.Contains(message, "current document version") {
 		t.Fatalf("fresh request: status=%d body=%s, want the missing-check refusal without a version", missing.Code, missing.Body)
@@ -387,6 +463,7 @@ func requireResultRefusedAfterAccessLoss(t *testing.T, rig *privateProjectRig, p
 		t.Errorf("request after access loss: status=%d body=%s, want the fresh refusal: status=%d body=%s",
 			response.Code, response.Body, missing.Code, missing.Body)
 	}
+	phases.mark("refusal_assertions_complete")
 }
 
 func TestAResultPinWritesAfterTheBlockIndexCatchesUp(t *testing.T) {
@@ -445,12 +522,24 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 	}
 }
 
-func startResultRequest(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
+func startResultRequest(handler http.Handler, request *http.Request, observation ...*apiBoundPhases) <-chan *httptest.ResponseRecorder {
+	var phases *apiBoundPhases
+	if len(observation) != 0 {
+		phases = observation[0]
+		phases.joined = make(chan struct{})
+	}
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
+		if phases != nil {
+			defer close(phases.joined)
+		}
+		phases.mark("initial_request_goroutine_enter")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
+		phases.mark("initial_request_serve_return")
+		phases.mark("initial_response_send_call")
 		done <- response
+		phases.mark("initial_response_send_return")
 	}()
 	return done
 }

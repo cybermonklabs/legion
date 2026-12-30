@@ -369,11 +369,6 @@ func TestAnEmptyCommentListAnswersOneETagPerReading(t *testing.T) {
 	}
 }
 
-// A second read of an unchanged list is written from what the first read kept. Each is answered
-// before its rows are read at all - the feed from the issue's event sequence, the comment list
-// from its watermark (answerCommentList) - so no statement of either touches the table its answer
-// is built from, and both are written without encoding or compressing anything again.
-// If this test fails because it is brittle, delete it.
 func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -421,7 +416,7 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 
 			answered := served.listAnswers.answered()
 			second := listRead(t, handler, list.target, listReadOptions{trees: true, counted: true})
-			counted := counter.take()
+			counted := withoutViewerResolve(t, counter.take())
 
 			if got := listETagOf(t, second, "the second read of "+list.target); got != etag {
 				t.Fatalf("the second read of %s answers %s, want the %s the first gave", list.target, got, etag)

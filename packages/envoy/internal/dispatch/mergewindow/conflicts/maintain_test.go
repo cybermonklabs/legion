@@ -309,15 +309,21 @@ func TestDiskAndPacksStayBounded(t *testing.T) {
 					base = o.Commit(t, work, base, fmt.Sprintf("main %d", n), map[string]string{fmt.Sprintf("main/%d.txt", n): "main\n"})
 				}
 				shared := fmt.Sprintf("shared/%d.txt", n)
-				protected := o.Commit(t, work, base, fmt.Sprintf("protected %d", n), map[string]string{
-					shared: "protected\n", fmt.Sprintf("pkg/p%d/protected/f.txt", n): "protected\n"})
+				commits := make([]mergewindowtest.ImportedCommit, 1, 5)
+				commits[0] = mergewindowtest.ImportedCommit{Parent: base, Message: fmt.Sprintf("protected %d", n), Files: map[string]string{
+					shared: "protected\n", fmt.Sprintf("pkg/p%d/protected/f.txt", n): "protected\n"}}
 				questions := make([]conflicts.Question, 4)
 				for k := range questions {
 					files := map[string]string{fmt.Sprintf("pkg/p%d/h%d/f.txt", n, k): fmt.Sprintf("head %d %d\n", n, k)}
 					if k%2 == 0 {
 						files[shared] = fmt.Sprintf("head %d\n", k)
 					}
-					questions[k] = conflicts.Question{Head: o.Commit(t, work, base, fmt.Sprintf("head %d %d", n, k), files), Protected: protected}
+					commits = append(commits, mergewindowtest.ImportedCommit{Parent: base, Message: fmt.Sprintf("head %d %d", n, k), Files: files})
+				}
+				shas := o.Import(t, work, commits...)
+				o.Push(t, work, shas...)
+				for k := range questions {
+					questions[k] = conflicts.Question{Head: shas[k+1], Protected: shas[0]}
 				}
 				got := askAll(t, client, base, questions...)
 				if want := askAll(t, oracleClient, base, questions...); !answersEqual(got, want) {

@@ -270,7 +270,9 @@ func newBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *bro
 
 func newBrokerTokenRigOn(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *brokerTokenRig {
 	t.Helper()
+	serving.boundPhases.mark("broker_stub_start")
 	broker := ciphertokentest.NewStubBroker(t)
+	serving.boundPhases.mark("broker_stub_end")
 	serving.brokerTokens = stubBrokerTokens(t, broker, options...)
 	handler, database, deps, served := newRegisteredTestServer(t, serving)
 	return &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
@@ -2177,7 +2179,6 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 		{name: "a live socket's upgrade, the token still live", socket: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			fake := clocktest.New(time.Now())
 			rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = fake.Now })
 			caller := newBrokerCaller(t)

@@ -61,6 +61,32 @@ func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 	r.publish(fmt.Sprintf("%s.pr.%d", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("pr-%d-closed", number), string(payload))
 }
 
+func (r *stepRecordsRig) goalTimerForBranchRead() (int64, record.GoalCheck) {
+	r.t.Helper()
+	goal := record.GoalCheck{Issue: r.key}
+	var id int64
+	var payload []byte
+	var nextAt time.Time
+	if err := r.st.Pool().QueryRow(context.Background(), `select outbox.id, outbox.payload, outbox.next_at,
+		goal_checks.opening, goal_checks.generation, goal_checks.opened_at, goal_checks.due_at
+		from outbox join goal_checks on goal_checks.issue = outbox.issue
+		where outbox.issue = $1 and outbox.kind = $2 and outbox.attempts = 0
+			and outbox.last_error = '' and outbox.lease_until is null`, r.key, string(record.OutboxKindGoalCheckDue)).
+		Scan(&id, &payload, &nextAt, &goal.Opening, &goal.Generation, &goal.OpenedAt, &goal.DueAt); err != nil {
+		r.t.Fatalf("read the scheduled goal check of %s: %v", r.key, err)
+	}
+	var due record.GoalCheckDue
+	if err := json.Unmarshal(payload, &due); err != nil {
+		r.t.Fatalf("decode the scheduled goal check of %s: %v", r.key, err)
+	}
+	if goal.Generation != 1 || goal.Opening != fmt.Sprintf("%s:1:%d", r.key, goal.OpenedAt.UnixMicro()) ||
+		!goal.DueAt.Equal(goal.OpenedAt.Add(time.Hour)) || !goal.DueAt.After(time.Now()) ||
+		due.Opening != goal.Opening || !due.DueAt.Equal(goal.DueAt) || !nextAt.Equal(goal.DueAt) {
+		r.t.Fatalf("goal check row %d of %s = %s at %s for %+v, want its untouched future timer", id, r.key, payload, nextAt, goal)
+	}
+	return id, goal
+}
+
 func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -89,13 +115,14 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			if got := r.pullRequestSet(); !slices.Equal(got, []string{drafted + " open"}) {
 				t.Fatalf("the record of %s after the boot holds %v, want the draft %s alone, open, as the earlier daemon left it", r.key, got, drafted)
 			}
+			timer, goal := r.goalTimerForBranchRead()
 
 			r.closeUnmerged(draft, claim.IssueBranch(r.key)+"-ci-base")
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
-			testwait.Until(t, "the outbox to hold no row of "+r.key, func() ([]string, bool) {
-				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
+			testwait.Until(t, "the outbox of "+r.key+" to hold only its scheduled goal check", func() ([]string, bool) {
+				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 and id <> $2 order by id", r.key, timer)
 				if err != nil {
 					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
 				}
@@ -105,6 +132,11 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 				}
 				return kinds, len(kinds) == 0
 			})
+			if remaining, after := r.goalTimerForBranchRead(); remaining != timer || after.Issue != goal.Issue ||
+				after.Opening != goal.Opening || after.Generation != goal.Generation ||
+				!after.OpenedAt.Equal(goal.OpenedAt) || !after.DueAt.Equal(goal.DueAt) {
+				t.Fatalf("the close of %s replaced goal check row %d for %+v with row %d for %+v", drafted, timer, goal, remaining, after)
+			}
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {
 				if len(unmerged) != 0 || r.pullState(liveRepo, r.number) != string(record.PullRequestOpen) {

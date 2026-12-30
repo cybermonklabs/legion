@@ -9,6 +9,7 @@ import {
   editArtifact,
 } from "./api";
 import { documentEditor, markSpan } from "./editor";
+import { awaitBlockAsk } from "./issue-layout-seed-support";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -134,6 +135,7 @@ Should we ship now?
     { ops: [{ op: "replace", find: "Use HTTP.", with: "Use gRPC." }] },
     { as: "agent" }
   );
+  const blockAsk = await awaitBlockAsk(key, "ship");
 
   const alice = await asUser(browser, "alice");
   try {
@@ -168,6 +170,7 @@ Should we ship now?
     const askIDs = (await askAnswer.json()).map((row: { id: string }) => row.id);
     const choicesRead = await decisionAnswer.json();
     expect(askIDs).toContain(open.id);
+    expect(askIDs).toContain(blockAsk);
     expect(askIDs).not.toContain(outside.id);
     expect(choicesRead.entries).toHaveLength(1);
     expect(requests).toHaveLength(2);

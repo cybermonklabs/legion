@@ -190,11 +190,12 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The event store helper (`internal/eventstoreimage`) publishes its containers' ports at Docker's default binding, where Docker picks each port, and a process Docker does not know of can hold the one it picks.
   So it starts a container again, up to three starts (`testport.RetryAddressInUse`), when Docker refuses the publish as in use, and writes each refusal to the test's output.
 
-- Three listeners keep their own addresses, each for its own reason.
+- Four listeners keep their own addresses, each for its own reason.
   Only the release workflow's `internal/smoke` suite starts a NATS container.
   The listener reaches it by its Docker network address while the test provisions buckets through its published port.
   The Bazel suite takes its address from the declared JetStream service on loopback.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
+  `infra/core`'s `nats_monitor_healthcheck_live_test.go` server keeps the bind addresses of the task's configuration and changes only its ports and store (`runTaskHealthCheck`), since a server that binds its clients to `127.0.0.1` binds its monitoring there too where the configuration names no monitoring host.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
   A test closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: a client left open, a bus client among them, keeps dialing its server's address after its test has ended, and reaches the test server of any binary that later gets that port.
   A container start tried again after a taken port refused it builds its container's options anew, a configuration file's reader among them: testcontainers reads a file's reader to its end as it creates the container, before Docker refuses the publish, so a retry handed the first attempt's reader copies an empty file in, and a server started from it enforces none of the users its configuration names.

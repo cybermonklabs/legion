@@ -55,11 +55,13 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	v131RelatedPhase(ctx, "db_query_start", conn.PgConn().PID(), nil)
 	return startTimed(ctx, 1)
 }
 
-func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+func (requestTimer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	v131RelatedPhase(ctx, "db_query_end", conn.PgConn().PID(), data.Err)
 	endStatements(ctx)
 }
 
@@ -86,11 +88,26 @@ func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 }
 
 func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	v131RelatedPhase(ctx, "db_acquire_start", 0, nil)
 	return startTimed(ctx, 0)
 }
 
-func (requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
+func (requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	var pid uint32
+	if data.Conn != nil {
+		pid = data.Conn.PgConn().PID()
+	}
+	v131RelatedPhase(ctx, "db_acquire_end", pid, data.Err)
 	if span := timedSpanOf(ctx); span != nil {
 		span.timing.AddPoolWait(time.Since(span.started))
+	}
+}
+
+func v131RelatedPhase(ctx context.Context, phase string, pid uint32, err error) {
+	if cross, _ := ctx.Value("v131-related-cross").(bool); !cross {
+		return
+	}
+	if note, ok := ctx.Value("v131-related-phases").(func(context.Context, string, uint32, error)); ok {
+		note(ctx, phase, pid, err)
 	}
 }

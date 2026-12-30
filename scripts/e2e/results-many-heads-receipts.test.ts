@@ -114,4 +114,21 @@ test("a run that judged every cell and cannot read what cell 8 holds still repor
     ),
   ].sort();
   expect(reported).toEqual(declaredCases());
+
+  writeFileSync(receipts, "");
+  const partial = Bun.spawnSync(["bun", driver, "report"], {
+    env: {
+      ...process.env,
+      LEGION_E2E_CASE_RECEIPTS: receipts,
+      RESULTS_MANY_HEADS_AGENT_TOKEN: "a-token",
+      RESULTS_MANY_HEADS_CELLS: "c1-json",
+      RESULTS_MANY_HEADS_DATABASE_URL: "postgres://nobody@127.0.0.1:1/none?sslmode=disable",
+      RESULTS_MANY_HEADS_EVIDENCE: evidence,
+      RESULTS_MANY_HEADS_WEBHOOK_SECRET: "a-secret",
+      RESULTS_MANY_HEADS_WORK: work,
+    },
+  });
+  expect(partial.stderr.toString()).toContain("ENOENT");
+  expect(partial.exitCode).not.toBe(0);
+  expect(readFileSync(receipts, "utf8")).toBe("");
 });

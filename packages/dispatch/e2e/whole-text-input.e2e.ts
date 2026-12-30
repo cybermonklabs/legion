@@ -9,7 +9,6 @@ import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import type {} from "../web/src/features/doc/editor";
 import { createIssue, createProject, getArtifactText } from "./api";
 import {
-  authorship,
   documentEditor,
   documentTexts,
   openSpec,
@@ -288,9 +287,25 @@ function drawnParagraphs(editor: Locator): Promise<string[]> {
   );
 }
 
-async function drawnAuthorship(page: Page): Promise<Authorship> {
-  const blocks = await documentEditor(page).locator("p, h1, h2, h3, h4, h5, h6").all();
-  return Promise.all(blocks.map((block) => authorship(block)));
+function drawnAuthorship(page: Page): Promise<Authorship> {
+  return documentEditor(page)
+    .locator("p, h1, h2, h3, h4, h5, h6")
+    .evaluateAll((blocks) =>
+      blocks.map((root) => {
+        const runs: Run[] = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const text = node.textContent ?? "";
+          if (node.parentElement?.isContentEditable !== true || text === "") continue;
+          const by =
+            node.parentElement.closest('[data-proof="authored"]')?.getAttribute("data-by") ?? null;
+          const last = runs.at(-1);
+          if (last !== undefined && last[1] === by) last[0] += text;
+          else runs.push([text, by]);
+        }
+        return runs;
+      })
+    );
 }
 
 function documentAuthorship(page: Page): Promise<Authorship> {

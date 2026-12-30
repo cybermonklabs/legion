@@ -3,6 +3,7 @@ package conflicts_test
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -621,9 +624,51 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 	chain := append([]string{o.SHA("main")}, o.Import(t, work, links...)...)
 	o.Push(t, work, chain[1:]...)
+	origin := o.ServeStalling(t)
+	target, err := url.Parse(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var listings, fetches atomic.Int64
+	observed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+			body, err := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				unzipped, err := gzip.NewReader(bytes.NewReader(body))
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				body, err = io.ReadAll(unzipped)
+				_ = unzipped.Close()
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			if bytes.Contains(body, []byte("command=ls-refs")) {
+				listings.Add(1)
+			}
+			if bytes.Contains(body, []byte("command=fetch")) {
+				fetches.Add(1)
+				if !bytes.Contains(body, []byte("filter blob:none")) {
+					t.Error("the exact-commit fetch omitted its blob:none filter")
+				}
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer observed.Close()
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 4))
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, observed.URL, 4))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	forward := func(base string, pairs ...conflicts.ForwardMergePair) {
@@ -671,6 +716,12 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 	if got := inPack() - held; got > 10 {
 		t.Errorf("fetching three commits just past what the clone holds brought %d objects, want those 3: the fetch sent the history again", got)
+	}
+	if got := fetches.Load(); got < 2 {
+		t.Errorf("the origin observed %d protocol-v2 fetch requests, want both missing-commit batches", got)
+	}
+	if got := listings.Load(); got != 0 {
+		t.Errorf("fetching exact commits asked the origin to list its refs %d times, want none", got)
 	}
 }
 

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// storedBeforeTheRelease puts the one source seed's cursor back at the start of every kind, as the
-// migration leaves it on a database whose texts were stored before the release: a tick of this
-// build's duty, which the fixture runs to index its texts, has seeded and finished it.
 const storedBeforeTheRelease = `update refs_one_source_seed_cursor set after_id = null, done_at = null`
 
 // oneSourceOwedRows is every row of the one source rule's live queue as "kind id", with its
@@ -73,6 +70,8 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	stored.ask = settleQuestion(t, database, stored.notes, "q1", "Which way for CORE-2?")
 	stored.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	stored.plain = createRawComment(t, database, "Blocked on CORE-4.")
+	exec("leave the bootstrap seed for the convergence under test", `
+		update refs_one_source_seed_cursor set done_at = now()`)
 
 	service.refsFormsTick(ctx, newFormsDuty())
 	requireFormsQueuesEmpty(t, database, "after this build indexed the texts")

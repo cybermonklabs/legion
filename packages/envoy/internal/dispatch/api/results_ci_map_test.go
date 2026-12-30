@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -475,11 +477,19 @@ func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 // The CI checks maps of every repository of a read's heads are read in one statement
 // (cichecks.ReadHeads), so where the version of acme/widgets's map its head row names does not
 // decode, that read fails: c1 is unread for read_failed at each head, naming the map's error,
-// though the record passes it there, GitHub is asked for no CI, and the read answers.
+// though the record passes it there, GitHub is asked for no CI, and the read answers, writing the
+// cause line of the failed read for each head, which names the map, the head's repository, the
+// head and the error. Mutant: the failed map read writing no cause (no cause line; fails).
 func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T) {
 	t.Parallel()
-	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
+	options, counter := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	github := &ciEachHeadGitHub{record: newCIRecordRig(t), counter: counter}
+	options.ciRecord = github.record
+	logged := &logtest.Buffer{}
+	options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	probeGitHubOf(t, served, "acme/infra")
 	issue := issueInRepository(t, handler, "RESMD", "acme/widgets", "A map that does not decode")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
@@ -498,14 +508,17 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecks(t *testing.T
 		t.Fatalf("store a CI checks map of acme/widgets whose apps names an App id that is no number: %v", err)
 	}
 
-	read := readResults(t, handler, issue.Key)
-	check := checkOf(t, read, "c1")
+	checks, lines, logID := ciReadsRoutes[0].checksLogged(t, handler, logged, issue.Key)
+	check := checks["c1"]
 	assertCI(t, check, "go-checks", model.CIStateUnread, ciCaseReadFailed, ciUnconcludedLineOf("c1", "go-checks", ciCaseReadFailed))
 	if want := "CI checks map of acme/widgets"; !strings.Contains(check.CI.Detail, want) {
 		t.Errorf("c1's detail %q does not name the %s", check.CI.Detail, want)
 	}
 	if check.CI.Commit != ciEachHeadH1 {
 		t.Errorf("c1's ci names %s, want #70's head %s", check.CI.Commit, ciEachHeadH1)
+	}
+	for repo, head := range map[string]string{"acme/widgets": ciEachHeadH1, "acme/infra": ciEachHeadH3} {
+		wantCause(t, lines, logID, causeWant{dependencyCIChecksMap, map[string]any{"repo": repo, "commit": head}, "CI checks map of acme/widgets"})
 	}
 	subjects := ciEachHeadRead(t, handler, issue.Key)
 	ciEachHeadWants(t, "the head whose map does not decode", subjects, ciEachHeadH1, "unknown", "read_failed")

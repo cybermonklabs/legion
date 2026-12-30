@@ -405,7 +405,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 		stdin.WriteString("^{commit}\n")
 	}
 
-	var refspecs []string
 	var toFetch []string
 	out, err := g.execute(ctx, stdin.Bytes(), false, "cat-file", "--batch-check=%(objecttype)")
 	if err == nil {
@@ -419,7 +418,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if strings.TrimSpace(lines[i]) == "commit" {
 					r.recordHaveCommit(sha)
 				} else {
-					refspecs = append(refspecs, sha+":"+stamp+sha)
 					toFetch = append(toFetch, sha)
 				}
 			}
@@ -436,17 +434,16 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
-				refspecs = append(refspecs, sha+":"+stamp+sha)
 				toFetch = append(toFetch, sha)
 			} else {
 				r.recordHaveCommit(sha)
 			}
 		}
 	}
-	if len(refspecs) == 0 {
+	if len(toFetch) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--refmap=*:" + stamp + "*", "--", "origin"}, toFetch...)...)
 	if err == nil {
 		for _, sha := range toFetch {
 			r.recordHaveCommit(sha)

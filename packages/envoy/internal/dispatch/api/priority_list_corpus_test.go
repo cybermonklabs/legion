@@ -177,11 +177,11 @@ const listCorpusTemplate = "the priority issue list corpus of production's count
 
 var listCorpusBuilt listCorpus
 
+var listCorpusFilled = corpusFilled(listCorpusTemplate, writeListCorpus)
+
 func seedListCorpus(t *testing.T) listCorpus {
 	t.Helper()
-	database := storetest.OpenFilled(t, storetest.Filled{Key: listCorpusTemplate, Fill: func(_ context.Context, database *store.Store) error {
-		return writeListCorpus(t, database)
-	}})
+	database := storetest.OpenFilled(t, listCorpusFilled)
 	corpus := listCorpusBuilt
 	corpus.database = database
 	corpus.hold(t)
@@ -190,10 +190,26 @@ func seedListCorpus(t *testing.T) listCorpus {
 
 const listCorpusAnalyzedAfter = 1000
 
-func writeListCorpus(t *testing.T, database *store.Store) error {
+func writeListCorpus(t testing.TB, database *store.Store) error {
 	t.Helper()
+	probeBegan := time.Now()
+	probeCalls := 0
+	probe := func(kind, phase string) func() {
+		probeCalls++
+		call := probeCalls
+		t.Logf("list corpus startup call=%d kind=%s phase=%q event=begin since_start=%s", call, kind, phase, time.Since(probeBegan))
+		began := time.Now()
+		return func() {
+			t.Logf("list corpus startup call=%d kind=%s phase=%q event=end duration=%s since_start=%s", call, kind, phase, time.Since(began), time.Since(probeBegan))
+		}
+	}
+	defer func() {
+		t.Logf("list corpus startup event=return calls=%d duration=%s", probeCalls, time.Since(probeBegan))
+	}()
 	ctx := context.Background()
+	phaseEnded := probe("helper", "hold counted relations")
 	holdSpeedCorpusStill(t, database)
+	phaseEnded()
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{gone: "priority-gone", start: start}
@@ -402,49 +418,74 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	}
 
 	var searchIndex string
+	phaseEnded = probe("query_row", "read search index definition")
 	if err := database.Pool.QueryRow(ctx, `select pg_get_indexdef('issues_search'::regclass)`).Scan(&searchIndex); err != nil {
 		return fmt.Errorf("read the definition of issues_search: %w", err)
 	}
-	for _, stmt := range []string{
+	phaseEnded()
+	for index, stmt := range []string{
 		`create index list_corpus_search_written on issues ((search is null))`,
 		`drop index issues_search`,
 	} {
+		phaseEnded = probe("exec", fmt.Sprintf("substitute search index statement %d", index+1))
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("stand an index of search in for issues_search while the issues are written: %w", err)
 		}
+		phaseEnded()
 	}
 
-	for _, stmt := range []string{
+	for index, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
 	} {
+		phaseEnded = probe("exec", fmt.Sprintf("disable projection trigger statement %d", index+1))
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
 		}
+		phaseEnded()
 	}
+	phaseEnded = probe("copy_helper", "copy projects")
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
+	phaseEnded()
+	phaseEnded = probe("copy_helper", "copy first 1000 issues")
 	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[:listCorpusAnalyzedAfter])
+	phaseEnded()
+	phaseEnded = probe("exec", "analyze embeddings after first 1000 issues")
 	if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
 		return fmt.Errorf("analyze embeddings after the first %d issues: %w", listCorpusAnalyzedAfter, err)
 	}
+	phaseEnded()
+	phaseEnded = probe("copy_helper", "copy remaining issues")
 	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[listCorpusAnalyzedAfter:])
+	phaseEnded()
+	phaseEnded = probe("copy_helper", "copy priority nodes")
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
+	phaseEnded()
+	phaseEnded = probe("copy_helper", "copy priority tuples")
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
-	for _, stmt := range []string{
+	phaseEnded()
+	for index, stmt := range []string{
 		`alter table issues enable trigger issues_priority_members_insert`,
 		`alter table issues enable trigger issues_issue_resolved_insert`,
 		`alter table priority_tuples enable trigger priority_tuples_priority_members`,
 	} {
+		phaseEnded = probe("exec", fmt.Sprintf("enable projection trigger statement %d", index+1))
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
 		}
+		phaseEnded()
 	}
+	phaseEnded = probe("helper", "fill priority members fields and order")
 	fillPriorityMembers(t, database)
+	phaseEnded()
+	phaseEnded = probe("helper", "fill issue resolved")
 	fillIssueResolved(t, database)
+	phaseEnded()
 
+	phaseEnded = probe("transaction_helper", "write widths artifacts pins and blockers")
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
+		for index, statement := range []string{
 			`with buckets(lo, hi, lexemes, positions) as (
 				values
 					(2400,  2765,   20, 30),
@@ -490,23 +531,31 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 				join issues b on b.project_key = i.project_key and b.number = i.number - 1
 				where i.number % 13 = 0`,
 		} {
+			statementEnded := probe("exec", fmt.Sprintf("widths artifacts pins and blockers statement %d bytes %d", index+1, len(statement)))
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				return err
 			}
+			statementEnded()
 		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("write the corpus's widths, artifacts, pins and blockers: %w", err)
 	}
+	phaseEnded()
+	phaseEnded = probe("helper", "settle counted relations")
 	settleSpeedCorpus(t, database)
+	phaseEnded()
 
 	live := 0
+	phaseEnded = probe("query_row", "count live priorities")
 	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where state = 'live'`).Scan(&live); err != nil {
 		return fmt.Errorf("count the corpus's live priorities: %w", err)
 	}
+	phaseEnded()
 	if live != listCorpusPriorities {
 		return fmt.Errorf("the corpus holds %d live priorities, want %d", live, listCorpusPriorities)
 	}
+	phaseEnded = probe("query_row", "read physical census")
 	if err := database.Pool.QueryRow(ctx, `
 		select
 			c.relpages::bigint,
@@ -540,6 +589,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	); err != nil {
 		return fmt.Errorf("read the list corpus census: %w", err)
 	}
+	phaseEnded()
 	listCorpusBuilt = corpus
 	return nil
 }

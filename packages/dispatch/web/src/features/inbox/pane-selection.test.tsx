@@ -5,10 +5,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerInboxDismisses } from "../../__tests__/send-answers";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { answerArtifactReviews, answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, inboxThreadsQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import type { ArtifactReview, InboxRow, MyReplyRow } from "../../api/types";
 import { useHistoryEntry } from "../../lib/page-address";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -244,6 +245,104 @@ test("with no click, the column picks its first row by itself once the thread re
     expect(pickedBy()).toBe("column");
   } finally {
     inbox.end();
+  }
+});
+
+test("the column does not automatically pick an approval answered under a held Inbox read, but keeps the reader's explicit pick", async () => {
+  const narrow = widenToReadingPane();
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    kind: "approval",
+  });
+  const reread = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+    created_at: only.created_at,
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: "CORE",
+    ref_key: "CORE-1/spec",
+    session_id: null,
+    slug: "spec",
+    versions: [],
+  });
+  const getVersion = spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {}));
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createReview = answerArtifactReviews().mockReturnValue(written.promise);
+  const review: ArtifactReview = {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "artifact-1",
+    ask_id: only.id,
+    carries_version: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: only.created_at,
+    id: "review-1",
+    kind: "person",
+    reason: "Name the rollback step.",
+    state: "changes_requested",
+    version: 4,
+  };
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(selectedIds()).toEqual([only.id]));
+    const pane = await screen.findByTestId("inbox-pane");
+    const opener = await within(pane).findByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.type(within(dialog).getByRole("textbox"), review.reason ?? "");
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    act(() => submit.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(submit).toHaveFocus();
+
+    const readsBefore = getInbox.mock.calls.length;
+    getInbox.mockReturnValue(reread.promise);
+    await act(async () => written.resolve(review));
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(readsBefore));
+    await waitFor(() => expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
+    expect(dialog).not.toBeInTheDocument();
+    expect(rowIds()).toEqual([only.id]);
+    expect(selectedIds()).toEqual([]);
+    expect(address()).toBe("/");
+
+    await user.click(ageOf(only.id));
+    await screen.findByTestId("inbox-pane");
+    expect(selectedIds()).toEqual([only.id]);
+    expect(address()).toBe(`/?item=${only.id}`);
+  } finally {
+    await act(async () => {
+      written.resolve(review);
+      reread.resolve([]);
+    });
+    unmount();
+    createReview.mockRestore();
+    getVersion.mockRestore();
+    getArtifact.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    narrow();
   }
 });
 

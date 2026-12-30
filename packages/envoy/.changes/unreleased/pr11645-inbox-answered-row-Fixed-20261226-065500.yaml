@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Inbox no longer reopens an approval you just answered while its list refreshes. Automatic
+  selection skips a row whose answer or review is recorded here; a row you pick yourself still
+  opens.
+time: 2026-12-26T06:55:00Z
+custom:
+    Issue: pr11645

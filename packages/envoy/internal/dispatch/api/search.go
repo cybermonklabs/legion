@@ -1754,6 +1754,9 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	trace := searchTraceOf(ctx)
 	fallback := trace.handOffStatement(searchOutcomeTimedOut, searchStepKeywordFallback)
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
+	defer slog.WarnContext(ctx, "dispatch search: meaning fallback probe", "search_id", trace.recordID(), "search_key", parameters.logKey,
+		"bound", bound, "deadline", deadline, "remaining", time.Until(deadline),
+		"error", fallbackErr, "request_error", ctx.Err(), "fallback_error", fallbackCtx.Err(), "results", len(response.Results))
 	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
 	trace.noteMeaningTimeout()
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,13 +59,14 @@ type Options struct {
 	NATSURL                                 string
 	ReaderBinary                            string
 	ClickHouseImage, NATSImage, ReaderImage string
-	WithoutCI, KeepStore                    bool
+	WithoutCI, KeepStore, EmptyStore        bool
 	NotificationLanes                       []string
 	Replicas                                int
 	ClickHouseMemory                        int64
 
-	replicaNative [2]string
-	prebuilt      bool
+	replicaNative   [2]string
+	prebuilt        bool
+	prebuiltService string
 }
 
 const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
@@ -97,6 +97,7 @@ func EnvOptions() Options {
 		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
 		prebuilt:         os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != "",
+		prebuiltService:  os.Getenv("TELEMETRY_CLICKHOUSE_SERVICE"),
 	}
 }
 
@@ -199,6 +200,17 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
+	prebuilt := options.prebuilt && started.ID == "" && replicas == 1
+	if prebuilt {
+		if !prebuiltStore.lease.TryLock() {
+			t.Fatal("the prebuilt event store is already in use; its tests must run serially")
+		}
+		t.Cleanup(prebuiltStore.lease.Unlock)
+		if prebuiltStore.used && !options.KeepStore && !options.EmptyStore {
+			restartPrebuiltStore(t, options.prebuiltService, servers[0])
+		}
+		prebuiltStore.used = true
+	}
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
@@ -213,8 +225,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
-	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
-		prebuiltLeased.Store(true)
+	if prebuilt {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
 			if err != nil {
@@ -222,8 +233,11 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 			}
 			return fmt.Sprint(ready), ready
 		})
-	} else if err := ResetStore(ctx, admin, servers); err != nil {
-		t.Fatal(err)
+	}
+	if !prebuilt || options.EmptyStore {
+		if err := ResetStore(ctx, admin, servers); err != nil {
+			t.Fatal(err)
+		}
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
@@ -234,7 +248,10 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	return store
 }
 
-var prebuiltLeased atomic.Bool
+var prebuiltStore struct {
+	lease sync.Mutex
+	used  bool
+}
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
 	for _, statement := range []string{

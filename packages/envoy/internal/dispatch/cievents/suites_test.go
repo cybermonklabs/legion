@@ -233,8 +233,8 @@ func TestASuiteMarkerAndAGoneSuiteAreGapsUntilRead(t *testing.T) {
 		Kind: contracts.GithubCheckSuite, Repo: testRepo, ObjectID: 7020, Need: "9", HeadSHA: sha, Reason: contracts.RepairOverdue,
 		BoundaryEpoch: testEpoch, ReadAt: stamp(60), Status: 404, Phase: contracts.RepairPhaseObject,
 	}, seq.take()))
-	if gap, ok := readHead(t, pool, testRepo, sha).Touched("build"); !ok || gap.Reason != GapGone {
-		t.Fatalf("a gone suite's run name is touched by %+v (%t), want gone", gap, ok)
+	if gap, ok := readHead(t, pool, testRepo, sha).Touched("build"); !ok || gap.Reason != GapGone || gap.ObjectKind != contracts.GithubCheckSuite || gap.ObjectID != 7020 {
+		t.Fatalf("a gone suite's run name is touched by %+v (%t), want the failed read of check suite 7020", gap, ok)
 	}
 	applyEach(t, pool, suite.delivery(t, seq.take()))
 	if head = readHead(t, pool, testRepo, sha); !head.Whole() {

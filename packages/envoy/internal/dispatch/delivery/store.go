@@ -263,9 +263,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale,
-			attribution_title_only_keys, merge_event_at
+			attribution_title_only_keys, attribution_whole_read_at, merge_event_at
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
+			case when $16::text[] is not null then clock_timestamp() end, $25)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
@@ -292,6 +293,8 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			attribution_inputs_stale = delivery_pull_requests.attribution_inputs_stale or excluded.attribution_inputs_stale,
 			attribution_gone_since = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_gone_since end,
 			attribution_retry_after = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_retry_after end,
+			attribution_whole_read_at = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_whole_read_at
+				else greatest(clock_timestamp(), delivery_pull_requests.attribution_whole_read_at + interval '1 microsecond') end,
 			unfetchable_at = null,
 			unfetchable_reason = null,
 			updated_at = now()
@@ -317,11 +320,10 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
 	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
-		" and not attribution_inputs_stale and attribution_title_only_keys is not null"); err != nil {
+		" and not attribution_inputs_stale and attribution_whole_read_at is not null and attribution_title_only_keys is not null"); err != nil {
 		return err
 	}
-	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
-	return err
+	return backOffAttributionRead(ctx, pool, repo, number, listed)
 }
 
 const attributionGoneBackOff = `
@@ -329,8 +331,12 @@ const attributionGoneBackOff = `
 	set attribution_gone_since = coalesce(attribution_gone_since, now()),
 		attribution_retry_after = now() + least(interval '1 day',
 			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
-	where repo = $1 and number = $2 and updated_at = $3
-		and (attribution_inputs_stale or attribution_title_only_keys is null)`
+	where repo = $1 and number = $2 and updated_at = $3 and ` + attributionInputsUnread
+
+func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
+	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
+	return err
+}
 
 func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
 	_, err := pool.Exec(ctx, `
@@ -340,7 +346,8 @@ func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 			attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
 			attribution_head_repo = coalesce($11, attribution_head_repo),
 			attribution_title_only_keys = $12,
-			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now()
+			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now(),
+			attribution_whole_read_at = greatest(clock_timestamp(), attribution_whole_read_at + interval '1 microsecond')
 		where repo = $1 and number = $2 and updated_at = $10`+also,
 		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
@@ -430,7 +437,7 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 	`)
 }
 
-const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale)`
+const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale or attribution_whole_read_at is null)`
 
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
