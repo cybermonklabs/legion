@@ -302,26 +302,17 @@ func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason stri
 	})
 }
 
-// deliveryState tells Dispatch what became of an attempt to send a person's message to the agent.
-type deliveryState struct {
-	Actor struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	} `json:"actor"`
-	State string `json:"state"`
-	Error string `json:"error,omitempty"`
-}
-
+// reported tells Dispatch what became of an attempt to send a person's message to the agent.
 func (l *link) reported(ctx context.Context, message string, attempt int, refused string) bool {
 	if l.DispatchURL == "" {
 		return true
 	}
-	said := deliveryState{State: "saved"}
-	said.Actor.Kind, said.Actor.ID = "session", l.session
+	at := l.DispatchURL + "/api/v2/messages/" + url.PathEscape(message)
+	self := map[string]string{"kind": "session", "id": l.session}
 	if refused != "" && refused != "taken_back" {
-		said.State, said.Error = "failed", refusedText(refused)
+		return l.sent(ctx, http.MethodPost, at+"/replies", map[string]any{"actor": self, "attempt": attempt, "error": refusedText(refused)})
 	}
-	return l.sent(ctx, http.MethodPut, fmt.Sprintf("%s/api/v2/messages/%s/deliveries/%d/state", l.DispatchURL, url.PathEscape(message), attempt), said)
+	return l.sent(ctx, http.MethodPut, fmt.Sprintf("%s/deliveries/%d/state", at, attempt), map[string]any{"actor": self, "state": "saved"})
 }
 
 // sent sends until the server took or refused it. It answers false when the program ends before that.

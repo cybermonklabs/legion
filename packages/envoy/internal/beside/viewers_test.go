@@ -44,10 +44,10 @@ func TestDispatchViewsTheAgent(t *testing.T) {
 // Dispatch hears first, and Envoy only then: a program that ends in between reports it again.
 func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
 	for _, row := range []struct {
-		name, never, want string
+		name, never, at, want string
 	}{
-		{"saved", "", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"saved"}`},
-		{"never taken", "plan_mode", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"failed","error":"it begins with /plan, and an agent of Legion does not go into plan mode"}`},
+		{"saved", "", "PUT /api/v2/messages/d1/deliveries/1/state", `{"actor":{"kind":"session","id":"` + hubSession + `"},"state":"saved"}`},
+		{"never taken", "plan_mode", "POST /api/v2/messages/d1/replies", `{"actor":{"kind":"session","id":"` + hubSession + `"},"attempt":1,"error":"it begins with /plan, and an agent of Legion does not go into plan mode"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hers := stored("d1", "ana@example.com", "Please start.")
@@ -59,7 +59,7 @@ func TestDispatchHearsWhatBecameOfAPersonsMessage(t *testing.T) {
 				switch r.Method + " " + r.URL.Path {
 				case "GET /api/v1/messages/d1":
 					_ = json.NewEncoder(w).Encode(map[string]any{"message": hers, "replies": []any{}})
-				case "PUT /api/v2/messages/d1/deliveries/1/state":
+				case row.at:
 					body, _ := io.ReadAll(r.Body)
 					mu.Lock()
 					defer mu.Unlock()
