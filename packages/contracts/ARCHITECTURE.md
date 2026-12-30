@@ -154,4 +154,4 @@ The daemon-state models are the one output of `gen:go` that needs Go; the Envoy 
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package, its generated Go contracts and key-shape leaf, and the shared pull-request text reader.
+- `.dispatch/architecture/contracts.md` at the repository root: this package and the Go packages that its `paths` list.

@@ -79,7 +79,7 @@ Change the source and regenerate; never edit these by hand.
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
   `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`.
   The local `bun run typecheck` script still regenerates the API first.
-  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
+  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles/openapifilestest` package.
 
 - `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
   The default developer root postinstall renders all three; CI installs skip lifecycle scripts and use explicit producers.
