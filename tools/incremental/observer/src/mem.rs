@@ -404,7 +404,7 @@ pub fn program(pid: i32) -> Option<(u64, u64)> {
 }
 
 /// The parent of a process, and what [`program`] says of it, in one look.
-fn look(pid: i32) -> Option<(i32, (u64, u64))> {
+pub fn look(pid: i32) -> Option<(i32, (u64, u64))> {
     let of = |thread: &str| {
         let text = std::fs::read_to_string(format!("/proc/{thread}/stat")).ok()?;
         let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
@@ -560,8 +560,14 @@ pub fn group(tid: i32) -> i32 {
     status(tid, "Tgid").unwrap_or(tid)
 }
 
-/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of
-/// it. The kernel uses its numbers again, so a caller forgets these at each mark.
+/// Whether this thread is one of this process now, and not of another one that got its number. It is false also where nobody
+/// may know it.
+pub fn is_of(tid: i32, pid: i32) -> bool {
+    unsafe { syscall(SYS_tgkill, pid, tid, 0) == 0 }
+}
+
+/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of it.
+/// [`crate::ends`] keeps the same.
 pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     let me = std::process::id() as i32;
     let mut chain = Vec::new();
