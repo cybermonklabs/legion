@@ -888,7 +888,7 @@ func seedLongStreamIssues(t *testing.T, database *store.Store, project string, c
 				from generate_series(1, $2::int) n`, []any{project, count}},
 			{`set local session_replication_role = origin`, nil},
 			{`insert into issue_resolved (issue_key, repo_too_deep)
-				select key, false from issues where project_key = $1`, []any{project}},
+				select key, false from issues where project_key = $1 and number > 1`, []any{project}},
 		} {
 			if _, err := tx.Exec(ctx, statement.sql, statement.arguments...); err != nil {
 				return err
