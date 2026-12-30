@@ -247,17 +247,21 @@ type backlinkTarget struct {
 
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
-// bound as $1, and the expression the arm's own test of the address is written over. An arm over
-// an item's blocks is keyed on the item's id as text and reaches the block by its node id, the
-// two columns the blocks table is indexed on, so the pair is one lookup each way whichever end
-// the planner starts from; its test of the address is written over the blocks table's own node
-// id, the same value, which leaves the arm's other relation keyed on the join alone.
+// bound as $1, with the ` and ` after it, and the expression the arm's own test of the address is
+// written over. An arm over an item's blocks reads the item's current blocks first, in a subquery
+// that nothing outside can key (`offset 0`), and reaches its rows by the blocks' node ids: were
+// both ends open, the planner could start from every row that points at a block of the kind, and
+// a row policy on the blocks table, which adds to that table's cost, could change which end it
+// takes. So the join keys the arm and it has no predicate of its own. Its test of the address is
+// written over the block's node id, the same value, which leaves the arm's other relation keyed
+// on the join alone.
 func (t backlinkTarget) read(toID string) (counted, join, keyed, address string) {
 	if t.blocks == "" {
-		return toID, "", toID + t.addressed(), toID
+		return toID, "", toID + t.addressed() + ` and `, toID
 	}
-	counted, keyed = t.currentBlockOfItem()
-	return counted, ` join ` + t.blocks + ` part on part.node_id = ` + toID, keyed, `part.node_id`
+	counted, current := t.currentBlockOfItem()
+	return counted, ` join (select part.` + t.item + `, part.node_id from ` + t.blocks + ` part where ` + current +
+		` offset 0) part on part.node_id = ` + toID, "", `part.node_id`
 }
 
 // readOnce is an arm whose rows a subquery of its own reads, as the target counts it: the whole
@@ -279,13 +283,17 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 
 // currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
 // table aliased part: counted is the address an arm over those blocks counts, the item's id as
-// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
-// only while it has a position, which a block its item removed has not (itemBlockCurrent). read
-// and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
-// under the same item.
+// text, and keyed the predicate that keys the arm on the uuids of the addresses bound as $1 and
+// keeps a block only while it has a position, which a block its item removed has not
+// (itemBlockCurrent). read and readOnce both key their arms by it, so the two ways an arm is read
+// count the same blocks under the same item.
 func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
-	counted = `part.` + t.item + `::text`
-	return counted, counted + t.addressed() + ` and part.position is not null`
+	id := `part.` + t.item
+	addressed := ` = any(` + canonicalUUIDArray("$1") + `)`
+	if t.one {
+		addressed = ` = ` + store.CanonicalUUID("$1::text")
+	}
+	return id + `::text`, id + addressed + ` and part.position is not null`
 }
 
 // addressed is the test every arm is keyed on: the one address bound as $1, or membership of
@@ -544,7 +552,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		where += ` and `
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen)
+		VisibleKind(a.fromKind, a.fromID, backlinkSeen)
 	if a.tupleKind == "" {
 		return read
 	}
@@ -831,7 +839,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	// from.
 	arm := func(relation, rest, source string) string {
 		return `select ` + counted + ` from ` + relation + join + `
-			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
+			where r.to_kind = '` + target.kind + `' and ` + keyed + rest + exclude + ` and ` + source
 	}
 	arms := []string{
 		heldMentionsArm(target, exclude),

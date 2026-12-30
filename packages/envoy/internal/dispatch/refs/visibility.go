@@ -292,7 +292,9 @@ func storedKindSQL(kindExpr string) string {
 // one and by ref_key where it is written at, and the store holds it under the ref_key its
 // `dispatch://` address spells.
 func artifactStoreAddress(expr string) string {
-	return `(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = ` + expr + `)`
+	return `(select store_artifact.ref_key from (
+			select ` + store.CanonicalUUID(`store_address.id`) + ` as id from (select ` + expr + ` as id offset 0) store_address offset 0
+		) store_key join artifacts store_artifact on store_artifact.id = store_key.id)`
 }
 
 // VisibilityMarker opens every predicate the registry renders and names the kinds that
@@ -577,6 +579,13 @@ func VisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	return visibleEnd(kinds, kindExpr, idExpr, byRefKey, param, false)
 }
 
+// VisibleItem is VisibleEnd over the ids an edge's from side carries, for a read whose rows also hold an artifact's
+// uuid itself, in artifactExpr. It finds the artifact by that uuid, and so tests the spelling of no id.
+func VisibleItem(kinds NodeKinds, kindExpr, idExpr, artifactExpr, param string) string {
+	return visibleAt(kinds, kindExpr, idExpr, `case `+kindExpr+` when 'artifact' then
+			(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id = `+artifactExpr+`) else `+idExpr+` end`, param, false)
+}
+
 // visibleEnd is VisibleEnd, with its read of `graph_nodes` behind the gate (authorOnlyGate),
 // tested on the end's own kind, where gated says so (gatedEnd). The staleness test stays
 // beside the gate.
@@ -585,6 +594,10 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	if !byRefKey {
 		address = `case ` + kindExpr + ` when 'artifact' then ` + artifactStoreAddress(idExpr) + ` else ` + idExpr + ` end`
 	}
+	return visibleAt(kinds, kindExpr, idExpr, address, param, gated)
+}
+
+func visibleAt(kinds NodeKinds, kindExpr, idExpr, address, param string, gated bool) string {
 	stale := ""
 	if kinds.mayBeStanding() {
 		stale = ` and not ` + staleOfKindSQL(kindExpr, idExpr)
