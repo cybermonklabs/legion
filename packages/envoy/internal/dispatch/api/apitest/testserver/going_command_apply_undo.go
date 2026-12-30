@@ -29,6 +29,7 @@ type CommandWitness struct {
 	Alice, Bob  http.Handler
 	Handler     http.Handler
 	AliceCookie *http.Cookie
+	Person      func(login string) http.Handler
 	Server      *api.ServerForTest
 }
 

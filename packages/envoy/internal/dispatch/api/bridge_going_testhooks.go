@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -25,6 +26,8 @@ type CreateGoingRequestInputForTest = createGoingRequestInput
 var EdgeFamiliesForTest = edgeFamilies
 
 var ErrGoingRunGoneForTest = errGoingRunGone
+
+const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
@@ -58,6 +61,8 @@ var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
+
+func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
 
 var GoingToolRoutesForTest = goingToolRoutes
 
