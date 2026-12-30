@@ -71,6 +71,6 @@ _PACKAGES = [
             "--build-tags=basebuild,e2e,failover,farm,memory,multiprocess,natslive,testhooks,twobuild",
             "./internal/dispatch/asks/...",
         ],
-        ["//packages/envoy:tree"],
+        ["//packages/envoy:go_import_tree"],
     ),
 ]]
