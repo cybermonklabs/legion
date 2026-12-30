@@ -87,6 +87,7 @@ a {
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-success: var(--color-success);
 }
 
 [data-palette="page"] {
@@ -105,6 +106,7 @@ a {
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-success: var(--color-page-passed);
 }
 
 [data-palette="page"] > :not([data-palette="page"]) {
@@ -123,6 +125,7 @@ a {
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-success: var(--app-success);
 }
 
 html[data-issue-page-drawn] {
@@ -445,6 +448,52 @@ html[data-issue-page-drawn] {
 
   [data-node-words] a[data-row-reference][href] {
     display: inline;
+  }
+}
+
+@media (width < 80rem) and (any-pointer: coarse) {
+  [data-conversation-tree]
+    :is(button, a, input, select, textarea, label):not([role="menu"] *):not([role="dialog"] *):not(
+      [data-tree-answering] label
+    ) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+    display: revert-layer;
+    align-items: revert-layer;
+  }
+
+  [data-conversation-tree]
+    :is(
+      [data-tree-bullet],
+      [data-fold-mark],
+      [data-tree-act],
+      a[data-view-open]:not(.dispatch-inline-link)
+    ) {
+    position: relative;
+  }
+
+  [data-conversation-tree]
+    :is([data-tree-bullet], [data-fold-mark], a[data-view-open]:not(.dispatch-inline-link))::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: 44px;
+    translate: 0 -50%;
+  }
+
+  [data-conversation-tree] [data-tree-act]::after {
+    content: "";
+    position: absolute;
+    inset: -9px -3px;
+  }
+
+  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+    margin-left: 8px;
+  }
+
+  [data-conversation-tree] li[data-selected] {
+    min-height: 44px;
   }
 }
 
@@ -865,6 +914,19 @@ html[data-issue-page-drawn]
   --tw-prose-td-borders: var(--color-prose-td-borders);
 }
 
+.agent-code-diff .proof-code-token {
+  color: var(--code-dark);
+}
+
+@media (prefers-color-scheme: light) {
+  .agent-code-diff .proof-code-token {
+    color: var(--code-light);
+  }
+}
+.agent-code-diff :where([data-kind="added"], [data-kind="removed"]) .proof-code-token {
+  color: inherit;
+}
+
 .dispatch-markdown .proof-code-token {
   color: var(--code-dark);
 }
@@ -912,6 +974,10 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
+}
+
+[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
+  display: none;
 }
 
 [data-node-words] a[data-row-chip] {

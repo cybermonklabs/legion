@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -795,11 +796,12 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			const copyStream = "ENVOY_CI_COPIES"
+			const copyStream = cievidence.CopiesStream
 			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: copyStream, Subjects: []string{"envoy.ci.copies.>"}})
 			testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}})
 			listener := startCILaneListener(t, uri, "ci-copies-"+row.name, true, ciLaneListenerEnv(row.env...)...)
-			requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
+			delivery := uuid.NewString()
+			requireDelivered(t, listener, "workflow_job", delivery, recordedDelivery(t, "workflow_job-completed"))
 			if got := githubLaneSubjects(t, js); len(got) != 0 {
 				t.Fatalf("an unfollowed event stored notifications: %v", got)
 			}
@@ -809,13 +811,46 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 				if len(raw) != 0 || len(receipts) != 0 {
 					t.Fatalf("copying off stored %d raw messages and %d receipts", len(raw), len(receipts))
 				}
-			} else {
-				const receiptSubject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
-				if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
-					len(receipts) != 1 || receipts[0].Subject != receiptSubject || receipts[0].Header.Get("Nats-TTL") != "" || receipts[0].Header.Get("Nats-Msg-Id") != "" {
-					t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL and no Nats-Msg-Id", raw, receipts)
+				return
+			}
+			raw = slices.DeleteFunc(raw, func(msg *natsgo.RawStreamMsg) bool {
+				return strings.HasPrefix(msg.Subject, cievidence.CopiesFenceSubjectPrefix)
+			})
+			if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" ||
+				raw[0].Header.Get("Nats-TTL") != "" || envelopeIn(t, raw[0]).SourceEventID != delivery {
+				t.Fatalf("copying on stored %v; want one raw workflow job from delivery %s with no Nats-TTL", raw, delivery)
+			}
+			const receiptSubject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
+			for _, receipt := range receipts {
+				if receipt.Subject != receiptSubject || receipt.Header.Get("Nats-TTL") != "" || receipt.Header.Get(natsgo.MsgIdHdr) != "" {
+					t.Fatalf("receipt at stream sequence %d on %q: want %q with no Nats-TTL and no Nats-Msg-Id",
+						receipt.Sequence, receipt.Subject, receiptSubject)
 				}
 			}
+			info, err := js.StreamInfo(copyStream, testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("read %s: %v", copyStream, err)
+			}
+			requireCICopyReceiptPair(t, decodeCICopyReceipts(t, receipts), delivery, info.Created.UnixMicro(), raw[0].Sequence)
 		})
 	}
+}
+
+func expiryCIMail(t *testing.T) (contracts.Envelope, contracts.Envelope) {
+	t.Helper()
+	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d1", EventID: "copy", TraceID: "trace"}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	copied, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		t.Fatal("the fixture's delivery has no CI copy")
+	}
+	input.EventID = "receipt"
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contracts.GitHubCICopyReference(copied, receipt), receipt
 }

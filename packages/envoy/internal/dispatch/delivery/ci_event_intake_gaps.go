@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -810,10 +809,19 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 				if gap.epoch != reading.epoch || !gap.recoverable() {
 					continue
 				}
-				incomplete, err := cievents.CaptureCILossRange(ctx, tx, cievents.CILossObservation{
-					Epoch: gap.epoch, First: gap.firstSeq, Last: gap.lastSeq, RetainedThrough: gap.retainedThrough(reading),
-					Earliest: gap.from, BoundUnknown: gap.boundUnknown, Observed: observed, Now: reading.now,
-				})
+				var incomplete string
+				var err error
+				if gap.storedReason() == cievents.CIGapMetadataPrefix {
+					incomplete, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
+						stored.lastAppliedSeq, gap.from, gap.boundUnknown, bus.NotificationStreamState{
+							Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+						})
+				} else {
+					incomplete, err = cievents.CaptureCILossRange(ctx, tx, cievents.CILossObservation{
+						Epoch: gap.epoch, First: gap.firstSeq, Last: gap.lastSeq, RetainedThrough: gap.retainedThrough(reading),
+						Earliest: gap.from, BoundUnknown: gap.boundUnknown, Observed: observed, Now: reading.now,
+					})
+				}
 				if err != nil {
 					return finding, nil, err
 				}

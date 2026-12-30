@@ -224,14 +224,14 @@ func relatedOtherProjectsArguments(vector []float32, project, identity string, v
 }
 
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds)
+	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningEveryProject, kinds)
 }
 
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
+	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningOneProject, kinds)
 }
 
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
+func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
@@ -259,38 +259,39 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
 ),
 ` + searchMeaningIssueProjection
-	askProject := " and " + searchAsOfAsksOfEveryProject
-	messageProject := project(searchAsOfIssueProject("m.issue_key"))
+	askProject := searchAsOfAsksOfEveryProject
 	if scope == meaningOneProject {
-		askProject, messageProject = " and "+searchAsOfAsksOfProject, " and "+searchAsOfMessagesOfProject
+		askProject = searchAsOfAsksOfProject
 	}
 	ask := searchAsOfWalkedIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
-		searchAsOfPostWindows("ask_part", cut, "k.id", scope,
-			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen),
-			`jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)`, `
+		searchAsOfPostWindows("ask_part", cut, scope,
+			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen), `
+                select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
-				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt))+` k
+				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt, askrows.EditedAt))+` k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
-               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
-			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), cut), searchWindowLimit)) + `,
+               where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
+			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
-		searchAsOfPostWindows("message_block", cut, "m.id", scope,
-			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen),
-			`jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)`, `
+		searchAsOfPostWindows("message_block", cut, scope,
+			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen), `
+                select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
-               where m.deleted_at is null and m.created_at <= `+cut+`
-                 and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author"),
-			searchAsOfEntryIssueAtCut(cut)+searchAsOfPostFilters("messages", cut), searchWindowLimit)) + `,
+               where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
+                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
+			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
 ` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds
 	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
+
+const searchComparedDistance = "(x.embedding <=> $9::vector) + 0"
 
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
 	walk := ""
@@ -301,10 +302,10 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
 		walk += " and " + windowFilter
 	}
 	windows := `
-              select x.id, x.covers, x.embedding <=> $9::vector as distance
+              select x.id, x.covers, ` + searchComparedDistance + ` as distance
                 from embeddings x
                where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-               order by x.embedding <=> $9::vector
+               order by ` + searchComparedDistance + `
               offset 0`
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
@@ -314,6 +315,7 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
                    limit 1) end as kept
             from (` + windows + `
             ) e
+           where e.distance < 'NaN'
           offset 0
         ) tested
        where tested.kept is not null
@@ -321,16 +323,11 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
     ) w`
 }
 
-func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, windowFilter, kept, check, held, limit string) string {
-	return `(
-      with item_tests as materialized (
-        select jsonb_object_agg(` + key + `::text, ` + kept + `) as kept` + check + `
-      )
-      select w.window_id, w.covers, w.item, w.distance, w.kept
-        from ` + searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
-                  from (select (select t.kept from item_tests t) -> (`+windowItemUUID+`)::text as kept offset 0) entry, q
-                 where case when entry.kept is null then false else `+held+` end`, limit) + `
-    ) w`
+func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, limit string) string {
+	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
+                  from (select (`+item+`
+                 limit 1) as kept offset 0) entry, q
+                 where case when entry.kept is null then false else `+held+` end`, limit)
 }
 
 func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {

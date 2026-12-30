@@ -23,7 +23,7 @@
 -- lane on a live hold (hold_name, holder); otherwise it records its own generation, so a newer
 -- writer that finds an older generation knows an older release held the lane since its own write.
 --
--- Tables are altered in the order live writers take them: ci_event_positions, then ci_event_gaps.
+-- Lock positions before gaps for the intake watch and gaps before work for purge capture.
 create table ci_lane_writers (
     lane text primary key,
     generation bigint not null,
@@ -38,6 +38,24 @@ alter table ci_event_positions add column last_applied_published_bound timestamp
 
 alter table ci_event_gaps add column reason text;
 alter table ci_event_gaps add column durable_proved boolean not null default false;
+
+alter table ci_loss_recovery add column request_retained_through bigint;
+alter table ci_loss_recovery add column request_earliest_at timestamptz;
+alter table ci_loss_recovery add column request_receipt_covered_at timestamptz;
+alter table ci_loss_recovery add column request_receipt_covered_epoch bigint not null default 0;
+alter table ci_loss_recovery add column request_phase text not null default 'waiting'
+    check (request_phase in ('waiting', 'ready', 'unknown', 'finished'));
+
+-- Before this migration, only checkpoint prefixes and passed operator purges wrote loss work.
+-- The checkpoint could write work even when its gap merged into another gap or was suppressed.
+update ci_loss_recovery set
+    request_retained_through = retained_through,
+    request_earliest_at = earliest_at,
+    request_receipt_covered_at = case when receipt_covered_epoch > 0 and receipt_covered_at >= earliest_at then receipt_covered_at end,
+    request_receipt_covered_epoch = case when receipt_covered_epoch > 0 and receipt_covered_at >= earliest_at then receipt_covered_epoch else 0 end,
+    request_phase = case when phase = 'ready'
+        and (receipt_covered_epoch <= 0 or receipt_covered_at is null or receipt_covered_at < earliest_at)
+        then 'waiting' else phase end;
 
 -- The copies a row counts: its extent if it is measured, else none. greatest() keeps the range's
 -- bounds in order, so constant folding of this branch with literal arguments cannot raise.
@@ -151,5 +169,7 @@ begin
     grant select (lane, generation, writer, holder, hold_name, taken_at) on public.ci_lane_writers to dispatch_reader;
     grant select (last_applied_published_epoch, last_applied_published_bound) on public.ci_event_positions to dispatch_reader;
     grant select (durable_proved, reason) on public.ci_event_gaps to dispatch_reader;
+    grant select (request_retained_through, request_earliest_at, request_receipt_covered_at,
+        request_receipt_covered_epoch, request_phase) on public.ci_loss_recovery to dispatch_reader;
 end
 $$;

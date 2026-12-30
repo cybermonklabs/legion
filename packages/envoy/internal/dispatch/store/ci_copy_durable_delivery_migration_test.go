@@ -17,6 +17,8 @@ import (
 // Its predecessor is laneEvidenceVersion.
 const copyDeliveryVersion = 20261230053829
 
+var copyDeliveryWorkColumns = []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid"}
+
 // copyDeliveryColumns are the columns migration copyDeliveryVersion adds, by table, in the order it
 // adds them.
 var copyDeliveryColumns = []struct {
@@ -24,8 +26,7 @@ var copyDeliveryColumns = []struct {
 	columns []string
 }{
 	{"ci_event_positions", []string{"delivered_seq", "delivered_consumer_seq", "delivered_at", "delivered_epoch", "delivered_consumer_created", "held_jumps"}},
-	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid", "request_retained_through", "request_earliest_at",
-		"request_receipt_covered_at", "request_receipt_covered_epoch", "request_receipt_window_incomplete"}},
+	{"ci_loss_recovery", copyDeliveryWorkColumns},
 }
 
 // copyDeliveryColumnsPresent is each column of copyDeliveryColumns the schema has, as table.column.
@@ -62,8 +63,8 @@ func copyDeliveryWorkState(t *testing.T, ctx context.Context, database *Store) s
 	t.Helper()
 	var rows string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(
-			(to_jsonb(l) - '{proved_after_raw,proved_after_receipt,proved_after_guid,request_retained_through,request_earliest_at}'::text[])::text, '; ' order by l.id), '')
-		from ci_loss_recovery l`).Scan(&rows); err != nil {
+			(to_jsonb(l) - $1::text[])::text, '; ' order by l.id), '')
+		from ci_loss_recovery l`, copyDeliveryWorkColumns).Scan(&rows); err != nil {
 		t.Fatalf("read the work rows: %v", err)
 	}
 	return rows
@@ -315,60 +316,27 @@ func TestTheCopyDeliveryMigrationPreservesOnlyRecordedRequestAuthority(t *testin
 	ctx := t.Context()
 	database := openMigratedTestStore(t, laneEvidenceVersion)
 	at := laneEvidenceAt
-	execFixture(t, ctx, database, "record historical untyped gaps",
-		`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-		values (1, 16, 17, $1, $3), (1, 46, 48, $2, $3)`, at(12), at(29), at(50))
-	for _, g := range []laneEvidenceRow{
-		{first: 6, last: 8, from: at(10), to: at(20), reason: "metadata_prefix"},
-		{first: 16, last: 17, from: at(10), to: at(25), reason: "consumer_recreated", unmeasured: true},
-		{first: 26, last: 28, from: at(5), to: at(30), reason: "consumer_recreated", unmeasured: true},
-		{first: 26, last: 28, from: at(15), to: at(35), reason: "operator_purge", operator: true},
-		{first: 26, last: 28, from: at(12), to: at(40), reason: "operator_purge", operator: true},
-		{first: 35, last: 39, from: at(15), to: at(40), reason: "operator_purge", operator: true},
-	} {
-		insertEvidenceGap(t, ctx, database, g)
+	execFixture(t, ctx, database, "record the independently checked request and proof windows",
+		`insert into ci_loss_recovery
+			(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,unknown_reason,
+			 receipt_covered_at,receipt_covered_epoch,request_retained_through,request_earliest_at,
+			 request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values
+			(1, 6, 8, 20, $2, $3, 'unknown', 'receipt_window_incomplete', null, 0, 20, $2, $4, 91, 'ready'),
+			(1, 16, 17, 17, $1, $3, 'ready', '', $4, 91, null, null, null, 0, 'waiting'),
+			(1, 26, 28, 28, $1, $3, 'ready', '', $4, 91, 32, $2, null, 0, 'unknown'),
+			(1, 36, 38, 40, $1, $3, 'waiting', '', null, 0, null, $2, null, 0, 'waiting'),
+			(1, 46, 48, 51, $2, $3, 'finished', '', $4, 91, 51, $2, $4, 91, 'finished')`,
+		at(10), at(25), at(50), at(52))
+	want := copyDeliveryWorkState(t, ctx, database)
+	if want == "" {
+		t.Fatal("the read found none of the generation-one work rows")
 	}
-	execFixture(t, ctx, database, "record the prefixes and both guarded replacements",
-		`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
-		values (1, 6, 8, 20, $1, $4, 'waiting'), (1, 16, 17, 17, $2, $4, 'waiting'),
-			(1, 26, 28, 28, $3, $4, 'waiting'), (1, 36, 38, 40, $5, $6, 'waiting'),
-			(1, 46, 48, 51, $7, $6, 'waiting')`,
-		at(10), at(10), at(5), at(30), at(25), at(50), at(31))
-	execFixture(t, ctx, database, "record that the earlier repair checked both the prefix and the guarded range",
-		`update ci_loss_recovery set phase='ready', receipt_covered_at=$1, receipt_covered_epoch=91 where first_seq in (6, 26)`,
-		at(52))
 	if err := database.MigrateThrough(ctx, copyDeliveryVersion); err != nil {
 		t.Fatalf("migrate through %d: %v", copyDeliveryVersion, err)
 	}
-	for _, want := range []struct {
-		first, watermark int64
-		earliest         *time.Time
-	}{{6, 20, new(at(10))}, {16, 0, nil}, {26, 0, new(at(15))}, {36, 40, new(at(25))}, {46, 51, new(at(31))}} {
-		var watermark int64
-		var earliest *time.Time
-		if err := database.Pool.QueryRow(ctx, `select coalesce(request_retained_through,0), request_earliest_at
-			from ci_loss_recovery where stream_epoch=1 and first_seq=$1`, want.first).Scan(&watermark, &earliest); err != nil {
-			t.Fatalf("read request authority for range starting at %d: %v", want.first, err)
-		}
-		if watermark != want.watermark || !sameLaneHold(earliest, want.earliest) {
-			t.Errorf("request authority for range starting at %d = %d, %s, want %d, %s",
-				want.first, watermark, laneEvidenceHoldText(earliest), want.watermark, laneEvidenceHoldText(want.earliest))
-		}
-	}
-	for _, want := range []struct {
-		first, epoch int64
-		covered      *time.Time
-	}{{6, 91, new(at(52))}, {26, 0, nil}} {
-		var epoch int64
-		var covered *time.Time
-		if err := database.Pool.QueryRow(ctx, `select request_receipt_covered_epoch, request_receipt_covered_at
-			from ci_loss_recovery where stream_epoch=1 and first_seq=$1`, want.first).Scan(&epoch, &covered); err != nil {
-			t.Fatal(err)
-		}
-		if epoch != want.epoch || !sameLaneHold(covered, want.covered) {
-			t.Errorf("request receipt coverage for range starting at %d = %d, %s; want %d, %s",
-				want.first, epoch, laneEvidenceHoldText(covered), want.epoch, laneEvidenceHoldText(want.covered))
-		}
+	if got := copyDeliveryWorkState(t, ctx, database); got != want {
+		t.Errorf("the migration changed work rows with independent request and proof state:\nbefore %s\nafter  %s", want, got)
 	}
 }
 

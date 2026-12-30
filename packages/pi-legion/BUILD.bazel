@@ -642,12 +642,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "owner_client",
-    srcs = [
-        "package.json",
-        "src/tools.ts",
-    ],
+exports_files(
+    ["extensions/legion.ts"],
     visibility = ["//scripts:__pkg__"],
 )
 

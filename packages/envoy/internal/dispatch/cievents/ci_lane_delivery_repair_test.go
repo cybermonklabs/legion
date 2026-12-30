@@ -776,13 +776,15 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 func TestAPurgeNeedsItsOwnUnbrokenReceiptWindow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		trim, resume  bool
-		requests, get int32
+		name                                   string
+		trim, resume, requestOnly, shortLedger bool
+		requests, get                          int32
 	}{
-		{"trimmed", true, false, 0, 0},
-		{"intact", false, false, 3, 1},
-		{"resumed", true, true, 4, 2},
+		{"trimmed", true, false, false, false, 0, 0},
+		{"intact", false, false, false, false, 3, 1},
+		{"resumed", true, true, false, false, 4, 2},
+		{"request_only", true, false, true, false, 3, 1},
+		{"short_proof_ledger", false, false, false, true, 3, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -793,6 +795,22 @@ func TestAPurgeNeedsItsOwnUnbrokenReceiptWindow(t *testing.T) {
 				trailingDebt = laneRepairDebt{checkRun: 97, delivery: "lost-17", rawSeq: 17}
 			}
 			rig.receive(laneRepairDebt{checkRun: 96, delivery: "lost-16", rawSeq: 16}, trailingDebt)
+			if tc.shortLedger {
+				state, err := rig.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+				if err != nil || state.FirstSeq != 1 {
+					t.Fatalf("receipt stream before the request: %+v, %v; want intact retention", state, err)
+				}
+				rig.exec(`update ci_event_positions set ledger_from=$3 where durable=$1 and worker=0 and stream_epoch=$2`,
+					cievidence.ReceiptsDurable, rig.receipts, int64(state.FirstSeq))
+			}
+			bound := rig.from
+			if tc.requestOnly {
+				state, err := rig.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				bound = state.Now.Truncate(time.Microsecond)
+			}
 			gone := cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.check_run.rerequested"
 			for index, subject := range []string{laneRepairCopyTopic, gone, gone, laneRepairCopyTopic} {
 				want := uint64(15 + index)
@@ -801,29 +819,57 @@ func TestAPurgeNeedsItsOwnUnbrokenReceiptWindow(t *testing.T) {
 				}
 			}
 			rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
-				values ($1,16,17,$2,now(),now(),true,false)`, rig.epoch, rig.from)
+				values ($1,16,17,$2,now(),now(),true,false)`, rig.epoch, bound)
 			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Subject: gone}); err != nil {
 				t.Fatal(err)
 			}
 			if state, err := rig.client.CIStreamInfo(ctx, cievidence.CopiesStream); err != nil || state.FirstSeq != 15 || state.LastSeq != 18 {
 				t.Fatalf("copy stream after interior loss: %+v, %v; want it to span 15..18", state, err)
 			}
-			proofRepairProve(t, rig.pool, rig.epoch, 16, 17, rig.from)
+			proofRepairProve(t, rig.pool, rig.epoch, 16, 17, bound)
 			now := time.Now().UTC()
 			if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
 				_, err := CaptureCILossRange(ctx, tx, CILossObservation{
-					Epoch: rig.epoch, First: 16, Last: 17, RetainedThrough: 17, Earliest: rig.from, Observed: now, Now: now,
+					Epoch: rig.epoch, First: 16, Last: 17, RetainedThrough: 17, Earliest: bound, Observed: now, Now: now,
 				})
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
+			trimReceipts := func() bus.NotificationStreamState {
+				t.Helper()
+				if err := rig.js.PurgeStream(cievidence.ReceiptsStream, &natsgo.StreamPurgeRequest{Sequence: 2}); err != nil {
+					t.Fatal(err)
+				}
+				state, err := rig.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+				if err != nil || state.FirstSeq != 2 || state.FirstTime.IsZero() {
+					t.Fatalf("trimmed receipts: %+v, %v; want retained receipt 2", state, err)
+				}
+				return state
+			}
+			if tc.requestOnly {
+				state := trimReceipts()
+				if state.FirstTime.After(bound) || !state.FirstTime.After(bound.Add(-11*time.Minute)) {
+					t.Fatalf("first receipt time %s must reach purge bound %s and miss the proof lead", state.FirstTime, bound)
+				}
+			}
 			if err := rig.pass(ctx); err != nil {
 				t.Fatal(err)
 			}
 			before := rig.row(16, 17)
-			if before.phase != "ready" || before.covered == nil || before.coveredEpoch != rig.receipts || rig.requests.Load() != 0 {
-				t.Fatalf("while copy 15 is retained: range %+v, %d HTTP requests; want receipt coverage and zero requests", before, rig.requests.Load())
+			switch {
+			case tc.requestOnly:
+				if before.phase != "unknown" || before.reason != CIReceiptWindowIncomplete || rig.requests.Load() != 0 {
+					t.Fatalf("before purge authorization: range %+v and %d requests; want incomplete proof and zero requests", before, rig.requests.Load())
+				}
+			case tc.shortLedger:
+				if before.phase != "waiting" || before.covered != nil || rig.requests.Load() != 0 {
+					t.Fatalf("before purge authorization: range %+v and %d requests; want proof waiting and zero requests", before, rig.requests.Load())
+				}
+			default:
+				if before.phase != "ready" || before.covered == nil || before.coveredEpoch != rig.receipts || rig.requests.Load() != 0 {
+					t.Fatalf("while copy 15 is retained: range %+v, %d HTTP requests; want receipt coverage and zero requests", before, rig.requests.Load())
+				}
 			}
 			removeCopy15 := func() {
 				t.Helper()
@@ -845,14 +891,11 @@ func TestAPurgeNeedsItsOwnUnbrokenReceiptWindow(t *testing.T) {
 						rig.requests.Load(), rig.reads.Load())
 				}
 			}
-			if tc.trim {
-				if err := rig.js.PurgeStream(cievidence.ReceiptsStream, &natsgo.StreamPurgeRequest{Sequence: 2}); err != nil {
-					t.Fatal(err)
-				}
-				state, err := rig.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
-				if err != nil || state.FirstSeq != 2 || !state.FirstTime.After(rig.from) || state.FirstTime.After(*before.covered) {
-					t.Fatalf("trimmed receipts: %+v, %v; want first receipt 2 between purge bound %s and prior coverage %s",
-						state, err, rig.from, before.covered)
+			if tc.trim && !tc.requestOnly {
+				state := trimReceipts()
+				if !state.FirstTime.After(bound) || state.FirstTime.After(*before.covered) {
+					t.Fatalf("trimmed receipts: %+v, want first receipt 2 between purge bound %s and prior coverage %s",
+						state, bound, before.covered)
 				}
 			}
 			if !tc.resume {
@@ -867,9 +910,32 @@ func TestAPurgeNeedsItsOwnUnbrokenReceiptWindow(t *testing.T) {
 			if got, claim := rig.reads.Load(), laneRepairClaimed(t, rig.pool, delivery); got != tc.get || (claim != 0) != (tc.get != 0) {
 				t.Errorf("repair sent %d object reads and claimed through %d; want %d reads and a claim only on a read", got, claim, tc.get)
 			}
-			if after := rig.row(16, 17); after.phase != "ready" || after.covered == nil ||
-				after.covered.Before(*before.covered) || after.coveredEpoch != rig.receipts {
-				t.Errorf("receipt coverage after the stream passed the purge = %+v; want the earlier coverage retained", after)
+			after := rig.row(16, 17)
+			switch {
+			case tc.requestOnly, tc.shortLedger:
+				if after.phase != before.phase || after.covered != nil {
+					t.Errorf("request with incomplete evidence changed its proof coverage: before %+v, after %+v", before, after)
+				}
+			default:
+				if after.phase != "ready" || after.covered == nil ||
+					after.covered.Before(*before.covered) || after.coveredEpoch != rig.receipts {
+					t.Errorf("receipt coverage after the stream passed the purge = %+v; want the earlier coverage retained", after)
+				}
+			}
+			var phase string
+			var covered *time.Time
+			var epoch int64
+			if err := rig.pool.QueryRow(ctx, `select request_phase, request_receipt_covered_at, request_receipt_covered_epoch
+				from ci_loss_recovery where stream_epoch=$1 and first_seq=16 and last_seq=17`, rig.epoch).
+				Scan(&phase, &covered, &epoch); err != nil {
+				t.Fatal(err)
+			}
+			if tc.requests == 0 {
+				if phase != "unknown" || covered != nil || epoch != 0 {
+					t.Errorf("trimmed request window saved phase %q, cutoff %v, epoch %d; want terminal incompleteness without a cutoff", phase, covered, epoch)
+				}
+			} else if phase != "ready" || covered == nil || epoch != rig.receipts {
+				t.Errorf("authorized request saved phase %q, cutoff %v, epoch %d; want a checked cutoff in epoch %d", phase, covered, epoch, rig.receipts)
 			}
 			t.Logf("%s purge: %d charged, %d total including credentials", tc.name, rig.requests.Load(), rig.requests.Load())
 		})

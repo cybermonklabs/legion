@@ -8,6 +8,13 @@ elif (( $# != 0 )); then
   echo 'usage: bazel/check-inventory.sh [--base-rules ABSOLUTE_FILE]' >&2
   exit 2
 fi
+# Seconds each inventory may run. The inventory beside Build and test (.github/workflows/ci.yaml)
+# shares the runner's CPUs with the build, so that step gives a longer limit.
+time_limit=${LEGION_INVENTORY_TIME_LIMIT:-360}
+if [[ ! $time_limit =~ ^[1-9][0-9]{0,3}$ ]]; then
+  printf '::error::LEGION_INVENTORY_TIME_LIMIT must be 1 to 9999 seconds, not %s.\n' "$time_limit" >&2
+  exit 2
+fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly COMPLETE='test inventory: complete'
@@ -125,8 +132,8 @@ run_inventory() {
   local -a timeout_flags=(--kill-after=10s)
   # The warm workflow owns this process group and reaps it on cancellation or failure.
   if [[ -n $base_rules ]]; then timeout_flags+=(--foreground); fi
-  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
-    timeout "${timeout_flags[@]}" 360 bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
+  (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 \
+    timeout "${timeout_flags[@]}" "$time_limit" bash bazel/test-inventory.sh "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
@@ -174,9 +181,13 @@ unknown() {
 start=$SECONDS
 git diff --no-renames --name-only -z "$base" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
   unknown 'could not compare the committed checker paths'
-checker_changed=false
-if [[ -s $scratch/changed ]]; then
-  checker_changed=true
+if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main && ${LEGION_BASE_KIND:-} == merged-range &&
+      -f bazel/test-size-exceptions.tsv && -f bazel/slow-tests.tsv ]]; then
+  python3 -IB bazel/ratchet_moves.py "$base" "$head" "$scratch" || unknown 'could not check repeated test moves'
+fi
+replay=false
+if [[ -s $scratch/changed || -s $scratch/intermediates ]]; then
+  replay=true
   head_tree=$scratch/head-tree
   graph_for_head=$scratch/candidate.rules
   graph_for_base=$scratch/comparison.rules
@@ -263,10 +274,22 @@ SH
   grep -qF 'LEGION_INVENTORY_FINDINGS' "$scratch/base-inventory" ||
     unknown "the inventory of $base writes no finding records"
 fi
-readonly checker_changed
+readonly replay
+
+candidate_tree=$PWD
+if [[ -s $scratch/intermediates ]]; then
+  python3 -IB bazel/ratchet_moves.py --verify "$scratch" || unknown 'could not verify intermediate tests'
+  candidate_tree=$scratch/candidate-tree
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$candidate_tree" "$head" || unknown 'could not copy the candidate for repeated moves'
+  own_trees+=("$candidate_tree")
+  for tree in "$candidate_tree" "$head_tree"; do
+    [[ ! -L $tree/bazel ]] || unknown 'the inventory directory is a symlink'
+    cp --remove-destination "$scratch/"{test-size-exceptions,slow-tests}.tsv "$tree/bazel/"
+  done
+fi
 
 new_findings=
-if [[ $checker_changed == true ]]; then
+if [[ $replay == true ]]; then
   replay_base=()
   if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
     replay_base=(--base-rules "$graph_for_base")
@@ -297,19 +320,22 @@ candidate_matches_head() {
 
 candidate_scratch=$(mktemp -d)
 head_arguments=()
-if [[ $checker_changed == true && $graph_compatible == true ]] && candidate_matches_head; then
+if [[ $replay == true && $graph_compatible == true ]] && candidate_matches_head; then
   mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
   head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
-elif [[ $checker_changed == false && -n $base_rules ]]; then
+elif [[ $replay == false && -n $base_rules ]]; then
   head_arguments=(--base-rules "$base_rules")
 fi
-run_inventory "$PWD" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
-if [[ ${head_arguments[0]:-} == --rules ]] && ! candidate_matches_head; then
+if [[ $candidate_tree != "$PWD" ]] && ! candidate_matches_head; then
+  unknown 'the candidate changed before checking repeated moves'
+fi
+run_inventory "$candidate_tree" 'the candidate tree' head "$candidate_scratch" "${head_arguments[@]}"
+if [[ ${head_arguments[0]:-} == --rules || $candidate_tree != "$PWD" ]] && ! candidate_matches_head; then
   echo '::error::The candidate changed during inventory. Run the check again.' >&2
   exit 1
 fi
 head_status=$inventory_status
-if [[ $checker_changed == false ]]; then
+if [[ $replay == false ]]; then
   printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
   exit "$head_status"
 fi

@@ -239,11 +239,8 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.claimTasks != nil {
 		var sent bool
-		scope := treelock.ForTrees(issue.Tree)
-		if architect && claim.IsTreeRoot(issue.Key, issue.Tree) {
-			scope = treelock.Exclusive()
-		}
-		err = store.TransactScoped(r.Context(), s.pool, "queue the start of a claim's owed entry", scope, func(ctx context.Context, tx pgx.Tx) error {
+		const what = "queue the start of a claim's owed entry"
+		queue := func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			if architect {
 				sent, err = s.claimTasks.ArchitectOwedEntry(ctx, tx, c.Issue, c.Token)
@@ -251,7 +248,12 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 				sent, err = s.claimTasks.PhaseWorkerOwedEntry(ctx, tx, c.Issue, issue.Generation, position.stepRole(c.Role), c.Token)
 			}
 			return err
-		})
+		}
+		if architect && claim.IsTreeRoot(issue.Key, issue.Tree) {
+			err = store.TransactKept(r.Context(), s.pool, what, queue)
+		} else {
+			err = store.TransactScoped(r.Context(), s.pool, what, treelock.ForTrees(issue.Tree), queue)
+		}
 		if err != nil {
 			if ended() {
 				return
