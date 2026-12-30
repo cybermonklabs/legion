@@ -1,7 +1,7 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { HEARTBEAT_REFUSAL_CODE_PATTERN } from "./envoy-native-heartbeat";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
-import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
+import { compareUtf8, number, objectText, quoted } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
   "unavailable",
@@ -50,9 +50,8 @@ export function present<T>(
 }
 
 export function mapText<T>(map: ReadonlyMap<string, T>, text: (value: T) => string): string {
-  const names = [...map].map(([name, value]) => ({ name, value, bytes: textBytes(name) }));
-  names.sort((a, b) => compareBytes(a.bytes, b.bytes));
-  return objectText(names.map(({ name, value }) => [name, text(value)]));
+  const entries = [...map].sort(([a], [b]) => compareUtf8(a, b));
+  return objectText(entries.map(([name, value]) => [name, text(value)]));
 }
 
 export function count(reader: RecordReader, key: string, least = 1): bigint {

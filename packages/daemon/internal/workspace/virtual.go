@@ -138,7 +138,12 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if err != nil {
 		return "", err
 	}
-	if err := configureIssueOrigin(ctx, run, dir, fetch.url, issuePodRefspecs(fetch.defaults[0], workspace.Bookmark)); err != nil {
+	refs, err := repositoryRefs(ctx, run, filepath.Join(dir, ".git"))
+	if err != nil {
+		return "", err
+	}
+	fetch.refspecs = issuePodRefspecsFor(refs, fetch.defaults, workspace.Bookmark)
+	if err := configureIssueOrigin(ctx, run, dir, fetch.url, fetch.refspecs); err != nil {
 		return "", err
 	}
 	if err := replaceCloneConfig(ctx, run, dir, [][2]string{{"remote.origin.promisor", "true"}, {"remote.origin.partialclonefilter", "blob:none"}}); err != nil {

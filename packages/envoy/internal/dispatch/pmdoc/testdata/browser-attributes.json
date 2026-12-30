@@ -127,7 +127,9 @@
                 "attrs": {
                   "src": "https://example.com/image.png",
                   "alt": "An example image",
-                  "title": "Image title"
+                  "title": "Image title",
+                  "link": null,
+                  "linkTitle": null
                 }
               }
             ]
