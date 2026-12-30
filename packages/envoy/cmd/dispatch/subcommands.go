@@ -116,6 +116,9 @@ var subcommands = []subcommand{
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{name: "config", run: configCommand},
 	{name: "migrate", run: migrateCommand},
 	{name: "issue-records", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {

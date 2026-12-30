@@ -10,6 +10,7 @@ type LinkVariant = "link" | "link-danger";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
@@ -22,7 +23,7 @@ const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center tex
 const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
 
 const WRAPS =
-  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere max-md:px-2! md:min-h-7";
 const LINK_WRAPS = "inline-flex min-w-0 text-left wrap-anywhere";
 
 const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
@@ -82,7 +83,7 @@ export function PressButton({
   ...props
 }: Omit<PressProps, "variant"> &
   (
-    | { readonly square: true; readonly variant?: StandardButtonVariant; readonly wrap?: never }
+    | { readonly square: true; readonly variant?: IconButtonVariant; readonly wrap?: never }
     | {
         readonly square: false;
         readonly variant?: ButtonVariant | TextVariant;
@@ -108,7 +109,8 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            if (type === "submit") event.currentTarget.form?.reportValidity();
+            const form = type === "submit" ? event.currentTarget.form : null;
+            if (form !== null && !form.noValidate) form.reportValidity();
             return;
           }
           onClick?.(event);
