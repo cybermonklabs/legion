@@ -59,8 +59,6 @@ async function revoke(token: MintedToken): Promise<void> {
   );
 }
 
-// Without a heading, since the editor gives one its id by an edit of the page's own, whose saved
-// row goes when the server confirms it.
 async function agentDocument(): Promise<{ readonly id: string; readonly path: string }> {
   await createProject({ key: "AGENT", name: "Agent pages" });
   const issue = await createIssue({ project: "AGENT", title: "The agent's page" });

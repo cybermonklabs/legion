@@ -145,7 +145,6 @@ function collapsed(words: string): string {
   return words.replace(/\s+/g, " ").trim();
 }
 
-// At the default priority a mark's rule would read a drawing that carries that mark's attributes.
 const missingPictureRule: TagParseRule = {
   tag: "span#alttext-container",
   priority: 60,
