@@ -569,6 +569,29 @@ func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.
 	}
 }
 
+// TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp: the rule pins lint to App 22, and the
+// CI record holds failing run 100 of lint with no App id, which can be App 22's run. A rollup that
+// shows only App 22's earlier passing run 90 is behind. The rollup that also shows run 100 with its
+// failure has caught up.
+func TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp(t *testing.T) {
+	t.Parallel()
+	rules := &mergewindow.GitHubReadinessRules{Required: []string{"lint"},
+		Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"lint": {22}}}}
+	settlement, err := json.Marshal(cistore.Summary{CheckRuns: []cistore.CheckRunRef{{Name: "lint", ID: 100, Conclusion: "failure"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+		{Name: "lint", App: 22, Run: 90, State: "COMPLETED", Conclusion: "SUCCESS"}}}
+	if readinessChecksNotBehind(checks, rules, settlement) {
+		t.Error("App 22's earlier passing run 90 hid the failing run 100 of an unknown App")
+	}
+	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 22, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
+	if !readinessChecksNotBehind(checks, rules, settlement) {
+		t.Error("the rollup with the exact run and conclusion did not catch up")
+	}
+}
+
 func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
