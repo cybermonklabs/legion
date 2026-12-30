@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  With Dispatch on, Oh My Pi's `ask` tool is off, so an agent asks a person with `dispatch ask`:
+  pi-envoy takes `ask` out of the active tools when a session or a task subagent starts and when a
+  session switches, and refuses an `ask` call that still arrives with a line that says to use
+  `dispatch ask`. With Dispatch off, `ask` stays.
+time: 2026-12-30T00:31:34Z
+custom:
+  Issue: LINUX-2501

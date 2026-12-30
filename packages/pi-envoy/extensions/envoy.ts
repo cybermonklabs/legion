@@ -819,6 +819,14 @@ function envoySkillsDirectory(): string {
 
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
+const NATIVE_ASK_OFF =
+  "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`.";
+
+async function turnOffNativeAsk(pi: PiApi): Promise<void> {
+  const active = pi.getActiveTools();
+  if (active.includes("ask")) await pi.setActiveTools(active.filter((name) => name !== "ask"));
+}
+
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
 const pluginBinOnPath = (process.env.PATH ?? "").split(delimiter).some((entry) => {
   try {
@@ -8705,6 +8713,7 @@ function installSessionLifecycle(
 ) {
   const {
     pi,
+    atStart,
     notify,
     publishedInterface,
     inbound,
@@ -8759,6 +8768,7 @@ function installSessionLifecycle(
     stopAgentStreamWork,
   } = scope;
   pi.on("session_start", async (_event, context) => {
+    if (atStart.dispatch.enabled) await turnOffNativeAsk(pi);
     if (await isSubagent(context)) {
       vars.subagentID = context.sessionManager.getSessionId();
       vars.subagentEntries = () => context.sessionManager.getEntries();
@@ -8890,9 +8900,10 @@ function installSessionLifecycle(
     }
     await rebind(reason, context, subagent);
   };
-  pi.on("session_switch", (event, context) => {
+  pi.on("session_switch", async (event, context) => {
     if (event.reason === "new") transcriptSources.began(context.sessionManager);
     cardWake.noteIfIdle(context);
+    if (atStart.dispatch.enabled) await turnOffNativeAsk(pi);
     return rebindDispatch(event.reason, context);
   });
   pi.on("session_branch", (_event, context) => {
@@ -9193,6 +9204,7 @@ function installRunHooks(
 ) {
   const {
     pi,
+    atStart,
     askNudgeEnabled,
     takeSettledDuringCheck,
     abortSelfCheck,
@@ -9424,7 +9436,10 @@ function installRunHooks(
   }
 
   const writeToolCallTitle = dispatchTitleWriter();
-  pi.on("tool_call", async (_event, context) => {
+  pi.on("tool_call", async (event, context) => {
+    if (atStart.dispatch.enabled && event.toolName === "ask") {
+      return { block: true, reason: NATIVE_ASK_OFF };
+    }
     if (context.agent?.kind !== "main") return undefined;
     writeToolCallTitle(context);
     return undefined;

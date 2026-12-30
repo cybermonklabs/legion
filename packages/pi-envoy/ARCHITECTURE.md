@@ -12,6 +12,7 @@ claude-envoy is the same design for Claude Code.
 
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
+  With Dispatch on, the extension takes Oh My Pi's own `ask` tool out of each session and subagent, and refuses a call that still reaches it, so an agent asks a person through `dispatch ask` alone.
 
 ## Invariants
 

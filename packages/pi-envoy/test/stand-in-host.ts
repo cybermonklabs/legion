@@ -95,6 +95,8 @@ export type TestPi = {
   ) => void;
   readonly sendUserMessage: (content: string, options?: unknown) => void;
   readonly appendEntry: PiApi["appendEntry"];
+  readonly getActiveTools: PiApi["getActiveTools"];
+  readonly setActiveTools: PiApi["setActiveTools"];
   readonly events: {
     readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
     readonly emit: (channel: string, data: unknown) => void;
@@ -128,6 +130,7 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
   const userMessages: { readonly content: string; readonly options: unknown }[] = [];
   const entries: BranchEntry[] = [];
   const listeners = new Map<string, Set<(data: unknown) => void>>();
+  const activeTools = { names: ["read", "ask", "bash", "edit", "write"] };
   const pi: TestPi = {
     zod: options.zod ?? z,
     registerTool: (tool) => tools.push(tool),
@@ -150,6 +153,10 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
     },
+    getActiveTools: () => activeTools.names,
+    setActiveTools: async (names) => {
+      activeTools.names = [...names];
+    },
     events: {
       on: (channel, handler) => {
         const handlers = listeners.get(channel) ?? new Set();
@@ -164,6 +171,7 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     },
   };
   return {
+    activeTools,
     commands,
     deliveries,
     entries,

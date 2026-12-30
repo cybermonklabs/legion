@@ -8491,6 +8491,76 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  describe("Oh My Pi's ask tool", () => {
+    const ASK_OFF =
+      "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`.";
+    const askCall = { toolName: "ask", toolCallId: "call-ask", input: { question: "Which?" } };
+    const dispatchAskCall = {
+      toolName: "bash",
+      toolCallId: "call-dispatch-ask",
+      input: { command: "dispatch ask --issue DSP-1 --question 'Rotate the token?'" },
+    };
+    const agentContext = (sessionID: string, kind: "main" | "sub"): SessionContext => ({
+      ...sessionContext(sessionID),
+      agent: { kind },
+    });
+    const dispatchOn = (): void => {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+    };
+    const loaded = async (query: string) => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const toolCall = fixture.handlers.get("tool_call");
+      if (toolCall === undefined) throw new Error("tool_call was not registered");
+      return { fixture, toolCall };
+    };
+
+    test("with Dispatch on, a session that starts or switches has no ask tool, and an ask call is refused", async () => {
+      dispatchOn();
+      const { fixture, toolCall } = await loaded("native-ask-off");
+
+      await fixture.handlers.get("session_start")?.({}, agentContext("ses_ask_off", "main"));
+      expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write"]);
+
+      fixture.activeTools.names = ["read", "ask", "bash", "edit", "write"];
+      const next = agentContext("ses_ask_off_next", "main");
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, next);
+      expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write"]);
+
+      expect(await toolCall(askCall, next)).toEqual({ block: true, reason: ASK_OFF });
+      expect(await toolCall(dispatchAskCall, next)).toBeUndefined();
+    });
+
+    test("with Dispatch on, a task subagent starts with no ask tool, and its ask call is refused", async () => {
+      dispatchOn();
+      const { fixture, toolCall } = await loaded("native-ask-off-subagent");
+      const context = agentContext("ses_ask_off_sub", "sub");
+      testAgentRoster().push({ id: "Scout", kind: "sub", session: context, sessionFile: null });
+
+      await fixture.handlers.get("session_start")?.({}, context);
+
+      expect(fixture.activeTools.names).toEqual(["read", "bash", "edit", "write"]);
+      expect(await toolCall(askCall, context)).toEqual({ block: true, reason: ASK_OFF });
+      expect(await toolCall(dispatchAskCall, context)).toBeUndefined();
+    });
+
+    test("with Dispatch off, a session keeps its ask tool and its ask calls", async () => {
+      const { fixture, toolCall } = await loaded("native-ask-kept");
+
+      await fixture.handlers.get("session_start")?.({}, agentContext("ses_ask_kept", "main"));
+      const next = agentContext("ses_ask_kept_next", "main");
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, next);
+
+      expect(fixture.activeTools.names).toEqual(["read", "ask", "bash", "edit", "write"]);
+      expect(await toolCall(askCall, next)).toBeUndefined();
+    });
+  });
+
   describe("the session's envoy.json", () => {
     const notifying = (sessionID: string, notifications: string[]): SessionContext => ({
       ...sessionContext(sessionID),
