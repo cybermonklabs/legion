@@ -490,10 +490,10 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 					'id', $1::text, 'project_key', null, 'placed_by_broker', null, 'person', null,
 					'target_project_keys', '[]'::jsonb, 'used_without_list_by', null, 'seen_before', false, 'placed_by_edge', false,
 					'owner', 'session:' || $1::text, 'parties', '[]'::jsonb,
-					'session_use_times', '{}'::jsonb, 'session_person_times', '{"": null}'::jsonb, 'session_use_activation', '',
+					'session_use_times', '{}'::jsonb, 'session_person_times', '{"": null}'::jsonb, 'session_use_activation', null,
 					'session_projects_unknown', false, 'broker_history', null, 'broker_principals', '[]'::jsonb,
-					'broker_use_placement', false, 'broker_sealed', false, 'ever_registered', false, 'transcript_sources', null,
-					'transcript_sources_at', null, 'transcript_registration', '', 'transcript_registered_at', null, 'restore_closed', false)
+					'broker_use_placement', null, 'broker_sealed', false, 'ever_registered', null, 'transcript_sources', null,
+					'transcript_sources_at', null, 'transcript_registration', null, 'transcript_registered_at', null, 'restore_closed', null)
 			), false), coalesce(jsonb_agg(to_jsonb(s))::text, '')
 			from agent_sessions s
 		`, session, from).Scan(&exact, &stored); err != nil || !exact {

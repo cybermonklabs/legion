@@ -57,8 +57,8 @@ const (
 
 const callerArchRepo = "callers/arch"
 
-// A callerServer that is released serves what a release leaves in production: row rules off, a hub without the bucket of
-// the privacy answer, and a secrets broker that sends no session use.
+// A callerServer that is released serves what a release leaves in production: row rules off, no limited member, a hub
+// without the bucket of the privacy answer, and a secrets broker that sends no session use.
 type callerServer struct{ hooks, issueCreateScope, public, released bool }
 
 var callerServers = []callerServer{{}, {hooks: true}, {issueCreateScope: true}, {public: true}}
@@ -519,7 +519,9 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 	}
 	seedExec(t, w.database, "the sessions whose conversation a caller asks for", `insert into agent_sessions (id, person)
 		select id, 'alice' from unnest($1::text[]) id`, []string{plannerSessionID, interruptTestSession})
-	seedMember(t, w.database, w.deps, callerRestricted, "restricted", callerOtherProject)
+	if !w.server.released {
+		seedMember(t, w.database, w.deps, callerRestricted, "restricted", callerOtherProject)
+	}
 	seedMember(t, w.database, w.deps, callerOutsider, "full", "")
 	sessions := peoplestore.NewPgSessionStore(w.database.Pool)
 	w.cookies = map[string]*http.Cookie{}

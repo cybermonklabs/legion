@@ -258,14 +258,15 @@ func TestEvidenceIsReadyWithoutABrokerUnlessTheDatabaseLostSome(t *testing.T) {
 	requireReady("after the broker's takeover", true, true)
 }
 
-// TestEachCopyOfTheRowRuleAsksForTheViewersMarks holds each policy, function and view that decides which rows a request
-// sees to the marks of a waiting row. One without them answers a session's own waiting rows as missing, or another's as
-// present.
+// TestEachCopyOfTheRowRuleAsksForTheViewersMarks holds each policy, function and view that compares the second projects
+// of a stored row with those of a request to the marks of a waiting row. One that leaves them out hides a session's
+// waiting rows from the session itself.
 func TestEachCopyOfTheRowRuleAsksForTheViewersMarks(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	withoutMarks := map[string]string{
-		"function session_content_visible": "judges a row of agent_sessions, which holds no mark",
+		"function session_content_visible":      "judges a row of agent_sessions, which holds no mark",
+		"function pull_request_items_admission": "takes the projects from the issues of a pull request, not from a stored row",
 	}
 	for name, table := range RowSecurityClasses {
 		if table.Undecided {
@@ -275,9 +276,10 @@ func TestEachCopyOfTheRowRuleAsksForTheViewersMarks(t *testing.T) {
 	rows, err := database.Pool.Query(t.Context(), `
 		select 'policy ' || policyname || ' on ' || tablename as copy, tablename as source, concat_ws(' ', qual, with_check) as rule, false as invoker
 		from pg_policies where schemaname = 'public' and permissive = 'PERMISSIVE' and $1::name = any(roles)
+			and concat_ws(' ', qual, with_check) like '%target_project_keys%'
 		union all
 		select 'function ' || proname, '', prosrc, false from pg_proc
-		where pronamespace = 'public'::regnamespace and prokind = 'f' and prosrc like '%target_project_keys%'
+		where pronamespace = 'public'::regnamespace and prokind = 'f' and prorettype <> 'trigger'::regtype and prosrc like '%target_project_keys%'
 			and (prosrc like '%dispatch_viewer_projects%' or prosrc like '%''sees''%')
 		union all
 		select 'view ' || view.relname || ' over ' || source.relname, source.relname, '', coalesce('security_invoker=true' = any(view.reloptions), false)
