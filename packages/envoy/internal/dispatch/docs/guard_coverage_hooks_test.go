@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -164,16 +165,10 @@ func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 	return edit
 }
 
-func coverByASecondRun(start *batchTree, ops []model.EditOp, guard model.EditPrecondition, before string) (editBatch, []model.EditBlockPrecondition, error) {
-	batch, err := applyBatch(start, ops, nil, before, notInTransaction)
-	if err != nil {
-		return editBatch{}, nil, err
-	}
-	unguarded, err := requirePreconditionCoverage(start, ops, guard, before, notInTransaction)
-	if err != nil {
-		return editBatch{}, nil, err
-	}
-	return batch, unguarded, nil
+func coverByASecondRun(start *batchTree, ops []model.EditOp, guard model.EditPrecondition, before string) (batch editBatch, unguarded []model.EditBlockPrecondition, ran, covered error) {
+	batch, ran = applyBatch(start, ops, nil, before, notInTransaction)
+	unguarded, covered = requirePreconditionCoverage(start, ops, guard, before, notInTransaction)
+	return batch, unguarded, ran, covered
 }
 
 type guardedAnswer struct {
@@ -230,14 +225,13 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	stored, unguarded, refusedByTheGuard, refusedByBoth := 0, 0, 0, 0
 	for seed := range uint64(edits) {
 		edit := generateGuardedEdit(t, seed)
-		want := answerWithNumberedBlocks(coverByASecondRun(edit.start(t), edit.ops, edit.guard, before))
+		batch, left, ran, covered := coverByASecondRun(edit.start(t), edit.ops, edit.guard, before)
+		want := answerWithNumberedBlocks(batch, left, cmp.Or(ran, covered))
 		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, before, notInTransaction))
 		if !got.equal(want) {
 			t.Fatalf("seed %d: %+v under the guard %+v on %q without the id of block %d answers\n%v\nwant, as two runs answer,\n%v",
 				seed, edit.ops, edit.guard.Blocks, edit.document, edit.bare, got, want)
 		}
-		_, ran := applyBatch(edit.start(t), edit.ops, nil, before, notInTransaction)
-		_, covered := requirePreconditionCoverage(edit.start(t), edit.ops, edit.guard, before, notInTransaction)
 		switch {
 		case ran == nil && covered == nil:
 			stored++
