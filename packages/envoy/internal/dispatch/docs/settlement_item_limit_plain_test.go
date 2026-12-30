@@ -5,6 +5,7 @@ package docs
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,6 +18,11 @@ func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
 	settleNow(full.service, full.id)
 
 	full.requireOwed(true, "after a settlement whose block id fits and whose repair does not")
+	full.requireResumed(false, "after the refused settlement")
+	waitFor(t, 30*time.Second, "the idle room to close", func() bool {
+		sweepIdleRoomsNow(full.service)
+		return !full.service.roomHeld(full.id)
+	})
 	full.requireLoads(0, 0)
 
 	edit, err := joinedApplyOps(full.service, full.id, []model.EditOp{{Op: "replace", Find: "Kept paragraph.", With: "Edited paragraph."}}, model.Actor{Kind: "user", ID: "alice"}, nil)

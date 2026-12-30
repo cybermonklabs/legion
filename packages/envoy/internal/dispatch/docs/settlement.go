@@ -50,6 +50,7 @@ type settlement struct {
 	slots          []*suppressSlot
 	updates        [][]byte
 	stamp          []byte
+	full           bool
 	renamed        []stampedAsk
 	carried        map[string]model.Actor
 	reconciled     *pmdoc.Node
@@ -131,6 +132,11 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
 		return outcome
 	}
+	defer func() {
+		if settle.full {
+			s.postponeFullDocument(parent, room)
+		}
+	}()
 	ledger := &Ledger{service: s, ownTx: true}
 	settle.ledger = ledger
 	defer func() { settle.ledger.Discard() }()
@@ -255,6 +261,7 @@ func (st *settlement) abandon(err error) settleOutcome {
 func (st *settlement) refuseWrite(err error) (settleStep, settleOutcome) {
 	switch {
 	case errors.Is(err, ErrDocumentTooLarge):
+		st.full = true
 		st.service.log().Warn("dispatch: a document at its item limit has no room for its settlement, which it still owes", "room", st.room, "error", err)
 	case errors.Is(err, errEditsOutranItemCount):
 		st.service.log().Info("dispatch: leave a document to the settlement its latest edit armed", "room", st.room, "error", err)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -104,6 +105,79 @@ func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
 	}
 }
 
+func TestSettlingAnIssueReportsADocumentPastTheItemLimit(t *testing.T) {
+	t.Parallel()
+	full := newLimitedDocument(t, testItemLimit, limitedText, typedThree, 1)
+	past := encoding.NewEncoder()
+	past.WriteVarUint(1)
+	past.WriteVarUint(maxUpdateItems + 1)
+	compactAged(t, NewPgVersioned(full.database), full.database, full.id)
+	if _, err := full.database.Pool.Exec(t.Context(), `update doc_updates set update = $2 where artifact_id = $1`, full.id, past.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	err := full.service.SettleIssueDocuments(t.Context(), "DOC-1")
+
+	if !errors.Is(err, ErrDocumentTooLarge) {
+		t.Errorf("settle the documents of an issue whose document no reader loads: %v, want its load's refusal", err)
+	}
+	if logs := full.logs.String(); !strings.Contains(logs, "settle a document of an issue") {
+		t.Errorf("the logs name no document that did not settle: %s", logs)
+	}
+}
+
+func TestTheResumptionLetsAFullDocumentRest(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		stored string
+		typed  string
+	}{
+		{name: "its block ids do not fit", stored: limitedText, typed: typedThree},
+		{name: "its repair does not fit", stored: limitedText + limitedAsk, typed: "Typed one.\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			full := newLimitedDocument(t, testItemLimit, test.stored, test.typed, 1)
+			full.requireResumed(true, "before its first settlement")
+
+			settleNow(full.service, full.id)
+			full.requireOwed(true, "after the refused settlement")
+			full.waitedSinceRefusal(fullDocumentResumeWait - time.Minute)
+			full.requireResumed(false, "a minute before its wait ends")
+			full.waitedSinceRefusal(time.Minute)
+			full.requireResumed(true, "once its wait ended")
+		})
+	}
+}
+
+func TestAFullDocumentSettlesOnceCompactionMadeRoom(t *testing.T) {
+	t.Parallel()
+	const deleted = 100
+	full := newLimitedDocument(t, testItemLimit, limitedText, typedThree, 4*deleted)
+	full.updateStored(appendUnidentifiedBlocks(t, strings.Repeat("Deleted.\n\n", deleted)))
+	full.updateStored(func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = tree.Children[:len(tree.Children)-deleted]
+		return tree
+	})
+	full.fillStored(1)
+	settleNow(full.service, full.id)
+	full.requireLoads(1, 3)
+	settleNow(full.service, full.id)
+	full.requireOwed(true, "loaded again before compaction")
+
+	if result := compactAged(t, NewPgVersioned(full.database), full.database, full.id); result.outcome != compactCompacted {
+		t.Fatalf("the compaction ended as %d, want %d", result.outcome, compactCompacted)
+	}
+	settleNow(full.service, full.id)
+	full.requireOwed(true, "after compaction, in the room that was open before it")
+	if err := full.service.Evict(t.Context(), full.id); err != nil {
+		t.Fatal(err)
+	}
+	settleNow(full.service, full.id)
+	full.requireOwed(false, "loaded again after compaction")
+}
+
 type limitedDocument struct {
 	t        *testing.T
 	service  *Service
@@ -125,26 +199,40 @@ func newLimitedDocument(t *testing.T, limit int, stored, typed string, room int)
 	if err := service.Evict(t.Context(), document); err != nil {
 		t.Fatal(err)
 	}
-	change := func(change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
-		t.Helper()
-		if err := AppendStoredChangeForTest(t.Context(), database, document, change); err != nil {
-			t.Fatal(err)
-		}
-	}
-	change(func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+	full := limitedDocument{t: t, service: service, database: database, logs: logs, id: document, typed: typed, limit: limit}
+	full.updateStored(func(tree *pmdoc.Node) *pmdoc.Node {
+		emptyMalformedOption(tree)
+		return appendUnidentifiedBlocks(t, typed)(tree)
+	})
+	full.fillStored(room)
+	return full
+}
+
+func (full limitedDocument) updateStored(update func(*pmdoc.Node) *pmdoc.Node) {
+	full.t.Helper()
+	full.changeStored(func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		tree, err := pmdoc.ReadInTransaction(transaction, fragment)
 		if err != nil {
 			return err
 		}
-		emptyMalformedOption(tree)
-		return pmdoc.Update(transaction, fragment, appendUnidentifiedBlocks(t, typed)(tree))
+		return pmdoc.Update(transaction, fragment, update(tree))
 	})
-	filler := limit - room - loadDocument(t, NewPgVersioned(database), document).Doc.StructCount()
-	change(func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-		FillItemsForTest(transaction, "filler", filler)
+}
+
+func (full limitedDocument) fillStored(room int) {
+	full.t.Helper()
+	items := loadDocument(full.t, NewPgVersioned(full.database), full.id).Doc.StructCount()
+	full.changeStored(func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
+		FillItemsForTest(transaction, "filler"+strconv.Itoa(items)+"-", full.limit-room-items)
 		return nil
 	})
-	return limitedDocument{t: t, service: service, database: database, logs: logs, id: document, typed: typed, limit: limit}
+}
+
+func (full limitedDocument) changeStored(change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
+	full.t.Helper()
+	if err := AppendStoredChangeForTest(full.t.Context(), full.database, full.id, change); err != nil {
+		full.t.Fatal(err)
+	}
 }
 
 func emptyMalformedOption(tree *pmdoc.Node) {
@@ -159,6 +247,35 @@ func (full limitedDocument) requireOwed(want bool, when string) {
 	full.t.Helper()
 	if owed, err := settlementPending(full.t.Context(), full.database.Pool, full.id); err != nil || owed != want {
 		full.t.Errorf("%s the document owes a settlement: %t (%v), want %t", when, owed, err, want)
+	}
+}
+
+func (full limitedDocument) requireResumed(want bool, when string) {
+	full.t.Helper()
+	lastTried := func() (at time.Time) {
+		full.t.Helper()
+		if err := full.database.Pool.QueryRow(full.t.Context(), `
+			select coalesce(tried_at, marked_at) from doc_settlements_pending where artifact_id = $1
+		`, full.id).Scan(&at); err != nil {
+			full.t.Fatal(err)
+		}
+		return at
+	}
+	before := lastTried()
+	if err := full.service.resumeOwedSettlements(full.t.Context(), 0); err != nil {
+		full.t.Fatal(err)
+	}
+	if taken := !lastTried().Equal(before); taken != want {
+		full.t.Errorf("%s the resumption takes the document: %t, want %t", when, taken, want)
+	}
+}
+
+func (full limitedDocument) waitedSinceRefusal(wait time.Duration) {
+	full.t.Helper()
+	if _, err := full.database.Pool.Exec(full.t.Context(), `
+		update doc_settlements_pending set tried_at = tried_at - make_interval(secs => $2) where artifact_id = $1
+	`, full.id, wait.Seconds()); err != nil {
+		full.t.Fatal(err)
 	}
 }
 
