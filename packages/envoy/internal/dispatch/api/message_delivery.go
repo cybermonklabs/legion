@@ -481,16 +481,16 @@ func (s *server) recordPendingMessageDelivery(
 	delivery string,
 	retry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,
 ) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message.IssueKey != nil {
+			_, err = s.LockIssue(ctx, tx, *message.IssueKey)
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
-			return err
-		}
-	}
 	var target string
 	var deleted bool
 	if message.IssueKey != nil {
@@ -772,31 +772,26 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	var message model.Message
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message, err = s.deliveredMessage(ctx, tx, r.PathValue("id")); err != nil || message.IssueKey == nil {
+			return err
+		}
+		if _, err = s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
+			return err
+		}
+		message, err = s.LoadMessage(ctx, tx, "", message.ID)
+		return err
+	})
+	if errors.Is(err, core.ErrMessageMissing) {
+		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.ErrMessageMissing)
+		return
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	message, err := s.deliveredMessage(r.Context(), tx, r.PathValue("id"))
-	if errors.Is(err, core.ErrMessageMissing) {
-		s.RefuseMissingMessage(w, r, tx, core.ErrMessageMissing)
-		return
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(r.Context(), tx, *message.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if message, err = s.LoadMessage(r.Context(), tx, "", message.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
