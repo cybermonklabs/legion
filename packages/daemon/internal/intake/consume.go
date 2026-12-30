@@ -1247,7 +1247,7 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			if metadata, delivered := own.OfJetStream(message); delivered {
 				take(message, metadata)
 			}
-		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.AbortOnMissingResource(), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 			if errors.Is(err, jetstream.ErrNoHeartbeat) {
 				select {
 				case missed <- struct{}{}:
