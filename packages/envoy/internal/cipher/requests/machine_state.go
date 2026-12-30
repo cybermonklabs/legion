@@ -1266,11 +1266,11 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	if err != nil {
 		return Request{}, err
 	}
-	index := -1
+	oldestOverlap := -1
 	if e.state == "pending" && !options.freshGrant {
 		sameSession := scope.session.id()
-		index = slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
-		if blocked && index < 0 {
+		oldestOverlap = slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
+		if blocked && oldestOverlap < 0 {
 			if err := tx.Rollback(ctx); err != nil {
 				return Request{}, err
 			}
@@ -1280,27 +1280,30 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	}
 	var refused error
 	var referredTo string
-	if index >= 0 {
-		kept := pending[index]
-		joins := slices.Equal(kept.Names, sorted) && (sameLifetime(kept.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && kept.Lifetime == nil))
-		if joins {
-			keptSecrets, err := requestedSecrets(ctx, tx, kept.ID)
+	if oldestOverlap >= 0 {
+		oldest := pending[oldestOverlap]
+		for _, candidate := range pending[oldestOverlap:] {
+			matchingLifetime := sameLifetime(candidate.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && candidate.Lifetime == nil)
+			if candidate.SessionID != oldest.SessionID || !slices.Equal(candidate.Names, sorted) || !matchingLifetime {
+				continue
+			}
+			secrets, err := requestedSecrets(ctx, tx, candidate.ID)
 			if err != nil {
 				return Request{}, err
 			}
-			joins = sameTarget(keptSecrets, target)
-		}
-		if joins {
+			if !sameTarget(secrets, target) {
+				continue
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return Request{}, err
 			}
-			m.logBrokerMoved(ended, kept.ID, enrollmentID)
-			existing, err := m.Get(ctx, kept.ID)
+			m.logBrokerMoved(ended, candidate.ID, enrollmentID)
+			existing, err := m.Get(ctx, candidate.ID)
 			existing.Coalesced = true
 			return existing, err
 		}
-		refused = &SessionRefusal{RequestID: kept.ID, SessionID: kept.SessionID, SessionTitle: kept.SessionTitle, Reason: kept.Reason, ThisSession: true}
-		referredTo = kept.ID
+		refused = &SessionRefusal{RequestID: oldest.ID, SessionID: oldest.SessionID, SessionTitle: oldest.SessionTitle, Reason: oldest.Reason, ThisSession: true}
+		referredTo = oldest.ID
 	} else if e.state == "pending" {
 		if name, oldest := fullPendingName(pending, sorted); oldest != "" {
 			refused = fmt.Errorf("%w: %s has reached the limit of %d (oldest request: %s)", ErrPendingRequestLimit, name, maxPendingPerEnrollmentName, oldest)
