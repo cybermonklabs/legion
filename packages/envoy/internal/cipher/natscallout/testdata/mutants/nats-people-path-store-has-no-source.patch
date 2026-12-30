@@ -11,4 +11,4 @@
 +	p.store.Access, p.lists.Access = nil, access
  	domains := cfg.WorkspaceDomains()
  	p.member = func(ctx context.Context, person string) (rights.Member, error) {
- 		kind, err := client.MemberKind(ctx, person)
+ 		kind, err := client.MemberKindOrKept(ctx, person)

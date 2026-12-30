@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -35,9 +37,10 @@ import (
 
 type peopleStand struct {
 	*pathStand
-	hubs   []*testnats.HubProcess
-	login  *pgxpool.Pool
-	source dispatchSource
+	hubs     []*testnats.HubProcess
+	login    *pgxpool.Pool
+	source   dispatchSource
+	dispatch *httptest.Server
 }
 
 func newPeopleStand(t *testing.T) *peopleStand {
@@ -61,10 +64,11 @@ func newPeopleStand(t *testing.T) *peopleStand {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatchURL, token := projectAccessWithoutReports(t)
+	dispatch, token := projectAccessWithoutReports(t)
+	s.dispatch = dispatch
 	s.env = append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL,
 		config.NATSAccessKeysVariable+"="+base64.StdEncoding.EncodeToString(public),
-		"BROKER_PROJECT_ACCESS_URL="+dispatchURL,
+		"BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-access", []byte(token+"\n")),
 		"BROKER_NATS_SERVICES=operator/-/*="+pathOperator+" session-move/-/*="+pathMover+" jsread/-/*="+cutReader)
 	s.apply(t, 10)
@@ -73,23 +77,23 @@ func newPeopleStand(t *testing.T) *peopleStand {
 	return s
 }
 
-func projectAccessWithoutReports(t *testing.T) (address, token string) {
+func projectAccessWithoutReports(t *testing.T) (server *httptest.Server, token string) {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		project:      {Visibility: "private", Owner: person},
-		otherProject: {Visibility: "public", Owner: person},
-	}, map[string]string{person: projectaccess.MemberFull, "mallory@example.com": projectaccess.MemberFull})
+		otherProject: {Visibility: "public", Owner: person, Listed: []string{becomesLimited}},
+	}, map[string]string{person: projectaccess.MemberFull, "mallory@example.com": projectaccess.MemberFull, becomesLimited: projectaccess.MemberRestricted})
 	behind, err := url.Parse(dispatch.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(behind)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requireNoReport(t, r)
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
-	return server.URL, dispatch.Token
+	return server, dispatch.Token
 }
 
 func requireNoReport(t *testing.T, r *http.Request) {
@@ -232,6 +236,17 @@ func TestDispatchContactBoundsDependentLogins(t *testing.T) {
 	s := newPeopleStand(t)
 	private, public := s.session(t, "ses_private"), s.sessionOf(t, listedAccount, "ses_public")
 	privateToken, publicToken, platformToken := s.nativeToken(t, private), s.nativeToken(t, public), s.platformToken(t, cutReader)
+	var asked atomic.Int64
+	limited, colleague := s.personMachine(t, becomesLimited, &asked), s.personMachine(t, "without-a-row@example.com", &asked)
+	limitedToken, colleagueToken := limited.nativeTokenFor(t, "ses_limited", otherProject), colleague.nativeTokenFor(t, "ses_colleague", otherProject)
+	s.source.applyProjects(t, 11, []accesswire.Project{
+		{Key: project, State: accesswire.Private, Named: []string{person}}, {Key: otherProject, State: accesswire.Public, Named: []string{becomesLimited}},
+	})
+	signIn := ciphertest.SignIn(s.cluster, s.cluster.PublishKey(t, "signin-key"))
+	s.env = append(s.env, "BROKER_SIGNIN_ISSUER="+signIn.Issuer, "BROKER_SIGNIN_CLIENT_ID="+signIn.ClientID,
+		"BROKER_SIGNIN_CLIENT_SECRET_FILE="+signInClientSecretFile(t), "BROKER_SIGNIN_DOMAIN="+signIn.Domain)
+	s.dispatch.Close()
+	s.startBoth(t)
 	type login struct {
 		hub  *testnats.HubProcess
 		conn *nats.Conn
@@ -240,21 +255,25 @@ func TestDispatchContactBoundsDependentLogins(t *testing.T) {
 	var dependent, independent []login
 	ends := ageContact(t, s.login, contactLeft)
 	s.eachAddress(func(hub *testnats.HubProcess, address string) {
-		conn := private.inAt(t, address, privateToken)
-		dependent = append(dependent, login{hub: hub, conn: conn, id: clientID(t, conn)})
+		for _, conn := range []*nats.Conn{private.inAt(t, address, privateToken), limited.session("ses_limited").inAt(t, address, limitedToken)} {
+			dependent = append(dependent, login{hub: hub, conn: conn, id: clientID(t, conn)})
+		}
 		independent = append(independent, login{hub: hub, conn: public.inAt(t, address, publicToken)},
+			login{hub: hub, conn: colleague.session("ses_colleague").inAt(t, address, colleagueToken)},
 			login{hub: hub, conn: requireServiceIn(t, address, platformToken, "a platform service")})
 	})
 	for _, each := range dependent {
 		ended := hubEnded(t, each.hub, each.id, ends)
 		if early := ends.Sub(*ended.Stop); ended.Reason != "Authentication Expired" || early < 0 || early > 5*time.Second {
-			t.Errorf("%s ended a login with a private project %s before the contact's end for %q, want its expiry in the last 5 seconds", each.hub.Name(), early, ended.Reason)
+			t.Errorf("%s ended a login that depends on the contact %s before its end for %q, want its expiry in the last 5 seconds", each.hub.Name(), early, ended.Reason)
 		}
 	}
 	awaitTime(t, ends)
 	s.eachAddress(func(_ *testnats.HubProcess, address string) {
 		s.untilEachCopyDecides(t, refusedFor("access_contact_lost"), func() { private.outAt(t, address, privateToken, "after the contact's end") })
+		s.untilEachCopyDecides(t, refusedFor("access_contact_lost"), func() { limited.session("ses_limited").outAt(t, address, limitedToken, "after the contact's end") })
 		public.inAt(t, address, publicToken).Close()
+		colleague.session("ses_colleague").inAt(t, address, colleagueToken).Close()
 		requireServiceIn(t, address, platformToken, "a platform service after the contact's end").Close()
 	})
 	for _, each := range independent {
