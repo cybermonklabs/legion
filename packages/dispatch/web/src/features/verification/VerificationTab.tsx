@@ -24,7 +24,11 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON, resultRoleWords } from "../issue-page/check-facts";
+import {
+  NO_GITHUB_READER_REASON,
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  resultRoleWords,
+} from "../issue-page/check-facts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -48,7 +52,7 @@ const REASON_WORDS: Record<
 > = {
   no_github_reader: (repo) =>
     repo === undefined
-      ? "Dispatch has no GitHub reader configured, so it read no repository."
+      ? NO_GITHUB_READER_REASON
       : `Dispatch has no GitHub reader configured, so it could not read ${repo}.`,
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
