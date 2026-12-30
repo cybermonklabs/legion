@@ -345,8 +345,6 @@ const RestrictionLockWaitForTest = restrictionLockWait
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
-
 var ServerAskUsesForTest = (*server).AskUses
 
 var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
