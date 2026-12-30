@@ -3844,7 +3844,7 @@ case $sql in
     if [[ " ${FAKE_READY_ABSENT:-} " == *" $table "* ]]; then echo f; else echo t; fi
     ;;
   "select marking and activated_at is not null from public.search_upkeep_state") echo "${FAKE_UPKEEP_COUNTED:-t}" ;;
-  "with parts as ("*)
+  "with rule as ("*)
     echo "${FAKE_READY_GRAPHS:-ready}"
     ;;
   "with missing as ("*)
