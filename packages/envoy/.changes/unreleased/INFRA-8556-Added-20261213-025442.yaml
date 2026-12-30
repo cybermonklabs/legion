@@ -16,10 +16,6 @@ body: |-
   No route moves an item between projects, and no searchable kind holds
   a block reserved for its author, so those writes are every write that hides a copy. The owner
   repair queue stays for a re-embed, an undelete and a cleared mark, which hide nothing.
-  The repair copies a whole owner in one statement of at most five seconds.
-  An owner with some hundreds of windows to copy beside a large built graph can exceed that; it
-  then stays first in the queue, and no repair behind it runs.
-  A source with a malformed id can cost another owner's copy.
   The repair waits for the older transactions of the Dispatch login, except VACUUM, concurrent
   index builds with their parallel workers, and sessions with a maintenance name
   (store.MaintenanceApplicationPrefix) while they hold no transaction id. A

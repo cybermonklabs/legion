@@ -26,10 +26,23 @@ func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) 
 	if err == nil && len(m.Patches) > 0 {
 		out, err = applyPatches(ctx, r, out, m)
 	}
-	if err != nil || !m.BazelFormat || headFormatPending(ctx, m.ID) {
+	if err != nil {
 		return out, err
 	}
-	return formatBazel(ctx, r, tree, out, m)
+	if (m.BazelFormat || m.BiomeFormat) && headFormatPending(ctx, m.ID) {
+		return out, nil
+	}
+	if m.BazelFormat {
+		if out, err = formatBazel(ctx, r, tree, out, m); err != nil {
+			return out, err
+		}
+	}
+	if m.BiomeFormat {
+		if out, err = formatBiome(ctx, r, tree, out, m); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 func applyKind(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {

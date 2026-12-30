@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -55,15 +54,11 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
 	}
-	if project == "" || !ViewerReads(viewer, project) {
+	if project == "" || !viewer.Reads(project) {
 		s.WriteHandlerError(w, r, missing)
 		return false
 	}
 	return true
-}
-
-func ViewerReads(viewer model.Viewer, project string) bool {
-	return viewer.All || slices.Contains(viewer.Sees, project)
 }
 
 func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
@@ -101,6 +96,16 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 }
 
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
+	return snapshotViewerBy(ctx, func(caller model.Actor) (model.Viewer, error) {
+		return access.Resolve(asof.WithoutCut(ctx), q, caller)
+	})
+}
+
+func WithSnapshotViewer(ctx context.Context, read model.Viewer) (context.Context, model.Viewer, error) {
+	return snapshotViewerBy(ctx, func(model.Actor) (model.Viewer, error) { return read, nil })
+}
+
+func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (model.Viewer, error)) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer)
 	if !ok {
 		return ctx, model.Viewer{}, ErrNoRequestViewer
@@ -111,7 +116,7 @@ func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	if lazy.held {
 		return ctx, lazy.Viewer, nil
 	}
-	read, err := access.Resolve(asof.WithoutCut(ctx), q, lazy.Caller)
+	read, err := resolve(lazy.Caller)
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
@@ -140,9 +145,6 @@ var ErrNoRequestViewer = errors.New("api: the caller's projects were read on a r
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
 func WithRequestViewer(ctx context.Context, caller model.Actor) context.Context {
-	if caller.Act != nil && GoingMutation(ctx) != nil {
-		caller = goingVisibilityActor(caller)
-	}
 	if carried, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer); ok {
 		if access.ResolvesAlike(carried.Caller, caller) {
 			return ctx

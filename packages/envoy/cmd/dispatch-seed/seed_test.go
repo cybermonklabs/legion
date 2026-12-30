@@ -19,7 +19,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -38,7 +37,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
@@ -235,7 +233,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
 	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
+		assertSettleRefusesAnAskWithNoNode(t, runs[1])
 	})
 }
 
@@ -799,7 +797,7 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
 				t.Fatalf("make the schema: %v", err)
 			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Out: io.Discard}); err != nil {
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(oldSchemaScale), Out: io.Discard}); err != nil {
 				t.Fatalf("Seed without migrating: %v", err)
 			}
 			var issues int
@@ -1035,7 +1033,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatalf("the database carries schema_migrations %v before the seed was pointed at it", before)
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 
@@ -1065,7 +1063,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatal("the test database records no migration, so its before and after compare nothing")
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 

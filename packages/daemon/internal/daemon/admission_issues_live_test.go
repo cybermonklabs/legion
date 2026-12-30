@@ -241,10 +241,7 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 func (r *admissionIssuesLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d %s, want 200", status, body)
-	}
+	body := r.d.stateBody()
 	var served struct {
 		Admission json.RawMessage `json:"admission"`
 	}

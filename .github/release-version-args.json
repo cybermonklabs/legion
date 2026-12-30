@@ -235,6 +235,7 @@
       "packages/envoy/natsversion/",
       "packages/envoy/pgdsn/",
       "packages/envoy/poolguard/",
+      "packages/envoy/procchildren/",
       "packages/envoy/programfile/",
       "packages/envoy/rolecaller/",
       "packages/envoy/roleholder/",

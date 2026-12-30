@@ -262,6 +262,7 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, showsDocument]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();

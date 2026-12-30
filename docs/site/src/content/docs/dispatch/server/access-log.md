@@ -6,7 +6,7 @@ title: Access log
 Dispatch logs a line like this for a request:
 
 ```json
-{"time":"2026-10-25T05:55:15.446Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"session","caller":"session-0123456789abcdef","host":"a.example.test","address":"203.0.113.9","peer":"192.0.2.1","user_agent":"dispatch-cli/1.0","status":201,"elapsed_ms":10,"bytes":412,"db_ms":6,"db_calls":4,"db_wait_ms":0,"roster_wait_ms":0,"github_calls":0,"commit":"0123456789abcdef0123456789abcdef01234567","credential":"shared-token"}
+{"time":"2026-10-25T05:55:15.446Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"session","caller":"session-0123456789abcdef","host":"a.example.test","address":"203.0.113.9","peer":"192.0.2.1","user_agent":"dispatch-cli/1.0","status":201,"elapsed_ms":10,"bytes":412,"db_ms":6,"db_calls":4,"db_wait_ms":0,"roster_wait_ms":0,"horizon_wait_ms":0,"github_calls":0,"commit":"0123456789abcdef0123456789abcdef01234567","credential":"shared-token"}
 ```
 
 In Cloud Logging, the members are the entry's `jsonPayload`, and `severity` sets the entry's own severity.
@@ -16,6 +16,26 @@ Match the message whole, because the previous-shared-token warning starts with t
 
 `commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart.
 It is empty for a build with no commit stamp.
+
+`horizon_wait_ms` is the time that the request's reads waited for a safe horizon of the event log, added together.
+Reads that one request runs side by side each add their own wait, so it can pass `elapsed_ms`.
+It leaves out the wait of a live socket, whose first subscription after a start can wait for the horizon too.
+It overlaps `db_ms` and `db_wait_ms`, so do not add the three: a request that starts an observation of the horizon counts that observation's statements and its wait for a connection there too, and a request that joins one does not.
+
+To see what made that wait long, read the `dispatch: event horizon lag behind the head` lines of the same process and the same seconds, with `horizon=events`:
+
+- `acquire_max_ms` is the longest wait of an observation for its database connection.
+
+- `observe_max_ms` is the longest time that an observation's statements took.
+
+- `persist_max_ms` is the longest write of the horizon to `event_horizon`, which only the request that started the observation waits for.
+
+- A long `lag_ms` with a `safe_horizon` that does not move shows that the newer events were not proven safe in that time.
+  It does not show why, and names no write that held them back.
+
+Each maximum covers the calls that ended since that horizon's previous line, the failed ones too, and is `0` where none ended or each took less than a millisecond.
+A line comes before the write that its own observation starts, and other lines can come while that write runs: the first line after the write ends carries it.
+The maxima cover every caller of the process, so they do not prove which observation one request waited for.
 
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.

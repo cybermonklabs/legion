@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 // commandRequest is a request as packages/envoy-client's dispatch command sends it, written out by
@@ -124,7 +125,7 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 	escaped := strings.Replace(matrixPersonsComment, "-", "%2D", 1)
 	linked := matrixIssue(matrixLinkedElsewhere)
 	const link = "https://github.com/acme/matrix/issues/701"
-	atTheBound := func(text string) string { return text + strings.Repeat("w", core.MaxAskInputUnitsForTest-len(text)) }
+	atTheBound := func(text string) string { return text + strings.Repeat("w", asking.MaxQuestionUnits-len(text)) }
 	requireCommandFormsJudged(t, rig, []commandForm{
 		{name: "an empty parent, repository and due date clear", command: "dispatch_issue_update", class: person,
 			targets: map[string]string{"issue": apitest.CapabilityOwnP0}, policy: map[string]any{"parent": "", "repo": "", "due_date": ""},
