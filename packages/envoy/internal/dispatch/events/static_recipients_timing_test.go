@@ -169,7 +169,6 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 	seedLargeSpec(t, database, "PP-2")
 	deepest := seedWideThread(t, database, "PP-1", spec)
 	seedCrowd(t, database, "PP-2")
-	settleStatistics(t, database)
 	person := model.Actor{Kind: "user", ID: "alice"}
 	writes := map[string]model.Event{
 		replyWrite: {IssueKey: new("PP-1"), Type: "comment.created", Actor: person, Payload: map[string]any{
@@ -182,7 +181,7 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 	noSetup := func(pgx.Tx) {}
 
 	for _, name := range []string{replyWrite, documentWrite} {
-		before, statement := writeOfEvent(t, writes[name])
+		before, statement := writeOfEvent(t, database, writes[name])
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := explainAfterTheEvent(t, database, noSetup, before, statement, mode)
 			buffers, budget := statementBuffers(t, plan), writeBufferBudgets[name][mode]

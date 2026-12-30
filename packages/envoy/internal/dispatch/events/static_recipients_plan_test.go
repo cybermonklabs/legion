@@ -75,6 +75,10 @@ func writeOfEvent(t *testing.T, database *store.Store, event model.Event) (befor
 	}); err != nil {
 		t.Fatalf("append %s: %v", event.Type, err)
 	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("take the recorded append of %s back: %v", event.Type, err)
+	}
+	settleStatistics(t, database)
 	sent := recorded.Sent
 	last := len(sent) - 1
 	if last < 0 || !strings.Contains(sent[last].SQL, "insert into event_recipients") {
@@ -123,7 +127,6 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 	seedEventOwners(t, database)
 	seedLargeSpec(t, database, "PP-1")
 	seedLargeSpec(t, database, "PP-2")
-	settleStatistics(t, database)
 	before, statement := writeOfEvent(t, database, model.Event{
 		IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: map[string]any{"id": "00000000-0000-4000-8000-0000000073e1", "body": "Who reads this?"},
