@@ -1,0 +1,707 @@
+{
+  "claude": "2.1.311",
+  "starts": [
+    {
+      "session_id": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+      "source": "startup",
+      "argv": ["claude", "--settings", "settings.json"],
+      "rows": 0
+    },
+    {
+      "session_id": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+      "source": "fork",
+      "argv": [
+        "claude",
+        "--settings",
+        "settings.json",
+        "--resume",
+        "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "--fork-session"
+      ],
+      "rows": 0
+    },
+    {
+      "session_id": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+      "source": "fork",
+      "argv": [
+        "claude",
+        "--settings",
+        "settings.json",
+        "--resume",
+        "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "--fork-session"
+      ],
+      "rows": 20
+    }
+  ],
+  "transcripts": {
+    "20949f01-3bb8-4501-8441-3cb40d69dcd6": [
+      {
+        "type": "attachment",
+        "uuid": "77f084a3-2f2b-46c7-9c29-c49d5e6bdf66",
+        "parentUuid": "294ab089-740e-4f91-9136-153fc7b95097",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "user",
+        "uuid": "f14ccabb-489a-4993-afde-e81c666e3298",
+        "parentUuid": null,
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.034Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "user",
+          "content": "one"
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "35e40aca-c1ff-4707-ae8f-22350abe0b06",
+        "parentUuid": "77f084a3-2f2b-46c7-9c29-c49d5e6bdf66",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "c9ec5bc9-8efe-4135-8c73-d6bb1680e22c",
+        "parentUuid": "f14ccabb-489a-4993-afde-e81c666e3298",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "3ec6f8ff-e89c-4f5d-8e91-219aa059fe5d",
+        "parentUuid": "35e40aca-c1ff-4707-ae8f-22350abe0b06",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "8f29b0ed-75e9-4bc8-a484-a3af527a2dc8",
+        "parentUuid": "c9ec5bc9-8efe-4135-8c73-d6bb1680e22c",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "2cc026d9-673a-4990-a570-57173edba5ef",
+        "parentUuid": "3ec6f8ff-e89c-4f5d-8e91-219aa059fe5d",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.440Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "c020bd06-1b20-4639-a324-e92bb23284b9",
+        "parentUuid": "8f29b0ed-75e9-4bc8-a484-a3af527a2dc8",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "73f905c4-be7b-4544-b4ee-668c3bc9ac28",
+        "parentUuid": "2cc026d9-673a-4990-a570-57173edba5ef",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.442Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "31c4163e-f4a0-4170-90c2-897ef64c58ff",
+        "parentUuid": "c020bd06-1b20-4639-a324-e92bb23284b9",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "378f23eb-073e-4305-ac0e-c8d5f8ea481f",
+        "parentUuid": "31c4163e-f4a0-4170-90c2-897ef64c58ff",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "5746c6dd-2850-465f-b278-c1f1856daf64",
+        "parentUuid": "378f23eb-073e-4305-ac0e-c8d5f8ea481f",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "294ab089-740e-4f91-9136-153fc7b95097",
+        "parentUuid": "5746c6dd-2850-465f-b278-c1f1856daf64",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "assistant",
+        "uuid": "02e95ddf-e8ab-458b-9eef-f42b1d1082c8",
+        "parentUuid": "73f905c4-be7b-4544-b4ee-668c3bc9ac28",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:14.985Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer 1"
+            }
+          ]
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "1f313460-def6-442f-b3f2-425b7e5740a4",
+        "parentUuid": "02e95ddf-e8ab-458b-9eef-f42b1d1082c8",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:15.009Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "system",
+        "subtype": "turn_duration",
+        "uuid": "96a9a6b1-a60a-4040-b191-25b748b24a58",
+        "parentUuid": "1f313460-def6-442f-b3f2-425b7e5740a4",
+        "sessionId": "20949f01-3bb8-4501-8441-3cb40d69dcd6",
+        "timestamp": "2026-12-28T22:18:15.059Z",
+        "version": "2.1.311"
+      }
+    ],
+    "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38": [
+      {
+        "type": "user",
+        "uuid": "f14ccabb-489a-4993-afde-e81c666e3298",
+        "parentUuid": null,
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "f14ccabb-489a-4993-afde-e81c666e3298"
+        },
+        "timestamp": "2026-12-28T22:18:14.034Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "user",
+          "content": "one"
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "c9ec5bc9-8efe-4135-8c73-d6bb1680e22c",
+        "parentUuid": "f14ccabb-489a-4993-afde-e81c666e3298",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "c9ec5bc9-8efe-4135-8c73-d6bb1680e22c"
+        },
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "8f29b0ed-75e9-4bc8-a484-a3af527a2dc8",
+        "parentUuid": "c9ec5bc9-8efe-4135-8c73-d6bb1680e22c",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "8f29b0ed-75e9-4bc8-a484-a3af527a2dc8"
+        },
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "c020bd06-1b20-4639-a324-e92bb23284b9",
+        "parentUuid": "8f29b0ed-75e9-4bc8-a484-a3af527a2dc8",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "c020bd06-1b20-4639-a324-e92bb23284b9"
+        },
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "31c4163e-f4a0-4170-90c2-897ef64c58ff",
+        "parentUuid": "c020bd06-1b20-4639-a324-e92bb23284b9",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "31c4163e-f4a0-4170-90c2-897ef64c58ff"
+        },
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "378f23eb-073e-4305-ac0e-c8d5f8ea481f",
+        "parentUuid": "31c4163e-f4a0-4170-90c2-897ef64c58ff",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "378f23eb-073e-4305-ac0e-c8d5f8ea481f"
+        },
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "5746c6dd-2850-465f-b278-c1f1856daf64",
+        "parentUuid": "378f23eb-073e-4305-ac0e-c8d5f8ea481f",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "5746c6dd-2850-465f-b278-c1f1856daf64"
+        },
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "294ab089-740e-4f91-9136-153fc7b95097",
+        "parentUuid": "5746c6dd-2850-465f-b278-c1f1856daf64",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "294ab089-740e-4f91-9136-153fc7b95097"
+        },
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "77f084a3-2f2b-46c7-9c29-c49d5e6bdf66",
+        "parentUuid": "294ab089-740e-4f91-9136-153fc7b95097",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "77f084a3-2f2b-46c7-9c29-c49d5e6bdf66"
+        },
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "35e40aca-c1ff-4707-ae8f-22350abe0b06",
+        "parentUuid": "77f084a3-2f2b-46c7-9c29-c49d5e6bdf66",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "35e40aca-c1ff-4707-ae8f-22350abe0b06"
+        },
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "3ec6f8ff-e89c-4f5d-8e91-219aa059fe5d",
+        "parentUuid": "35e40aca-c1ff-4707-ae8f-22350abe0b06",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "3ec6f8ff-e89c-4f5d-8e91-219aa059fe5d"
+        },
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "2cc026d9-673a-4990-a570-57173edba5ef",
+        "parentUuid": "3ec6f8ff-e89c-4f5d-8e91-219aa059fe5d",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "2cc026d9-673a-4990-a570-57173edba5ef"
+        },
+        "timestamp": "2026-12-28T22:18:14.440Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "73f905c4-be7b-4544-b4ee-668c3bc9ac28",
+        "parentUuid": "2cc026d9-673a-4990-a570-57173edba5ef",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "73f905c4-be7b-4544-b4ee-668c3bc9ac28"
+        },
+        "timestamp": "2026-12-28T22:18:14.442Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "assistant",
+        "uuid": "02e95ddf-e8ab-458b-9eef-f42b1d1082c8",
+        "parentUuid": "73f905c4-be7b-4544-b4ee-668c3bc9ac28",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "02e95ddf-e8ab-458b-9eef-f42b1d1082c8"
+        },
+        "timestamp": "2026-12-28T22:18:14.985Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer 1"
+            }
+          ]
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "1f313460-def6-442f-b3f2-425b7e5740a4",
+        "parentUuid": "02e95ddf-e8ab-458b-9eef-f42b1d1082c8",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "1f313460-def6-442f-b3f2-425b7e5740a4"
+        },
+        "timestamp": "2026-12-28T22:18:15.009Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "system",
+        "subtype": "turn_duration",
+        "uuid": "96a9a6b1-a60a-4040-b191-25b748b24a58",
+        "parentUuid": "1f313460-def6-442f-b3f2-425b7e5740a4",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "96a9a6b1-a60a-4040-b191-25b748b24a58"
+        },
+        "timestamp": "2026-12-28T22:18:15.059Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "user",
+        "uuid": "5e6a9d2a-4623-4f0b-ab49-3ac65ef85c8e",
+        "parentUuid": "96a9a6b1-a60a-4040-b191-25b748b24a58",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "5e6a9d2a-4623-4f0b-ab49-3ac65ef85c8e"
+        },
+        "timestamp": "2026-12-28T22:18:24.642Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "user",
+          "content": "two"
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "79aafbf3-2e1f-4e3f-9ed9-5952d36d9310",
+        "parentUuid": "5e6a9d2a-4623-4f0b-ab49-3ac65ef85c8e",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "79aafbf3-2e1f-4e3f-9ed9-5952d36d9310"
+        },
+        "timestamp": "2026-12-28T22:18:24.641Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "assistant",
+        "uuid": "64ad3410-55b7-4cb7-a501-b925738c9aca",
+        "parentUuid": "79aafbf3-2e1f-4e3f-9ed9-5952d36d9310",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "64ad3410-55b7-4cb7-a501-b925738c9aca"
+        },
+        "timestamp": "2026-12-28T22:18:24.952Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer 1"
+            }
+          ]
+        }
+      },
+      {
+        "type": "system",
+        "subtype": "turn_duration",
+        "uuid": "61cde35a-4941-497b-8674-5b2ea6081b03",
+        "parentUuid": "64ad3410-55b7-4cb7-a501-b925738c9aca",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "forkedFrom": {
+          "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+          "messageUuid": "61cde35a-4941-497b-8674-5b2ea6081b03"
+        },
+        "timestamp": "2026-12-28T22:18:24.995Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "system",
+        "subtype": "local_command",
+        "uuid": "b8815610-e485-4df4-8189-1f3112a3547c",
+        "parentUuid": "61cde35a-4941-497b-8674-5b2ea6081b03",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "timestamp": "2026-12-28T22:18:29.539Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "system",
+        "subtype": "local_command",
+        "uuid": "54822986-9535-4801-98f6-9212b667ed1b",
+        "parentUuid": "b8815610-e485-4df4-8189-1f3112a3547c",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "timestamp": "2026-12-28T22:18:29.539Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "user",
+        "uuid": "e7cf7712-7e8a-4f50-9d44-3b7de58f6ff9",
+        "parentUuid": "54822986-9535-4801-98f6-9212b667ed1b",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "timestamp": "2026-12-28T22:18:33.566Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "user",
+          "content": "three"
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "df38d455-536e-495a-bfbf-10754ec18414",
+        "parentUuid": "e7cf7712-7e8a-4f50-9d44-3b7de58f6ff9",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "timestamp": "2026-12-28T22:18:33.566Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "assistant",
+        "uuid": "625b0235-d091-4ab6-a265-ed84cbe47d76",
+        "parentUuid": "df38d455-536e-495a-bfbf-10754ec18414",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "timestamp": "2026-12-28T22:18:34.092Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer 2"
+            }
+          ]
+        }
+      },
+      {
+        "type": "system",
+        "subtype": "turn_duration",
+        "uuid": "4b2c779a-7d31-4fc3-b004-34c0230f3ae2",
+        "parentUuid": "625b0235-d091-4ab6-a265-ed84cbe47d76",
+        "sessionId": "7303d0c9-1d7d-46ff-a7d9-595ba33a5b38",
+        "timestamp": "2026-12-28T22:18:34.181Z",
+        "version": "2.1.311"
+      }
+    ],
+    "3fd6281c-7d96-4d6b-9772-5a6ff986f520": [
+      {
+        "type": "user",
+        "uuid": "f14ccabb-489a-4993-afde-e81c666e3298",
+        "parentUuid": null,
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.034Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "user",
+          "content": "one"
+        }
+      },
+      {
+        "type": "assistant",
+        "uuid": "64ad3410-55b7-4cb7-a501-b925738c9aca",
+        "parentUuid": "79aafbf3-2e1f-4e3f-9ed9-5952d36d9310",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:24.952Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer 1"
+            }
+          ]
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "c9ec5bc9-8efe-4135-8c73-d6bb1680e22c",
+        "parentUuid": "f14ccabb-489a-4993-afde-e81c666e3298",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "system",
+        "subtype": "turn_duration",
+        "uuid": "61cde35a-4941-497b-8674-5b2ea6081b03",
+        "parentUuid": "64ad3410-55b7-4cb7-a501-b925738c9aca",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:24.995Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "8f29b0ed-75e9-4bc8-a484-a3af527a2dc8",
+        "parentUuid": "c9ec5bc9-8efe-4135-8c73-d6bb1680e22c",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "c020bd06-1b20-4639-a324-e92bb23284b9",
+        "parentUuid": "8f29b0ed-75e9-4bc8-a484-a3af527a2dc8",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:13.998Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "31c4163e-f4a0-4170-90c2-897ef64c58ff",
+        "parentUuid": "c020bd06-1b20-4639-a324-e92bb23284b9",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "378f23eb-073e-4305-ac0e-c8d5f8ea481f",
+        "parentUuid": "31c4163e-f4a0-4170-90c2-897ef64c58ff",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "5746c6dd-2850-465f-b278-c1f1856daf64",
+        "parentUuid": "378f23eb-073e-4305-ac0e-c8d5f8ea481f",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "294ab089-740e-4f91-9136-153fc7b95097",
+        "parentUuid": "5746c6dd-2850-465f-b278-c1f1856daf64",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.033Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "77f084a3-2f2b-46c7-9c29-c49d5e6bdf66",
+        "parentUuid": "294ab089-740e-4f91-9136-153fc7b95097",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "35e40aca-c1ff-4707-ae8f-22350abe0b06",
+        "parentUuid": "77f084a3-2f2b-46c7-9c29-c49d5e6bdf66",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "3ec6f8ff-e89c-4f5d-8e91-219aa059fe5d",
+        "parentUuid": "35e40aca-c1ff-4707-ae8f-22350abe0b06",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.381Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "2cc026d9-673a-4990-a570-57173edba5ef",
+        "parentUuid": "3ec6f8ff-e89c-4f5d-8e91-219aa059fe5d",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.440Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "attachment",
+        "uuid": "73f905c4-be7b-4544-b4ee-668c3bc9ac28",
+        "parentUuid": "2cc026d9-673a-4990-a570-57173edba5ef",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.442Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "assistant",
+        "uuid": "02e95ddf-e8ab-458b-9eef-f42b1d1082c8",
+        "parentUuid": "73f905c4-be7b-4544-b4ee-668c3bc9ac28",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:14.985Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "answer 1"
+            }
+          ]
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "1f313460-def6-442f-b3f2-425b7e5740a4",
+        "parentUuid": "02e95ddf-e8ab-458b-9eef-f42b1d1082c8",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:15.009Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "system",
+        "subtype": "turn_duration",
+        "uuid": "96a9a6b1-a60a-4040-b191-25b748b24a58",
+        "parentUuid": "1f313460-def6-442f-b3f2-425b7e5740a4",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:15.059Z",
+        "version": "2.1.311"
+      },
+      {
+        "type": "user",
+        "uuid": "5e6a9d2a-4623-4f0b-ab49-3ac65ef85c8e",
+        "parentUuid": "96a9a6b1-a60a-4040-b191-25b748b24a58",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:24.642Z",
+        "version": "2.1.311",
+        "message": {
+          "role": "user",
+          "content": "two"
+        }
+      },
+      {
+        "type": "attachment",
+        "uuid": "79aafbf3-2e1f-4e3f-9ed9-5952d36d9310",
+        "parentUuid": "5e6a9d2a-4623-4f0b-ab49-3ac65ef85c8e",
+        "sessionId": "3fd6281c-7d96-4d6b-9772-5a6ff986f520",
+        "timestamp": "2026-12-28T22:18:24.641Z",
+        "version": "2.1.311"
+      }
+    ]
+  }
+}

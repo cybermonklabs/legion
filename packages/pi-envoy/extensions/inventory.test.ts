@@ -77,6 +77,7 @@ const ENVOY_INVENTORY = {
     agent_start: 2,
     auto_compaction_end: 1,
     before_agent_start: 1,
+    before_provider_request: 1,
     context: 1,
     input: 1,
     message_end: 1,
