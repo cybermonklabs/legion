@@ -66,7 +66,7 @@ func TestRetireDocumentTakesTheStoreLockOrder(t *testing.T) {
 			},
 			{
 				name: "the retired document's retirement row", order: docsProjectionStep, names: "the retired document's node",
-				hold:  holdDocsTableWrites("artifact_retirements"),
+				hold:  holdDocsTableWrites(r, "artifact_retirements"),
 				at:    "insert into artifact_retirements",
 				takes: []docsTableLock{{"artifact_retirements", docsRowExclusiveMode}},
 			},
