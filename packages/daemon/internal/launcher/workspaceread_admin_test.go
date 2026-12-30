@@ -10,20 +10,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
 	workspaceReadAdminEnv = "LEGION_WORKSPACE_READ_ADMIN"
 	adminSignerEnv        = "LEGION_ADMIN_SIGNER"
+	latticeSaveStateEnv   = "LEGION_LATTICE_SAVE_STATE_TEST"
 )
 
 func init() {
-	helperChildVariables = append(helperChildVariables, workspaceReadAdminEnv, adminSignerEnv)
+	helperChildVariables = append(helperChildVariables, workspaceReadAdminEnv, adminSignerEnv, latticeSaveStateEnv)
 }
 
 type workspaceReadAdminPlan struct {
@@ -157,4 +161,88 @@ func TestAdminSignerHelper(t *testing.T) {
 	}
 	fmt.Print("-----BEGIN PGP SIGNATURE-----\nfixture\n-----END PGP SIGNATURE-----\n")
 	os.Exit(0)
+}
+
+type latticeSaveStatePlan struct {
+	Cover      RoleCover
+	Dir, State string
+}
+
+func TestContainedLatticeSaveKeepsItsCheckpoint(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	root := namespaceScratch(t, "")
+	dir := filepath.Join(root, "workspaces/acme/widgets/demo-1")
+	cover := coverUnder(t, filepath.Join(root, "cover"))
+	repo := filepath.Join(dir, ".jj/repo")
+	for path, content := range map[string]string{
+		filepath.Join(repo, "store/lattice.toml"):                                      "",
+		filepath.Join(repo, "config-id"):                                               "fixture",
+		filepath.Join(cover.HomeMounts, ConfigHomeDir, "jj/repos/fixture/config.toml"): "",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const server = "https://lattice.example.test"
+	ws, err := workspace.WorkspaceOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := workspace.LatticeSaveArgs(ws, server)
+	state := slices.Index(argv, "--state-dir")
+	if state < 0 || state+1 >= len(argv) {
+		t.Fatalf("save argv %q has no checkpoint directory", argv)
+	}
+	plan, err := json.Marshal(latticeSaveStatePlan{Cover: cover, Dir: dir, State: argv[state+1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	attr, err := roleNamespaceAttr(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, reentry(t, "TestLatticeSaveStateHelper")...)
+	child.Env = append(os.Environ(), latticeSaveStateEnv+"="+string(plan),
+		workspace.LatticeServerEnv+"="+server, "TMPDIR="+root)
+	child.SysProcAttr = attr
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("contained checkpoint writer: %v\n%s", err, out)
+	}
+	checkpoint := filepath.Join(argv[state+1], "checkpoint.json")
+	if got, err := os.ReadFile(checkpoint); err != nil || string(got) != "saved" {
+		t.Fatalf("checkpoint after the contained write = %q, %v", got, err)
+	}
+}
+
+//nolint:paralleltest // This helper runs inside a separate mount namespace.
+func TestLatticeSaveStateHelper(t *testing.T) {
+	body := os.Getenv(latticeSaveStateEnv)
+	if body == "" {
+		return
+	}
+	var p latticeSaveStatePlan
+	if err := json.Unmarshal([]byte(body), &p); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := containWorkspaceRead(p.Cover, p.Dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	writer := exec.CommandContext(t.Context(), "sh", "-ec", `mkdir -p -- "$1" && printf saved >"$1/checkpoint.json"`, "checkpoint-writer", p.State)
+	writer.Stdout, writer.Stderr = os.Stdout, os.Stderr
+	if _, err := nestedReadStarter(writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Wait(); err != nil {
+		t.Fatal(err)
+	}
 }

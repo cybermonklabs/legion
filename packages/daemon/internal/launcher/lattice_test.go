@@ -17,7 +17,8 @@ import (
 
 func TestLatticeMaintenanceSavesAndFetches(t *testing.T) {
 	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "workspaces/acme/widgets/demo-1")
+	root := t.TempDir()
+	dir := filepath.Join(root, "workspaces/acme/widgets/demo-1")
 	store := filepath.Join(dir, ".jj/repo/store")
 	if err := os.MkdirAll(store, 0o700); err != nil {
 		t.Fatal(err)
@@ -66,7 +67,8 @@ func TestLatticeMaintenanceSavesAndFetches(t *testing.T) {
 				if foundSaves%2 == 1 {
 					name, path = "demo-1", dir
 				}
-				want := []string{"/opt/lattice/bin/vwsd", "save", "--repo", "acme/widgets", "--workspace", name, "--workspace-path", path, "--lattice-server", server, "--lattice-ca-file", "/etc/lattice/ca.crt", "--lattice-token-file", "/var/run/secrets/lattice/token", "--scratch-dir", "", "--wait", "30s"}
+				state := filepath.Join(root, "lattice-saves/acme/widgets", name)
+				want := []string{"/opt/lattice/bin/vwsd", "save", "--repo", "acme/widgets", "--workspace", name, "--workspace-path", path, "--lattice-server", server, "--lattice-ca-file", "/etc/lattice/ca.crt", "--lattice-token-file", "/var/run/secrets/lattice/token", "--scratch-dir", "", "--state-dir", state, "--wait", "30s"}
 				if !slices.Equal(call, want) {
 					t.Fatalf("command %q, want %q", call, want)
 				}
