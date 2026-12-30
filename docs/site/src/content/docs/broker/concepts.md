@@ -3559,7 +3559,10 @@ member, so it keeps releasing while the group is stale, and the judge keeps deci
 for that secret, while the profiles in force give the judge that secret.
 
 Beside the records, the broker keeps an append-only `audit` table with one row per event:
-`enrollment.created`, `enrollment.revoked`, `enrollment.expired`, `request.created`,
+`enrollment.created`, `enrollment.revoked`, `enrollment.expired`, `enrollment.replaced` (a pod's
+own login enrolled a new key in the slot its pod's live enrollment held), `enrollment.carry_expired`
+(a dormant enrollment's carry window passed with no enrollment of its session taking what it held),
+`request.created`,
 `request.granted`, `request.denied`, `request.cancelled`, `request.expired`, `grant.used` (each time
 a session or the airlock's proxy reads a grant, naming the secrets released and the reason the
 grant's request gave, and, for a session's read, the reason its own call gave where that differs
@@ -3627,8 +3630,8 @@ database.
 Three things the log does not say, which a reviewer has to be told:
 
 - A grant that ended because its enrollment ended writes no `grant.revoked` row. The end is the
-  enrollment's own row, `enrollment.revoked` or `enrollment.expired`, which does not name the
-  grants one by one.
+  enrollment's own row, `enrollment.revoked`, `enrollment.expired`, `enrollment.replaced` or
+  `enrollment.carry_expired`, which does not name the grants one by one.
 - A grant that reaches its own `expires_at` writes no row at all. What says when it ended is its
   `request.granted` row and that row's `lifetime_seconds`.
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
