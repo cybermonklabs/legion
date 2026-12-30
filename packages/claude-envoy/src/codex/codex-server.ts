@@ -129,6 +129,7 @@ import {
 import {
   type CodexInboxItem,
   codexInboxDirectory,
+  codexRemindersDirectory,
   discardWaiting,
   hookTakeState,
   inboxItemName,
@@ -2047,6 +2048,7 @@ function startCodexThreadRuntime(
       follower = followRollout({
         codexHome,
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
+        remindersDirectory: codexRemindersDirectory(codexHome, sessionId),
         onEvent: (event) => {
           if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
           if (event.kind === "turn-started") codexDelivery.turnStarted()

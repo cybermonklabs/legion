@@ -36,7 +36,14 @@ import {
   readCodexRelayDelivery,
 } from "../src/codex/codex-cli"
 import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/codex-host-records"
-import { codexInboxDirectory, putInbox, takenBy, withdrawWaiting } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  codexRemindersDirectory,
+  inboxDeliveries,
+  putInbox,
+  takenBy,
+  withdrawWaiting,
+} from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
@@ -812,6 +819,12 @@ Database.prototype.run = function (query, ...args) {
               },
             )
             expect(reminder).toContain("the implementation still owed")
+            expect(
+              inboxDeliveries(home, codexRemindersDirectory(home, threadId)).reminded(
+                reminder.slice("--message=".length),
+                Bun.randomUUIDv7(),
+              ),
+            ).toBe(true)
             await role.send(
               { event: "turn-started" },
               { event: "turn-input", text: reminder.slice("--message=".length) },

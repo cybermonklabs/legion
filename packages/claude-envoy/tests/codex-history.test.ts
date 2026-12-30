@@ -26,12 +26,13 @@ import { followRollout } from "../src/codex/codex-history"
 import {
   type CodexInboxItem,
   inboxContext,
+  inboxDeliveries,
   putInbox,
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { CODEX_CALLS_KEPT } from "../src/codex/codex-tool-kinds"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { type TranscriptFollower, transcriptReader } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 import { withoutToolFields } from "./codex-tool-fields"
@@ -1073,3 +1074,44 @@ test.each(changes)(
   },
   150_000,
 )
+
+test("a person's own codex queue is the person's when its line was written while a follower ran, also in a later read, and names no sender when none ran", async () => {
+  const directory = directories()
+  const inboxDirectory = join(directory, "inbox")
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, "")
+  const queuedAt = (time: number) => {
+    const line = JSON.stringify({
+      payload: {
+        item: {
+          client_id: Bun.randomUUIDv7("hex", time),
+          content: [{ text: "Ship it.", text_elements: [], type: "text" }],
+          id: "queued",
+          type: "UserMessage",
+        },
+        type: "item_completed",
+      },
+      timestamp: new Date(time).toISOString(),
+      type: "event_msg",
+    })
+    return transcriptReader(inboxDeliveries(inboxDirectory))(line).map(({ kind }) => kind)
+  }
+  const before = Date.now() - 1
+  expect(queuedAt(before)).toEqual(["event"])
+  const warnings: string[] = []
+  const follower = followRollout({
+    inboxDirectory,
+    path,
+    pollMs: 20,
+    stream: undefined,
+    warn: (text) => warnings.push(text),
+  })
+  const during = Date.now()
+  expect(queuedAt(during)).toEqual(["user"])
+  expect(queuedAt(before)).toEqual(["event"])
+  follower.stop()
+  follower.stop()
+  expect(queuedAt(during)).toEqual(["user"])
+  expect(queuedAt(Date.now() + 60_000)).toEqual(["event"])
+  expect(warnings).toEqual([])
+})

@@ -46,6 +46,10 @@ export async function recordCodexTake(stateDirectory: string, take: TakenMessage
   }
 }
 
+export function codexRemindersDirectory(codexHome: string, sessionId: string): string {
+  return join(codexHome, "legion-reminders", encodeURIComponent(sessionId))
+}
+
 let lastOrder = 0
 export function inboxItemName(): string {
   const order = Math.max(Date.now(), lastOrder + 1)
@@ -429,11 +433,15 @@ interface SentRecord extends CodexQueuedDelivery {
 export interface CodexDeliveries {
   context(text: string): readonly CodexInboxItem[] | undefined
   queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
+  reminded(text: string, clientId: string | undefined): boolean
+  followed(at: number): boolean
 }
 
 export const NO_DELIVERIES: CodexDeliveries = {
   context: () => undefined,
+  followed: () => false,
   queued: () => undefined,
+  reminded: () => false,
 }
 
 function digestOf(text: string): string {
@@ -445,6 +453,13 @@ const SentFile = z.object({ sent: z.array(z.unknown()) })
 const ContextFile = z.object({ items: z.array(z.unknown()) })
 
 const asSent = (value: unknown): readonly unknown[] => SentFile.parse(value).sent
+
+function writeRecord(directory: string, name: string, value: unknown): void {
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const temporary = join(directory, `.${randomBytes(4).toString("hex")}.tmp`)
+  writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 })
+  renameSync(temporary, join(directory, name))
+}
 
 async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
   await writeAtomicStateFile(
@@ -462,9 +477,8 @@ export function recordQueued(
   runId?: string,
 ): string | undefined {
   const sentDirectory = join(directory, "sent")
-  mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
-  const file = join(sentDirectory, `${digestOf(text)}.json`)
-  const kept = (readKeptFileSync(file, asSent) ?? []) as readonly SentRecord[]
+  const name = `${digestOf(text)}.json`
+  const kept = (readKeptFileSync(join(sentDirectory, name), asSent) ?? []) as readonly SentRecord[]
   const { identity } = item
   const own =
     identity?.person === undefined ? undefined : { runId: runId ?? randomUUID(), identity }
@@ -484,9 +498,7 @@ export function recordQueued(
       ...own,
     },
   ]
-  const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
-  writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
-  renameSync(temporary, file)
+  writeRecord(sentDirectory, name, { sent })
   return own?.runId
 }
 
@@ -542,6 +554,20 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
   return runs
 }
 
+const openFollowings = new Set<string>()
+
+export function recordFollowing(directory: string): () => void {
+  const followings = join(directory, "following")
+  const from = Date.now()
+  const name = `${from}-${randomBytes(4).toString("hex")}.json`
+  const file = join(followings, name)
+  writeRecord(followings, name, { from })
+  openFollowings.add(file)
+  return () => {
+    if (openFollowings.delete(file)) writeRecord(followings, name, { from, until: Date.now() })
+  }
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -590,24 +616,46 @@ export function contextOfAnyThread(
     .find((items) => items !== undefined)
 }
 
-export function inboxDeliveries(directory: string): CodexDeliveries {
+function sentRecord(
+  directory: string,
+  text: string,
+  clientId: string | undefined,
+): Record<string, unknown> | undefined {
+  const digest = digestOf(text)
+  const sent = readKeptFileSync(join(directory, "sent", `${digest}.json`), asSent)
+  if (sent === undefined) return undefined
+  const runs = sent.map(record).flatMap((fields) => {
+    const at = fields?.["at"]
+    const known = fields?.["clientId"]
+    if (fields === undefined || typeof at !== "number") return []
+    return [{ at, digest, clientId: typeof known === "string" ? known : undefined, fields }]
+  })
+  const input = { digest, clientId }
+  return claimRuns(runs, [input], (each) => each).get(input)?.fields
+}
+
+export function inboxDeliveries(directory: string, remindersDirectory?: string): CodexDeliveries {
+  const followings = join(directory, "following")
+  const ended = new Map<string, { readonly from: number; readonly until: number }>()
+  const following = (name: string, at: number): boolean => {
+    let span = ended.get(name)
+    if (span === undefined) {
+      const file = join(followings, name)
+      const { from, until } = readKeptFileSync(file, record) ?? {}
+      if (typeof from !== "number") return false
+      if (typeof until !== "number") return at >= from && openFollowings.has(file)
+      span = { from, until }
+      ended.set(name, span)
+    }
+    return at >= span.from && at <= span.until
+  }
   return {
     context: (text) =>
       text.startsWith(INBOX_CONTEXT_HEADER)
         ? indexedContext(directory, digestOf(text), text)
         : undefined,
     queued(text, clientId) {
-      const digest = digestOf(text)
-      const sent = readKeptFileSync(join(directory, "sent", `${digest}.json`), asSent)
-      if (sent === undefined) return undefined
-      const runs = sent.map(record).flatMap((fields) => {
-        const at = fields?.["at"]
-        const known = fields?.["clientId"]
-        if (fields === undefined || typeof at !== "number") return []
-        return [{ at, digest, clientId: typeof known === "string" ? known : undefined, fields }]
-      })
-      const input = { digest, clientId }
-      const fields = claimRuns(runs, [input], (each) => each).get(input)?.fields
+      const fields = sentRecord(directory, text, clientId)
       if (fields === undefined) return undefined
       const eventId = fields["eventId"]
       const dispatchMessageId = fields["dispatchMessageId"]
@@ -619,11 +667,23 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
         ...(typeof cardDispatchMessageId === "string" ? { cardDispatchMessageId } : {}),
       }
     },
+    reminded: (text, clientId) =>
+      remindersDirectory !== undefined &&
+      sentRecord(remindersDirectory, text, clientId) !== undefined,
+    followed(at) {
+      let names: string[]
+      try {
+        names = readdirSync(followings)
+      } catch {
+        return false
+      }
+      return names.some((name) => name.endsWith(".json") && following(name, at))
+    },
   }
 }
 
-export function viewDeliveries(directory: string): CodexDeliveries {
-  const kept = inboxDeliveries(directory)
+export function viewDeliveries(directory: string, remindersDirectory?: string): CodexDeliveries {
+  const kept = inboxDeliveries(directory, remindersDirectory)
   const orNone = <Value>(read: () => Value | undefined): Value | undefined => {
     try {
       return read()
@@ -633,6 +693,8 @@ export function viewDeliveries(directory: string): CodexDeliveries {
   }
   return {
     context: (text) => orNone(() => kept.context(text)),
+    followed: (at) => orNone(() => kept.followed(at)) ?? false,
     queued: (text, clientId) => orNone(() => kept.queued(text, clientId)),
+    reminded: (text, clientId) => orNone(() => kept.reminded(text, clientId)) ?? false,
   }
 }

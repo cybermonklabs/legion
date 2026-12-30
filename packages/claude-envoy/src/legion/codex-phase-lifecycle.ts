@@ -27,7 +27,12 @@ import {
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
-import { hookTakeState, recordCodexTake } from "../codex/codex-inbox"
+import {
+  codexRemindersDirectory,
+  hookTakeState,
+  recordCodexTake,
+  recordQueued,
+} from "../codex/codex-inbox"
 import { writeAtomicStateFile } from "../session-state"
 import { clearUpdateAnswered, readUpdateAnsweredMark } from "../update-answered-marker"
 import {
@@ -235,6 +240,11 @@ export async function runCodexPhaseLifecycle(deps: {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
       const input = fitArgument(text, join(deps.home, "legion-messages"))
       lastReminder = { input, message: text }
+      try {
+        recordQueued(codexRemindersDirectory(deps.home, claim.sessionID), input, { content: text })
+      } catch (error) {
+        warn(`legion: a Codex phase reminder is sent with no record: ${messageFor(error)}`)
+      }
       await queueMessage(command, claim.sessionID, input)
     },
     retainsCards: true,
