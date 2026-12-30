@@ -1137,8 +1137,9 @@ ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIV
   the session was idle, or, under Legion's bridge, once Claude Code took the message as a user
   message.
 - **Nothing runs late:** a BTW delivered before, or published before the session's connection
-  began, starts no side turn: an Oh My Pi session shows it as one inert notice, and a Claude Code
-  session passes it over, since the question was asked while the session was not taking messages.
+  began, starts no side turn: an Oh My Pi session shows it as one inert notice, and a Codex or
+  Claude Code session shows it as a card. A Claude Code session that keeps no records passes it
+  over, since the question was asked while the session was not taking messages.
 
 Both plugins ping NATS every 10 seconds and drop a connection that leaves two pings unanswered, so
 a connection that stops answering without closing, as when the network path under it freezes, is
@@ -1167,8 +1168,10 @@ notification topic.
 - **Nothing runs late:** a person's Send or Aside, a Steer or a BTW that comes back this way is
   shown as a message only, since a person's input run late could act on an old instruction. The
   session does not take it as the person's turn and does not answer a BTW. A BTW that comes back
-  starts no turn at all: an Oh My Pi session shows it as one inert notice once it is idle (a turn
-  running when it comes back ends first), and a Claude Code session passes it over.
+  is not asked: an Oh My Pi session shows it as one inert notice once it is idle (a turn
+  running when it comes back ends first), and a Codex or Claude Code session shows it as a card,
+  which starts a turn in an idle session. Where Dispatch already has its answer, a Codex or Claude
+  Code session shows nothing. A Claude Code session that keeps no records passes it over.
 - **Once:** the session records what it was shown, in its transcript (Oh My Pi) or in a record file
   (Codex and Claude Code), so a restart or resume does not show a message again. Oh My Pi's records
   stay as long as the conversation, and the plugin of Codex and Claude Code never removes its file.
@@ -1184,7 +1187,7 @@ notification topic.
   If it stops again without an answer, its parent gets the message.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
-  A Codex or Claude Code session shows a message again only where its conversation does not hold it yet, and adds no line.
+  A Codex or Claude Code session shows a message again only where its conversation does not hold it yet, and adds the same line where it cannot tell whether the agent had it.
   After `/new` or `/resume` outside a pod, a Codex session can also show a message that the session before it had shown, where that session cannot be read for a minute.
   A Claude Code session that keeps no records shows again a message that it had shown and not yet recorded, and adds no line.
   An agent can act twice on a message that shows again, for example send a mail twice.

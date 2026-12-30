@@ -9,7 +9,7 @@ import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity"
-import { attemptKey, wordsKey } from "@legion/envoy-client/host/identity"
+import { attemptKey, sayingRepeat, wordsKey } from "@legion/envoy-client/host/identity"
 import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover"
 import {
   COMMAND_LATE_REPLY,
@@ -344,6 +344,9 @@ export function createRecordedUserTurns<Effort>(
         }
       }
       const acceptedTurn = turn
+      const said = runtime.mayBeRepeat(identity)
+        ? sayingRepeat(acceptedTurn.body)
+        : acceptedTurn.body
       const inTime = (): void => {
         checked()
         if (isLate()) throw new StartupDeferral("the store kept the message for a minute")
@@ -353,7 +356,7 @@ export function createRecordedUserTurns<Effort>(
         work: () =>
           work(async (admit) => {
             const pictures = await withDeliveredPictures(
-              acceptedTurn.body,
+              said,
               pictureAddresses(acceptedTurn.body),
               () => options.dispatch(PICTURES_TIMEOUT_MS),
               false,
@@ -367,15 +370,15 @@ export function createRecordedUserTurns<Effort>(
             const unsaved = Promise.withResolvers<never>()
             unsaved.promise.catch(() => undefined)
             if (options.inbox !== undefined) {
-              await runtime.attribute(identity, uuid, acceptedTurn.body)
-            } else if (losesRow && !isHeld) await runtime.attempt(identity, acceptedTurn.body)
+              await runtime.attribute(identity, uuid, said)
+            } else if (losesRow && !isHeld) await runtime.attempt(identity, said)
             const sent = await guard(async (): Promise<PersonWriteOutcome> => {
               if (isHeld) checked()
               else inTime()
               if (options.inbox !== undefined) {
                 start()
                 const sending = options.inbox({
-                  content: acceptedTurn.body,
+                  content: said,
                   eventId: rendered.envelope?.event_id ?? delivery.id,
                   messageId: delivery.id,
                   inputUuid: uuid,
@@ -392,7 +395,7 @@ export function createRecordedUserTurns<Effort>(
               let attempted = false
               try {
                 const delivered = await mod.deliver({
-                  text: acceptedTurn.body,
+                  text: said,
                   messageId: delivery.id,
                   attempt: delivery.attempt,
                   content: blocks,
@@ -401,7 +404,7 @@ export function createRecordedUserTurns<Effort>(
                     attempted = false
                     try {
                       inTime()
-                      await runtime.attempt(identity, acceptedTurn.body)
+                      await runtime.attempt(identity, said)
                       attempted = true
                       inTime()
                     } catch (error) {
@@ -413,10 +416,10 @@ export function createRecordedUserTurns<Effort>(
                   },
                   attribute: async (row) => {
                     checked()
-                    await runtime.attribute(identity, row, acceptedTurn.body)
+                    await runtime.attribute(identity, row, said)
                     checked()
                   },
-                  recordRecovered: (row) => runtime.attribute(identity, row, acceptedTurn.body),
+                  recordRecovered: (row) => runtime.attribute(identity, row, said),
                 })
                 end = delivered.end
                 if (end === undefined) runtime.carried(identity)

@@ -6,7 +6,7 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
   HandledIdentitySchema,
-  MAY_BE_A_REPEAT,
+  sayingRepeat,
 } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
 import type { CameBy } from "../came-by-move"
@@ -40,7 +40,7 @@ export const withRepeatOf = (item: CodexInboxItem, other: CodexInboxItem): Codex
   other.mayBeRepeat === true ? asPossibleRepeat(item) : item
 
 export const shownContent = ({ content, mayBeRepeat }: CodexInboxItem): string =>
-  mayBeRepeat === true ? `${content}\n${MAY_BE_A_REPEAT}` : content
+  mayBeRepeat === true ? sayingRepeat(content) : content
 
 export const itemIdentity = ({
   identity,

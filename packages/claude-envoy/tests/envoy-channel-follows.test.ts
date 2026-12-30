@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
@@ -143,6 +144,79 @@ testOnBothPaths(
       ).toEqual({ answer: "done", shown: 1 })
     } finally {
       await session.shutdown()
+    }
+  },
+)
+
+test.each(["as a message", "in Dispatch's list at the start"] as const)(
+  "an unsubscribe that comes %s ends the follow, is reported once, and holds after a restart",
+  async (how) => {
+    const topic = "notifications.dispatch.issue.CORE-2.message"
+    const request = "dispatch-7"
+    const isListed = how !== "as a message"
+    const directory = scratchState()
+    const { client, registrations } = listener({ [SESSION]: [legacyAgentSubject(SESSION), topic] })
+    const reports: string[] = []
+    const dispatch = async () =>
+      ({
+        unsubscribeRequests: async () =>
+          isListed && reports.length === 0
+            ? [{ event_id: request, topics: [topic], requested_at: new Date().toISOString() }]
+            : [],
+        reportUnsubscribeRequest: async (_session: string, eventId: string) => {
+          reports.push(eventId)
+        },
+      }) as unknown as DispatchClient
+    const open = async (connection: FakeNats) =>
+      await startChannelSession(
+        sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+          connection,
+          notifier: new FakeNotifier(),
+          client,
+          dispatch,
+        }),
+      )
+    const nats = new FakeNats()
+    const session = await open(nats)
+    try {
+      if (!isListed) {
+        expect(registrations.at(-1)?.topics).toContain(topic)
+        const by = { kind: "user", id: "alice" }
+        nats.emitRelay(SESSION, {
+          subject: legacyAgentSubject(SESSION),
+          seq: 1,
+          raw: JSON.stringify({
+            event_id: request,
+            source: "dispatch",
+            source_event_id: "7",
+            topic: legacyAgentSubject(SESSION),
+            dedupe_key: request,
+            issued_at: Date.now(),
+            payload_summary: "CORE-2 subscription removed",
+            payload: JSON.stringify({
+              issue_key: "CORE-2",
+              type: "subscription.removed",
+              actor: by,
+              payload: { session_id: SESSION, by, topics: [topic] },
+            }),
+          }),
+          reply: "_INBOX.removal",
+        })
+        expect(await nats.settled("_INBOX.removal")).toBe("done")
+      }
+      await waitFor(async () => reports.length > 0, "the report")
+    } finally {
+      await session.shutdown()
+    }
+
+    const before = registrations.length
+    const next = await open(new FakeNats())
+    try {
+      expect(registrations.length).toBeGreaterThan(before)
+      expect(registrations.at(-1)?.topics).not.toContain(topic)
+      expect(reports).toEqual([request])
+    } finally {
+      await next.shutdown()
     }
   },
 )

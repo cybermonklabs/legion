@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
@@ -312,11 +313,16 @@ for (const { answer, body, mode, recorded } of [
 }
 
 test.each([
-  ["before", ["answered-side-question"]],
-  ["after", ["passed-over", "answered-side-question"]],
+  ["before", "stays hidden", ["answered-side-question"], []],
+  [
+    "after",
+    "shows once as a possible repeat",
+    ["conversation", "answered-side-question"],
+    [{ as: "turn", text: expect.stringContaining(MAY_BE_A_REPEAT) }],
+  ],
 ] as const)(
-  "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded",
-  async (order, recorded) => {
+  "a stop of a Codex session does not wait for a side question that still runs, and its late answer, %s the session opens again, is posted once and recorded, and the question %s",
+  async (order, _, recorded, shown) => {
     const raw = post("what blocks it?", "btw")
     const machine = await machineOf("Codex")
     const standIn = directReplyStandIn(() => "stored")
@@ -342,6 +348,7 @@ test.each([
     if (order === "after") await answered()
     expect(standIn.tries).toEqual([expect.objectContaining({ body: ANSWER })])
     expect(next.asked()).toBe(0)
+    expect(next.shown).toEqual([...shown])
     expect(await machine.completions()).toEqual([...recorded])
   },
 )

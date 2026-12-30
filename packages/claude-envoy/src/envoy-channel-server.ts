@@ -1153,6 +1153,7 @@ type HostRecordsOptions =
             readonly open: OpenHostRecords
             readonly file: (sessionId: string) => string
             readonly isLost?: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
+            readonly knowsTakes?: true
             readonly leaves?: (
               previous: string,
               next: string,
@@ -3809,6 +3810,8 @@ function installRecordRestore(
     const active: ClaudeRecordRuntime = createClaudeRecordRuntime({
       binding,
       records: opened.records,
+      opened: opened.view,
+      knowsTakes: "open" in config && config.knowsTakes === true,
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       refused: (answer, askedAt) => {
         const isOpen = vars.recorded === active

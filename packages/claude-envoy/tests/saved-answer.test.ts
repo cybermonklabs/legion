@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import {
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
@@ -21,6 +22,7 @@ import {
 } from "../src/claude-record-delivery"
 import { personIdentity } from "../src/claude-record-takeover"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
@@ -145,7 +147,7 @@ function sideQuestionsOn(
   }: {
     readonly ask: (question: string) => Promise<string>
     readonly reply: UserTurnRouterOptions["reply"]
-  } & Pick<ClaudeRecordDeliveryOptions, "runningTurns">,
+  } & Partial<Pick<ClaudeRecordDeliveryOptions, "dispatch" | "notifier" | "runningTurns">>,
 ) {
   const unused = async () => {
     throw new Error("a side question must only ask")
@@ -274,6 +276,7 @@ test.each(HOSTS)(
     const [dispatch, others] = [answersAtDispatch(), answersAtDispatch()]
     const answer = Promise.withResolvers<string>()
     const asked: string[] = []
+    const cards: string[] = []
     const runningTurns = new Set<ActiveDelivery>()
     const questionsOn = (runtime: ClaudeRecordRuntime, turns = runningTurns) =>
       sideQuestionsOn(host, f, runtime, {
@@ -283,6 +286,7 @@ test.each(HOSTS)(
         },
         reply: ({ id }, result) => (id === messageId ? dispatch : others).reply(id, result),
         runningTurns: turns,
+        notifier: { notification: async ({ content }) => void cards.push(content) },
       })
     const left = runtimeOn(f.records)
     const atLeft = questionsOn(left)
@@ -315,9 +319,103 @@ test.each(HOSTS)(
     const restarted = questionsOn(f.runtime, new Set())
     await restarted.enqueue({ subject, raw: f.raw, late: true }, openDelivery)
     expect(asked).toEqual([f.body, "who is on call?"])
+    expect(cards).toEqual([])
     expect(dispatch.stored).toEqual([{ body: "the migration guard" }])
   },
 )
+
+for (const host of HOSTS) {
+  async function lateQuestion() {
+    const f = await fixture("what blocks it?", "btw")
+    const cards: string[] = []
+    const notifier: ChannelNotifier = {
+      async notification({ content, inputUuid: uuid = crypto.randomUUID() }) {
+        cards.push(content)
+        const line = { type: "user", sessionId, uuid, message: { role: "user", content } }
+        await appendFile(join(f.configDir, `${sessionId}.jsonl`), `${JSON.stringify(line)}\n`)
+      },
+    }
+    const process = async () => {
+      const opened = await f.runtime.read()
+      return runtimeOn(f.records, { opened, knowsTakes: host === "Codex" })
+    }
+    return { f, cards, notifier, process }
+  }
+
+  test(`on ${host}, a side question whose process ended before its answer shows once, as a card that says it may be a repeat, and is not asked again`, async () => {
+    const { f, cards, notifier, process } = await lateQuestion()
+    const asked: string[] = []
+    const { reply, stored } = answersAtDispatch()
+    const questionsOn = (runtime: ClaudeRecordRuntime) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: (question) => {
+          asked.push(question)
+          return new Promise<never>(() => undefined)
+        },
+        reply,
+        notifier,
+      })
+    const killed = await process()
+    void questionsOn(killed)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+    await until("the question to be asked", () => asked.length > 0)
+    await killed.close()
+
+    for (const _ of ["the next process", "the one after it"]) {
+      const next = await process()
+      await questionsOn(next).enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+      await next.close()
+    }
+    expect(cards).toEqual([expect.stringContaining(f.body)])
+    expect(cards[0]?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
+    expect(asked).toEqual([f.body])
+    expect(stored).toEqual([])
+  })
+
+  test(`on ${host}, a side question asked while the session took no messages shows once, as a card, and is not asked`, async () => {
+    const { f, cards, notifier, process } = await lateQuestion()
+    const { reply, stored } = answersAtDispatch()
+    for (const _ of ["the process", "the next one"]) {
+      const runtime = await process()
+      const questions = sideQuestionsOn(host, f, runtime, { ask, reply, notifier })
+      await questions.enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+      await runtime.close()
+    }
+    expect(cards).toEqual([expect.stringContaining(f.body)])
+    expect(cards[0]).not.toContain(MAY_BE_A_REPEAT)
+    expect(stored).toEqual([])
+  })
+
+  test(`on ${host}, a late side question waits until Dispatch can tell whether it has an answer, and an answered one shows no card`, async () => {
+    const { f, cards, notifier, process } = await lateQuestion()
+    const { reply, stored } = answersAtDispatch()
+    const deliveries = [
+      { attempt: 1, session_id: sessionId, state: "sent", reply_id: "the-stored-answer" },
+    ]
+    let isSilent = true
+    const dispatch = async () =>
+      ({
+        getMessageThread: async () => {
+          if (isSilent) throw new Error("Dispatch does not answer")
+          return { message: { id: messageId, body: f.body, deliveries } }
+        },
+      }) as unknown as DispatchClient
+    const runtime = await process()
+    const questions = sideQuestionsOn(host, f, runtime, { ask, reply, notifier, dispatch })
+    const late = { subject, raw: f.raw, late: true }
+    await expect(questions.enqueue(late, openDelivery)).rejects.toThrow()
+    expect((await runtime.read()).completions).toEqual([])
+
+    isSilent = false
+    expect(await questions.enqueue(late, openDelivery)).toBe(true)
+    expect(cards).toEqual([])
+    expect(stored).toEqual([])
+    expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+      "answered-side-question",
+    ])
+  })
+}
 
 function withoutCreationTime(raw: string): string {
   const envelope = JSON.parse(raw)

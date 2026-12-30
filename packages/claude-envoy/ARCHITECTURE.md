@@ -358,6 +358,18 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A side question or a command that still runs then, or whose accept is still at Dispatch, holds back only the close of the records, for at most 6 minutes: while the process lives, its late answer or refusal is posted and recorded.
   Where a session is left and opened again in one process, a side question that its first visit still answers waits for that answer in the second one (`runningTurns`), and holds up no other message.
 
+- With host records, a Claude Code session saves that it hands a message over before it writes it: a `hand-over` for a card or a side question, the attempt or the row's name for a person's words.
+  The next process reads these at its opening.
+  Where no record and no row shows how such a message ended, it comes again with a last line that says that it may be a repeat (`openHandOvers` in `src/claude-record-delivery.ts`).
+  A failed write in a process that lives adds no line, since that process knows that the message was not shown.
+  A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
+  A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
+- With host records, a side question that comes while the session takes no messages, or that comes again after its process ended, is not asked.
+  It shows as a card, unless Dispatch shows an answer to it.
+  Where Dispatch cannot say, the question waits.
+  The card starts a turn in an idle session.
+  A session without records passes such a question over (`passOverLateBtw`).
+
 - Subscribe to the session's relay subject before registering its ID.
   In Claude Code, read the ID from the shared `SessionIdentity` at each use, since `/clear` opens a new session ID.
   Pass the original NATS `Msg` to the relay's consumer because an object spread drops its `data`, `headers` and `reply` getters.

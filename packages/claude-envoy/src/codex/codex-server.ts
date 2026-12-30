@@ -2217,6 +2217,7 @@ function startCodexThreadRuntime(
           open: openRecords,
           file: (sessionId) => codexHostRecordsFile(stateDirectory, sessionId),
           isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
+          knowsTakes: true,
           ...(podSession === undefined ? { leaves: sessionsBefore.note } : {}),
         },
         router: (_state, reply, _taken, _tell, records) => {

@@ -256,6 +256,9 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
 export const MAY_BE_A_REPEAT =
   "This may be a repeat: the session ended before it could tell whether you had this message.";
 
+export const sayingRepeat = (text: string): string =>
+  text.endsWith(`\n${MAY_BE_A_REPEAT}`) ? text : `${text}\n${MAY_BE_A_REPEAT}`;
+
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,
   identity: HandledIdentity,

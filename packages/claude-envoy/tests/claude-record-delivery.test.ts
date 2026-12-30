@@ -3,13 +3,14 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { digestOfWords } from "@legion/envoy-client/host/identity"
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
+  type ClaudeRecordRuntimeOptions,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
   moveOwedCards,
@@ -46,8 +47,17 @@ afterEach(async () => {
   await Promise.all(Array.from(runtimes, (runtime) => runtime.close()))
   runtimes.clear()
 })
-function runtimeOn(records: ReturnType<typeof createClaudeHostRecords>): ClaudeRecordRuntime {
-  const runtime = createClaudeRecordRuntime({ binding, records, storeRetryMs: 1, rowPollMs: 1 })
+function runtimeOn(
+  records: ReturnType<typeof createClaudeHostRecords>,
+  options: Pick<ClaudeRecordRuntimeOptions, "knowsTakes" | "opened"> = {},
+): ClaudeRecordRuntime {
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+    ...options,
+  })
   runtimes.add(runtime)
   return runtime
 }
@@ -94,6 +104,45 @@ async function savedCard(runtime: ClaudeRecordRuntime, mail: ReturnType<typeof f
   await runtime.owe(owed, { kind: "card", subject, raw })
   return { ...mail, owed }
 }
+
+test("a message may be a repeat only where an ended process handed it over and no record shows its end", async () => {
+  const f = await fixture()
+  const card = (eventId: string): HandledIdentity => ({ sessionId, source: "github", eventId })
+  const message = (id: string): HandledIdentity => ({
+    sessionId,
+    source: "dispatch",
+    eventId: `event-${id}`,
+    person: {
+      resource: "message",
+      id,
+      attempt: 1,
+      mode: "steer",
+      target: `session:${sessionId}`,
+    },
+  })
+  await f.runtime.handOver(card("open card"))
+  await f.runtime.handOver(card("shown card"))
+  await f.row("shown", await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"))
+  const effect = await f.runtime.row(card("shown card"), () => undefined)
+  const shown = { kind: "conversation", shown: true, effect } as const
+  await f.runtime.complete(card("shown card"), shown)
+  await f.runtime.attempt(message("written"), "the words")
+  await f.runtime.attempt(message("refused"), "the words")
+  await f.runtime.attemptRefused(message("refused"))
+  const identities = [
+    card("open card"),
+    card("shown card"),
+    card("new card"),
+    message("written"),
+    message("refused"),
+  ]
+  const repeatsIn = (runtime: ClaudeRecordRuntime) =>
+    identities.filter(runtime.mayBeRepeat).map(({ eventId }) => eventId)
+  expect(repeatsIn(f.runtime)).toEqual([])
+  const opened = await f.runtime.read()
+  expect(repeatsIn(runtimeOn(f.records, { opened }))).toEqual(["open card", "event-written"])
+  expect(repeatsIn(runtimeOn(f.records, { opened, knowsTakes: true }))).toEqual(["open card"])
+})
 
 test("record outage before admission makes no harness effect", async () => {
   const f = await fixture()

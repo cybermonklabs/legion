@@ -219,6 +219,7 @@ export function useAnsweringSessions() {
       completions: () => completionsIn(codexHostRecordsFile(directory, SESSION)),
       hostRecords: {
         file: (session) => codexHostRecordsFile(directory, session),
+        knowsTakes: true,
         async open({ binding, listenerTopics, steps }) {
           const records = createCodexHostRecords({
             binding,
@@ -507,9 +508,9 @@ export function useAnsweringSessions() {
     if (hostRecords === undefined || !("open" in hostRecords)) {
       throw new Error(`a ${host} session of this harness opens its own records`)
     }
-    const { file, open } = hostRecords
+    const { open } = hostRecords
     const watched: OpenHostRecords = (request) => around(() => open(request))
-    return { ...machine, hostRecords: { file, open: watched } }
+    return { ...machine, hostRecords: { ...hostRecords, open: watched } }
   }
 
   async function machineWithHeldSave(

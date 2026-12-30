@@ -5,6 +5,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { projectRecords } from "@legion/envoy-client/host/records"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
@@ -1389,6 +1390,36 @@ test.each([
     const texts = await machine.texts()
     expect(texts).toEqual([isOwn ? WORDS : expect.stringContaining(WORDS)])
     expect(texts.includes(WORDS)).toBe(isOwn)
+  },
+)
+
+test.each([
+  ["a terminal", "a person's message", () => personMail()],
+  ["the bridge of a pod", "a person's message", () => personMail()],
+  ["the bridge of a pod", "a session's message", () => peerMail("evt-lost", WORDS).raw],
+] as const)(
+  "on %s, %s that a killed process handed over and lost shows once more, and says that it may be a repeat",
+  async (host, _, mail) => {
+    const raw = mail()
+    const machine = await new Machine().create()
+    machine.dispatch.stores(raw)
+    const killed = await claudeProcess(host, machine)
+    killed.harness("took it and lost its row")
+    killed.relay(raw)
+    await until("Claude Code to hold the message", killed.holds)
+    await killed.kill()
+    expect(await machine.texts()).toEqual([])
+
+    for (const _ of ["the next process", "the one after it"]) {
+      const next = await claudeProcess(host, machine)
+      expect(await next.settled(next.relay(raw))).toBe("done")
+      await next.kill()
+    }
+    const [text, ...others] = await machine.texts()
+    expect(text).toContain(WORDS)
+    expect(text?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
+    expect(others).toEqual([])
+    expect(machine.dispatch.replies).toEqual([])
   },
 )
 
