@@ -16,6 +16,10 @@ const meaningKeptPastBound = "null"
 
 const meaningKeptVectorWalkRows = 3
 
+const meaningListedIssueFromHeap = "i.updated_at as not_from_an_index_alone"
+
+var meaningListPlansWithout = []string{"enable_seqscan", "enable_mergejoin"}
+
 func meaningWalkBreakEvenVectors(depth int, copies int64) int64 {
 	walked := float64(depth) * float64(copies)
 	return int64(max(math.Sqrt(walked/meaningKeptVectorWalkRows), walked/meaningScanTuples))
@@ -75,39 +79,46 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project string) 
 	written := func(column string) []string {
 		return slices.Concat(when(meaningFilterSince, column+" >= q.updated_since"), when(meaningFilterUntil, column+" < q.updated_to"))
 	}
-	author := func(id string) []string {
-		return when(meaningFilterAuthor, "("+id+") = q.author_filter")
-	}
-	ofIssue := when(meaningFilterStatus, "i.status = q.status_filter")
 	where := func(tests ...string) string {
 		return "\n   where " + strings.Join(append([]string{gate}, tests...), "\n     and ")
 	}
-	if a.arm == meaningVectorIssueArm {
-		if filters&(meaningFilterStatus|meaningFilterAuthor) == 0 {
-			return "select t.key as id\n    from issue_list_times t, q" +
-				where(append([]string{"split_part(t.key, '-', 1) = " + project}, written("t.updated_at")...)...)
+	kind, ofIssues := "'"+SearchIndexedKinds[a.arm.search]+"'", a.arm == meaningVectorIssueArm
+	items := []string{"s.project_key = " + project, "s.kind = " + kind}
+	issues := append([]string{"i.project_key = " + project}, when(meaningFilterStatus, "i.status = q.status_filter")...)
+	if ofIssues {
+		issues = append(issues, written("i.updated_at")...)
+	} else {
+		for _, test := range written("s.written_at") {
+			items = append(items, meaningVectorTestNeutral(test))
 		}
-		return "select i.key as id\n    from issues i, q" +
-			where(slices.Concat([]string{"i.project_key = " + project}, ofIssue, author("i.created_by ->> 'id'"), written("i.updated_at"))...)
-	}
-	items := []string{"s.project_key = " + project, "s.kind = '" + SearchIndexedKinds[a.arm.search] + "'"}
-	var dated []string
-	for _, test := range written("s.written_at") {
-		dated = append(dated, meaningVectorTestNeutral(test))
 	}
 	switch {
 	case filters&meaningFilterAuthor != 0:
-		tests := append(items, author("s."+store.FilteredPassAuthorIDSQL)...)
-		for _, test := range ofIssue {
-			tests = append(tests, meaningVectorTestNeutral("exists (select from issues i where i.key = s.issue_key and "+test+")"))
+		items = append(items, "(s."+store.FilteredPassAuthorIDSQL+") = q.author_filter")
+		if len(issues) == 1 {
+			return "select s.id\n    from search_items s, q" + where(items...)
 		}
-		return "select s.id\n    from search_items s, q" + where(append(tests, dated...)...)
+		return "select s.id, " + meaningListedIssueFromHeap + "\n    from search_items s cross join q\n    join issues i on i.key = s.issue_key" + where(slices.Concat(items, issues)...)
+	case ofIssues:
+		return "select i.key as id, " + meaningListedIssueFromHeap + "\n    from issues i, q" + where(issues...)
 	case filters&meaningFilterStatus != 0:
-		tests := append(append(items, "s.issue_key = i.key"), dated...)
-		return "select s.id\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where " + strings.Join(tests, " and ") + " offset 0) s" +
-			where(append([]string{"i.project_key = " + project}, ofIssue...)...)
+		return "select s.id, " + meaningListedIssueFromHeap + "\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where " +
+			strings.Join(append(items, "s.issue_key = i.key"), " and ") + " offset 0) s" + where(issues...)
 	}
-	return "select s.id\n    from search_items s, q" + where(append(items, written("s.written_at")...)...) + "\n   order by s.written_at"
+	return "select s.id\n    from search_items s, q" + where(meaningItemsWritten(filters, project, kind)) + "\n   order by " + meaningItemsWrittenOrder
+}
+
+const meaningItemsWrittenOrder = "s.project_key, s.kind, s.written_at"
+
+func meaningItemsWritten(filters meaningFilters, project, kind string) string {
+	first, last := "(s.project_key, s.kind) >= ("+project+", "+kind+")", "(s.project_key, s.kind) <= ("+project+", "+kind+")"
+	if filters&meaningFilterSince != 0 {
+		first = "(" + meaningItemsWrittenOrder + ") >= (" + project + ", " + kind + ", q.updated_since)"
+	}
+	if filters&meaningFilterUntil != 0 {
+		last = "(" + meaningItemsWrittenOrder + ") < (" + project + ", " + kind + ", q.updated_to)"
+	}
+	return first + " and " + last
 }
 
 func (a meaningItemArm) keptStatement(filters meaningFilters) meaningItemStatement {
@@ -133,13 +144,13 @@ func (a meaningItemArm) keptStatement(filters meaningFilters) meaningItemStateme
        where v.kind = '` + k.kind + `' and v.owner_id = s.id and v.project_key = ` + project + ` and v.model = $11
       offset 0
     ) v
+   where (select count(*) from ` + items + `) <= ` + most + `
    limit ` + most + ` + 1
 ),
 ` + k.name + `_kept as materialized (
   select v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, v.meaning_distance
     from ` + vectors + ` v` + k.reads + meaningVectorSourceRead(k.kind, "$11", "") + `, q
-   where ` + within + `
-     and ` + k.live(searchParam(a.seen)) + `
+   where ` + k.live(searchParam(a.seen)) + `
      and ` + k.readable + k.filters(a.window) + `
    order by v.meaning_distance
    ` + searchWindowLimit + `

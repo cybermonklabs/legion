@@ -530,7 +530,7 @@ func (q *meaningQueue) lockRelations() []string {
 		relations = append(relations, searchAsOfItemRelations...)
 	}
 	if q.filteredSearch() || slices.ContainsFunc(q.arms, q.readsKept) {
-		relations = append(relations, "search_items", "issue_list_times")
+		relations = append(relations, "search_items")
 	}
 	slices.Sort(relations)
 	return slices.Compact(relations)
@@ -977,6 +977,11 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 			settings = append(settings, "hnsw.max_scan_tuples", strconv.Itoa(item.arm.graph.FilteredScanTuples))
 		}
 	}
+	if item.kind == meaningKeptItem {
+		for _, plan := range meaningListPlansWithout {
+			settings = append(settings, plan, "off")
+		}
+	}
 	for at := 0; at < len(settings); at += 2 {
 		store.QueueLocalSetting(batch, settings[at], settings[at+1])
 	}
@@ -998,6 +1003,12 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		store.QueueLocalSetting(batch, "hnsw.ef_search", meaningWalkSearchRestored)
 		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
 		restores += 2
+	}
+	if item.kind == meaningKeptItem {
+		for _, plan := range meaningListPlansWithout {
+			store.QueueLocalSetting(batch, plan, "on")
+			restores++
+		}
 	}
 	if savepoint {
 		batch.Queue(meaningItemRelease)
