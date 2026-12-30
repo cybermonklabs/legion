@@ -2848,7 +2848,7 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 
 func wakeReason(kind, detail string) string {
 	switch {
-	case kind == "", kind == pods.WakeWaitTime:
+	case kind == "":
 		return ""
 	case detail == "":
 		return "wake " + kind
