@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -34,8 +35,8 @@ type bootConfig struct {
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
 	Admins                        []string
-	AccessAccounts                []api.ServiceSubject
-	PrivacyStores                 api.PrivacyStores
+	AccessAccounts                []core.ServiceSubject
+	PrivacyStores                 core.PrivacyStores
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string
@@ -70,6 +71,7 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSReplicas                  int
+	MachineID                     string
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
 	BlockIndexTestWake            bool
@@ -84,7 +86,7 @@ type bootConfig struct {
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration
 	DefineBound                   time.Duration
-	GoingFrozenSearch             *api.GoingFrozenSearch
+	GoingFrozenSearch             *core.GoingFrozenSearch
 	HorizonStallAfter             time.Duration
 	HorizonWarnEvery              time.Duration
 	EditNoticeQuiet               time.Duration
@@ -141,15 +143,15 @@ type bootConfig struct {
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
-	ProjectRepositoryReaders  []api.ServiceSubject
-	SessionMoveConsumers      []api.ServiceSubject
+	ProjectRepositoryReaders  []core.ServiceSubject
+	SessionMoveConsumers      []core.ServiceSubject
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
-	DeployRecorderRows        api.DeployRecorderRows
+	DeployRecorderRows        core.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -165,6 +167,7 @@ type bootConfig struct {
 	PprofAddr                 string
 	MaxLiveRooms              int
 	MaxDocConnections         int
+	OutboxLaneWindow          int
 	DevSignIn                 bool
 	DevSignInSharedKey        string
 	WebDist                   string

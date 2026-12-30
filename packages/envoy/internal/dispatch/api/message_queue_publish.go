@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -21,10 +22,10 @@ import (
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
-	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
+	if s.Deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(messageTarget(message.Target))
+	route, err := model.ParseRoute(core.MessageTarget(message.Target))
 	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
 }
 
@@ -45,15 +46,18 @@ func (s *server) queueForUnknownSession(
 	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {
-		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
+		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return sendOutcome{}, err
 		}
-		return sendOutcome{failure: queueFailure(failure, err)}, nil
+		if errors.Is(err, errQueuedPublishWaitAtExit) {
+			return sendOutcome{sendMade: true}, err
+		}
+		return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true, destination: "session"}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session"}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
 }
 
 var (
@@ -64,8 +68,8 @@ var (
 const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
 
 func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
-	exit := s.natsExit.ctx
-	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
+	exit := s.NatsExit.Ctx
+	publish := s.Deps.AgentPublisher.PublishReportingDuplicateWithin
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -141,9 +145,9 @@ type queuedMessage struct {
 }
 
 func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
-	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
+	recorder, ok := s.Deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
-		writeError(w, r, apicode.QueuedOnBus,
+		core.WriteError(w, r, apicode.QueuedOnBus,
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}
@@ -160,5 +164,5 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			Urgency:        envelope.Urgency,
 		}
 	}
-	WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
+	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }

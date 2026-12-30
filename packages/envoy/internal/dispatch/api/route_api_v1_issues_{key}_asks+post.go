@@ -3,16 +3,17 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
+var routePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/asks",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "Open a question ask on an issue (options optional). asked_of names a signed-in person's email; otherwise the issue assignee or project default receives the ask. After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state. An ask anchored in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
-		" " + limitedAssigneeDescription + limitedLinkMentionDescription +
+		" " + core.LimitedAssigneeDescription + core.LimitedLinkMentionDescription +
 		" A new ask can carry an anchor. Use {artifact, quote, occurrence?} for a new quote mark or " +
 		"{artifact, mark_id} for an existing browser mark. The server writes the ask ID and author on a quote " +
 		"mark, with `unknown` as the author of an agent's ask. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
@@ -22,10 +23,12 @@ var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
 		"ask.opened event records asked_of.",
-	Handler:    (*server).createAsk,
-	Successor:  successorIs(http.MethodPost, "/issues/{key}/asks"),
-	WriteClass: scopeProject,
-	Shape: routeShape{
-		Status: http.StatusCreated, Response: askMentionResponse{}, Request: createAskInput{}, Advice: writeAdvice{},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).createAsk(arg0, arg1)
+	},
+	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/asks"),
+	WriteClass: core.ScopeProjectForAPI,
+	Shape: core.RouteShape{
+		Status: http.StatusCreated, Response: core.AskMentionResponse{}, Request: core.CreateAskInput{}, Advice: core.WriteAdvice{},
 	},
 })

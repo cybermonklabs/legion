@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Approve or request changes on a document, state: approved or changes_requested " +
 			"(the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other " +
 			"state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 " +
@@ -24,21 +25,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"text that a request for changes sends to the author; the form check does not refuse a request for " +
 			"changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 " +
 			"CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND.",
-		Handler:  s.createArtifactReviewV2,
-		Resource: "reviews", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyJSON, Type: artifactReviewV2Input{}},
-		Shape: routeShape{
+		Handler:  (&server{Server: s}).createArtifactReviewV2,
+		Resource: "reviews", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: artifactReviewV2Input{}},
+		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.ArtifactReview{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathArtifact,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
-			valuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
-			reasonMissingRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
+			core.ValuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
+			core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
-			specFormBrokenRefusal,
+			core.SpecFormBrokenRefusal,
 		},
 	}
 })

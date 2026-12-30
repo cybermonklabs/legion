@@ -1,18 +1,18 @@
---- a/packages/envoy/internal/dispatch/api/server.go
-+++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2906,7 +2906,7 @@
- 	refusesACut := route.RefusesCut || (read && route.Read.AsOf == asOfNoHistory)
+--- a/packages/envoy/internal/dispatch/api/core/server.go
++++ b/packages/envoy/internal/dispatch/api/core/server.go
+@@ -1115,7 +1115,7 @@
+ 	refusesACut := route.RefusesCut || (read && route.Read.AsOf == AsOfNoHistoryForAPI)
  	noPastAnswer := "; " + name + " holds no past answer"
  	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 -	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 +	createsCredential := route.CreatesCredential
  	judge, publisherReads := route.Judge, route.PublisherReads
- 	delegationAdmitted := route.policy().admitsDelegation(route.Method)
+ 	delegationAdmitted := AdmitsDelegation(route.Policy(), route.Method)
  	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
-@@ -2941,8 +2941,6 @@
+@@ -1150,8 +1150,6 @@
  			return
  		case refusesACut && !credential.Cut.IsZero():
- 			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
+ 			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + CutText(credential.Cut) + noPastAnswer, true
 -		case !read || refuseReadOnly:
 -			return apicode.ReadOnlyToken, readOnlyRefusal, true
  		}
