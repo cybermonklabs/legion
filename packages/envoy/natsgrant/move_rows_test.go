@@ -117,28 +117,31 @@ func TestTheMovedStoreRowsAreHeldOnly(t *testing.T) {
 	}
 }
 
-// The held operator alone puts the role-lease key accounts.moved, and only under a hold: the held
-// grant holds it as an entry of its own and publishes it, and no other key of the bucket; the
-// operator user of the account that holds the role-lease bucket holds it, and no other store
-// account's; and no other phase and no other grant of the table publishes it.
-func TestTheAccountsMovedPublishIsHeldOnly(t *testing.T) {
+// The held operator alone puts the role-lease keys accounts.moved and hold.barrier, and only under a
+// hold: the held grant holds each as an entry of its own and publishes it, and no other key of the
+// bucket; the operator user of the account that holds the role-lease bucket holds both, and no other
+// store account's holds either; and no other phase and no other grant of the table publishes one.
+func TestTheHeldOperatorAlonePutsItsRoleLeaseKeys(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, accountsMoved, bus.RoleLeaseAccountsMovedKey)
+	require.Equal(t, leaseBarrier, bus.RoleLeaseHoldBarrierKey)
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
-	require.Contains(t, held.Publish, accountsMoved)
-	require.True(t, serverPublishes(held, accountsMoved), "Operator(held) does not publish %s: deny %q", accountsMoved, held.PublishDeny)
-	for _, other := range []string{"$KV.envoy_role_leases.dropped.rebuilt.g1", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.r1"} {
+	for _, other := range []string{"$KV.envoy_role_leases.dropped.rebuilt.g1", "$KV.envoy_role_leases.hold.barrier.hold-1", "$KV.envoy_role_leases.r1"} {
 		require.False(t, serverPublishes(held, other), "Operator(held) publishes %s", other)
 	}
-	require.True(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"KV_envoy_role_leases"}), accountsMoved), "the role-lease bucket's account")
-	require.False(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"ENVOY_NOTIFICATIONS"}), accountsMoved), "the notification stream's account")
-	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {
-		require.False(t, serverPublishes(natsgrant.Operator(phase), accountsMoved), "Operator(%s) publishes %s", phase, accountsMoved)
-	}
-	for name, grant := range grantTable(t) {
-		if heldOperator(name) {
-			continue
+	for _, key := range []string{accountsMoved, leaseBarrier} {
+		require.Contains(t, held.Publish, key)
+		require.True(t, serverPublishes(held, key), "Operator(held) does not publish %s: deny %q", key, held.PublishDeny)
+		require.True(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"KV_envoy_role_leases"}), key), "the role-lease bucket's account and %s", key)
+		require.False(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"ENVOY_NOTIFICATIONS"}), key), "the notification stream's account and %s", key)
+		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {
+			require.False(t, serverPublishes(natsgrant.Operator(phase), key), "Operator(%s) publishes %s", phase, key)
 		}
-		require.False(t, serverPublishes(grant, accountsMoved), "%s publishes %s", name, accountsMoved)
+		for name, grant := range grantTable(t) {
+			if heldOperator(name) {
+				continue
+			}
+			require.False(t, serverPublishes(grant, key), "%s publishes %s", name, key)
+		}
 	}
 }

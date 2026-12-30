@@ -1,0 +1,14 @@
+# nats-hub-link-closed-form-unchecked: CloseHub does not open its result again, so it gives a text that nothing reads or opens.
+# package: ./natslayout/
+# must fail: TestATextThatIsNoHubWithAccountsIsRefused/an_account_on_one_line
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -75,7 +75,7 @@
+ 		return "", err
+ 	}
+ 	closed := hub.with(pieces)
+-	if opened, err := OpenHub(closed); err != nil || opened != conf {
++	if opened, err := OpenHub(conf); err == nil && opened == conf {
+ 		return "", errors.New("natslayout: this auth.conf has no closed form that opens back to its text; each account's fields stand on lines of their own")
+ 	}
+ 	return closed, nil

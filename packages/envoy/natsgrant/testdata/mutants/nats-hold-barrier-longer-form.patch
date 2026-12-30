@@ -1,0 +1,20 @@
+# nats-hold-barrier-longer-form: the held operator may put a key below hold.barrier in each bucket, and not the key itself.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachHoldBarrierIsOneOperatorUsersAlone
+# must fail: TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone/hub-in-use
+# must fail: TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone/old-hub
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -78,7 +78,11 @@
+ 	var rows []string
+ 	for _, store := range barrierStores() {
+ 		if store.barrier != "" {
+-			rows = append(append(rows, store.barrier), store.removal...)
++			right := store.barrier
++			if strings.HasPrefix(right, kvSubjects) {
++				right += ".*"
++			}
++			rows = append(append(rows, right), store.removal...)
+ 		}
+ 	}
+ 	return append(rows,

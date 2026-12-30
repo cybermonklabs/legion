@@ -445,9 +445,23 @@ The three share one module, which pins their dependency versions, and one image;
   No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
 
+- `natsgrant.HoldBarrier` names the subject of the writer hold's barrier on each store, once for the command that puts it and for the held operator's right to it.
+  A declaration that holds a store it does not know is refused, so a new store cannot go without that right or pass for one that has no barrier.
+
 - A new hub is closed until its stores have moved in: while its servers carry the tag `closed`, the auth service lets in the operator's own entry alone, as if the hold's row read `held`, and refuses everybody else.
   The operator's rights to make and set each store, and to make, set back and delete the consumers of the two streams that a mirror copies, hang on that tag and never on a hold, since a hub in use would otherwise give them in every hold.
-  Only the command that moves the stores writes the tag and takes it out, so no deploy closes a hub in use or opens a closed one.
+  Only the hub component's `hubLink` input and the command that moves the stores write the tag or take it out, and always with the link below, so a running server refuses the change until it restarts.
+
+- `natslayout.CloseHub` and `OpenHub` close the `auth.conf` of that new hub and open it again, and `LinkOldHub` and `UnlinkOldHub` do the same with the old hub's side of the link between the two, over which the new hub's mirrors read the two streams.
+  The command that moves the stores calls them, and the hub component calls `CloseHub` for its `hubLink` input.
+  The layout's verifier refuses the link in a declaration, so no layout step holds it.
+  They put in and take out text and touch nothing else, and each piece comes right after text that stays, so its place is the same in both files.
+  So a file goes back byte for byte, and a file with only a part of an addition is an error and never passes for one state or the other.
+  The link's account on the new hub holds no user and carries only what the two mirrors send and take, and a file that lets a client in past the auth service is not closed.
+  nats-server opens and closes a listener for leaf connections only as it starts, so the new hub takes both changes by a restart and refuses them by a reload, while the old hub, which opens the connection, opens and closes it by a reload.
+  An old server keeps the mapped name of its API until it restarts, and judges a call under it as the call itself.
+  The old hub's file names the environment variable that holds the link's seed, never the seed.
+  The link serves one move and goes as one piece: `hub_link.go` in `natslayout` and in its verifier, their tests and faults, and the hub component's `hubLink` input.
 
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
 

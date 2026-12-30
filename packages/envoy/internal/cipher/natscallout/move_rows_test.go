@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -340,5 +341,93 @@ func TestEachClosedHubRowSitsInItsStoreAccountOnly(t *testing.T) {
 			}
 		}
 		require.Equal(t, 1, holders, "the operator's users in %s", m.To)
+	}
+}
+
+// holdBarrierOf is the subject of the hold's barrier on stream, and "" where stream has none, written by
+// hand apart from natsgrant.HoldBarrier.
+func holdBarrierOf(stream string) string {
+	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
+		return "$KV." + bucket + ".hold.barrier"
+	}
+	return map[string]string{
+		"ENVOY_NOTIFICATIONS": "notifications.envoy.hold.barrier",
+		"ENVOY_MAILBOXES":     "notifications.envoy.mailbox.hold.barrier",
+	}[stream]
+}
+
+// barrierRemovalOf are the calls by which the hold's barrier leaves stream, written by hand apart from
+// natsgrant: from a bucket by the purge of its key, and from the store of marks, which refuses a purge, by
+// the read of its message and the delete of it. A stream that is no bucket keeps it until its age ends it.
+func barrierRemovalOf(stream string) []string {
+	switch {
+	case stream == "KV_envoy_session_marks":
+		return []string{"$JS.API.STREAM.MSG.GET." + stream, "$JS.API.STREAM.MSG.DELETE." + stream}
+	case strings.HasPrefix(stream, "KV_"):
+		return []string{"$JS.API.STREAM.PURGE." + stream}
+	}
+	return nil
+}
+
+// Of the operator's users, one alone may put the hold's barrier on a store and take it away again, and
+// only while the row reads held or the hub is closed: the user of the account that holds the store, and
+// on a hub with no step, whose one account holds every store, the user service. In every other phase, and
+// while the row cannot be read, none may. No user may purge a store or delete a message of it where that
+// is not how its barrier leaves, but for the held purge of the CI copies, which is no part of a barrier.
+// Each is judged by nats-server's matcher on the user that is answered.
+func TestEachHoldBarrierIsOneOperatorUsersAlone(t *testing.T) {
+	t.Parallel()
+	layout := declaredLayout(t, natslayout.StepContainment)
+	r := newPlacementRig(t, config.NATSOperator)
+	users := append(slices.Sorted(maps.Keys(storeOperatorUsers["containment"])), natscred.HoldCensusUser, natscred.ServiceUser)
+	holders := func(subject string, grants map[string]natsgrant.Permissions) []string {
+		var held []string
+		for _, user := range users {
+			if grant, admitted := grants[user]; admitted && admits(grant, subject) {
+				held = append(held, user)
+			}
+		}
+		return held
+	}
+	const unread = "unread"
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld, unread} {
+		if phase == unread {
+			r.hold.set(holdAnswer{})
+		} else {
+			r.setPhase(t, phase)
+		}
+		for _, tags := range [][]string{nil, {containmentTag}, {containmentTag, closedTag}} {
+			grants := map[string]natsgrant.Permissions{}
+			for _, user := range users {
+				_, answered, refused := r.placed(t, natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}, tags...)
+				if refused == nil {
+					grants[user] = natsgrant.Permissions{Publish: answered.Pub.Allow, PublishDeny: answered.Pub.Deny}
+				}
+			}
+			require.Contains(t, grants, natscred.ServiceUser)
+			for _, account := range layout.StoreAccounts() {
+				for _, stream := range account.JetStream.Streams {
+					rows := barrierRemovalOf(stream)
+					if barrier := holdBarrierOf(stream); barrier != "" {
+						rows = append(rows, barrier)
+					}
+					for _, call := range []string{"$JS.API.STREAM.PURGE.", "$JS.API.STREAM.MSG.DELETE."} {
+						if !slices.Contains(rows, call+stream) && stream != "ENVOY_CI_COPIES" {
+							require.Empty(t, holders(call+stream, grants), "who sends %s under %s from a server tagged %q", call+stream, phase, tags)
+						}
+					}
+					var want []string
+					switch {
+					case slices.Contains(tags, closedTag), phase == natsgrant.OperatorPhaseHeld && len(tags) > 0:
+						want = []string{natslayout.OperatorUser(account.Name)}
+					case phase == natsgrant.OperatorPhaseHeld:
+						want = []string{natscred.ServiceUser}
+					}
+					for _, row := range rows {
+						require.Equal(t, want, holders(row, grants), "who sends %s under %s from a server tagged %q", row, phase, tags)
+					}
+				}
+			}
+		}
 	}
 }

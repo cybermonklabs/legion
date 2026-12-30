@@ -1,0 +1,14 @@
+# nats-hub-link-seed-as-the-key: a seed given as the link's public key is not named as a seed.
+# package: ./infra/gcp/
+# must fail: TestAHubLinkRefusesASeedWithoutEchoingIt/hubLink_publicKey
+--- a/packages/envoy/infra/gcp/clusteredhub_link.go
++++ b/packages/envoy/infra/gcp/clusteredhub_link.go
+@@ -53,7 +53,7 @@
+ 	if l == nil {
+ 		return nil
+ 	}
+-	fields := []struct{ path, value string }{{"hubLink.publicKey", l.PublicKey}}
++	var fields []struct{ path, value string }
+ 	if seed := l.Seed; seed != nil {
+ 		fields = append(fields, []struct{ path, value string }{{"hubLink.seed.secretName", seed.SecretName}, {"hubLink.seed.secretKey", seed.SecretKey}}...)
+ 	}

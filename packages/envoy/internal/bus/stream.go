@@ -305,7 +305,7 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's two stream barriers: the message the held operator stores in the notification
 // stream, and the one it stores in the mailbox stream, each to mark where the hold began. Only the
-// held operator publishes either (natsgrant's operatorHeldRows). Every grant built on the listener
+// held operator publishes either (natsgrant.HoldBarrier). Every grant built on the listener
 // grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"

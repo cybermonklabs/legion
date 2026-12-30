@@ -237,7 +237,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
+		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "hubLink", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
 		"staticPublishDeny", "protectedConsumers", "loginLevel",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
@@ -304,6 +304,21 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{"secretName", "secretKey", "stage"}, route.Required)
 	for name, in := range route.Properties {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
+	}
+	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubLink", hub.InputProperties["hubLink"].Ref)
+	link := s.Types["envoy-infra:gcp:ClusteredHubLink"]
+	require.Empty(t, link.Required)
+	require.Equal(t, "string", link.Properties["publicKey"].Type)
+	require.False(t, link.Properties["publicKey"].Secret, "hubLink.publicKey is public")
+	for side, want := range map[string]struct {
+		token  string
+		fields []string
+	}{
+		"seed":   {"ClusteredHubLinkSeed", []string{"secretName", "secretKey"}},
+		"oldHub": {"ClusteredHubLinkOldHub", []string{"namespace", "name"}},
+	} {
+		require.Equal(t, "#/types/envoy-infra:gcp:"+want.token, link.Properties[side].Ref)
+		require.ElementsMatch(t, want.fields, s.Types["envoy-infra:gcp:"+want.token].Required)
 	}
 
 	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},
