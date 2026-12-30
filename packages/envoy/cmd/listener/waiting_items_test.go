@@ -572,10 +572,10 @@ func TestAnItemThatWaitedAndIsRefusedReachesNobody(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, subject string
-		ends          int64
+		counted       int64
 	}{
 		{"an event of a followed topic", infraEvent, 1},
-		{"an item on the session's own subject", contracts.LegacyAgentSubject(privIntruder), 0},
+		{"an item on the session's own subject", contracts.LegacyAgentSubject(privIntruder), -1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -593,7 +593,7 @@ func TestAnItemThatWaitedAndIsRefusedReachesNobody(t *testing.T) {
 			marker, _ := rig.storeEvent(t, infraEvent)
 			receiver.noneBefore(t, marker)
 			rig.requireHeld(t, 0, "after the refusal")
-			testwait.Eventually(t, "the refused event to end", func() bool { return rig.withheld(t, withheldRecipientRefused) == row.ends })
+			testwait.Eventually(t, "the frames that the refusal ended to be counted", func() bool { return rig.withheld(t, withheldRecipientRefused) == row.counted })
 		})
 	}
 }

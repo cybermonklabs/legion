@@ -120,7 +120,7 @@ func TestAnUndecidedPostHoldsBackNoneBehindIt(t *testing.T) {
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 			rig := newRelayRig(t, listener)
 			write := func(body string) model.DeliveryIntent {
-				return requireCommittedIntents(t, rig.database, rig.directMessage(t, session, body), 1)[0]
+				return requireCommittedIntents(t, rig.database, rig.mention(t, body, nil, "session:"+session), 1)[0]
 			}
 			if path == "intent pass" {
 				write = func(body string) model.DeliveryIntent { return rig.writeForThePass(t, session, body) }
@@ -143,13 +143,15 @@ func TestAnUndecidedPostHoldsBackNoneBehindIt(t *testing.T) {
 				return model.IntentOutcome{Retry: true, Undecided: true, Error: "nobody can say yet"}, err
 			}
 			box := holding(t, deps)
-			if path == "event batch" {
-				if end := box.scan(context.Background(), unfenced{}); end.failed || end.fenced || end.natsLost {
+			relay := func() {
+				t.Helper()
+				if path == "intent pass" {
+					passIntents(t, box)
+				} else if end := box.scan(context.Background(), unfenced{}); end.failed || end.fenced || end.natsLost {
 					t.Fatalf("the event scan ended %+v", end)
 				}
-			} else {
-				passIntents(t, box)
 			}
+			relay()
 			requireSent := func(intent model.DeliveryIntent, what string) {
 				t.Helper()
 				if got := intentByID(t, rig.database, intent.ID); got.State != model.IntentSent {
@@ -161,12 +163,12 @@ func TestAnUndecidedPostHoldsBackNoneBehindIt(t *testing.T) {
 				t.Fatalf("the undecided message's intent reads %+v, want it pending and undecided", waits)
 			}
 			var unpublished int
-			if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where type = 'message.created' and published_at is null`).Scan(&unpublished); err != nil || unpublished != 0 {
+			if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where type in ('comment.created', 'message.created') and published_at is null`).Scan(&unpublished); err != nil || unpublished != 0 {
 				t.Fatalf("%d events of the messages are unpublished (%v), want none held by the undecided message", unpublished, err)
 			}
 
-			later := rig.writeForThePass(t, session, "A message written while the first one waits.")
-			passIntents(t, box)
+			later := write("A message written while the first one waits.")
+			relay()
 			requireSent(later, "the message written while the undecided one waits")
 
 			decided.Store(true)
