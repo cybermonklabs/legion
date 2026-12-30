@@ -215,6 +215,8 @@ func (b *BlockIndexing) planBlockNodes(
 type blockFarEnd struct{ kind, id string }
 
 // MovedBlocks is how many rows of the document would get another position from an index of blocks (planBlockParents).
+// The rows meet the blocks in a full join, which Postgres can run as a hash or a merge join alone, so it reads the
+// document once whatever it expects of a list whose length no plan for every list knows.
 func MovedBlocks(ctx context.Context, q store.Queryer, artifactID string, blocks []pmdoc.BlockOffset) (int, error) {
 	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
 	ids := make([]string, 0, len(blocks))
@@ -225,10 +227,10 @@ func MovedBlocks(ctx context.Context, q store.Queryer, artifactID string, blocks
 	}
 	var moved int
 	if err := q.QueryRow(ctx, `
-		select count(*) from unnest($2::text[]) with ordinality as block (id, ordinal)
-		join document_blocks d on d.artifact_id = $1::uuid and d.block_id = block.id
-		join artifacts a on a.id = d.artifact_id
-		where d.position is distinct from block.ordinal - 1 and octet_length(a.ref_key || '#' || block.id) <= $3
+		select count(*) filter (where stored.block_id is not null and stored.position is distinct from named.ordinal - 1
+			and octet_length((select ref_key from artifacts where id = $1::uuid) || '#' || named.id) <= $3)
+		from (select block_id, position from document_blocks where artifact_id = $1::uuid) stored
+		full join unnest($2::text[]) with ordinality as named (id, ordinal) on named.id = stored.block_id
 	`, artifactID, ids, MaxBlockNodeBytes).Scan(&moved); err != nil {
 		return 0, fmt.Errorf("count the blocks of %s that move: %w", artifactID, err)
 	}
