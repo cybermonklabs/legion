@@ -288,6 +288,11 @@ func hookRunner(t *testing.T, publisher notify.Roles) (*outbox, *supervisor, *st
 	return runner, sup, pool
 }
 
+func waitingRunner(t *testing.T, publisher notify.Roles) (*outbox, *supervisor, *store.Pool) {
+	t.Helper()
+	return runnerIn(t, phase.AwaitingChildren, "in_progress", publisher, quietLogger())
+}
+
 func runnerIn(t *testing.T, at phase.Phase, status string, publisher notify.Roles, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -299,6 +304,10 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}
+	if at == phase.AwaitingChildren {
+		issue.SetChildrenWait(&record.ChildrenWait{Start: endedByTheWait.From, Task: "Continue Workflow. Issue: LEGION-208. Phase: testing.",
+			Reason: endedByTheWait.Reason, Since: time.Now().UTC().Add(-time.Minute)})
+	}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{
