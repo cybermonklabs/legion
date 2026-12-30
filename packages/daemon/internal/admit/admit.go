@@ -3021,9 +3021,7 @@ func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Is
 		return facts, nil
 	}
 	for _, issue := range issues {
-		if !a.usesLegacyChildWaits(ctx, issue) {
-			facts.SuppressImplicitChildWaits(issue)
-		}
+		facts.SuppressImplicitChildWaits(issue)
 	}
 	return facts, nil
 }
