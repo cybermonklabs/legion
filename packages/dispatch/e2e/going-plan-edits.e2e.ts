@@ -25,7 +25,10 @@ async function planOne(
   await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
 
   await page.goto(`/projects/${project}/issues`);
-  await expect(page.getByRole("link", { name: new RegExp(title, "u") })).toBeVisible();
+  await expect(
+    page.getByRole("main").getByRole("link", { name: new RegExp(title, "u") }),
+    "the issue in the page's list, not the project of the same name in the rail"
+  ).toBeVisible();
   await openBar(page);
   await ask(page, `set ${key} to P1`);
   const plan = bar(page).getByRole("region", { name: "Plan" }).last();
