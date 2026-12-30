@@ -275,9 +275,8 @@ func rowInsertTable(delimiters []string, bodyRows int) []string {
 }
 
 // rowInsertParses holds the parse of each document the generated inserts write into, by its text.
-// The inserts draw a few hundred documents for thousands of inserts, so each document is parsed
-// once, and each insert writes into a copy of its own (fresh): applyAlone writes into the tree it
-// is given.
+// The inserts draw many documents more than once, so each document is parsed once, and each insert
+// writes into a copy of its own (fresh): applyAlone writes into the tree it is given.
 type rowInsertParses map[string]*pmdoc.Node
 
 // fresh is a copy of document's parse with block ids of its own, minted on the blocks a parse
