@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -29,4 +32,53 @@ func fillRestoreTemplate(ctx context.Context, database *store.Store) error {
 	}
 	restoreKinds = kinds
 	return nil
+}
+
+var issueListTemplate = storetest.Filled{Key: "the issue list's corpus and its changes past a page", Fill: fillIssueListTemplate}
+
+var issueListRows struct {
+	corpus  issuelistseed.Corpus
+	changed builtChangedAfterRows
+}
+
+func fillIssueListTemplate(ctx context.Context, database *store.Store) error {
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		return fmt.Errorf("seed AccessTree: %w", err)
+	}
+	var changed builtChangedAfterRows
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
+		changed = arrangeChangedAfterPages(t, database)
+	}); err != nil {
+		return fmt.Errorf("arrange the changes past a page: %w", err)
+	}
+	issueListRows.corpus, issueListRows.changed = corpus, changed
+	return nil
+}
+
+func openIssueListCorpus(t *testing.T) (*store.Store, issuelistseed.Corpus, builtChangedAfterRows) {
+	t.Helper()
+	database := storetest.OpenFilled(t, issueListTemplate)
+	return database, issueListRows.corpus, issueListRows.changed
+}
+
+func selectedTemplates() []storetest.Filled {
+	var selected []storetest.Filled
+	for _, each := range []struct {
+		template storetest.Filled
+		tests    []string
+	}{
+		{restoreTemplate, []string{"TestKeywordVersionsRestoreWritesEachWholeVectorBack"}},
+		{issueListTemplate, []string{
+			"TestTheV2IssueFiltersAnswerOnABuiltServer",
+			"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer",
+			"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2",
+			"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3",
+		}},
+	} {
+		if slices.ContainsFunc(each.tests, selectedTopLevel) {
+			selected = append(selected, each.template)
+		}
+	}
+	return selected
 }

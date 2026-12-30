@@ -515,6 +515,27 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = [
+            "TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer",
+            "TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2",
+            "TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3",
+            "TestTheV2IssueFiltersAnswerOnABuiltServer",
+        ],
+        rule = dict(
+            name = "dispatch_issue_list_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres_dispatch"],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "resources:memory:3600",
+            ],
+        ),
+    ),
+    dict(
         args = ["-test.parallel=1"],
         cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
         rule = dict(
@@ -1252,10 +1273,23 @@ go_tagged_test(
             _FULL_MARGIN_MEMORY,
         ),
         ("dispatch_memory_history_test", _MEMORY_HISTORY),
-        ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
         ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
     ]
 ]
+
+# keep
+go_test_part(
+    name = "dispatch_memory_decode_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        anchored(_MEMORY_DECODE_CAP),
+    ],
+    deadline = 60,
+    shared = True,
+)
 
 # keep
 go_test_part(
