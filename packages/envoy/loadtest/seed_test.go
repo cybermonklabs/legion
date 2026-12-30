@@ -74,9 +74,15 @@ func seedAsTheFlowDoes(t *testing.T) (*store.Store, http.Handler, copyRecord) {
 
 func prepareKeptDay(t *testing.T, database *store.Store, rec copyRecord) (*mixSetup, error) {
 	t.Helper()
+	s, _, err := prepareMixDay(t, database, rec, keptMixRoutesFile)
+	return s, err
+}
+
+func prepareMixDay(t *testing.T, database *store.Store, rec copyRecord, mixPath string) (s *mixSetup, minted string, err error) {
+	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
-	minted := filepath.Join(dir, "credentials")
+	minted = filepath.Join(dir, "credentials")
 	if err := mintMixCredentials(ctx, newStoreTestCopyTarget(t, database), rec, minted, time.Hour); err != nil {
 		t.Fatal(err)
 	}
@@ -86,20 +92,20 @@ func prepareKeptDay(t *testing.T, database *store.Store, rec copyRecord) (*mixSe
 	}
 	copyPath := filepath.Join(dir, "copy.json")
 	writeTestFile(t, copyPath, b)
-	o := mixReplayOptions{mixPath: keptMixRoutesFile, copyPath: copyPath, rate: 1, sessions: 1, hour: mixHourPeak, rngSeed: 7,
+	o := mixReplayOptions{mixPath: mixPath, copyPath: copyPath, rate: 1, sessions: 1, hour: mixHourPeak, rngSeed: 7,
 		credentialFiles: map[string]string{accesslog.KindToken: filepath.Join(minted, "personal-token"),
 			accesslog.KindBrokerToken: filepath.Join(minted, "broker-token")},
 		brokerKeyFile: filepath.Join(minted, "broker-key.pem"), daemonBrokerTokensFile: filepath.Join(minted, "daemon-broker-tokens.json")}
 	first, err := newMixSetup(o, mixPools{})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
 	if err := st.prepareMix(ctx); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return st.mix.setup, nil
+	return st.mix.setup, minted, nil
 }
 
 func closedSpecs(t *testing.T, database *store.Store, handler http.Handler) []string {
@@ -155,6 +161,7 @@ func TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the step's plan of the kept day over a copy of the seed refuses: %v", err)
 	}
+	t.Cleanup(s.edits.close)
 	for _, name := range []string{seedPlanReviews, seedRetracts, seedDeploys, "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
 		"POST /api/v1/me/inbox/dismiss", "POST /api/v1/issues/{key}/artifacts", "POST /api/v1/projects/{key}/artifacts"} {
 		if s.entry(name) == nil {
