@@ -1,6 +1,14 @@
 ---
 title: Oh My Pi Dispatch plugin
 parent: legion
-depends_on: {envoy-client: build, contracts: build, broker-client: build, dispatch-server: runtime, skills: runtime}
+depends_on:
+  broker-client: build
+  contracts: build
+  dispatch-client: build
+  dispatch-server: runtime
+  envoy-client: build
+  pi-shared: build
+  skills: runtime
+  test-fixtures: build
 paths: [plugins/pi-dispatch]
 ---
