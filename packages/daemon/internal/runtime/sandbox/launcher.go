@@ -793,8 +793,12 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
+	podIsBlockWork := l.blockWork() != nil
+	if l.kept != nil {
+		podIsBlockWork = l.kept.blockWorkImage
+	}
 	imageCarries := r.imageDispatchPlugin.Load()
-	if l.blockWork() != nil {
+	if podIsBlockWork {
 		imageCarries = r.blockWorkDispatchPlugin.Load()
 	}
 	if dispatch := l.dispatchExtension(imageCarries); dispatch != "" {

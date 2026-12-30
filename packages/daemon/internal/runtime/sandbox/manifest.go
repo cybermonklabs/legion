@@ -301,6 +301,7 @@ type keptPod struct {
 	checker        string
 	recorded       bool
 	virtual        bool
+	blockWorkImage bool
 }
 
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"

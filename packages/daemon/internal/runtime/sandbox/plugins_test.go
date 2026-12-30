@@ -1287,6 +1287,68 @@ func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
 	}
 }
 
+func TestARetainedPodSelectsDispatchByItsOwnImageNotTheNewRequestWorkType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		report       bootprobe.ImageReport
+		podBlockWork bool
+		want         bool
+	}{
+		{name: "kept regular-image pod uses imageDispatchPlugin",
+			report:       bootprobe.ImageReport{DispatchPlugin: true},
+			podBlockWork: false,
+			want:         true,
+		},
+		{name: "kept block-work-image pod uses blockWorkDispatchPlugin",
+			report:       bootprobe.ImageReport{BlockWorkDispatchPlugin: true},
+			podBlockWork: true,
+			want:         true,
+		},
+		{name: "kept regular-image pod ignores blockWorkDispatchPlugin",
+			report:       bootprobe.ImageReport{BlockWorkDispatchPlugin: true},
+			podBlockWork: false,
+			want:         false,
+		},
+		{name: "kept block-work-image pod ignores imageDispatchPlugin",
+			report:       bootprobe.ImageReport{DispatchPlugin: true},
+			podBlockWork: true,
+			want:         false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			vm := testMicroVM()
+			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+			opts := goldenOptions()
+			opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.InstallProbeReport(tc.report)
+			spec := workerSpec(t)
+			l, err := r.prepare(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.kept = &keptPod{blockWorkImage: tc.podBlockWork}
+			argv := launcherCommand(l, r).Argv
+			var dispatch []string
+			for i := 0; i+1 < len(argv); i++ {
+				if argv[i] == "--extension" && strings.HasSuffix(argv[i+1], "/pi-dispatch") {
+					dispatch = append(dispatch, argv[i+1])
+				}
+			}
+			got := len(dispatch) > 0
+			if got != tc.want {
+				t.Fatalf("retained pod (blockWorkImage=%v) loads pi-dispatch: %v, want %v (dispatch extensions: %q)",
+					tc.podBlockWork, got, tc.want, dispatch)
+			}
+		})
+	}
+}
+
 func TestImageReportRoundTripPreservesBlockWorkDispatchPlugin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -360,6 +360,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				took = "the pod's stored template cannot be read, so the launch cannot tell what the pod carries"
 			}
 		} else {
+			kept.blockWorkImage = hasIssueBlockWork(&pod.Spec)
 			l.kept = &kept
 			physicalRepo := l.spec.Repository
 			if l.spec.KeepIssueVolume && !kept.virtual {
