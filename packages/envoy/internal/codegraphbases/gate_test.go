@@ -1,19 +1,25 @@
 package codegraphbases
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"cloud.google.com/go/storage"
 	"github.com/google/go-github/v93/github"
@@ -33,13 +39,14 @@ const (
 	gateBranch     = "release/main"
 	gateRelease    = "v1.0.0"
 	gateImage      = "example/image@sha256:" + gateHash
+	gateBuilder    = "example/builder@sha256:" + gateOtherHash
 	gateDescriptor = `{"cli":"1.0.0"}`
+	gateEngineEnv  = "CODEGRAPHBASES_GATE_TEST_ENGINE"
 )
 
 var (
-	gateBuckets        = BucketPair{"central": "example-bases-central", "west": "example-bases-west"}
-	gateRepositoryIDs  = map[string]int64{gateRepo: 101, gateNewRepo: 102}
-	gateSettingsDigest = fmt.Sprintf("%x", sha256.Sum256([]byte("{}")))
+	gateBuckets       = BucketPair{"central": "example-bases-central", "west": "example-bases-west"}
+	gateRepositoryIDs = map[string]int64{gateRepo: 101, gateNewRepo: 102}
 )
 
 type gateObjectKey struct {
@@ -54,7 +61,11 @@ type gateStorageFixture struct {
 }
 
 func gateEnginePrefix(repo string) string {
-	return "v1/" + repo + "/repositories/" + strconv.FormatInt(gateRepositoryIDs[repo], 10) + "/engines/" + gateHash + "/"
+	return gateEnginePrefixAt(repo, gateHash)
+}
+
+func gateEnginePrefixAt(repo, hash string) string {
+	return "v1/" + repo + "/repositories/" + strconv.FormatInt(gateRepositoryIDs[repo], 10) + "/engines/" + hash + "/"
 }
 
 func gateIndexName(repo string) string {
@@ -85,13 +96,24 @@ func (f gateStorageFixture) sources(t *testing.T, bucket string, revision int64,
 
 func (f gateStorageFixture) index(t *testing.T, bucket, repo string, index Index) {
 	t.Helper()
-	f.setObject(t, gateObjectKey{bucket, gateIndexName(repo), ""}, index)
+	f.indexAt(t, bucket, repo, gateHash, index)
+}
+
+func (f gateStorageFixture) indexAt(t *testing.T, bucket, repo, hash string, index Index) {
+	t.Helper()
+	f.setObject(t, gateObjectKey{bucket, gateEnginePrefixAt(repo, hash) + "index.json", ""}, index)
 }
 
 func (f gateStorageFixture) entry(t *testing.T, bucket, repo, generation, commit string, runSequence int64) Entry {
 	t.Helper()
-	manifest := ObjectRef{Object: gateObjectName(repo, generation, "manifest.json"), ObjectGeneration: 20, Size: 101, SHA256: gateHash}
-	database := ObjectRef{Object: gateObjectName(repo, generation, "codegraph.db.zst"), ObjectGeneration: 21, Size: 102, SHA256: gateOtherHash}
+	return f.entryAt(t, bucket, repo, gateHash, generation, commit, runSequence)
+}
+
+func (f gateStorageFixture) entryAt(t *testing.T, bucket, repo, hash, generation, commit string, runSequence int64) Entry {
+	t.Helper()
+	prefix := gateEnginePrefixAt(repo, hash) + "generations/" + generation + "/"
+	manifest := ObjectRef{Object: prefix + "manifest.json", ObjectGeneration: 20, Size: 101, SHA256: gateHash}
+	database := ObjectRef{Object: prefix + "codegraph.db.zst", ObjectGeneration: 21, Size: 102, SHA256: gateOtherHash}
 	for _, ref := range []ObjectRef{manifest, database} {
 		gen := strconv.FormatInt(ref.ObjectGeneration, 10)
 		f.setObject(t, gateObjectKey{bucket, ref.Object, gen}, map[string]string{
@@ -198,13 +220,34 @@ func gateTestRegistration(t *testing.T) {
 	gateServeRegistration(t, nil)
 }
 
+type gateOmitted struct{}
+
+func gateSettingsMap(settings []string) map[string]string {
+	values := make(map[string]string, len(settings))
+	for _, setting := range settings {
+		name, value, _ := strings.Cut(setting, "=")
+		values[name] = value
+	}
+	return values
+}
+
+func gateRegistrationRow(hash, release string, settings ...string) map[string]any {
+	encoded, _ := json.Marshal(gateSettingsMap(settings))
+	return map[string]any{
+		"hash": hash, "release": release, "settings": append([]string{}, settings...),
+		"settings_digest": fmt.Sprintf("%x", sha256.Sum256(encoded)),
+	}
+}
+
 func gateServeRegistration(t *testing.T, override map[string]any) {
 	t.Helper()
-	response := map[string]any{
-		"buckets": gateBuckets, "hash": gateHash, "release": gateRelease,
-		"settings_digest": gateSettingsDigest, "state": "active", "test": false,
-	}
+	response := gateRegistrationRow(gateHash, gateRelease)
+	maps.Copy(response, map[string]any{"buckets": gateBuckets, "state": "active", "test": false})
 	maps.Copy(response, override)
+	maps.DeleteFunc(response, func(_ string, value any) bool {
+		_, omitted := value.(gateOmitted)
+		return omitted
+	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(response); err != nil {
@@ -230,6 +273,213 @@ func gateImageEnv(t *testing.T, descriptor string, lines ...string) string {
 		t.Fatal(err)
 	}
 	return envFile
+}
+
+func gateImageIdentity(t *testing.T, descriptor string) ImageIdentity {
+	t.Helper()
+	image, err := ImageEngine(t.Context(), gateImage, gateImageEnv(t, descriptor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return image
+}
+
+type gateFakeImage struct {
+	Engine      json.RawMessage `json:"engine"`
+	Env         []string        `json:"env,omitempty"`
+	Needs       []string        `json:"needs,omitempty"`
+	CLIVariable string          `json:"cliVariable,omitempty"`
+}
+
+type gateFakeEngine struct {
+	Images map[string]gateFakeImage `json:"images"`
+	Runs   string                   `json:"runs"`
+}
+
+type gateEngineRun struct {
+	Image   string      `json:"image"`
+	EnvFile string      `json:"envFile"`
+	Mode    fs.FileMode `json:"mode"`
+	DirMode fs.FileMode `json:"dirMode"`
+}
+
+func init() {
+	if config, ok := os.LookupEnv(gateEngineEnv); ok {
+		if err := gateRunFakeEngine(config, os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "fake docker:", err)
+			os.Exit(125)
+		}
+		os.Exit(0)
+	}
+}
+
+func gateRunFakeEngine(config string, args []string) error {
+	if len(args) != 9 || !slices.Equal(args[:3], []string{"run", "--rm", "--env-file"}) ||
+		!slices.Equal(args[4:6], []string{"--entrypoint", "codegraph"}) || !slices.Equal(args[7:], []string{"base", "engine-id"}) {
+		return fmt.Errorf("unexpected arguments %q", args)
+	}
+	body, err := os.ReadFile(config)
+	if err != nil {
+		return err
+	}
+	var engine gateFakeEngine
+	if err := json.Unmarshal(body, &engine); err != nil {
+		return err
+	}
+	image, found := engine.Images[args[6]]
+	if !found {
+		return fmt.Errorf("unable to find image %q", args[6])
+	}
+	envFile := args[3]
+	file, err := os.Open(envFile)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	dir, err := os.Stat(filepath.Dir(envFile))
+	if err != nil {
+		return err
+	}
+	record, err := json.Marshal(gateEngineRun{Image: args[6], EnvFile: envFile, Mode: info.Mode().Perm(), DirMode: dir.Mode().Perm()})
+	if err != nil {
+		return err
+	}
+	runs, err := os.OpenFile(engine.Runs, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = runs.Write(append(record, '\n'))
+	if err := errors.Join(err, runs.Close()); err != nil {
+		return err
+	}
+	environment := make(map[string]string)
+	for _, variable := range image.Env {
+		name, value, _ := strings.Cut(variable, "=")
+		environment[name] = value
+	}
+	scanner := bufio.NewScanner(file)
+	for number := 1; scanner.Scan(); number++ {
+		line := scanner.Text()
+		if number == 1 {
+			line = strings.TrimPrefix(line, "\uFEFF")
+		}
+		line = strings.TrimLeftFunc(line, unicode.IsSpace)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		name, value, hasValue := strings.Cut(line, "=")
+		if name == "" || strings.ContainsAny(name, " \t") {
+			return fmt.Errorf("poorly formatted environment file line %d", number)
+		}
+		if !hasValue {
+			if value, hasValue = os.LookupEnv(name); !hasValue {
+				return fmt.Errorf("this fake does not model the unset variable %s", name)
+			}
+		}
+		environment[name] = value
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	for _, name := range image.Needs {
+		if _, set := environment[name]; !set {
+			return fmt.Errorf("engine-id needs %s", name)
+		}
+	}
+	settings := map[string]string{"CODEGRAPH_EXAMPLE_LIMIT": "5", "CODEGRAPH_PARSE_TIMEOUT_MS": "10000", "CODEGRAPH_VALUE_REFS": "1"}
+	for name := range settings {
+		if value, set := environment[name]; set {
+			settings[name] = value
+		}
+	}
+	digest := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		fmt.Fprintf(digest, "%s=%s\n", name, settings[name])
+	}
+	if version, set := environment[image.CLIVariable]; set && image.CLIVariable != "" {
+		image.Engine = fmt.Appendf(nil, `{"cli":%q}`, version)
+	}
+	_, err = fmt.Printf("{\"engine\":%s,\"hash\":\"%x\"}\n", image.Engine, digest.Sum(nil))
+	return err
+}
+
+func gateInstallEngine(t *testing.T, images map[string]gateFakeImage) string {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	engine := gateFakeEngine{Images: images, Runs: filepath.Join(dir, "runs.jsonl")}
+	body, err := json.Marshal(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "engine.json")
+	if err := os.WriteFile(config, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+	script := "#!/bin/sh\nexport " + gateEngineEnv + "=" + quote(config) + "\nexec " + quote(executable) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return engine.Runs
+}
+
+func gateEngineRuns(t *testing.T, runs string) []gateEngineRun {
+	t.Helper()
+	body, err := os.ReadFile(runs)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded []gateEngineRun
+	for line := range strings.Lines(string(body)) {
+		var run gateEngineRun
+		if err := json.Unmarshal([]byte(line), &run); err != nil {
+			t.Fatal(err)
+		}
+		recorded = append(recorded, run)
+	}
+	return recorded
+}
+
+func gateEnvFile(t *testing.T, lines ...string) string {
+	t.Helper()
+	envFile := filepath.Join(t.TempDir(), "consumer.env")
+	if err := os.WriteFile(envFile, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return envFile
+}
+
+func gateEngineHash(t *testing.T, image string, settings ...string) string {
+	t.Helper()
+	identity, err := ImageEngine(t.Context(), image, gateEnvFile(t, settings...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity.Hash
+}
+
+func gateReadyStore(t *testing.T, hash, release string, settings ...string) (Store, *lag.Client) {
+	t.Helper()
+	fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
+	for _, bucket := range gateBuckets {
+		fixture.sources(t, bucket, 1, gateRepo)
+		index := gateTestIndex(fixture.entryAt(t, bucket, gateRepo, hash, gateGeneration, gateHead, 1))
+		index.Engine = Engine{Hash: hash, Release: release, Settings: gateSettingsMap(settings)}
+		fixture.indexAt(t, bucket, gateRepo, hash, index)
+	}
+	return gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
 }
 
 func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
@@ -544,7 +794,14 @@ func TestReadyFailsAtExactCutoff(t *testing.T) {
 	pushedAt := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
 	store, lagClient := gateTestClients(t, fixture, true, pushedAt)
 	source := readySource{branch: gateBranch, repositoryID: gateRepositoryIDs[gateRepo]}
-	registration := engineRegistration{Hash: gateHash, Release: gateRelease, SettingsDigest: gateSettingsDigest}
+	body, err := json.Marshal(gateRegistrationRow(gateHash, gateRelease))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registration engineRegistration
+	if err := json.Unmarshal(body, &registration); err != nil {
+		t.Fatal(err)
+	}
 	for _, age := range []time.Duration{time.Hour - time.Nanosecond, time.Hour} {
 		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, source, registration, lagClient, pushedAt.Add(age))
 		if (err != nil) != (age == time.Hour) {
@@ -553,13 +810,28 @@ func TestReadyFailsAtExactCutoff(t *testing.T) {
 	}
 }
 
-func TestReadyComparesRegistrationWithImageIdentity(t *testing.T) {
-	settings := map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "15000"}
-	encoded, err := json.Marshal(settings)
-	if err != nil {
-		t.Fatal(err)
+func gateCheckReady(t *testing.T, err error, out *bytes.Buffer, failure string) {
+	t.Helper()
+	if failure == "" {
+		if err != nil {
+			t.Fatalf("gate = %v, want ready\n%s", err, out)
+		}
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		for _, bucket := range gateBuckets {
+			checkGateLine(t, lines, "repo="+gateRepo+" bucket="+bucket+" status=ready", "generation="+gateGeneration)
+		}
+		return
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	if err == nil || !strings.Contains(err.Error(), failure) {
+		t.Fatalf("gate = %v, want refusal naming %q\n%s", err, failure, out)
+	}
+	if strings.Contains(out.String(), "status=ready") {
+		t.Errorf("refused gate reported a ready base:\n%s", out)
+	}
+}
+
+func TestReadyComparesRegistrationWithImageIdentity(t *testing.T) {
+	row := []string{"CODEGRAPH_PARSE_TIMEOUT_MS=15000"}
 	consumerEnv := []string{"# consumer settings", "CODEGRAPH_SHARED_CONFIG=/store/shared.json", "  CODEGRAPH_PARSE_TIMEOUT_MS=15000"}
 	for _, tc := range []struct {
 		name, descriptor, release, gateSetting, failure string
@@ -569,8 +841,8 @@ func TestReadyComparesRegistrationWithImageIdentity(t *testing.T) {
 		{name: "matching image", env: consumerEnv},
 		{name: "setting passed through from the gate environment", env: []string{"CODEGRAPH_PARSE_TIMEOUT_MS"}, gateSetting: "15000"},
 		{name: "release differs from image", env: consumerEnv, release: "v1.0.1", failure: "image engine release"},
-		{name: "setting differs from image", env: []string{"CODEGRAPH_PARSE_TIMEOUT_MS=20000"}, failure: "image engine settings"},
-		{name: "setting missing from image", env: []string{"CODEGRAPH_SHARED_CONFIG=/store/shared.json"}, failure: "image engine settings"},
+		{name: "setting differs from image", env: []string{"CODEGRAPH_PARSE_TIMEOUT_MS=20000"}, failure: "registration engine hash"},
+		{name: "setting missing from image", env: []string{"CODEGRAPH_SHARED_CONFIG=/store/shared.json"}, failure: "registration engine hash"},
 		{name: "image without CLI version", descriptor: `{"version":"1.0.0"}`, env: consumerEnv, failure: "no CLI version"},
 		{name: "malformed environment file", env: []string{"CODEGRAPH_PARSE_TIMEOUT_MS =15000"}, failure: "contains whitespace"},
 		{name: "row set differs from request", env: consumerEnv, override: map[string]any{"test": true}, failure: "row set"},
@@ -589,37 +861,156 @@ func TestReadyComparesRegistrationWithImageIdentity(t *testing.T) {
 			if tc.gateSetting != "" {
 				t.Setenv("CODEGRAPH_PARSE_TIMEOUT_MS", tc.gateSetting)
 			}
-			fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
-			for _, bucket := range gateBuckets {
-				fixture.sources(t, bucket, 1, gateRepo)
-				index := gateTestIndex(fixture.entry(t, bucket, gateRepo, gateGeneration, gateHead, 1))
-				index.Engine.Release, index.Engine.Settings = release, settings
-				fixture.index(t, bucket, gateRepo, index)
-			}
-			registration := map[string]any{"release": release, "settings_digest": digest}
+			gateInstallEngine(t, map[string]gateFakeImage{
+				gateImage:   {Engine: json.RawMessage(descriptor)},
+				gateBuilder: {Engine: json.RawMessage(gateDescriptor)},
+			})
+			hash := gateEngineHash(t, gateBuilder, row...)
+			store, lagClient := gateReadyStore(t, hash, release, row...)
+			registration := gateRegistrationRow(hash, release, row...)
 			maps.Copy(registration, tc.override)
 			gateServeRegistration(t, registration)
-			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
 			var out bytes.Buffer
-			image, err := ImageEngine(t.Context(), gateImage, gateImageEnv(t, descriptor, tc.env...))
+			image, err := ImageEngine(t.Context(), gateImage, gateEnvFile(t, tc.env...))
 			if err == nil {
 				err = Ready(t.Context(), store, gateBuckets, image, lagClient, &out)
 			}
+			gateCheckReady(t, err, &out, tc.failure)
+		})
+	}
+}
+
+func TestReadyComparesRegisteredSettingsInImage(t *testing.T) {
+	const hashRefusal, settingsRefusal = "registration engine hash", "the registered settings give engine"
+	for _, tc := range []struct {
+		name                           string
+		imageEnv, needs, consumer, row []string
+		imageEngine, cliVariable       string
+		gateVariable                   string
+		rowNamesConsumerEngine         bool
+		failure                        string
+	}{
+		{name: "consumer writes a default the row leaves unset", consumer: []string{"CODEGRAPH_VALUE_REFS=1"}},
+		{name: "row writes a default the consumer leaves unset", row: []string{"CODEGRAPH_VALUE_REFS=1"}},
+		{name: "consumer variables outside CODEGRAPH_ reach the second run", needs: []string{"EXAMPLE_HOME", "EXAMPLE_CACHE"},
+			consumer: []string{"EXAMPLE_HOME=/home/example", "EXAMPLE_CACHE"}, gateVariable: "EXAMPLE_CACHE=/cache/example"},
+		{name: "consumer value changes the hash", consumer: []string{"CODEGRAPH_VALUE_REFS=0"}, failure: hashRefusal},
+		{name: "row settings give another hash in the image", consumer: []string{"CODEGRAPH_EXAMPLE_LIMIT=7"},
+			rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "row value gives another hash in the image", row: []string{"CODEGRAPH_VALUE_REFS=0"},
+			rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "row settings give another hash than a passed-through setting", consumer: []string{"CODEGRAPH_EXAMPLE_LIMIT"},
+			gateVariable: "CODEGRAPH_EXAMPLE_LIMIT=7", rowNamesConsumerEngine: true, failure: settingsRefusal},
+		{name: "image ENV value the row lacks", imageEnv: []string{"CODEGRAPH_EXAMPLE_LIMIT=7"},
+			consumer: []string{"CODEGRAPH_EXAMPLE_LIMIT=5"}, failure: settingsRefusal},
+		{name: "image ENV value the row lacks beside a written default", imageEnv: []string{"CODEGRAPH_VALUE_REFS=0"},
+			consumer: []string{"CODEGRAPH_VALUE_REFS=1"}, failure: settingsRefusal},
+		{name: "engine release under the registered settings differs", imageEngine: `{"cli":"1.0.1"}`, cliVariable: "CODEGRAPH_EXAMPLE_CLI",
+			consumer: []string{"CODEGRAPH_EXAMPLE_CLI=1.0.0"}, failure: "under the registered settings does not match registration release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if name, value, found := strings.Cut(tc.gateVariable, "="); found {
+				t.Setenv(name, value)
+			}
+			engine := cmp.Or(tc.imageEngine, gateDescriptor)
+			gateInstallEngine(t, map[string]gateFakeImage{
+				gateImage:   {Engine: json.RawMessage(engine), Env: tc.imageEnv, Needs: tc.needs, CLIVariable: tc.cliVariable},
+				gateBuilder: {Engine: json.RawMessage(gateDescriptor)},
+			})
+			image, err := ImageEngine(t.Context(), gateImage, gateEnvFile(t, tc.consumer...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash := gateEngineHash(t, gateBuilder, tc.row...)
+			if tc.rowNamesConsumerEngine {
+				if hash == image.Hash {
+					t.Fatalf("fixture: the row's settings already give the consumer's engine %s", hash)
+				}
+				hash = image.Hash
+			}
+			if (image.Hash == hash) != (tc.failure != hashRefusal) {
+				t.Fatalf("fixture: the consumer gives engine %s and the row names engine %s", image.Hash, hash)
+			}
+			if tc.failure == settingsRefusal && gateEngineHash(t, gateImage, tc.row...) == hash {
+				t.Fatalf("fixture: the row's settings give the row's engine %s in the image", hash)
+			}
+			store, lagClient := gateReadyStore(t, hash, gateRelease, tc.row...)
+			gateServeRegistration(t, gateRegistrationRow(hash, gateRelease, tc.row...))
+			var out bytes.Buffer
+			err = Ready(t.Context(), store, gateBuckets, image, lagClient, &out)
+			gateCheckReady(t, err, &out, tc.failure)
+		})
+	}
+}
+
+func TestReadyRunsRegisteredSettingsFromPrivateFile(t *testing.T) {
+	runs := gateInstallEngine(t, map[string]gateFakeImage{gateImage: {Engine: json.RawMessage(gateDescriptor)}})
+	row := []string{"CODEGRAPH_PARSE_TIMEOUT_MS=15000"}
+	consumer := gateEnvFile(t, "CODEGRAPH_PARSE_TIMEOUT_MS=15000", "EXAMPLE_TOKEN=synthetic")
+	image, err := ImageEngine(t.Context(), gateImage, consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, lagClient := gateReadyStore(t, image.Hash, gateRelease, row...)
+	gateServeRegistration(t, gateRegistrationRow(image.Hash, gateRelease, row...))
+	before := len(gateEngineRuns(t, runs))
+	var out bytes.Buffer
+	gateCheckReady(t, Ready(t.Context(), store, gateBuckets, image, lagClient, &out), &out, "")
+	ready := gateEngineRuns(t, runs)[before:]
+	if len(ready) != 1 {
+		t.Fatalf("Ready ran the image %d times, want one run with the registered settings: %+v", len(ready), ready)
+	}
+	second := ready[0]
+	if second.EnvFile == consumer || second.Mode != 0o600 || second.DirMode&0o077 != 0 {
+		t.Errorf("second run read %s with mode %v in a directory with mode %v, want a private file beside no other reader", second.EnvFile, second.Mode, second.DirMode)
+	}
+	if _, err := os.Lstat(filepath.Dir(second.EnvFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Ready left the directory of the registered environment file: %v", err)
+	}
+}
+
+func TestReadyRefusesIdentityWithoutImage(t *testing.T) {
+	gateInstallEngine(t, map[string]gateFakeImage{gateImage: {Engine: json.RawMessage(gateDescriptor)}})
+	store, lagClient := gateReadyStore(t, gateHash, gateRelease)
+	gateTestRegistration(t)
+	var out bytes.Buffer
+	err := Ready(t.Context(), store, gateBuckets, ImageIdentity{Hash: gateHash, Release: gateRelease}, lagClient, &out)
+	gateCheckReady(t, err, &out, "needs the image identity that ImageEngine returns")
+}
+
+func TestReadyRefusesMalformedRegisteredSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings any
+		failure  string
+	}{
+		{name: "empty list", settings: []string{}},
+		{name: "empty value and value holding an equals sign", settings: []string{"CODEGRAPH_EXAMPLE_LIMIT=", "CODEGRAPH_PARSE_TIMEOUT_MS=15=000"}},
+		{name: "names in order where entry text is not", settings: []string{"CODEGRAPH_EXAMPLE=1", "CODEGRAPH_EXAMPLE0=2"}},
+		{name: "field missing", settings: gateOmitted{}, failure: "missing the engine settings"},
+		{name: "field null", settings: nil, failure: "missing the engine settings"},
+		{name: "entry without equals sign", settings: []string{"CODEGRAPH_VALUE_REFS"}, failure: "is not NAME=VALUE"},
+		{name: "empty name", settings: []string{"=1"}, failure: "is not NAME=VALUE"},
+		{name: "name outside CODEGRAPH_", settings: []string{"PATH=/usr/bin"}, failure: "is not a CODEGRAPH_ variable"},
+		{name: "whitespace in name", settings: []string{"CODEGRAPH_VALUE REFS=0"}, failure: "name that an environment file cannot hold"},
+		{name: "newline in value", settings: []string{"CODEGRAPH_VALUE_REFS=0\nPATH=/usr/bin"}, failure: "value that an environment file cannot hold"},
+		{name: "carriage return in value", settings: []string{"CODEGRAPH_VALUE_REFS=0\r"}, failure: "value that an environment file cannot hold"},
+		{name: "NUL in value", settings: []string{"CODEGRAPH_VALUE_REFS=0\x00"}, failure: "value that an environment file cannot hold"},
+		{name: "repeated name", settings: []string{"CODEGRAPH_VALUE_REFS=0", "CODEGRAPH_VALUE_REFS=1"}, failure: "repeats setting"},
+		{name: "names out of order", settings: []string{"CODEGRAPH_VALUE_REFS=0", "CODEGRAPH_PARSE_TIMEOUT_MS=15000"}, failure: "not sorted by name"},
+		{name: "entry text in order where names are not", settings: []string{"CODEGRAPH_EXAMPLE0=2", "CODEGRAPH_EXAMPLE=1"}, failure: "not sorted by name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateServeRegistration(t, map[string]any{"settings": tc.settings})
+			_, err := readEngineRegistration(t.Context(), gateBuckets, gateHash)
 			if tc.failure == "" {
 				if err != nil {
-					t.Fatalf("gate = %v, want ready\n%s", err, &out)
-				}
-				lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-				for _, bucket := range gateBuckets {
-					checkGateLine(t, lines, "repo="+gateRepo+" bucket="+bucket+" status=ready", "generation="+gateGeneration)
+					t.Fatalf("registration with settings %#v = %v, want accepted", tc.settings, err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.failure) {
-				t.Fatalf("gate = %v, want refusal naming %q\n%s", err, tc.failure, &out)
-			}
-			if strings.Contains(out.String(), "status=ready") {
-				t.Errorf("refused gate reported a ready base:\n%s", &out)
+				t.Fatalf("registration with settings %#v = %v, want refusal naming %q", tc.settings, err, tc.failure)
 			}
 		})
 	}

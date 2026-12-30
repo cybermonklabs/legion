@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -21,15 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/lag"
 )
 
-var engineSettingNames = []string{"CODEGRAPH_AMBIGUOUS_NAME_CEILING", "CODEGRAPH_PARSE_TIMEOUT_MS", "CODEGRAPH_VALUE_REFS"}
-
 // ImageIdentity is the engine that a consumer image computes under its proposed environment.
-// Release is the release tag of the engine's CLI version (v followed by the descriptor's cli),
-// and Settings holds the engine settings that the environment file gives the image.
+// Release is the release tag of the engine's CLI version (v followed by the descriptor's cli).
+// Ready runs the image again with the registered settings in place of the consumer's CODEGRAPH_
+// variables, so it accepts only an identity that ImageEngine returned.
 type ImageIdentity struct {
-	Hash     string
-	Release  string
-	Settings map[string]string
+	Hash        string
+	Release     string
+	image       string
+	environment []string
 }
 
 // ImageEngine returns the engine identity computed by the consumer image with its proposed environment.
@@ -37,10 +38,19 @@ func ImageEngine(ctx context.Context, image, envFile string) (ImageIdentity, err
 	if image == "" || strings.HasPrefix(image, "-") || envFile == "" {
 		return ImageIdentity{}, errors.New("an image and an environment file are required")
 	}
-	settings, err := imageSettings(envFile)
+	environment, err := consumerEnvironment(envFile)
 	if err != nil {
 		return ImageIdentity{}, err
 	}
+	identity, err := runImageEngine(ctx, image, envFile)
+	if err != nil {
+		return ImageIdentity{}, err
+	}
+	identity.image, identity.environment = image, environment
+	return identity, nil
+}
+
+func runImageEngine(ctx context.Context, image, envFile string) (ImageIdentity, error) {
 	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--env-file", envFile, "--entrypoint", "codegraph", image, "base", "engine-id")
 	body, err := cmd.Output()
 	if err != nil {
@@ -62,16 +72,16 @@ func ImageEngine(ctx context.Context, image, envFile string) (ImageIdentity, err
 	if descriptor.CLI == "" {
 		return ImageIdentity{}, errors.New("image engine identity has no CLI version")
 	}
-	return ImageIdentity{Hash: identity.Hash, Release: "v" + descriptor.CLI, Settings: settings}, nil
+	return ImageIdentity{Hash: identity.Hash, Release: "v" + descriptor.CLI}, nil
 }
 
-func imageSettings(envFile string) (map[string]string, error) {
+func consumerEnvironment(envFile string) ([]string, error) {
 	file, err := os.Open(envFile)
 	if err != nil {
 		return nil, fmt.Errorf("read consumer environment file: %w", err)
 	}
 	defer file.Close()
-	settings := make(map[string]string)
+	var kept []string
 	scanner := bufio.NewScanner(file)
 	for number := 1; scanner.Scan(); number++ {
 		raw := scanner.Bytes()
@@ -85,23 +95,62 @@ func imageSettings(envFile string) (map[string]string, error) {
 		if line == "" || line[0] == '#' {
 			continue
 		}
-		key, value, hasValue := strings.Cut(line, "=")
+		key, _, _ := strings.Cut(line, "=")
 		switch {
 		case key == "":
 			return nil, fmt.Errorf("consumer environment file line %d has no variable name", number)
 		case strings.ContainsAny(key, " \t"):
 			return nil, fmt.Errorf("consumer environment file line %d: the variable name contains whitespace", number)
-		case !hasValue:
-			value, hasValue = os.LookupEnv(key)
-		}
-		if hasValue && slices.Contains(engineSettingNames, key) {
-			settings[key] = value
+		case !strings.HasPrefix(key, "CODEGRAPH_"):
+			kept = append(kept, line)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read consumer environment file: %w", err)
 	}
-	return settings, nil
+	return kept, nil
+}
+
+func (i ImageIdentity) matchRegistration(ctx context.Context, registration engineRegistration) error {
+	if i.Release != registration.Release {
+		return fmt.Errorf("image engine release %q does not match registration release %q", i.Release, registration.Release)
+	}
+	if i.image == "" {
+		return errors.New("the settings check needs the image identity that ImageEngine returns")
+	}
+	registered, err := i.engineWithSettings(ctx, registration.Settings)
+	if err != nil {
+		return fmt.Errorf("run the image with the registered settings: %w", err)
+	}
+	if registered.Hash != i.Hash || registered.Hash != registration.Hash {
+		return fmt.Errorf("the registered settings give engine %s in image %q, but the consumer environment gives %s and the registration names %s",
+			registered.Hash, i.image, i.Hash, registration.Hash)
+	}
+	if registered.Release != registration.Release {
+		return fmt.Errorf("image engine release %q under the registered settings does not match registration release %q", registered.Release, registration.Release)
+	}
+	return nil
+}
+
+func (i ImageIdentity) engineWithSettings(ctx context.Context, settings []string) (identity ImageIdentity, err error) {
+	dir, err := os.MkdirTemp("", "codegraph-bases-ready-")
+	if err != nil {
+		return ImageIdentity{}, fmt.Errorf("create the registered environment directory: %w", err)
+	}
+	defer func() {
+		if removeErr := os.RemoveAll(dir); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the registered environment directory: %w", removeErr))
+		}
+	}()
+	var content strings.Builder
+	for _, line := range slices.Concat(settings, i.environment) {
+		content.WriteString(line + "\n")
+	}
+	envFile := filepath.Join(dir, "registered.env")
+	if err := os.WriteFile(envFile, []byte(content.String()), 0o600); err != nil {
+		return ImageIdentity{}, fmt.Errorf("write the registered environment file: %w", err)
+	}
+	return runImageEngine(ctx, i.image, envFile)
 }
 
 type readySource struct {
@@ -128,7 +177,7 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIden
 	if err != nil {
 		return fmt.Errorf("engine registration: %w", err)
 	}
-	if err := registration.checkEngine("image", image.Release, image.Settings); err != nil {
+	if err := image.matchRegistration(ctx, registration); err != nil {
 		return fmt.Errorf("engine registration: %w", err)
 	}
 	var failures []error
@@ -190,7 +239,7 @@ func readyBase(ctx context.Context, store Store, bucket, repo string, source rea
 	if err != nil {
 		return Entry{}, 0, err
 	}
-	if err := registration.checkEngine("index", index.Engine.Release, index.Engine.Settings); err != nil {
+	if err := registration.checkIndex(index.Engine); err != nil {
 		return Entry{}, 0, err
 	}
 	entry, err := store.newestUsable(ctx, bucket, repo, source.repositoryID, index)

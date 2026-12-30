@@ -27,7 +27,7 @@ func TestStoreReadersRejectCaseAliases(t *testing.T) {
 	listReceipt := string(readObjectGolden(t, "list-run-result"))
 	listReceiptWithPhase := strings.Replace(listReceipt, `"phases": []`, `"phases": [{"step":"publish","start":"2027-01-05T10:00:00Z","end":"2027-01-05T10:00:01Z"}]`, 1)
 	sources := `{"revision":8,"sources":[{"repositoryId":123456789,"repo":"github.com/example/widget","defaultBranch":"main"}]}`
-	registration := fmt.Sprintf(`{"hash":%q,"release":"v1.0.0","settings_digest":%q,"buckets":{"west":"example-west","east":"example-east"},"state":"active","test":false}`, decodeAuditEngine, decodeAuditEngine)
+	registration := fmt.Sprintf(`{"hash":%q,"release":"v1.0.0","settings":[],"settings_digest":%q,"buckets":{"west":"example-west","east":"example-east"},"state":"active","test":false}`, decodeAuditEngine, decodeAuditEngine)
 	engine := fmt.Sprintf(`{"engine":{"cli":"1.0.0","extension":null,"Extension":{"key":1},"settings":{"CODEGRAPH_PARSE_TIMEOUT_MS":1000,"extension":true,"Extension":false}},"hash":%q}`, decodeAuditEngine)
 	status := `{"indexPath":"CHECKOUT/.codegraph","mode":"shared","state":"ready","contentCheck":"match","unreadable":[]}`
 	marks := `{"v1/github.com/example/widget/repositories/123456789":{"example-west":123}}`

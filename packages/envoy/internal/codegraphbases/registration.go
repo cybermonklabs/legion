@@ -2,8 +2,6 @@ package codegraphbases
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +10,11 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -22,12 +23,12 @@ const (
 )
 
 type engineRegistration struct {
-	Buckets        BucketPair `json:"buckets"`
-	Hash           string     `json:"hash"`
-	Release        string     `json:"release"`
-	SettingsDigest string     `json:"settings_digest"`
-	State          string     `json:"state"`
-	Test           *bool      `json:"test"`
+	Buckets  BucketPair `json:"buckets"`
+	Hash     string     `json:"hash"`
+	Release  string     `json:"release"`
+	Settings []string   `json:"settings"`
+	State    string     `json:"state"`
+	Test     *bool      `json:"test"`
 }
 
 func readEngineRegistration(ctx context.Context, buckets BucketPair, hash string) (engineRegistration, error) {
@@ -88,10 +89,37 @@ func readEngineRegistration(ctx context.Context, buckets BucketPair, hash string
 		return engineRegistration{}, fmt.Errorf("registration state %q must be preparing or active", registration.State)
 	case registration.Release == "":
 		return engineRegistration{}, errors.New("registration is missing the engine release")
-	case !ValidEngineHash(registration.SettingsDigest):
-		return engineRegistration{}, errors.New("registration requires a lowercase SHA-256 settings digest")
+	}
+	if err := checkRegisteredSettings(registration.Settings); err != nil {
+		return engineRegistration{}, err
 	}
 	return registration, nil
+}
+
+func checkRegisteredSettings(settings []string) error {
+	if settings == nil {
+		return errors.New("registration is missing the engine settings")
+	}
+	previous := ""
+	for i, setting := range settings {
+		name, value, found := strings.Cut(setting, "=")
+		switch {
+		case !found || name == "":
+			return fmt.Errorf("registration setting %d is not NAME=VALUE", i)
+		case !strings.HasPrefix(name, "CODEGRAPH_"):
+			return fmt.Errorf("registration setting %q is not a CODEGRAPH_ variable", name)
+		case strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
+			return fmt.Errorf("registration setting %d has a name that an environment file cannot hold", i)
+		case strings.ContainsAny(value, "\n\r\x00"):
+			return fmt.Errorf("registration setting %q has a value that an environment file cannot hold", name)
+		case i > 0 && name == previous:
+			return fmt.Errorf("registration repeats setting %q", name)
+		case i > 0 && name < previous:
+			return fmt.Errorf("registration settings are not sorted by name: %q follows %q", name, previous)
+		}
+		previous = name
+	}
+	return nil
 }
 
 func registrationEndpoint(rawURL, token string) (*url.URL, error) {
@@ -111,19 +139,16 @@ func registrationEndpoint(rawURL, token string) (*url.URL, error) {
 	return endpoint, nil
 }
 
-func (r engineRegistration) checkEngine(source, release string, settings map[string]string) error {
-	if release != r.Release {
-		return fmt.Errorf("%s engine release %q does not match registration release %q", source, release, r.Release)
+func (r engineRegistration) checkIndex(engine Engine) error {
+	if engine.Release != r.Release {
+		return fmt.Errorf("index engine release %q does not match registration release %q", engine.Release, r.Release)
 	}
-	if settings == nil {
-		return fmt.Errorf("%s engine is missing settings", source)
+	settings := make([]string, 0, len(engine.Settings))
+	for _, name := range slices.Sorted(maps.Keys(engine.Settings)) {
+		settings = append(settings, name+"="+engine.Settings[name])
 	}
-	encoded, err := json.Marshal(settings)
-	if err != nil {
-		return fmt.Errorf("encode %s engine settings: %w", source, err)
-	}
-	if fmt.Sprintf("%x", sha256.Sum256(encoded)) != r.SettingsDigest {
-		return fmt.Errorf("%s engine settings digest does not match registration", source)
+	if !slices.Equal(settings, r.Settings) {
+		return errors.New("index engine settings do not match registration")
 	}
 	return nil
 }
