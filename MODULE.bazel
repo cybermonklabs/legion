@@ -643,11 +643,6 @@ dispatch_release_sources.release(
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
 dispatch_release_sources.release(
-    name = "dispatch_owner_source",
-    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
-    include_pi_shared = True,
-)
-dispatch_release_sources.release(
     name = "dispatch_release_one_source",
     pin = "RELEASE_ONE_BASE_COMMIT",
 )
@@ -656,7 +651,6 @@ use_repo(
     "dispatch_base_release_source",
     "dispatch_composed_source",
     "dispatch_issue_create_source",
-    "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_release_one_source",

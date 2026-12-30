@@ -95,7 +95,7 @@ func forgetReleaseOneTemplateProcesses(ctx context.Context, url string) error {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	rows, err := conn.Query(ctx, `select tablename from pg_tables where schemaname = 'public' and tablename like 'server\_process\_%' order by tablename`)
+	rows, err := conn.Query(ctx, `select tablename from pg_tables where schemaname = 'public' and (tablename like 'server\_process\_%' or tablename = 'owner_lock_legacy_mark') order by tablename`)
 	if err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func forgetReleaseOneTemplateProcesses(ctx context.Context, url string) error {
 	if err != nil {
 		return err
 	}
-	for _, table := range append(tables, "server_processes", "duty_holds", "duty_passes", "owner_lock_legacy_mark") {
+	for _, table := range append(tables, "server_processes", "duty_holds", "duty_passes") {
 		if _, err := conn.Exec(ctx, "delete from "+pgx.Identifier{"public", table}.Sanitize()); err != nil {
 			return fmt.Errorf("delete the template processes' rows of %s: %w", table, err)
 		}
