@@ -1400,7 +1400,7 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 		return requesterNotListed(name)
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread:
 		// Paused, not ended: the list may still name this person, which a fresh read will say.
-		return RequesterGroupUnread{Name: name}
+		return fmt.Errorf("%w: %s's requesters name a group whose members were not read in the last two hours", ErrGrantNotLive, name)
 	case projectDeny(d):
 		return projectNotNamed(name)
 	case d.Outcome == policy.Deny:
