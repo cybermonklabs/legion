@@ -93,15 +93,27 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			events = append(events, frame.Event)
 		}
 	}
+	assertSocket := func(t *testing.T, events []json.RawMessage, authorized bool) {
+		t.Helper()
+		if authorized {
+			assert(t, events, true)
+			return
+		}
+		for _, raw := range events {
+			if strings.Contains(string(raw), `"child.status"`) || strings.Contains(string(raw), parent) {
+				t.Errorf("the reader who does not see the parent got an event of it: %s", raw)
+			}
+		}
+	}
 	resume := func(t *testing.T, client *testserver.SocketClient, authorized bool) {
 		t.Helper()
 		if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete != authorized {
 			t.Fatalf("a resume from before the parent was private began with %+v, want a complete replay only for the reader who still sees it, authorized=%t", start, authorized)
 		}
-		assert(t, readSocket(t, client), authorized)
+		assertSocket(t, readSocket(t, client), authorized)
 	}
 	t.Run("live", func(t *testing.T) {
-		assert(t, readSocket(t, inside), true)
+		assertSocket(t, readSocket(t, inside), true)
 		if reason := testserver.EndedReasonOf(t, outside.Next(t, "the end of the view of the reader who lost the parent"), "events"); reason != api.LiveEndedBehindForTest {
 			t.Fatalf("the view of the reader who lost the parent ended as %q, want %q", reason, api.LiveEndedBehindForTest)
 		}
