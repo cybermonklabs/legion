@@ -123,7 +123,9 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
     """Runs STEPS in this process, on the project `where/root` and the store `where/store`:
     `in TEXT` writes `in`; `settle` runs; `other VERSION` runs once in another process, as that version of the plug-in;
     `asked` asks what the newest record of `u0` asked; `collect AGE NEWEST` collects the store; `remove` removes the
-    store; `hold SECONDS` lets another process hold the lock of the writers of records for so long, once it has it. For
+    store; `hold SECONDS` lets another process hold the lock of the writers of records for so long, once it has it;
+    `cd DIR` goes into `where/DIR`; `store PATH` names the store by PATH from then on, from the directory of the process;
+    `link NAME TARGET` makes `where/NAME` a link to `where/TARGET`, or turns it there. For
     each `settle`: the units that ran, how many files of records were read since the run before, how often the store that
     the run before left was taken since, and the seconds it took. For each `asked`: what it gave for `u0`."""
     root, store, profile = (
@@ -176,6 +178,16 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
             _module().collect(str(store), int(age), int(newest))
         elif kind == "remove":
             shutil.rmtree(store)
+        elif kind == "cd":
+            (where / rest).mkdir(parents=True, exist_ok=True)
+            os.chdir(where / rest)
+        elif kind == "store":
+            store = pathlib.Path(rest)
+        elif kind == "link":
+            name, target = rest.split()
+            (where / target).mkdir(parents=True, exist_ok=True)
+            (where / name).unlink(missing_ok=True)
+            (where / name).symlink_to(where / target)
         elif kind == "hold":
             holders.append(_hold(store / "last-time", float(rest)))
         else:
@@ -332,3 +344,36 @@ def test_a_run_waits_for_another_writer_of_records_also_after_a_run_that_did_not
     assert anew["kept"] == 0 and anew["took"] >= 0.8, (
         "a process that opens the store waits too"
     )
+
+
+def _names_the_store_there(
+    tmp_path: pathlib.Path, steps: list[str], old: str, new: str
+) -> None:
+    """Another process ran `u0` for `1` into the store at `new`; this process ran it for `2` into the one at `old`, which
+    stays open. Then the same path text names the store at `new`: `asked` and the next run use that one."""
+    first, asked, second = _session(tmp_path, steps)
+
+    assert first["ran"] == ["u0"], first
+    assert asked["asked"] is not None and "in.1" in asked["asked"], asked
+    assert "in.2" not in asked["asked"], "`asked` read the store that stayed open"
+    assert second["kept"] == 0 and second["ran"] == ["u0"], second
+    counts = [len(os.listdir(tmp_path / one / "store/records")) for one in (old, new)]
+    assert counts == [1, 2], "the run wrote into the store that its path names now"
+
+
+def test_a_relative_path_names_the_store_of_the_directory_that_the_process_went_to(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The store is named `store`, from the directory of the process: after it went from `a` to `b`, that is `b/store`."""
+    steps = ["cd b", "store store", "in 1", "other 1", "cd a", "in 2", "settle"]
+    steps += ["cd b", "asked", "in 3", "settle"]
+    _names_the_store_there(tmp_path, steps, "a", "b")
+
+
+def test_a_path_through_a_link_names_the_store_that_the_link_leads_to_now(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The store is named `l/store`, and `l` is a link: after it was turned from `s1` to `s2`, that is `s2/store`."""
+    steps = ["cd .", "store l/store", "link l s2", "in 1", "other 1", "link l s1"]
+    steps += ["in 2", "settle", "link l s2", "asked", "in 3", "settle"]
+    _names_the_store_there(tmp_path, steps, "s1", "s2")

@@ -365,6 +365,14 @@ impl Store {
         self.others.is_empty() && !self.took_others
     }
 
+    /// Whether `path` names this store now: where it leads, through each link and from the directory of the process, is the
+    /// directory that the store was opened in. A store that stayed open ([`Store::again`]) serves a path by that alone, and
+    /// not by its text: a relative path names another store after the process changed its directory, and so does a path
+    /// through a link that was turned since.
+    pub fn is_at(&self, path: &Path) -> bool {
+        fs::canonicalize(path).is_ok_and(|real| real == self.dir)
+    }
+
     /// Takes in the records of this version, where the store was opened for an engine that is made next.
     pub fn serve(&mut self, maker: &Maker) {
         if !matches!(self.takes, Takes::All) {
