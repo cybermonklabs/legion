@@ -106,8 +106,7 @@ import os
 import subprocess
 import sys
 
-# Longest first, so that no shorter value cuts into a longer one first. Each byte becomes an x, so the
-# lengths that protocol buffers record stay right.
+# Each byte of each value becomes an x, so the lengths that protocol buffers record stay right.
 with open(sys.argv[1], 'rb') as listed:
     values = sorted({value for value in listed.read().split(b'\n') if value}, key=len, reverse=True)
 raw, partial, public = sys.argv[2], sys.argv[3], sys.argv[4]
@@ -116,41 +115,75 @@ CHUNK = 1 << 22
 keep = max(map(len, values), default=1) - 1
 
 
-def clean(data):
+def mask(data, held=()):
+    """Returns data with each byte of each value's occurrences made an x, and the spans of those bytes.
+
+    Every occurrence counts, overlapping or inside another value's, so no replacement of one value can
+    hide the rest of another. held lists the spans at the start of data that earlier data covered."""
+    spans = list(held)
     for value in values:
-        data = data.replace(value, b'x' * len(value))
-    return data
+        start = data.find(value)
+        while start >= 0:
+            spans.append((start, start + len(value)))
+            start = data.find(value, start + 1)
+    out = bytearray(data)
+    for start, end in spans:
+        out[start:end] = b'x' * (end - start)
+    return bytes(out), spans
+
+
+def clean(data):
+    return mask(data)[0]
 
 
 def stream(read, write):
-    """Copies read's bytes to write with each value replaced; holds back what could start a value."""
-    tail = b''
+    """Copies read's bytes to write masked, until the first read that returns nothing.
+
+    It holds back the last keep bytes as read, not masked, so that a value that starts in them is found
+    whole with the next bytes; held carries the spans that already cover some of them."""
+    tail, held = b'', []
     while True:
         chunk = read(CHUNK)
-        cleaned = clean(tail + chunk)
+        data = tail + chunk
+        masked, spans = mask(data, held)
         if not chunk:
-            write(cleaned)
+            write(masked)
             return
-        cut = max(len(cleaned) - keep, 0)
-        write(cleaned[:cut])
-        tail = cleaned[cut:]
+        cut = max(len(data) - keep, 0)
+        write(masked[:cut])
+        tail = data[cut:]
+        held = [(max(start, cut) - cut, end - cut) for start, end in spans if end > cut]
 
 
 def redact(source, target):
-    with open(source, 'rb') as file:
-        compressed = file.read(len(ZSTD)) == ZSTD
-    with open(source, 'rb') as file, open(target, 'wb') as out:
-        if not compressed:
-            stream(file.read, out.write)
-        else:
-            unzip = subprocess.Popen(['zstd', '-dqc'], stdin=file, stdout=subprocess.PIPE)
-            rezip = subprocess.Popen(['zstd', '-qc'], stdin=subprocess.PIPE, stdout=out)
-            try:
-                stream(unzip.stdout.read, rezip.stdin.write)
-            finally:
-                rezip.stdin.close()
-            if unzip.wait() or rezip.wait():
-                raise RuntimeError(f'zstd exited {unzip.returncode} decompressing and {rezip.returncode} compressing')
+    # One descriptor both tells a compressed file from a plain one and reads it, and the first end of
+    # the file ends it. So bytes that Bazel adds after the first look cannot pass as plain text.
+    fd = os.open(source, os.O_RDONLY)
+    try:
+        head = b''
+        while len(head) < len(ZSTD):
+            more = os.read(fd, len(ZSTD) - len(head))
+            if not more:
+                break
+            head += more
+        with open(target, 'wb') as out:
+            if len(head) < len(ZSTD):
+                out.write(clean(head))
+            elif head != ZSTD:
+                pending = [head]
+                stream(lambda size: pending.pop() if pending else os.read(fd, size), out.write)
+            else:
+                os.lseek(fd, 0, os.SEEK_SET)
+                unzip = subprocess.Popen(['zstd', '-dqc'], stdin=fd, stdout=subprocess.PIPE)
+                rezip = subprocess.Popen(['zstd', '-qc'], stdin=subprocess.PIPE, stdout=out)
+                try:
+                    stream(unzip.stdout.read, rezip.stdin.write)
+                finally:
+                    rezip.stdin.close()
+                if unzip.wait() or rezip.wait():
+                    raise RuntimeError(f'zstd exited {unzip.returncode} decompressing and {rezip.returncode} compressing')
+    finally:
+        os.close(fd)
 
 
 failures = []

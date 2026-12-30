@@ -127,6 +127,7 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/build-service.test.sh",
     data = [
+        ".bazelrc",
         ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-failed-targets.py",

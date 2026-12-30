@@ -128,6 +128,46 @@ check "after --jobs in a test" "$(is "$(bazel_run "$work/bazel-1" 'test //:a --j
   | sed "s|$work/bazel-1|$signed_in|g")" "$(printf 'test\n//:a\n--jobs=8\n%s' "$remote")")"
 check "before -- in a build" "$(is "$(bazel_run "$work/bazel-2" 'build --jobs=100 -- //:a' BUILD_SERVICE="$secret" "${oidc[@]}" \
   | sed "s|$work/bazel-2|$signed_in|g")" "$(printf 'build\n--jobs=100\n%s\n--\n//:a' "$remote")")"
+check "the caller's --keep_going=0 again after them in a build" "$(is "$(bazel_run "$work/bazel-6" 'build --keep_going=0 -- //:a' \
+  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-6|$signed_in|g")" "$(printf 'build\n--keep_going=0\n%s\n--keep_going=0\n--\n//:a' "$remote")")"
+check "the caller's --nokeep_going again after them in a test" "$(is "$(bazel_run "$work/bazel-7" 'test --nokeep_going //:a' \
+  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-7|$signed_in|g")" "$(printf 'test\n--nokeep_going\n//:a\n%s\n--nokeep_going' "$remote")")"
+# The keep_going and jobs that Bazel takes last, with --config=remote expanded from .bazelrc's build:remote.
+canonical() {
+  python3 -I - "$script_dir/../../.bazelrc" "$@" << 'PY'
+import sys
+
+remote = [flag for line in open(sys.argv[1]) if line.startswith('build:remote ') for flag in line.split()[1:]]
+keep = jobs = None
+for arg in sys.argv[2:]:
+    if arg == '--':
+        break
+    for flag in remote if arg == '--config=remote' else [arg]:
+        name, _, value = flag.partition('=')
+        if flag in ('-k', '--keep_going'):
+            keep = '1'
+        elif flag == '--nokeep_going':
+            keep = '0'
+        elif name == '--keep_going':
+            keep = {'true': '1', 'yes': '1', 'false': '0', 'no': '0'}.get(value, value)
+        elif name == '--jobs':
+            jobs = value
+print(f'keep_going={keep} jobs={jobs}')
+PY
+}
+canonical_run() {
+  local -a args
+  mapfile -t args < <(bazel_run "$1" "$2" BUILD_SERVICE="$secret" "${oidc[@]}")
+  canonical "${args[@]}"
+}
+mapfile -t remote_options <<< "$remote"
+check "control: build:remote alone would make a build go on after an error" \
+  "$(is "$(canonical build --keep_going=0 "${remote_options[@]}" -- //:a)" 'keep_going=1 jobs=256')"
+check "a pull request's build stops at its first error, with the service's jobs" \
+  "$(is "$(canonical_run "$work/bazel-8" 'build --keep_going=0 -- //:a')" 'keep_going=0 jobs=256')"
+check "the required tests stop at the first error, with the service's jobs" \
+  "$(is "$(canonical_run "$work/bazel-9" 'test --nokeep_going --jobs=8 //:a')" 'keep_going=0 jobs=256')"
+check "main's build goes on after an error" "$(is "$(canonical_run "$work/bazel-10" 'build --keep_going=1 -- //:a')" 'keep_going=1 jobs=256')"
 check "not in another command" "$(is "$(bazel_run "$work/bazel-3" 'info' BUILD_SERVICE="$secret" "${oidc[@]}")" info)"
 check "none without the secret" "$(is "$(bazel_run "$work/bazel-4" 'test //:a --jobs=8')" "$(printf 'test\n//:a\n--jobs=8')")"
 failed=0
@@ -251,6 +291,106 @@ run_dir=$work/no-private
 step_test "$run_dir" "$work/raw" "$secret"
 check "Bazel does not start" "$(is "$(test -e "$run_dir/args" && echo started)" '')"
 check "the step reports the failed sign-in" "$(contains "$(< "$run_dir/run.out")" '::error::Build service: the sign-in failed')"
+
+echo "A value inside another is masked with the whole of the other where a 4 MiB read ends inside it:"
+run_dir=$work/boundary
+mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep"
+long=docker://registry.private.test/private-project/runner@sha256:0123 short=private-project
+printf '%s\n' "$long" "$short" > "$run_dir/build-service/redact"
+before=${long%%"$short"*}
+# Bytes before the long value, so that the first 4 MiB read ends $1 bytes after the short value.
+padded() { head -c $(((1 << 22) - ${#before} - ${#short} - $1)) /dev/zero | tr '\0' a; printf '%s\n' "$long"; }
+padded 1 > "$run_dir/build-service/raw/bep.json"
+padded 2 | zstd -qc > "$run_dir/build-service/raw/test-exec.binpb.zst"
+json_size=$(wc -c < "$run_dir/build-service/raw/bep.json")
+plain_size=$(zstd -dqc "$run_dir/build-service/raw/test-exec.binpb.zst" | wc -c)
+check "control: both private files name a private value" "$(is "$(named "$run_dir/build-service/raw")" 2)"
+boundary_status=0
+RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || boundary_status=$?
+check "publish exits 0 with both files, and neither names a private value" \
+  "$(is "$boundary_status:$(named "$run_dir/bazel-bep"):$(inputs "$run_dir/bazel-bep")" 0:0:2)"
+check "they keep their sizes" "$(is "$(wc -c < "$run_dir/bazel-bep/bep.json"):$(zstd -dqc "$run_dir/bazel-bep/test-exec.binpb.zst" | wc -c)" \
+  "$json_size:$plain_size")"
+
+echo "Compressed bytes that Bazel adds after publish first looks at a file are not published as plain text:"
+run_dir=$work/late
+mkdir -p "$run_dir/build-service/raw" "$run_dir/bazel-bep" "$work/late"
+printf '%s\n' registry.private.test > "$run_dir/build-service/redact"
+: > "$run_dir/build-service/raw/test-exec.binpb.zst"
+printf 'spawn --remote_default_exec_properties=container-image=docker://registry.private.test/runner\n' |
+  zstd -qc > "$work/late/frame.zst"
+# python3 runs publish with a hook: the first read of the execution log that ends early, at its end,
+# appends the compressed frame, as Bazel's log writer does after it opened the file.
+cat > "$work/late/hook.py" << 'PY'
+import builtins
+import os
+import sys
+
+script, sys.argv = sys.argv[1], ['-', *sys.argv[2:]]
+with open(os.environ['LATE_FRAME'], 'rb') as frame:
+    late_bytes = frame.read()
+real_open, real_read, real_builtin_open = os.open, os.read, builtins.open
+paths, added = {}, set()
+
+
+def late(path, got, asked):
+    if path.endswith('/raw/test-exec.binpb.zst') and path not in added and len(got) < asked:
+        added.add(path)
+        with real_builtin_open(path, 'ab') as log:
+            log.write(late_bytes)
+        with real_builtin_open(os.environ['LATE_MARK'], 'w') as mark:
+            mark.write('added\n')
+
+
+def os_open(path, *args, **kwargs):
+    fd = real_open(path, *args, **kwargs)
+    paths[fd] = os.fspath(path)
+    return fd
+
+
+def os_read(fd, size):
+    got = real_read(fd, size)
+    late(paths.get(fd, ''), got, size)
+    return got
+
+
+class Watched:
+    def __init__(self, file, path):
+        self.file, self.path = file, path
+
+    def read(self, size=-1):
+        got = self.file.read(size)
+        late(self.path, got, size if size >= 0 else len(got) + 1)
+        return got
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *details):
+        return self.file.__exit__(*details)
+
+    def __getattr__(self, name):
+        return getattr(self.file, name)
+
+
+def watched_open(path, mode='r', *args, **kwargs):
+    file = real_builtin_open(path, mode, *args, **kwargs)
+    return Watched(file, os.fspath(path)) if mode == 'rb' else file
+
+
+os.open, os.read, builtins.open = os_open, os_read, watched_open
+exec(compile(script, '<publish>', 'exec'), {'__name__': '__main__'})
+PY
+printf '%s\n' '#!/usr/bin/env bash' \
+  "if [[ \${1-} == -I && \${2-} == - ]]; then shift 2; exec '$(command -v python3)' -I '$work/late/hook.py' \"\$(cat)\" \"\$@\"; fi" \
+  "exec '$(command -v python3)' \"\$@\"" > "$work/late/python3"
+chmod +x "$work/late/python3"
+late_status=0
+PATH="$work/late:$PATH" RUNNER_TEMP="$run_dir" LATE_FRAME="$work/late/frame.zst" LATE_MARK="$work/late/mark" \
+  bash "$script" publish > "$run_dir/out" 2>&1 || late_status=$?
+check "control: the hook added the frame while publish read the log" "$(is "$(cat "$work/late/mark" 2> /dev/null)" added)"
+check "control: the frame names a private value" "$(is "$(zstd -dqc "$work/late/frame.zst" | grep -c 'private\.test')" 1)"
+check "the upload directory holds no file that names a private value" "$(is "$late_status:$(named "$run_dir/bazel-bep")" 0:0)"
 
 echo "Without a sign-in, Bazel writes into the upload directory, and publish changes nothing:"
 run_dir=$work/unsigned

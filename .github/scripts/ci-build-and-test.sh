@@ -37,11 +37,13 @@ ci_bazel_run() {
     # The build service's options come after every other option, before any `--`, so that the
     # --config=remote among them sets the jobs and the strategies (.bazelrc's build:remote). Without
     # them, the tests run with --jobs=8: tests that start together share this runner's four
-    # processors, so they get fewer jobs than a build.
+    # processors, so they get fewer jobs than a build. build:remote also sets --keep_going, so the
+    # caller's own --keep_going or --nokeep_going comes again after them.
     if [[ ${1-} == build || ${1-} == test ]] && [[ -n ${ci_bazel_remote[*]-} ]]; then
-      local i private=$RUNNER_TEMP/build-service/raw
+      local i private=$RUNNER_TEMP/build-service/raw again=()
       for ((i = 1; i < ${#argv[@]}; i++)); do
         if [[ ${argv[i]} == -- ]]; then break; fi
+        case ${argv[i]} in -k | --keep_going | --keep_going=* | --nokeep_going) again+=("${argv[i]}") ;; esac
         # Bazel writes these options into each file it writes for the uploaded $BEP_DIR, so it writes the file
         # into build-service.sh's private directory instead, and build-service.sh publish moves it over redacted.
         case ${argv[i]} in
@@ -51,7 +53,7 @@ ci_bazel_run() {
         esac
         mkdir -p -- "$(dirname -- "${argv[i]#*=}")" || return
       done
-      argv=("${argv[@]:0:i}" "${ci_bazel_remote[@]}" "${argv[@]:i}")
+      argv=("${argv[@]:0:i}" "${ci_bazel_remote[@]}" "${again[@]}" "${argv[@]:i}")
     fi
     # Only timeout's own messages go through the pipe, so no text that Bazel prints can pass for one. They
     # are read in the C locale, and Bazel keeps the job's.
@@ -84,10 +86,13 @@ ci_bazel_run() {
 
 phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
 
-# snapshot_sizes saves each event file's size now, so that the record of a stopped command counts only
-# the events that Bazel wrote before this moment (record_phase's --stopped-at). A file that a stopped
-# "Build and test" left unpublished is still in build-service.sh's private directory. publish keeps
-# every byte at its offset, so the private file's size bounds the published file the same way.
+# snapshot_sizes saves each event file's size now ("Release report disk reserve"). Bazel can outlive
+# "Build and test", and the clean-up after it can make Bazel report false failures, so the record of a
+# stopped command counts only the events written before this moment (record_phase's --stopped-at). A
+# file that a stopped "Build and test" left unpublished is still in build-service.sh's private
+# directory. publish keeps every byte at its offset, so the private file's size bounds the published
+# file the same way. A pull request's run takes this script from its base, and a base older than this
+# function refuses `sizes`, so the workflow then takes the published files' sizes itself.
 snapshot_sizes() {
   local events file
   for events in test-build bep go-work-sum-bep build; do
