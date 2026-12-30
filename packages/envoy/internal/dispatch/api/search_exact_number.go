@@ -81,7 +81,7 @@ func readSearchExactNumberSources(ctx context.Context, tx pgx.Tx, parameters sea
 	return sources, nil
 }
 
-func searchExactNumberWithinBound(ctx context.Context, parameters searchParameters, deadline time.Time) error {
+func searchWithinBound(ctx context.Context, parameters searchParameters, deadline time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -93,19 +93,19 @@ func searchExactNumberWithinBound(ctx context.Context, parameters searchParamete
 
 func projectSearchExactNumberSources(ctx context.Context, parameters searchParameters, deadline time.Time, sources []searchExactNumberSource) (searchExactNumberProjection, error) {
 	var projection searchExactNumberProjection
-	if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
+	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
 		return projection, err
 	}
 	for _, source := range sources {
 		for _, field := range source.fields {
-			if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
+			if err := searchWithinBound(ctx, parameters, deadline); err != nil {
 				return searchExactNumberProjection{}, err
 			}
 			projected, err := pmdoc.SearchTextOutsideLinkAddresses(field)
 			if err != nil {
 				return searchExactNumberProjection{}, fmt.Errorf("project exact-number %s %s: %w", source.kind, source.id, err)
 			}
-			if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
+			if err := searchWithinBound(ctx, parameters, deadline); err != nil {
 				return searchExactNumberProjection{}, err
 			}
 			projection.kinds = append(projection.kinds, source.kind)
@@ -113,7 +113,7 @@ func projectSearchExactNumberSources(ctx context.Context, parameters searchParam
 			projection.texts = append(projection.texts, projected)
 		}
 	}
-	if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
+	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
 		return searchExactNumberProjection{}, err
 	}
 	return projection, nil
@@ -149,26 +149,30 @@ func readSearchExactNumberCandidates(ctx context.Context, tx pgx.Tx, statement s
 	return candidates, nil
 }
 
-func setSearchExactNumberRemainingBound(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) error {
-	if err := searchExactNumberWithinBound(ctx, parameters, deadline); err != nil {
+func setSearchRemainingBound(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time, statementLimit time.Duration) error {
+	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now())))
+	left := deadline.Sub(parameters.boundClock().Now())
+	if statementLimit > 0 {
+		left = min(left, statementLimit)
+	}
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(left))
 	return err
 }
 
-func querySearchPage(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, statement string, arguments []any) (pgx.Rows, error) {
+func querySearchPage(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, statement string, arguments []any, statementLimit time.Duration) (pgx.Rows, error) {
 	if parameters.versions != nil || !parameters.listsWordsFirst() {
 		return tx.Query(ctx, statement, arguments...)
 	}
-	if err := setSearchExactNumberRemainingBound(ctx, tx, parameters, read.deadline); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {
 		return nil, err
 	}
 	candidates, err := readSearchExactNumberCandidates(ctx, tx, statement, arguments)
 	if err != nil {
 		return nil, err
 	}
-	if err := setSearchExactNumberRemainingBound(ctx, tx, parameters, read.deadline); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {
 		return nil, err
 	}
 	sources, err := readSearchExactNumberSources(ctx, tx, parameters, candidates)
@@ -179,7 +183,7 @@ func querySearchPage(ctx context.Context, tx pgx.Tx, parameters searchParameters
 	if err != nil {
 		return nil, err
 	}
-	if err := setSearchExactNumberRemainingBound(ctx, tx, parameters, read.deadline); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {
 		return nil, err
 	}
 	pageArguments := appendSearchOrigins(ctx, []any{arguments[0], candidates.items, parameters.limit,

@@ -51,7 +51,14 @@ func (s *server) searchIssueKey(ctx context.Context, parameters searchParameters
 
 func (s *server) readIssueKey(ctx context.Context, parameters searchParameters, keys []string, bound time.Duration) (response displaymodel.SearchResponse, answered bool, err error) {
 	started := time.Now()
-	tx, err := s.beginSearchScan(ctx, searchKeywordScan, bound)
+	deadline := parameters.boundClock().Now().Add(bound)
+	if !parameters.deadline.IsZero() && parameters.deadline.Before(deadline) {
+		deadline = parameters.deadline
+	}
+	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
+		return displaymodel.SearchResponse{}, false, err
+	}
+	tx, err := s.beginSearchScan(ctx, searchKeywordScan, deadline.Sub(parameters.boundClock().Now()))
 	if err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
@@ -71,6 +78,9 @@ func (s *server) readIssueKey(ctx context.Context, parameters searchParameters, 
 	parameters.ownKeys = keys
 	parameters.text = searchSpacedKeyDashesPattern.ReplaceAllString(parameters.text, "-")
 	statement, arguments := parameters.issueKeyStatement(ctx)
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+		return displaymodel.SearchResponse{}, false, err
+	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, false, err

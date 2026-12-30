@@ -472,7 +472,7 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 		return searchOutcomeOK
 	case search.Err() != nil:
 		return searchOutcomeCanceled
-	case bounded.Err() != nil || searchStatementEnded(err):
+	case bounded.Err() != nil || searchStatementEnded(err) || errors.Is(err, errSearchTimedOut):
 		return searchOutcomeTimedOut
 	default:
 		return searchOutcomeFailed

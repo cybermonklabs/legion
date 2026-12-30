@@ -448,6 +448,7 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 		{"keywords only, kind issue", "/api/v1/search/results", "q=quillmotor&keywords_only=true&kind=issue", false},
 		{"degraded because no embedder is configured", "/api/v1/search", "q=quillmotor", true},
 		{"degraded because no embedder is configured, kind issue", "/api/v1/search", "q=quillmotor&kind=issue", true},
+		{"exact issue key", "/api/v1/search/results", "q=" + issue.Key + "&kind=issue", false},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			healthy := searchResponseOn(t, handler, path.path, path.query)

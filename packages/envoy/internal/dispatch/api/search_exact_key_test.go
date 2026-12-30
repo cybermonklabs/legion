@@ -504,7 +504,7 @@ func TestAnExactKeySearchUsesItsTransactionsCurrentGrants(t *testing.T) {
 	if !hook.ran.Load() {
 		t.Fatal("the project was not taken before the key transaction")
 	}
-	if answer := decodeBody[displaymodel.SearchResponse](t, response); len(answer.Results) != 0 || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+	if answer := decodeBody[displaymodel.SearchResponse](t, response); answerHoldsHit(answer, "issue", taken) || strings.Contains(response.Body.String(), snapshotSearchSecret) {
 		t.Errorf("the key search disclosed the revoked issue: %s", response.Body)
 	}
 	owner := rig.asPerson(t, http.MethodGet, path, nil)
@@ -515,7 +515,7 @@ func TestAnExactKeySearchUsesItsTransactionsCurrentGrants(t *testing.T) {
 	past := withAsOf(t, path, cut)
 	response = rig.serve(withPerson(brokerRequest(t, http.MethodGet, past, nil, "", ""), snapshotReader))
 	requireTaken(t, "search the past key with current grants", response, http.StatusOK)
-	if answer := decodeBody[displaymodel.SearchResponse](t, response); len(answer.Results) != 0 || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+	if answer := decodeBody[displaymodel.SearchResponse](t, response); answerHoldsHit(answer, "issue", taken) || strings.Contains(response.Body.String(), snapshotSearchSecret) {
 		t.Errorf("the historical key search disclosed the revoked issue: %s", response.Body)
 	}
 	owner = rig.asPerson(t, http.MethodGet, past, nil)

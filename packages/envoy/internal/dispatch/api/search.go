@@ -1740,7 +1740,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	bound := time.Until(deadline)
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	if bound < time.Millisecond {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
 	}
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
@@ -1749,13 +1749,14 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	trace.endStatement(ctx, searchFailed(ctx, err))
 	fallback := trace.start(searchStepKeywordFallback)
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
-	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
+	outcome := searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr)
+	fallback.end(outcome)
 	trace.noteMeaningTimeout()
-	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
+	if outcome == searchOutcomeFailed {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if fallbackErr != nil || len(response.Results) == 0 {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
 	response.TookMS = time.Since(started).Milliseconds()
@@ -1819,7 +1820,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	startKeyword()
 	if cancelKeyword == nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
 	}
 	defer cancelKeyword()
 	if parameters.logKey != "" {
@@ -1835,7 +1836,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
 	keyword.response.TookMS = clock.Now().Sub(started).Milliseconds()
@@ -1903,7 +1904,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
-	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments)
+	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2009,12 +2010,16 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
-	if meaning && s.meaningStatementBound > 0 {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(s.meaningStatementBound)); err != nil {
+	var statementLimit time.Duration
+	if meaning {
+		statementLimit = s.meaningStatementBound
+	}
+	if statementLimit > 0 {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(statementLimit)); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
-	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments)
+	rows, err := querySearchPage(ctx, tx, parameters, read, statement, arguments, statementLimit)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
