@@ -932,8 +932,8 @@ var unreadSites = map[string]string{
 		"/repos/{owner}/{repo}/commits/{sha}/check-runs, .../commits/{sha}/check-suites and .../actions/runs?head_sha=), " +
 		"each path made by the func of its backfillLists row, a value the reading does not follow; the fake answers all three",
 	"internal/dispatch/api.checkStatesCIAt":               ciRecordRead,
-	"internal/dispatch/api.server.readCIRecordAt":         ciRecordRead,
 	"internal/dispatch/api.server.requireCIAbsence":       ciRecordRead,
+	"internal/dispatch/api/core.Server.readCIRecordAt":    ciRecordRead,
 	"internal/dispatch/delivery.CIIntake.recordWindow":    ciRecordRead,
 	"internal/dispatch/delivery.WindowReconcile.readPull": ciRecordRead,
 }
