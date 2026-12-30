@@ -1,0 +1,108 @@
+package goingapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func testCatalogue(t *testing.T) Catalogue {
+	t.Helper()
+	patch := Operation{
+		Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}", Group: "issues",
+		Body: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` +
+			`"status":{"type":"string","enum":["todo","done"]},"priority":{"type":["integer","null"],"minimum":0,"maximum":3},` +
+			`"labels":{"type":"array","items":{"$ref":"#/components/schemas/Label"},"maxItems":2}}}`),
+		BodyRequired: true,
+	}
+	state := Operation{
+		Name: "PUT /api/v2/asks/{id}/state state=answered", Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
+		Group: "asks", Picks: map[string]any{"state": "answered"}, Needs: []string{"expected_edited_at"},
+		Body: json.RawMessage(`{"type":"object","required":["state"],"properties":{"state":{"type":"string"},` +
+			`"expected_edited_at":{"type":["string","null"]}}}`),
+	}
+	read := Operation{
+		Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}", Group: "artifacts",
+		Query: []Parameter{{Name: "include"}}, QueryDefaults: map[string]string{"include": "text"},
+	}
+	catalogue, err := New([]Operation{patch, state, read}, nil, map[string]json.RawMessage{
+		"Label": json.RawMessage(`{"type":"string","minLength":1}`),
+	})
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	return catalogue
+}
+
+func call(t *testing.T, raw string) Call {
+	t.Helper()
+	parsed, err := ParseCall(json.RawMessage(raw))
+	if err != nil {
+		t.Fatalf("parse %s: %v", raw, err)
+	}
+	return parsed
+}
+
+func TestACallIsCheckedAgainstTheSchemaItsRouteDeclares(t *testing.T) {
+	t.Parallel()
+	catalogue := testCatalogue(t)
+	for _, tc := range []struct {
+		name, call, refused string
+	}{
+		{"a body the schema takes", `{"method":"patch","path":"/api/v2/issues/DEMO-1","body":{"status":"done","priority":2,"labels":["bug"]}}`, ""},
+		{"a null the schema allows", `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"priority":null}}`, ""},
+		{"a value outside the enum", `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"gone"}}`, "body.status must be one of"},
+		{"a number past its bound", `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"priority":9}}`, "body.priority is at most 3"},
+		{"a fraction where a whole number goes", `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"priority":1.5}}`, "body.priority must be integer or null"},
+		{"a member the route does not take", `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"owner":"x"}}`, "body.owner is no member this route takes"},
+		{"a referenced schema", `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"labels":[""]}}`, "body.labels[0] holds at least 1 characters"},
+		{"too many items", `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"labels":["a","b","c"]}}`, "body.labels holds at most 2 items"},
+		{"a path no route serves", `{"method":"PATCH","path":"/api/v2/projects/DEMO","body":{}}`, "is no operation of this Dispatch"},
+		{"an arm the body does not pick", `{"method":"PUT","path":"/api/v2/asks/A1/state","body":{"state":"declined"}}`, "is no operation of this Dispatch"},
+		{"an arm without the member it needs", `{"method":"PUT","path":"/api/v2/asks/A1/state","body":{"state":"answered"}}`, "body.expected_edited_at is required"},
+		{"an arm with its null", `{"method":"PUT","path":"/api/v2/asks/A1/state","body":{"state":"answered","expected_edited_at":null}}`, ""},
+		{"a read with a body", `{"method":"GET","path":"/api/v2/artifacts/X","body":{"a":1}}`, "is a read and takes no body"},
+		{"a query key the route does not declare", `{"method":"GET","path":"/api/v2/artifacts/X","query":{"limit":"3"}}`, "takes no query key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := catalogue.Resolve(call(t, tc.call))
+			switch {
+			case tc.refused == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.refused != "" && err == nil:
+				t.Fatalf("took the call, want a refusal naming %q", tc.refused)
+			case tc.refused != "" && !strings.Contains(err.Error(), tc.refused):
+				t.Fatalf("refused as %q, want %q", err, tc.refused)
+			}
+		})
+	}
+}
+
+func TestACallKeepsItsNumbersAndSendsTheDeclaredQuery(t *testing.T) {
+	t.Parallel()
+	catalogue := testCatalogue(t)
+	read := call(t, `{"method":"GET","path":"/api/v2/artifacts/X"}`)
+	operation, values, err := catalogue.Resolve(read)
+	if err != nil || values["id"] != "X" {
+		t.Fatalf("resolve the read: %v, values %v", err, values)
+	}
+	if got := read.Target(operation); got != "/api/v2/artifacts/X?include=text" {
+		t.Errorf("the read sends %s, want its default query", got)
+	}
+	read.Query = map[string]string{"include": "blocks", "stray": "1"}
+	if got := read.Target(operation); got != "/api/v2/artifacts/X?include=blocks" {
+		t.Errorf("the read sends %s, want its own value over the default and no undeclared key", got)
+	}
+	big := call(t, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"priority":12345678901234567890}}`)
+	raw, err := big.Raw()
+	if err != nil || !strings.Contains(string(raw), "12345678901234567890") {
+		t.Fatalf("the stored call %s rounds its number", raw)
+	}
+	if _, err := ParseCall(json.RawMessage(`{"method":"GET","path":"/api/v2/artifacts/X?include=text"}`)); err == nil {
+		t.Error("a path that carries its own query was taken")
+	}
+	if _, err := ParseCall(json.RawMessage(`{"method":"GET","path":"/api/v2/artifacts/X","headers":{}}`)); err == nil {
+		t.Error("a call with a member the tool does not take was taken")
+	}
+}
