@@ -180,6 +180,21 @@ func (r refusingCall) refuses(call, key string) bool {
 	return call == r.call && strings.HasPrefix(key, r.prefix) && (r.when == nil || r.when())
 }
 
+func (r refusingCall) running(bucket natsgo.KeyValue, run func()) refusingCall {
+	r.KeyValue, r.when = bucket, func() bool {
+		run()
+		return false
+	}
+	return r
+}
+
+func (r refusingCall) Put(key string, value []byte) (uint64, error) {
+	if r.refuses("Put", key) {
+		return 0, natsgo.ErrInvalidKey
+	}
+	return r.KeyValue.Put(key, value)
+}
+
 func (r refusingCall) Get(key string) (natsgo.KeyValueEntry, error) {
 	if r.refuses("Get", key) {
 		return nil, natsgo.ErrInvalidKey

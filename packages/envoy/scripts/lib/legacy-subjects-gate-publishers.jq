@@ -27,10 +27,10 @@ def rendered_user:
 
 def auth_conf:
   "U[A-Z0-9]{55}" as $user_key
-  | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
+  | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*(, \"envoy-login-level-(?<level>0|[1-9][0-9]*)\")?)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
   | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$|^server_tags: \\[\"envoy-private-projects\"\\]$" as $tail_line
   | split("\n") as $lines
-  | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, callout: false, error: null};
+  | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, callout: false, level: null, error: null};
       if .error != null then .
       else
         $lines[$i] as $l
@@ -56,7 +56,10 @@ def auth_conf:
             else .error = $at + {why: "follows its users list"} end
           elif .state == "callout" then
             .callout_line as $n
-            | if $n < ($callout_lines | length) and ($l | test($callout_lines[$n])) then .callout_line += 1
+            | ([$callout_lines[$n:$n + 1][] as $form | $l | capture($form)] | first) as $read
+            | if $read != null and ([$l | scan($user_key)] - (.users | map(.nkey)) | length) == 0
+                and ($read.level // "0" | length < 19 or (length == 19 and . <= "9223372036854775807")) then
+                .callout_line += 1 | .level = ($read.level // .level)
               elif $n == ($callout_lines | length) and $l == "  }" then .state = "callout_end"
               else .error = $at + {why: "is no line of its auth_callout block"} end
           elif .state == "callout_end" then
@@ -67,11 +70,13 @@ def auth_conf:
             if $l == "}" then .state = "tail" else .error = $at + {why: "follows its authorization timeout"} end
           else
             if $l == "" or ($l | startswith("#")) or ($l | test($tail_line)) then .
+            elif .level != null and $l == "server_metadata: {\"envoy-login-level\": \"\(.level)\"}" then .level = null
             else .error = $at + {why: "follows its authorization block"} end
           end
       end)
   | if .error != null then {error: .error}
     elif .state != "tail" then {error: {why: "it ends inside its authorization block"}}
+    elif .level != null then {error: {why: "its auth_users names login level \(.level), and no server_metadata line does"}}
     elif (.users | map(.name) | length) != (.users | map(.name) | unique | length) then
       {error: {why: "two of its users share a name:", names: (.users | group_by(.name) | map(select(length > 1) | .[0].name))}}
     else {users: .users, callout: .callout} end;
