@@ -1,0 +1,8 @@
+{
+  "type": "project.controller_changed",
+  "payload": {
+    "previous_session": "controller-session-1",
+    "session": "controller-session-2",
+    "written_at": "2026-12-20T10:00:00Z"
+  }
+}

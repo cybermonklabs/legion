@@ -494,11 +494,11 @@ export function IssueHeader({
           data-testid="issue-identity"
         >
           <div className="flex shrink-0 items-center gap-1 self-start">
-            <p
+            <code
               className={`rounded-md px-2.5 py-1.5 font-mono text-sm font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
             >
               {issue.key}
-            </p>
+            </code>
             <CopyRefButton
               primary={{ label: `issue key ${issue.key}`, value: issue.key }}
               route={{ key: issue.key, kind: "issue" }}
