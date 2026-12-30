@@ -7,6 +7,8 @@
 # TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsTheHead,
 # TestTheApprovalChecksOwnRunIsNoCIEvidence, TestTheMergeBotGateReadsTheOneSelection, and the rows
 # today, stage-d-a and stage-d-b of TestRequiredSetFromFile.
+# TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews passes at the base too; its
+# control is the build that left a stored view unread until a pass took it again (see the pull request).
 go packages/envoy/checknames ^TestDispatchWrittenListNamesEveryCheckDispatchWrittenHolds$ packages/envoy/checknames/checknames_test.go packages/envoy/checknames/BUILD.bazel
 go packages/envoy/internal/dispatch/docs ^TestACheckCannotTakeDispatchVerificationAsItsProof$ packages/envoy/internal/dispatch/docs/ci_check_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheToolDescriptionsNameEverySelfPostedCheck$ packages/envoy/internal/dispatch/api/tests/checks/ci_check_test.go
@@ -15,17 +17,18 @@ go packages/envoy/internal/dispatch/api/tests/checks ^TestSettlementRefusesEachB
 go packages/envoy/internal/dispatch/api/tests/checks ^TestEachCIRecordCaseGivesItsState$ packages/envoy/internal/dispatch/api/tests/checks/check_states_ci_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestEachCIRecordCaseGivesItsStateInLegacyMode$ packages/envoy/internal/dispatch/api/tests/checks/check_states_ci_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_dispatch_runs_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeads$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_map_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestAStoredMapNamingASelfPostedCheckFailsOnlyItsRepositorysHeadsInLegacyMode$ packages/envoy/internal/dispatch/api/tests/checks/results_ci_map_test.go
 go packages/envoy/internal/dispatch/cichecks ^TestParseRefusesEachRule$ packages/envoy/internal/dispatch/cichecks/cichecks_test.go
-go packages/envoy/internal/dispatch/cichecks ^TestReadHeadsFailsOnAStoredVersionNamingASelfPostedCheck$ packages/envoy/internal/dispatch/cichecks/read_heads_test.go
+go packages/envoy/internal/dispatch/cichecks ^TestReadHeadsFailsOnlyTheRepositoryWhoseStoredVersionNamesASelfPostedCheck$ packages/envoy/internal/dispatch/cichecks/read_heads_test.go
 go packages/envoy/internal/dispatch/cievents ^TestARunDispatchWritesIsNoCIEvidence$ packages/envoy/internal/dispatch/cievents/selection_test.go
 go packages/envoy/internal/dispatch/cievents ^TestTheApprovalCheckIsKeyedOnItsSettings$ packages/envoy/internal/dispatch/cievents/selection_test.go
 go packages/envoy/internal/dispatch/cievents ^TestAGapInTheStatusesOfASelfPostedCheckHidesNothingOfItsRuns$ packages/envoy/internal/dispatch/cievents/window_test.go
+go packages/envoy/internal/dispatch/cievents ^TestRedecideSelfPostedDecidesTheSelfPostedNamesOfAStoredViewByTheirRunsAlone$ packages/envoy/internal/dispatch/cievents/window_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestReviewChecksUseTheBoundHeadEvenAfterMerge$ packages/envoy/internal/dispatch/workflowstore/workflowstore_test.go
 go packages/envoy/internal/dispatch/delivery ^TestWindowCheckResultListsKeepIndependentContracts$ packages/envoy/internal/dispatch/delivery/window_bot_facts_test.go
 go packages/envoy/internal/dispatch/delivery ^TestLegacyWindowCheckResultListsKeepIndependentContracts$ packages/envoy/internal/dispatch/delivery/window_bot_facts_test.go
 go packages/envoy/internal/dispatch/delivery ^TestWindowUsesCurrentHeadCheckFacts$ packages/envoy/internal/dispatch/delivery/window_facts_test.go
-go packages/envoy/internal/dispatch/delivery ^TestTheFirstRepairPassTakesAgainEachViewAnOlderBuildStored$ packages/envoy/internal/dispatch/delivery/window_reconcile_test.go
-go packages/envoy/internal/dispatch/delivery ^TestAnEventThatChangesNoEvidenceTakesAgainTheViewAnOlderBuildStored$ packages/envoy/internal/dispatch/delivery/ci_event_intake_window_test.go
 go packages/envoy/internal/dispatch/mergewindow ^TestParseApprovalCheckRefusesTheWindowsOwnNames$ packages/envoy/internal/dispatch/mergewindow/approval_source_test.go
 go packages/envoy/internal/dispatch/mergewindow ^TestTheQueueCapIsKeptUnderEitherWindowName$ packages/envoy/internal/dispatch/mergewindow/queuecap_test.go
 go packages/envoy/cmd/merge-bot-check ^TestRequiredSetFromFile$/^(no-review-no-check|verification-not-required-on-main|verification-not-required-in-ruleset|verification-from-wrong-app-no-approval)$ packages/envoy/cmd/merge-bot-check/required_set_test.go

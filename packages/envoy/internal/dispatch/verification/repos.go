@@ -21,16 +21,6 @@ type RepoEntry struct {
 // Nil, from a blank setting, is no repository.
 type RepoEntries []RepoEntry
 
-// Project returns the configured project for repo, ignoring the case of the repository name.
-func (r RepoEntries) Project(repo string) (string, bool) {
-	for _, entry := range r {
-		if strings.EqualFold(entry.Repo, repo) {
-			return entry.Project, true
-		}
-	}
-	return "", false
-}
-
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // ParseRepoEntries reads DISPATCH_VERIFICATION_REPOS, comma-separated owner/name=PROJECT entries.

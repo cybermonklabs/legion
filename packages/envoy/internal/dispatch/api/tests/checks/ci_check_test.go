@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
@@ -113,8 +114,9 @@ var ciCheckBreaks = []struct {
 // INVALID_CI_CHECK naming the block and the rule, never INVALID_OP on the edit route: an issue
 // whose spec holds it, a new document, a replacement, an inserted block, a retype setting its
 // attributes and a rebuild from markdown. A ci_check naming a check that Dispatch's or Legion's
-// own processes post is refused the same way. Nothing of a refused write is stored, and a check
-// that keeps every rule is written and reads back with its ci_check.
+// own processes post is refused the same way, each name on one route, so every route refuses a
+// name and every name is refused. Nothing of a refused write is stored, and a check that keeps
+// every rule is written and reads back with its ci_check.
 func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
@@ -123,40 +125,56 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	id := verification.Artifact.ID
 	before := testserver.DocumentMarkdown(t, handler, id)
 
-	refusesEveryWrite := func(t *testing.T, markdown string, attributes map[string]any, refusal func(blockID string) string) {
+	routes := []struct {
+		label, block string
+		write        func(t *testing.T, markdown string, attributes map[string]any) *httptest.ResponseRecorder
+	}{
+		{"an issue whose spec holds it", "c2", func(t *testing.T, markdown string, _ map[string]any) *httptest.ResponseRecorder {
+			return apitest.CreateIssueRequest(t, handler, map[string]any{"project": "CIC", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown)})
+		}},
+		{"a new document holding it", "c2", func(t *testing.T, markdown string, _ map[string]any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+				"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
+			}, "alice")
+		}},
+		{"a replacement adding it", "c2", func(t *testing.T, markdown string, _ map[string]any) *httptest.ResponseRecorder {
+			return apitest.UploadVerification(t, handler, issue.Key, before+"\n"+apitest.CiCheckBlock("c2", markdown))
+		}},
+		{"an inserted block", "c2", func(t *testing.T, markdown string, _ map[string]any) *httptest.ResponseRecorder {
+			return apitest.ApplyOp(t, handler, id, map[string]any{"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown)})
+		}},
+		{"a retype setting its attributes", "c1", func(t *testing.T, _ string, attributes map[string]any) *httptest.ResponseRecorder {
+			return apitest.ApplyOp(t, handler, id, map[string]any{"op": "retype", "block": "c1", "type": "check", "attributes": attributes})
+		}},
+		{"a rebuild from markdown", "c2", func(t *testing.T, markdown string, _ map[string]any) *httptest.ResponseRecorder {
+			broken.FailNextLoad(id)
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+				map[string]any{"markdown": before + "\n" + apitest.CiCheckBlock("c2", markdown)}, "alice")
+		}},
+	}
+	refuses := func(t *testing.T, route int, markdown string, attributes map[string]any, refusal func(blockID string) string) {
 		t.Helper()
-		added := before + "\n" + apitest.CiCheckBlock("c2", markdown)
-		want := refusal("c2")
-		apitest.ExpectRefusal(t, "an issue whose spec holds it", apitest.CreateIssueRequest(t, handler, map[string]any{
-			"project": "CIC", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown),
-		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-			"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
-		}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "a replacement adding it", apitest.UploadVerification(t, handler, issue.Key, added),
-			http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "an inserted block", apitest.ApplyOp(t, handler, id, map[string]any{
-			"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown),
-		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "a retype setting its attributes", apitest.ApplyOp(t, handler, id, map[string]any{
-			"op": "retype", "block": "c1", "type": "check", "attributes": attributes,
-		}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
-		broken.FailNextLoad(id)
-		apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
-			map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
+		write := routes[route]
+		apitest.ExpectRefusal(t, write.label, write.write(t, markdown, attributes), http.StatusBadRequest, "INVALID_CI_CHECK", refusal(write.block))
 		if after := testserver.DocumentMarkdown(t, handler, id); after != before {
-			t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
+			t.Fatalf("verification.md after %s was refused = %q, want %q unchanged", write.label, after, before)
 		}
 	}
 	for _, test := range ciCheckBreaks {
 		t.Run(test.name, func(t *testing.T) {
-			refusesEveryWrite(t, test.markdown, test.attributes, func(blockID string) string { return ciCheckRefusal(blockID, test.rule) })
+			for route := range routes {
+				refuses(t, route, test.markdown, test.attributes, func(blockID string) string { return ciCheckRefusal(blockID, test.rule) })
+			}
 		})
 	}
-	for _, name := range ciCheckSelfDependentNames {
-		t.Run("a ci_check of "+name, func(t *testing.T) {
+	if len(ciCheckSelfDependentNames) < len(routes) {
+		t.Fatalf("%d self-posted names for %d routes, want a name for each route", len(ciCheckSelfDependentNames), len(routes))
+	}
+	for index, name := range ciCheckSelfDependentNames {
+		route := index % len(routes)
+		t.Run("a ci_check of "+name+" in "+routes[route].label, func(t *testing.T) {
 			attributes := map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": name}
-			refusesEveryWrite(t, ciCheckSelfDependentMarkdown(name), attributes, func(blockID string) string {
+			refuses(t, route, ciCheckSelfDependentMarkdown(name), attributes, func(blockID string) string {
 				return ciCheckRefusalOf(blockID, name, ciCheckSelfDependentRule)
 			})
 		})

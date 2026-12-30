@@ -19,6 +19,12 @@ export const MAX_COMMENT_MENTIONS = 10;
 
 export const SEARCH_QUERY_MAX = 1000;
 
+export const PRIORITY_SCHEDULING =
+  "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+  "These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
+  "and P0 work uses the high model-gateway class. " +
+  "A holder's resolved priority decides which cap counts it and which gateway class it gets. ";
+
 type SearchKindParameter = NonNullable<
   NonNullable<paths["/api/v1/search/results"]["get"]["parameters"]["query"]>["kind"]
 >[number];
@@ -147,14 +153,24 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
 
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
 
-export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const COMMIT_ID_SHA1 = "sha1";
+export const COMMIT_ID_SHA256 = "sha256";
 
-export const COMMIT_ID_RULE_WORDS = "40 lowercase hex characters, or 64 for a SHA-256 repository";
+export const COMMIT_ID_FORMATS = [
+  { name: COMMIT_ID_SHA1, hexLength: 40 },
+  { name: COMMIT_ID_SHA256, hexLength: 64 },
+] as const;
 
-// The checks that Dispatch's or Legion's own processes post. A run or a commit status of one of
-// them is no CI evidence, and a ci_check never names one. The Go list is checknames.DispatchWritten
-// in packages/envoy; TestTheToolDescriptionsNameEverySelfPostedCheck holds the tool texts built
-// from this list to it.
+export const COMMIT_ID_PATTERN = new RegExp(
+  `^(?:${COMMIT_ID_FORMATS.map(({ hexLength }) => `[0-9a-f]{${hexLength}}`).join("|")})$`
+);
+
+export const COMMIT_ID_RULE_WORDS = COMMIT_ID_FORMATS.map(({ name, hexLength }, index) =>
+  index === 0
+    ? `${hexLength} lowercase hex characters`
+    : `${hexLength} for a ${name.replace(/^sha/, "SHA-")} repository`
+).join(", or ");
+
 export const DISPATCH_WRITTEN_CHECKS = [
   "Dispatch verification",
   "Legion verification",

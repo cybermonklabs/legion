@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -22,6 +20,13 @@ import (
 const windowRepairReads = 40
 
 const windowGapAgeMargin = time.Hour
+
+const (
+	windowLeftBound      = "repairs_past_bound"
+	windowLeftFailed     = "repair_read_failed"
+	windowLeftCodeOwners = "codeowners_unread"
+	windowLeftEvents     = "events_behind"
+)
 
 const (
 	windowColdReadPeriods = int(time.Hour / WindowReconcileInterval)
@@ -120,8 +125,7 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 
 // Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
 // reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
-// it reads each repository whole. The first pass of each process also takes again each stored view
-// that an older build took by other rules (takeOlderViews).
+// it reads each repository whole.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
 	return r.sweep(ctx, r.events == nil)
 }
@@ -183,11 +187,6 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		} else {
 			files = append(files, full)
 		}
-		if ctx.Err() == nil {
-			if err := r.takeOlderViews(ctx, full); err != nil {
-				errs = append(errs, fmt.Errorf("merge window %s: take again the views an older build stored: %w", full, err))
-			}
-		}
 	}
 	caughtUp := false
 	if !complete {
@@ -215,83 +214,6 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		"files_choosing", cost.filesChoosing, "files_longest", cost.filesLongest,
 		"wall", r.clock.Now().Sub(start), "requests", cost.requests.Counts())
 	return errors.Join(errs...)
-}
-
-// windowOlderViewCause is why a head's checks read unread while its stored view is one an older
-// build took by other rules (cievents.WindowProjection).
-const windowOlderViewCause = "an older build stored the view of its checks by rules this build does not keep; " +
-	"the window's first repair pass of this process, or the next CI event Dispatch applies at the head, takes it again from Dispatch's CI record"
-
-// takeOlderViews takes again from Dispatch's CI record each stored view of an open head of full
-// that an older build took by other rules (its Projection is not cievents.WindowProjection), which
-// the window serves none of (readWindowPullRequests). It runs in the first repair pass of each
-// process, at the process's start, and in a later pass only for a repository where a read or a
-// write failed: the sweep is the one place that runs at a process's start. The next CI event the
-// intake applies at a head takes its view again too, though the event changes none of the head's
-// evidence (CIIntake.recordWindow, olderWindowView). A head the record holds no row of, and a view
-// whose write newer evidence refused, are left to that head's next event, its checks unread until
-// then. With legacy serving no event view is read, and the work waits for event serving.
-func (r *WindowReconcile) takeOlderViews(ctx context.Context, full string) error {
-	r.olderViewsMu.Lock()
-	taken := r.olderViewsTaken[full]
-	r.olderViewsMu.Unlock()
-	if taken {
-		return nil
-	}
-	if r.legacyCI != nil {
-		if event, err := cievents.Serving(ctx, r.pool); err != nil || !event {
-			return err
-		}
-	}
-	repo, err := settingRepo(full)
-	if err != nil {
-		return err
-	}
-	rows, err := r.pool.Query(ctx, `
-		select c.number, c.head_sha from pull_request_event_window_checks c
-		where c.repo = $1 and (c.settlement->>'projection') is distinct from $2
-			and exists (select from pull_request_heads h where lower(h.repo) = lower(c.repo) and h.number = c.number
-				and h.head_sha = c.head_sha and h.state = 'open')
-		order by c.number`, full, strconv.Itoa(cievents.WindowProjection))
-	if err != nil {
-		return err
-	}
-	type olderView struct {
-		number int
-		head   string
-	}
-	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (olderView, error) {
-		var v olderView
-		return v, row.Scan(&v.number, &v.head)
-	})
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, v := range held {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(errs, err)...)
-		}
-		record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, v.head, r.verdictAppID)
-		if err == nil && record.Known {
-			_, err = recordWindowObservation(ctx, r.pool, repo.full, v.number, v.head, view, func(tx pgx.Tx) error {
-				return clearChecksReasons(ctx, tx, repo, v.number, false)
-			})
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("#%d at %s: %w", v.number, v.head, err))
-		}
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	r.olderViewsMu.Lock()
-	if r.olderViewsTaken == nil {
-		r.olderViewsTaken = map[string]bool{}
-	}
-	r.olderViewsTaken[full] = true
-	r.olderViewsMu.Unlock()
-	return nil
 }
 
 const windowUnknownReads = 3
@@ -378,31 +300,31 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 	return caughtUp, tx.Commit(ctx)
 }
 
-func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) (bool, error) {
+func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) ([]string, error) {
 	due, more, err := r.windowRepairsDue(ctx, repo, checkMode)
-	if err != nil || len(due) == 0 {
-		return !more, err
+	var left []string
+	if more {
+		left = append(left, windowLeftBound)
 	}
-	var started time.Time
-	var owed []int
-	var owedAt []time.Time
-	if err := r.pool.QueryRow(ctx, `
-		select clock_timestamp(), array_agg(number), array_agg(owed_at)
-		from merge_window_repairs where repo = $1 and number = any($2)`, repo.full, due).Scan(&started, &owed, &owedAt); err != nil {
-		return false, err
+	if err != nil || len(due) == 0 {
+		return left, err
+	}
+	owed, err := r.owedWindowRepairs(ctx, repo.full, due)
+	if err != nil {
+		return left, err
 	}
 	readErr := r.readDirect(ctx, repo, due, cost)
-	if err := r.endWindowRepairs(ctx, repo.full, owed, owedAt, started); err != nil {
-		return false, errors.Join(readErr, err)
+	if err := r.endWindowRepairs(ctx, repo.full, owed); err != nil {
+		return left, errors.Join(readErr, err)
 	}
 	if readErr != nil {
 		if _, limited := githubapp.AsRateLimit(readErr); limited || ctx.Err() != nil {
-			return false, readErr
+			return left, readErr
 		}
 		r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
-		return false, nil
+		left = append(left, windowLeftFailed)
 	}
-	return !more, nil
+	return left, nil
 }
 
 func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo, checkMode bool) ([]int, bool, error) {
@@ -447,13 +369,29 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 	return due, false, nil
 }
 
-func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, numbers []int, owedAt []time.Time, started time.Time) error {
+type windowRepairsOwed struct {
+	at      time.Time
+	numbers []int
+	owedAt  []time.Time
+}
+
+func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, numbers []int) (windowRepairsOwed, error) {
+	var owed windowRepairsOwed
+	err := r.pool.QueryRow(ctx, `
+		select clock_timestamp(), array_agg(number), array_agg(owed_at)
+		from merge_window_repairs where repo = $1 and ($2::int[] is null or number = any($2))`,
+		repo, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
+	return owed, err
+}
+
+func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owed windowRepairsOwed) error {
 	_, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_repairs d using unnest($2::int[], $3::timestamptz[]) as read(number, owed_at)
 		where d.repo = $1 and d.number = read.number and d.owed_at = read.owed_at
 			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $4
-				and (d.reason <> $5 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
-		repo, numbers, owedAt, started, windowRepairMergeable)
+				and (d.reason <> $5 or f.mergeable_head = f.head_sha
+					or f.conflicting_head = f.head_sha and f.conflicting_base_ref = f.stack_base))`,
+		repo, owed.numbers, owed.owedAt, owed.at, windowRepairMergeable)
 	return err
 }
 

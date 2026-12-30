@@ -262,9 +262,12 @@ type Querier interface {
 // lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
 // absent, and the empty Map applies to it. A version that names, where Parse refuses one, a check
 // that Dispatch's or Legion's own processes post (checknames.DispatchWritten), as an importer that
-// did not refuse it stored it, fails the read as a version that does not decode does, naming the
-// repository and the check: dropping that version alone would drop the apps pins of its other names
-// too, and AppOf would then answer GitHub Actions for them. No repository sends no statement.
+// did not refuse it stored it, fails that repository's map alone: its repository is absent from the
+// answer, and the error is RepositoryErrors naming the repository and the check, while every other
+// repository's map is answered. Dropping that version alone would drop the apps pins of its other
+// names too, and AppOf would then answer GitHub Actions for them, so a reader takes ErrorOf for each
+// repository it reads. A statement, scan or decode that fails fails the whole read. No repository
+// sends no statement.
 func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
 	heads := map[string]Map{}
 	if len(repos) == 0 {
@@ -284,6 +287,7 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		return nil, fmt.Errorf("read the CI checks maps of %d repositories: %w", len(keys), err)
 	}
 	defer rows.Close()
+	var refused RepositoryErrors
 	for rows.Next() {
 		var (
 			repo                     string
@@ -303,14 +307,53 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
 		}
 		if name, named := selfDependentName(read); named {
-			return nil, fmt.Errorf("the CI checks map of %s names %q, a check that Dispatch's or Legion's own processes post, which Parse refuses: their own check proves no check", repo, name)
+			if refused == nil {
+				refused = RepositoryErrors{}
+			}
+			refused[repo] = fmt.Errorf("the CI checks map of %s names %q, a check that Dispatch's or Legion's own processes post, which Parse refuses: their own check proves no check", repo, name)
+			continue
 		}
 		heads[repo] = read
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the CI checks map heads: %w", err)
 	}
+	if refused != nil {
+		return heads, refused
+	}
 	return heads, nil
+}
+
+// RepositoryErrors is ReadHeads' error where only some repositories' maps fail: each such
+// repository's failure, keyed as ReadHeads keys its answer.
+type RepositoryErrors map[string]error
+
+func (e RepositoryErrors) Error() string {
+	failures := make([]string, 0, len(e))
+	for _, repo := range slices.Sorted(maps.Keys(e)) {
+		failures = append(failures, e[repo].Error())
+	}
+	return strings.Join(failures, "; ")
+}
+
+// ErrorOf is ReadHeads' error as it bears on repo: repo's own failure, or nil, where err is
+// RepositoryErrors, and err itself otherwise.
+func ErrorOf(err error, repo string) error {
+	var refused RepositoryErrors
+	if errors.As(err, &refused) {
+		return refused[strings.ToLower(repo)]
+	}
+	return err
+}
+
+// WholeError is ReadHeads' error where it fails every repository of the read, and nil where it
+// fails none or only some (RepositoryErrors).
+func WholeError(err error) error {
+	var refused RepositoryErrors
+	if errors.As(err, &refused) {
+		return nil
+	}
+	return err
 }
 
 func emptyMap() Map {

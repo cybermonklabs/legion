@@ -87,6 +87,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			return streamCreateUnconfirmed, err
 		}
 		outcome, err = sentAgain(ctx, logger, create, send)
+		acknowledged := err == nil
 		switch {
 		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
@@ -105,7 +106,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		default:
 			err = namedRequest(create, refusedSettings(err, nil, &nats.StreamConfig{Replicas: config.Replicas}))
 		}
-		if err != nil && unread.Load() {
+		if err != nil && (acknowledged || unread.Load()) {
 			err = fmt.Errorf("%w: %w", err, ErrStreamCreateSent)
 		}
 		created = err == nil
@@ -171,9 +172,9 @@ func streamNotFound(err error) bool {
 	return errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }
 
-func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
+func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string, each func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
 	stream := "KV_" + bucket
-	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	info, err := readAgainEach(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), each, func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
 	eventline.APIError("readBucketStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("raise %s: %w", stream, err)
@@ -296,7 +297,7 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 	ctx, cancel := hangGuard(ctx, startHangGuard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
-	js = readsRefusals(conn, js)
+	js = readsRefusals(conn, namedJetStream(conn, js))
 	logger := loggerOwning(conn)
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
