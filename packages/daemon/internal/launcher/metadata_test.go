@@ -635,7 +635,9 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 		{"the identity provider alone", issuePod, func(c *Config) { c.Metadata.WorkloadPool = "" }, "launcher: the metadata endpoint is named in part: no --metadata-workload-pool"},
 		{"a gVisor pod", issuePod, func(c *Config) { c.MicroVM = false }, "launcher: the metadata endpoint serves a microVM's pod: it needs --microvm"},
 		{"the controller's pool alone", controllerPod, func(c *Config) { c.Metadata.IdentityProvider = "" }, "launcher: the metadata endpoint is named in part: no --metadata-identity-provider"},
-		{"a launcher without a roles directory", issuePod, func(c *Config) { c.RolesDir, c.Roles, c.Token, c.Role, c.PrivateDir = "", nil, "token", "tester", "/private" }, "launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir"},
+		{"a launcher without a roles directory", issuePod, func(c *Config) {
+			c.RolesDir, c.Roles, c.Token, c.Role, c.PrivateDir = "", nil, "token", "tester", "/private"
+		}, "launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir"},
 		{"a gVisor controller pod", controllerPod, func(c *Config) { c.MicroVM = false }, "launcher: the metadata endpoint serves a microVM's pod: it needs --microvm"},
 	} {
 		cfg := tc.pod()
