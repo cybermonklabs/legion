@@ -168,9 +168,9 @@ if [[ -s $scratch/changed ]]; then
   graph_for_head=$scratch/candidate.rules
   graph_for_base=$scratch/comparison.rules
   base_tree=$scratch/base-tree
-  git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
   own_trees+=("$head_tree")
-  git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
   own_trees+=("$base_tree")
   base_bazel=$scratch/base-bazel
   printf 'common "--repo_contents_cache=%s"\n' "$scratch/base-repo-contents" > "$scratch/base.bazelrc"
@@ -274,9 +274,11 @@ readonly new_findings
 candidate_matches_head() {
   local extra
   [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
-    git diff --quiet "$head" -- &&
-    extra=$(git ls-files --others --exclude=node_modules --exclude=/.jj --exclude=/.worktrees \
-      --exclude='**/__pycache__/*.pyc') && [[ -z $extra ]]
+    git ls-files -v | LC_ALL=C awk '!/^H / { exit 1 }' &&
+    git ls-files -z | git check-attr -z --stdin --all | LC_ALL=C awk -v RS='\0' 'NR % 3 == 2 && $0 == "filter" { exit 1 }' &&
+    git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true diff --quiet "$head" -- &&
+    extra=$(git ls-files --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/) &&
+    [[ -z $extra ]]
 }
 
 candidate_scratch=$(mktemp -d)
