@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -152,6 +154,17 @@ func readsRestriction(query pgx.TraceQueryStartData) bool {
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
 
+type silentDatabase struct{ silent atomic.Bool }
+
+func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if database.silent.Load() && (readsRestriction(query) || strings.Contains(query.SQL, "SessionContentClause")) {
+		<-ctx.Done()
+	}
+	return ctx
+}
+
+func (*silentDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func issueMark(login string) model.Event {
 	project := "OPEN"
 	return model.Event{ProjectKey: &project, Type: model.UserStateUpdatedEventType, Payload: model.UserStateEventPayload{Login: login, Changed: []string{"pinned"}}}
@@ -160,6 +173,10 @@ func issueMark(login string) model.Event {
 func threadMark(login string) model.Event {
 	project := "OPEN"
 	return model.Event{ProjectKey: &project, Type: model.UserThreadStateUpdatedEventType, Payload: model.UserThreadStateEventPayload{Login: login}}
+}
+
+func commentPayload(body string) model.CommentEventPayload {
+	return model.CommentEventPayload{Comment: model.Comment{Body: body}}
 }
 
 func directMessage(agent, body string) model.Event {
@@ -182,14 +199,14 @@ func (rig *privacyRig) everyKind() []writtenEvent {
 		return model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: login, SessionID: agent}}
 	}
 	return []writtenEvent{
-		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: map[string]any{"body": "hello"}}, true, true},
-		{"a comment on a hidden issue", model.Event{IssueKey: vault, Type: "comment.created", Payload: map[string]any{"body": vaultWords}}, false, false},
-		{"a hidden child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *vault, "to": vaultWords}}, false, false},
-		{"a public child of a hidden issue", model.Event{IssueKey: vault, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": vaultWords}}, false, false},
-		{"a public child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"child_key": *open, "to": "done"}}, true, true},
-		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: map[string]any{"to": vaultWords}}, false, false},
-		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *vault, "check_issue": *open, "surface": vaultWords}}, false, false},
-		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: map[string]any{"issue": *open, "check_issue": *open}}, true, true},
+		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: commentPayload("hello")}, true, true},
+		{"a comment on a hidden issue", model.Event{IssueKey: vault, Type: "comment.created", Payload: commentPayload(vaultWords)}, false, false},
+		{"a hidden child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: *vault, To: vaultWords}}, false, false},
+		{"a public child of a hidden issue", model.Event{IssueKey: vault, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: *open, To: vaultWords}}, false, false},
+		{"a public child of a public issue", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: *open, To: "done"}}, true, true},
+		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{To: vaultWords}}, false, false},
+		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *vault, CheckIssue: *open, Role: vaultWords}}, false, false},
+		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openAgent, "hello"), true, false},
@@ -292,10 +309,59 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 	}
 }
 
+func TestTheFeedKeepsBackWhatTheRowRuleKeepsForReadersOfEveryProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	const ask = "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a12"
+	apitest.SeedAsk(t, rig.Database, rig.public, ask, "Which one?")
+	since := apitest.EventHead(t, rig.Database)
+	unjudged := []string{"issue.unjudged", "message.unjudged"}
+	rows, err := rig.Database.Pool.Query(t.Context(), `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, 1000 + n, kind, '{"kind": "user", "id": "alice"}'::jsonb,
+			case when kind like 'ask.%' then jsonb_build_object('id', $6::text) else '{}' end, false
+		from unnest($2::text[]) with ordinality as named(kind, n)
+		union all
+		select null, 1000, $3, '{"kind": "user", "id": "alice"}', jsonb_build_object('target', $4::text), false
+		returning id, type, coalesce($5 = any(target_project_keys), true)
+	`, rig.public, append(slices.Clone(contracts.DispatchEventTypes), unjudged[0]), unjudged[1], "session:"+openAgent, store.EveryProjectTarget, ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[int64]string{}
+	var id int64
+	var kind string
+	var everyProject bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &kind, &everyProject}, func() error {
+		if everyProject {
+			kept[id] = kind
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stored := slices.Collect(maps.Values(kept)); !slices.Contains(stored, unjudged[0]) || !slices.Contains(stored, unjudged[1]) {
+		t.Fatalf("the row rule keeps events of the types %v for readers of every project, want %v among them", stored, unjudged)
+	}
+	pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol)}
+	for _, page := range pages {
+		page.subscribe(t, &since)
+	}
+	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+	for login, page := range pages {
+		got := page.through(t, last)
+		for id, kind := range kept {
+			if gets := slices.Contains(got, id); gets != (login == bob) {
+				t.Errorf("%s got the %s that the row rule keeps for readers of every project: %t, want that for bob alone", login, kind, gets)
+			}
+		}
+	}
+}
+
 func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 	t.Parallel()
 	comment := func(rig *privacyRig) model.Event {
-		return model.Event{IssueKey: &rig.vault, Type: "comment.created", Payload: map[string]any{"body": vaultWords}}
+		return model.Event{IssueKey: &rig.vault, Type: "comment.created", Payload: commentPayload(vaultWords)}
 	}
 	conversation := func(*privacyRig) model.Event { return directMessage(openAgent, vaultWords) }
 	for _, tc := range []struct {
@@ -545,19 +611,15 @@ func TestAHiddenAgentOpensOnceItsReaderMaySeeIt(t *testing.T) {
 
 func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	t.Parallel()
-	gate := storetest.NewStatementGate()
-	rig := newPrivacyRig(t, gate, true)
+	database := &silentDatabase{}
+	rig := newPrivacyRig(t, database, true)
 	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
 	rig.Sockets(t, 1)
 	rig.passAccessRefresh(t)
 	rig.openAgentView(t, client, vaultAgent)
 	lost := rig.fake.Now()
 	rig.unlist(t, access.PrincipalPerson, bob)
-	gate.Arm(readsRestriction, func(ctx context.Context, _ *pgx.Conn) {
-		gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "SessionContentClause") },
-			func(ctx context.Context, _ *pgx.Conn) { <-ctx.Done() })
-		<-ctx.Done()
-	})
+	database.silent.Store(true)
 	for _, step := range []struct {
 		what  string
 		after time.Duration

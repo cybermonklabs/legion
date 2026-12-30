@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -246,11 +247,14 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
 
-var liveEventVisibleSQL = `(case when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
+var liveEventOfEveryProjectSQL = access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
+	access.EveryProjectClause(liveEventReaderSQL) + `)`
+
+var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") + ` then ` + liveEventOfEveryProjectSQL + `
+	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
 	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
-	else ` + access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
-	access.EveryProjectClause(liveEventReaderSQL) + `) end)`
+	else ` + liveEventOfEveryProjectSQL + ` end)`
 
 func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, error) {
 	caller, _ := model.SocketReader(d.ctx)
@@ -319,6 +323,9 @@ const (
 var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThreadStateUpdatedEventType}
 
 func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
+	if !store.JudgesEventType(event.Type) {
+		return eventAsked
+	}
 	switch event.Type {
 	case wireevents.GitHubRepositoryInvalidatedEvent:
 		return eventSeen

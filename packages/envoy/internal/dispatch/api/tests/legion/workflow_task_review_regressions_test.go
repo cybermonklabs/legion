@@ -1171,6 +1171,14 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 				checkAuthors(t, path, versions, local, control.Payload.Version.Authors)
 			}
 
+			t.Run("v1 project artifacts", func(t *testing.T) {
+				path := "/api/v1/projects/" + sourceProject + "/artifacts"
+				rows := apitest.DecodeBody[[]artifactAttributionRead](t, read(t, path))
+				plan := findArtifact(t, rows, document.ID)
+				checkPlanAuthors(t, path, plan.Versions)
+				checkCreator(t, findArtifact(t, rows, note.ID).Artifact, note.ID, wantNoteCreator)
+			})
+
 			for _, readForm := range []struct{ name, query string }{
 				{"v1 issue artifacts default", ""},
 				{"v1 issue artifacts latest", "?versions=latest"},

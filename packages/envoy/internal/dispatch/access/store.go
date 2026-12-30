@@ -115,7 +115,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), and never a row lock on projects (the code-rule analyzer ownerlocks). It
+// (store.LockOwner), and never a row lock on projects. It
 // answers the project's owner as tx reads it in the statement after that lock, nil for a project
 // with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
 // group are sound only after it. The record of a removal's machine-login revocation
@@ -768,30 +768,34 @@ end
 // A committed change announces itself on events.SessionAccessChannel.
 func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := store.ExecLockWait(ctx, tx, `
-			with person_locked as (
-				select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
-			)
-			select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked
-		`, session, login, accessrule.SessionOwnerLock); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
-			with written as (
-				insert into session_owners (session_id, login, first_at)
-				select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
-				from (`+newestSessionOwners("$1")+`) newest
-				having not coalesce(bool_and(login = $2), false)
-				returning 1
-			)
-			select `+events.AnnounceSessionAccess+` from written
-		`, session, login)
-		return err
+		return tieSession(ctx, tx, session, login)
 	})
 	if err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
+}
+
+func tieSession(ctx context.Context, tx pgx.Tx, session, login string) error {
+	if err := store.ExecLockWait(ctx, tx, `
+		with person_locked as (
+			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
+		)
+		select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked
+	`, session, login, store.SessionOwnerLock); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		with written as (
+			insert into session_owners (session_id, login, first_at)
+			select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+			from (`+newestSessionOwners("$1")+`) newest
+			having not coalesce(bool_and(login = $2), false)
+			returning 1
+		)
+		select `+events.AnnounceSessionAccess+` from written
+	`, session, login)
+	return err
 }
 
 // newestSessionOwners selects the newest session_owners rows, login and first_at, of the session

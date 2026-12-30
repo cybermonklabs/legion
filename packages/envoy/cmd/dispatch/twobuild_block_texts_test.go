@@ -85,8 +85,8 @@ func (h *blockHistory) requireRead(t *testing.T, p *dispatchProcess, reader stri
 
 // TestTwoBuildsSaveTheBlocksOfADocumentInTurn: the previous release writes a block's text to the
 // table and this build writes it through document_block_text_store. Each build saves, changes,
-// removes and restores the block after the other, and both read each version's text. Then the table
-// takes the view's name and column, as a later release gives it, and this build still saves.
+// removes and restores the block after the other, and both read each version's text. Then the table's
+// column takes the name that it has in the view, as a later release gives it, and this build still saves.
 func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -120,13 +120,8 @@ func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 
 	previous.Terminate(t)
 	previous.WaitExit(t, "SIGTERM")
-	if _, err := builds.database.Pool.Exec(testwait.Context(t), `
-		begin;
-		drop view document_block_text_store;
-		alter table document_block_texts rename to document_block_text_store;
-		alter table document_block_text_store rename column text to kept_text;
-		commit`); err != nil {
-		t.Fatalf("give the table the name and the column of the view: %v", err)
+	if _, err := builds.database.Pool.Exec(testwait.Context(t), `alter table document_block_texts rename column text to kept_text`); err != nil {
+		t.Fatalf("give the table's column its name in the view: %v", err)
 	}
 	var history blockHistory
 	for _, words := range []string{"Saved after the rename.", "Changed after the rename.", removedBlock, "Restored after the rename."} {
