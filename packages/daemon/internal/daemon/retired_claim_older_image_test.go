@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -16,14 +17,14 @@ import (
 func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemonsContract(t *testing.T) {
 	t.Parallel()
 	pinned := config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
-	rig := newIdleWakeRigWith(t, idleRigOptions{
+	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			cfg.Runtime.Kubernetes.Plugins = &pinned
 			cfg.ProbeInterval = time.Second
 		},
 		Clock:       supervise.RealClock{},
 		orphanSweep: time.Hour,
-	}, nil, "older")
+	}, idleRigSeed{name: "older", roles: []claim.Role{claim.RoleImplementer}, withoutTask: true})
 	issue := rig.issue("older")
 	token := rig.token(issue)
 	defer func() {
@@ -32,10 +33,15 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		}
 	}()
 
+	start := api.SpawnRequest{Tree: issue.tree, Issue: issue.key, Role: issue.role, Task: "Stand by for further instructions."}
+	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims", start, true); status != http.StatusOK {
+		t.Fatalf("the operator's spawn of %s answered %d %s, want 200", token, status, body)
+	}
+
 	var registered api.OperatorClaim
-	idleRigEventually(t, "the implementer of "+issue.key+" idle on this daemon's contract, holding nothing but the task launch it took", func() bool {
+	idleRigEventually(t, "the implementer of "+issue.key+" idle on this daemon's contract, holding no task", func() bool {
 		registered = rig.api.claim(token)
-		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && rig.tookItsDelivery()(registered) &&
+		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && registered.Pending == nil &&
 			registered.PluginContract == api.DaemonAPIVersion()
 	})
 
@@ -50,10 +56,16 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	}
 
 	var relaunched idleRigRegistration
+	var accepted api.OperatorClaim
 	idleRigEventually(t, "a process of "+string(token)+" after generation "+strconv.FormatUint(registered.Generation, 10)+" to register", func() bool {
+		current := rig.api.claim(token)
+		if current.Generation <= registered.Generation || !idleRigWorking(current) {
+			return false
+		}
 		for _, registration := range rig.agents.role(issue.key, string(issue.role)).Registrations {
-			if registration.Generation > registered.Generation {
+			if registration.Generation == current.Generation {
 				relaunched = registration
+				accepted = current
 				return true
 			}
 		}
@@ -66,9 +78,9 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	if starts := rig.pods.starts(issue.pod); starts != 1 {
 		t.Fatalf("%s's pod was started %d times, want once: the relaunch keeps the pod an older release made", issue.key, starts)
 	}
-	if relaunched.Contract != api.DaemonAPIVersion() {
-		t.Fatalf("the relaunched process (generation %d) registered on contract %d, want this daemon's %d: its agent command %q loads the older image's pi-legion, which declares %d",
-			relaunched.Generation, relaunched.Contract, api.DaemonAPIVersion(), relaunched.Agent, older)
+	if relaunched.Contract != api.DaemonAPIVersion() || accepted.PluginContract != api.DaemonAPIVersion() {
+		t.Fatalf("the relaunched process (generation %d) sent contract %d and the daemon recorded %d, want both %d: its agent command was %q, and the older image declares %d",
+			relaunched.Generation, relaunched.Contract, accepted.PluginContract, api.DaemonAPIVersion(), relaunched.Agent, older)
 	}
 	agent := relaunched.Agent
 	if len(agent) < 3 || agent[0] != "/bin/sh" || agent[1] != "-c" {

@@ -49,23 +49,22 @@ func TestAVerifyingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T
 
 func testWaitingProductionChecker(t *testing.T, standing string) {
 	t.Helper()
-	var names []string
-	plans := map[string]idleRigPlan{}
+	var seeds []idleRigSeed
+	roles := []claim.Role{claim.RoleImplementer}
 	parents := map[string]string{}
 	if standing == "done" {
-		names = append(names, "running-tree")
+		seeds = append(seeds, idleRigSeed{name: "running-tree", roles: roles, withoutTask: true})
 	}
 	for _, ending := range []string{"pending", "pass", "fail"} {
 		name := standing + "-" + ending
-		names = append(names, name)
-		plans[name] = idleRigPlan{TakeTurn: true}
+		seeds = append(seeds, idleRigSeed{name: name, roles: roles, withoutTask: true})
 		if standing == "done" {
 			parents[name] = "running-tree"
 		}
 	}
 	clock := &checkerWaitClock{}
 	var board *scratchDispatch
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleRigWith(t, idleRigOptions{Clock: clock, Parents: parents, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
@@ -81,9 +80,10 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				t.Fatalf("Dispatch made %s, want the rig's issue %s", made.Key, issue.key)
 			}
 		}
-	}}, plans, names...)
+	}}, seeds...)
 	cases := rig.issues
 	if standing == "done" {
+		rig.awaitChildrenWait(cases[0], cases[1:])
 		cases = cases[1:]
 	}
 
