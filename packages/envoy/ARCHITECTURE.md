@@ -47,6 +47,7 @@ The three share one module, which pins their dependency versions, and one image;
   It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   Git fetches no object from one object format into another, so a run reads its origin's format before it fetches: it replaces a kept clone of another format and refuses an origin that names no ref.
   After a repository's first run, it reads pull request facts from the event store alone.
+  `event-jobs merge-proofs-job` replaces a kept clone of another object format in the same way, and takes the format from the commit that its walk starts after.
 
 - `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
   It compares first-parent commits of each bound default branch through the tip of its last successful `git-facts` run.

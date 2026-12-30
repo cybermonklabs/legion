@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var maintainEvery int64 = 32768
@@ -105,17 +107,6 @@ func (r *repository) objectFormat() string {
 		return *format
 	}
 	return "sha1"
-}
-
-func objectFormatOf(sha string) string {
-	switch {
-	case !shaRule.MatchString(sha):
-		return ""
-	case len(sha) == 64:
-		return "sha256"
-	default:
-		return "sha1"
-	}
 }
 
 type gitRunner struct {
@@ -371,17 +362,12 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
-	if r.gitSpace != nil {
-		if err := r.gitSpace(); err != nil {
-			if !r.maintaining.Load() && r.storeOver() {
-				r.startMaintenance(ctx)
-			}
-			return false, err
-		}
+	if err := r.refuseWithoutSpace(ctx); err != nil {
+		return false, err
 	}
 	named := ""
 	for _, sha := range shas {
-		if named = objectFormatOf(sha); named != "" {
+		if named = commitid.FormatName(sha); named != "" {
 			break
 		}
 	}
@@ -463,11 +449,29 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-func (r *repository) create(ctx context.Context, named string) error {
+func (r *repository) refuseWithoutSpace(ctx context.Context) error {
+	if r.gitSpace == nil {
+		return nil
+	}
+	err := r.gitSpace()
+	if err != nil && !r.maintaining.Load() && r.storeOver() {
+		r.startMaintenance(ctx)
+	}
+	return err
+}
+
+func (r *repository) makeDirs() error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the worker's git directories: %w", err)
 		}
+	}
+	return nil
+}
+
+func (r *repository) create(ctx context.Context, named string) error {
+	if err := r.makeDirs(); err != nil {
+		return err
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
 		if r.format.Load() == nil {
@@ -1080,7 +1084,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 				return false, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
 			}
 			tree := strings.TrimSpace(string(out))
-			if !shaRule.MatchString(tree) {
+			if !commitid.Valid(tree) {
 				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
 			}
 			return tree != commit[1], nil
@@ -1178,7 +1182,7 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 		return nil, err
 	}
 	hash := strings.TrimSpace(string(out))
-	if !shaRule.MatchString(hash) {
+	if !commitid.Valid(hash) {
 		return nil, fmt.Errorf("git pack-objects named no pack it wrote: %q", hash)
 	}
 	name := "pack-" + hash
@@ -1327,7 +1331,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
 	cmd.Dir = g.dir
 	cmd.WaitDelay = gitWaitDelay
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(g.repo.home), "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
 		env = append(env, "GIT_OBJECT_DIRECTORY="+g.repo.store(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(g.repo.dir, "objects"))
 	}
