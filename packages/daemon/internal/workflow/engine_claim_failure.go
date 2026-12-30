@@ -161,6 +161,27 @@ func (e *Engine) RetryFailedChildArchitect(ctx context.Context, tx pgx.Tx, key s
 	return err
 }
 
+// RetryFailedChildArchitectOf queues the retry of a member's failed architect when the member's tree runs again.
+func (e *Engine) RetryFailedChildArchitectOf(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if !record.WantsChildArchitect(issue) {
+		return nil
+	}
+	owner, err := record.OwnerClaim(issue)
+	if err != nil {
+		return err
+	}
+	held, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
+	if err != nil || held.Claim == nil || held.Claim.State != supervise.StateFailed {
+		return err
+	}
+	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, held.Claim.Launch)
+	if err != nil || !wanted {
+		return err
+	}
+	_, err = e.queueFailedChildArchitect(ctx, tx, issue, run)
+	return err
+}
+
 func (e *Engine) failedChildArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) (record.RoleRun, bool, error) {
 	if !record.WantsChildArchitect(issue) {
 		return record.RoleRun{}, false, nil
