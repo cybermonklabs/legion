@@ -264,9 +264,9 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	})
 	service := &Service{srv: newRoomServer(websocket.NewServer()), persistence: NewPgVersioned(database)}
 	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
-	var fork *crdt.Doc
 	var err error
-	forked := allocated(func() { fork, err = service.coldFork(context.Background(), write, historyHead{head: versions}, 0) })
+	forked := allocated(func() { err = service.coldFork(context.Background(), write, historyHead{head: versions}, 0) })
+	fork := write.private
 	if err != nil || fork == nil || !write.cold {
 		t.Fatalf("fork the stored document: %v (cold %t)", err, write.cold)
 	}
