@@ -92,15 +92,14 @@ func TestTheBlockTextMigrationsGiveOneSchemaBeforeAndAfterRowSecurity(t *testing
 		store           *Store
 		artifact, block string
 	}{{late, artifact, "before"}, {late, artifact, "after"}, {inOrder, inOrderArtifact, "after"}} {
-		var project *string
-		var text string
-		if err := saved.store.Pool.QueryRow(ctx, `select t.project_key, h.text from document_block_texts t
+		var project, text string
+		if err := saved.store.Pool.QueryRow(ctx, `select coalesce(t.project_key, 'none'), h.text from document_block_texts t
 			join document_block_history h using (artifact_id, block_id, version)
 			where t.artifact_id = $1 and t.block_id = $2`, saved.artifact, saved.block).Scan(&project, &text); err != nil {
 			t.Fatal(err)
 		}
-		if project == nil || *project != "RANGE" || text != saved.block {
-			t.Errorf("the block saved %s them reads project %v and text %q, want RANGE and %q", saved.block, project, text, saved.block)
+		if project != "RANGE" || text != saved.block {
+			t.Errorf("the block saved %s them reads project %s and text %q, want RANGE and %q", saved.block, project, text, saved.block)
 		}
 	}
 }
