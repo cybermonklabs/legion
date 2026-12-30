@@ -533,7 +533,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 			return ok
 		}
-		if operationRefused() || !readAgain() {
+		if (request.Path == "/graphql" && operationRefused()) || !readAgain() {
 			return
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
