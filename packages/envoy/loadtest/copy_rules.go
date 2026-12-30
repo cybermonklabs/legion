@@ -274,9 +274,10 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"kind", "execution_model", "end_result"},
 		PKCols:       []string{"issue_key", "run_id", "launch"},
 		NoEventIDCols: map[string]string{
-			"launch":   "the run's launch number, counted within the run",
-			"place":    "the launched task's place in its plan",
-			"start_no": "the step's start number, counted within its task",
+			"launch":             "the run's launch number, counted within the run",
+			"place":              "the launched task's place in its plan",
+			"start_no":           "the step's start number, counted within its task",
+			"readiness_revision": "the readiness revision of its task's slot that a task's launch was confirmed at, a count",
 		},
 		EventBoundaryCols: []string{
 			"team_lifecycle_event_id",
@@ -302,8 +303,12 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"verdict", "state", "task_decision"},
 		PKCols:       []string{"id"},
 		NoEventIDCols: map[string]string{
-			"return_to": "the plan place a returned report sends its run back to",
-			"rating":    "the report's rating, from 1 to 5",
+			"return_to":               "the plan place a returned report sends its run back to",
+			"rating":                  "the report's rating, from 1 to 5",
+			"check_serial":            "the issue's serial (its count of check.state_changed events) that the report's decision read, a count",
+			"pull_repository_id":      "GitHub's id of the reported pull request's repository",
+			"pull_request_id":         "GitHub's id of the reported pull request",
+			"review_check_generation": "the generation of the reviewed head's CI evidence (ci_head_evidence), a count",
 		},
 		Why: "each issue's run reports belong to that issue's replica, each naming its replica's launch, earlier receipt and handoff",
 	},
@@ -3086,6 +3091,10 @@ var copyRules = map[string]copyTableRule{
 				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
 			)
 		)`,
+		NoEventIDCols: map[string]string{
+			"generation": "how many times the document's stored history was pruned, rebuilt or deleted, a count",
+			"head":       "the version the document's stored history stands at",
+		},
 		Why: "live room state follows its artifact and is reconciled after reseeding; removal tombstones without artifacts remain once",
 	},
 	"issue_close_requests": {
@@ -3098,7 +3107,11 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"children"},
 		MetaTextCols: []string{"outcome", "code"},
 		PKCols:       []string{"issue_key", "request_id"},
-		Why:          "each issue's durable close answer, retaining its request identity and child references within its replica",
+		NoEventIDCols: map[string]string{
+			"expected_revision": "the issue's workflow revision that the close request named, a count",
+			"revision":          "the issue's workflow revision that the answer read, a count",
+		},
+		Why: "each issue's durable close answer, retaining its request identity and child references within its replica",
 	},
 	"project_repository_ids": {
 		Table:         copyRuleGlobal,
@@ -3138,6 +3151,11 @@ var copyRules = map[string]copyTableRule{
 		IDCols:   []string{"reported_sha", "head_sha", "merge_sha"},
 		UUIDCols: []string{"accepted_attempt", "accepted_report"},
 		PKCols:   []string{"repo", "reported_sha", "head_sha", "merge_sha", "accepted_attempt", "repository_id", "pull_number", "accepted_report", "pull_request_id"},
+		NoEventIDCols: map[string]string{
+			"repository_id":   "GitHub's id of the repository, 0 where the read named none",
+			"pull_number":     "GitHub's number of the pull request in its repository, 0 where the read named none",
+			"pull_request_id": "GitHub's id of the pull request, 0 where the read named none",
+		},
 		ReplicaWhere: `loadtest_copy.uid(t.accepted_attempt, $1) <> t.accepted_attempt
 			or loadtest_copy.uid(t.accepted_report, $1) <> t.accepted_report`,
 		PrivateScrubWhere: `exists (select from workflow_run_reports r join issues i on i.key = r.issue_key
@@ -3152,7 +3170,10 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:    []string{"id", "ask_id"},
 		EventIDCols: []string{"declaration_event", "acknowledged_event"},
 		PKCols:      []string{"issue_key", "id"},
-		Why:         "each issue's declared people wait, naming its own ask revision and events",
+		NoEventIDCols: map[string]string{
+			"ask_revision": "the revision of the ask that the wait is for, counted within the ask",
+		},
+		Why: "each issue's declared people wait, naming its own ask revision and events",
 	},
 	"workflow_plan_cancellation_answers": {
 		Table:        copyRuleReplicate,
@@ -3167,6 +3188,9 @@ var copyRules = map[string]copyTableRule{
 			  and owner.kind = 'part_of' and owner.to_kind = 'issue' and owner.asserted
 			  and (i.project_key = any($1::text[]) or exists (select from graph_nodes n
 			      where n.kind = 'issue' and n.id = i.key and n.visibility = 'author')))`,
+		NoEventIDCols: map[string]string{
+			"plan_version": "the version of the plan that the answer is for, counted within the plan",
+		},
 		Why: "each plan's durable cancellation answer and the events committed with it, beside the replica's plan",
 	},
 	"workflow_run_report_acceptances": {
@@ -3208,6 +3232,9 @@ var copyRules = map[string]copyTableRule{
 		IDCols:      []string{"task_key", "task_id", "fix_check"},
 		TextCols:    []string{"task"},
 		PKCols:      []string{"issue_key", "id"},
+		NoEventIDCols: map[string]string{
+			"plan_version": "the version of the plan that the attempt took its task from, counted within the plan",
+		},
 		Why: "each immutable task attempt belongs to its replica's team, plan and previous attempt; its task's team_issue, which bounds the launches of the attempt " +
 			"(record_launch_team_lifecycle), and child_issue stay issue keys in a private attempt, and each replica's name its own issues",
 	},
@@ -3232,7 +3259,10 @@ var copyRules = map[string]copyTableRule{
 		IDCols:      []string{"head", "check_id", "ci_result_id", "log_url"},
 		TextCols:    []string{"job_name"},
 		PKCols:      []string{"issue_key", "source", "repo", "head", "check_id"},
-		Why:         "each recorded CI failure binds its replica's source and fix attempts to their failure round",
+		NoEventIDCols: map[string]string{
+			"serial": "the issue's serial (its count of check.state_changed events) that carried the failure, a count",
+		},
+		Why: "each recorded CI failure binds its replica's source and fix attempts to their failure round",
 	},
 	"workflow_task_defects": {
 		Table:       copyRuleReplicate,
@@ -3310,7 +3340,10 @@ var copyRules = map[string]copyTableRule{
 		IDCols:      []string{"task_key", "task_id", "archive"},
 		TextCols:    []string{"cancel_reason"},
 		PKCols:      []string{"issue_key", "task_key"},
-		Why:         "each issue's task custody and retained result, naming attempts within its own replica",
+		NoEventIDCols: map[string]string{
+			"readiness_revision": "how many times the slot's readiness changed, a count",
+		},
+		Why: "each issue's task custody and retained result, naming attempts within its own replica",
 	},
 	"workflow_task_take_requests": {
 		Table:       copyRuleReplicate,
@@ -3319,7 +3352,10 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:    []string{"request_id", "team_run", "attempt"},
 		IDCols:      []string{"task_key"},
 		PKCols:      []string{"issue_key", "request_id"},
-		Why:         "each durable task-take answer, with a separate request identity and attempt in its replica",
+		NoEventIDCols: map[string]string{
+			"readiness_revision": "the readiness revision of the slot that the take named, a count",
+		},
+		Why: "each durable task-take answer, with a separate request identity and attempt in its replica",
 	},
 	"workflow_task_waits": {
 		Table:       copyRuleReplicate,
