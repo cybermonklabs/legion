@@ -72,6 +72,7 @@ func (r *runner) prompt(t *turn) {
 		r.watchForPrompt(t)
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
+		r.forget(t, t.message, true)
 	}
 	r.notify()
 	r.mu.Unlock()
@@ -371,13 +372,12 @@ func (r *runner) cancelOnce(session *acpclient.Session, t *turn) bool {
 func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 	r.mu.Lock()
 	took, looked := slices.Clone(t.took), t.message == "" || t.shown
-	ran := t.ending != nil && t.ending.Reason != launcherwire.EndReasonInterrupted && r.commands[commandIn(t.blocks)]
 	r.mu.Unlock()
 	switch {
 	case looked:
 		return t.message != "", true
-	case ran:
-		return r.prove(t.id, written{Conversation: t.conversation, Delivery: t.message}, Sought{}), true
+	case r.ranCommand(t, false):
+		return r.provePrompt(t), true
 	}
 	if len(took) == 0 {
 		message := r.journal.Message(t.message)
@@ -395,6 +395,20 @@ func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 	}), false
 }
 
+func (r *runner) ranCommand(t *turn, unlisted bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name := commandIn(t.blocks)
+	if name == "" || t.ending == nil || t.ending.Reason == launcherwire.EndReasonInterrupted {
+		return false
+	}
+	return r.commands[name] || unlisted && (len(t.took) > 0 || t.ending.Reason == launcherwire.EndReasonCompleted)
+}
+
+func (r *runner) provePrompt(t *turn) bool {
+	return r.prove(t.id, written{Conversation: t.conversation, Delivery: t.message}, Sought{})
+}
+
 func (r *runner) prove(id string, message written, sought Sought) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -404,7 +418,7 @@ func (r *runner) prove(id string, message written, sought Sought) bool {
 		return false
 	}
 	for _, t := range []*turn{r.turn, r.unshown[message.Delivery]} {
-		if t != nil && t.id == id {
+		if t != nil && t.id == id && t.message == message.Delivery {
 			t.shown = true
 		}
 	}
@@ -435,6 +449,9 @@ func (r *runner) watchPrompt(t *turn) {
 		}
 		if over {
 			missed++
+		}
+		if missed == missedLooks && r.ranCommand(t, true) && r.provePrompt(t) {
+			return
 		}
 		r.mu.Lock()
 		named, waits := len(t.took) > 0, r.messages[t.message] != nil

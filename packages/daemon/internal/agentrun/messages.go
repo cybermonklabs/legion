@@ -74,6 +74,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		a.mu.Lock()
 		if took {
 			a.messages[m.ID].going = false
+			a.released(t, m.ID)
 			a.hub.Message(m)
 			a.watchers.Go(func() { a.watchMessage(t, m) })
 		} else {
@@ -132,6 +133,15 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 			return "", refusal
 		}
 		return held.turn.stopReason(), nil
+	}
+}
+
+func (r *runner) released(t *turn, id string) {
+	if r.turn != t || t.stopped || !r.journal.Message(id).Dropped {
+		return
+	}
+	if err := r.failure(r.journal.Took(id)); err != nil {
+		r.log.Error("the stop still holds a message that the program took", "message", id, "error", err)
 	}
 }
 
@@ -202,19 +212,42 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 			if late++; late == 1 {
 				wait = firstLook
 			}
-			if late >= missedLooks && r.settle(t, m, read) {
+			if late >= missedLooks && r.settleMessage(t, m, read) {
 				return
 			}
 			most = slowestLate
 		}
-		if backoff.Sleep(r.life, wait) != nil {
+		if late < missedLooks {
+			if backoff.Sleep(r.life, wait) != nil {
+				return
+			}
+		} else if r.turnEnds(wait) {
+			late = 0
+		} else if r.life.Err() != nil {
 			return
 		}
 		wait = min(2*wait, most)
 	}
 }
 
-func (r *runner) settle(t *turn, m acphub.Message, read bool) bool {
+func (r *runner) turnEnds(within time.Duration) bool {
+	ctx, done := context.WithTimeout(r.life, within)
+	defer done()
+	for busy := false; ; {
+		r.mu.Lock()
+		changed, free := r.changed, r.free()
+		r.mu.Unlock()
+		if free && busy {
+			return true
+		}
+		busy = !free
+		if await(ctx, changed) != nil {
+			return false
+		}
+	}
+}
+
+func (r *runner) settleMessage(t *turn, m acphub.Message, read bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {

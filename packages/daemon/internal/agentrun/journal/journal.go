@@ -457,7 +457,8 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 	return begun, err
 }
 
-// Steer saves that the message goes into the turn that runs, before the program gets it.
+// Steer saves that the message goes into the turn that runs, before the program gets it. A message that
+// a stop holds stays held until Took.
 func (j *Journal) Steer(message string) error {
 	return j.change(func(s *state, now time.Time) error {
 		m := s.Messages[message]
@@ -467,7 +468,17 @@ func (j *Journal) Steer(message string) error {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Dropped: m.Dropped, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		return nil
+	})
+}
+
+// Took records that the program took the message of Steer. So a stop from before no longer holds it.
+func (j *Journal) Took(message string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		m := s.Messages[message]
+		m.Dropped = false
+		s.Messages[message] = m
 		return nil
 	})
 }
@@ -562,13 +573,15 @@ func (j *Journal) Stop(turn string) error {
 //
 // The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
 // no answer, and so is a failed one with a new try. The debt ends when a turn that the launcher started
-// completes or fails, when any turn is stopped, and with an end that has the key of a report or a wait.
-// A turn that the program started itself settles nothing otherwise: the debt outlasts its end, and
-// when it fails too, only the time of the new try changes.
+// completes or fails, when any turn is stopped or ends with CodeContextOverflow or CodeModelRefused, and
+// with an end that has the key of a report or a wait. A turn that the program started itself settles
+// nothing otherwise: the debt outlasts its end, and when it fails too, only the time of the new try
+// changes.
 //
 // None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
-// settles a debt only with the key of a report or a wait. It clears the count when it completed and
-// nothing is owed, and otherwise leaves the count and the time of the new try as they were.
+// settles a debt only with the key of a report or a wait, or with one of those two codes. It clears the
+// count when it completed and nothing is owed, and otherwise leaves the count and the time of the new
+// try as they were.
 //
 // Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
 // because the line to the daemon refuses them there.
@@ -616,6 +629,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			s.drop(false)
 		case ending.Error.Code == CodeContextOverflow, ending.Error.Code == CodeModelRefused:
 			s.drop(true)
+			s.Owed = nil
 		}
 		s.owe(open.Kind, end, calls)
 		s.Open = nil

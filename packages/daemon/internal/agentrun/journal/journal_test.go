@@ -878,10 +878,18 @@ func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
 			want("after the turn", tc.after)
 			if tc.then != nil {
 				turn = r.begin("message-3")
+				r.must(r.Steer("message-1"))
 				want("in the next turn", tc.after)
 				tc.then(r, turn)
 			}
 			want("at the end", tc.last)
+			turn = r.begin("message-4")
+			r.must(r.Steer("message-1"))
+			r.must(r.Took("message-1"))
+			want("in a turn that took it", false)
+			r.must(r.Stop(turn))
+			want("in a turn that is stopped", true)
+			r.end(turn, launcherwire.EndReasonStopped)
 			r.begin("message-1")
 			want("in its own turn", false)
 		})
@@ -1079,6 +1087,18 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 		"failed, and the program fails for good": {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed}, owed: "first",
 			retry: Retry{Failures: 2, Due: due}, noCalls: true,
+		},
+		"failed, and the model refuses a turn of the program": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed, Error: TurnError{Code: CodeModelRefused}},
+			retry: Retry{Failures: 2},
+		},
+		"interrupted, and the conversation of the program gets too long": {
+			first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: failed, Error: TurnError{Code: CodeContextOverflow}},
+			retry: Retry{Failures: 1},
+		},
+		"failed, and a compaction gets too long": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed, Error: TurnError{Code: CodeContextOverflow}},
+			retry: Retry{Failures: 1, Due: due},
 		},
 		"failed, and a turn of the program is stopped":            {first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: stopped}},
 		"failed for good, and the program completes a turn":       {first: Ending{Reason: failed}, kind: KindProgram, then: Ending{Reason: completed}},
