@@ -237,6 +237,9 @@ func (s *Service) reforkLiveOperation(ctx context.Context, op *liveOperation) er
 	op.write.releaseFork()
 	op.updates, op.panicked = nil, false
 	fork, err := s.forkLive(ctx, op.write)
+	if errors.Is(err, errForkReleased) && !op.write.finished {
+		fork, err = s.forkFromTransaction(ctx, op.write)
+	}
 	if err != nil {
 		return err
 	}
