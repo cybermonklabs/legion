@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
 import { Chip } from "../../components/Chip";
-import { pageChrome } from "../issue-page/page-structure";
 import type { ComposerKind } from "./composer-model";
 import type { OutlineKind } from "./MentionComposer";
 
@@ -23,7 +22,7 @@ export function OutlineKindChips({
       selected={kind === choice.kind}
     >
       <span aria-hidden="true">{choice.label.mark}</span>
-      <span {...pageChrome}>{choice.label.words}</span>
+      <span data-page-chrome="">{choice.label.words}</span>
     </Chip>
   ));
 }

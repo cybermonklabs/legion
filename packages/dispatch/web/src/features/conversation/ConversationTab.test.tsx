@@ -2743,8 +2743,8 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
     const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
     expect({
       back: back.disabled,
-      reply: within(dialog).getByRole("button", { name: "Reply" }).ariaDisabled === "true",
-    }).toEqual({ back: false, reply: true });
+      reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
+    }).toEqual({ back: false, reply: "true" });
     act(() => field.focus());
 
     await user.keyboard("{Escape}");
@@ -2820,8 +2820,8 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     expect({
       back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
-      reply: within(dialog).getByRole("button", { name: "Reply" }).ariaDisabled === "true",
-    }).toEqual({ back: true, reply: true });
+      reply: within(dialog).getByRole("button", { name: "Reply" }).getAttribute("aria-disabled"),
+    }).toEqual({ back: true, reply: "true" });
     act(() => field.focus());
 
     await user.keyboard("{Escape}");

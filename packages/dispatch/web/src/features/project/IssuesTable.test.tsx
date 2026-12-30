@@ -1607,7 +1607,9 @@ const stripLines = () =>
     .filter((line) => !line.classList.contains("invisible"))
     .map((line) =>
       [...line.classList]
-        .filter((name) => /^(?:[\w-]+:)*(?:h|mt|mb|leading|overflow)-/.test(name))
+        .filter((name) =>
+          /^(?:[\w-]+:)*(?:(?:h|mt|mb|leading|overflow)-|text-(?:xs|sm|lg|xl)$)/.test(name)
+        )
         .sort()
     );
 
@@ -1654,9 +1656,9 @@ test("the status strip keeps each of its lines' heights while the rest of the is
     expect(screen.queryByRole("group", { name: "Issues by status" })).toBeNull();
     const waiting = stripLines();
     expect(waiting).toEqual([
-      ["h-7", "leading-7", "mb-2"],
+      ["h-7", "mb-2", "text-xl"],
       ["h-11", "md:h-7", "touch-floor:h-11"],
-      ["leading-4", "mt-2"],
+      ["mt-2", "text-xs"],
     ]);
     const reserve = {
       cells: [
