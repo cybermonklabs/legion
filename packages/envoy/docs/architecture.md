@@ -3955,7 +3955,12 @@ No path NAKs a message because its exception could not be published. Such a fail
 attempt record the refusal wrote, so an identical redelivery decides the refusal again and
 publishes its exception, where it would otherwise be skipped as already attempted. Role
 exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
-stream captures its lane. Exception topics do not produce further exception events.
+stream captures its lane. Its `Nats-Msg-Id` is made from its own dedupe key, which no other
+exception has. A try that gets no answer, or that no stream takes, as while the stream has no
+leader, is made again under that id, up to three tries in all (`exceptionTries`), so the stream
+stores the exception once. The three share the 5 s that one publish may take (`bus.PublishBound`),
+so a stream that does not answer holds the delivery no longer than one publish would. An exception
+the stream refuses is not sent again. Exception topics do not produce further exception events.
 
 ### Stored notices to a project's daemon
 
