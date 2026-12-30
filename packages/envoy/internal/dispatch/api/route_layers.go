@@ -237,11 +237,11 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	if err != nil || !found || !sees {
 		return layerJudgement{unreadable: true}, err
 	}
-	facts, err := askFacts(ctx, q, step.Path.PathValue("id"))
+	kind, err := askKind(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return layerJudgement{}, err
 	}
-	return layerJudgement{refusal: asking.RefuseApproveOnly(facts.Kind)}, nil
+	return layerJudgement{refusal: asking.RefuseApproveOnly(kind)}, nil
 }
 
 func (*server) judgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {

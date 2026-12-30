@@ -46,7 +46,7 @@ var CloneActorForTest = cloneActor
 // CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
 type CloseDeploySampleForTest struct {
 	Held, Implicit bool
-	Deploys        []displaymodel.Deploy
+	Deploys        []model.Deploy
 }
 
 func closeDeploySampleForTest(reads closeDeployReads, repo string) CloseDeploySampleForTest {
@@ -531,8 +531,6 @@ const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
-
-type StopNoticeForTest = stopNotice
 
 const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 

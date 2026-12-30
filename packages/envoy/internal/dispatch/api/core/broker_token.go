@@ -65,6 +65,18 @@ func (s *Server) refuseMovedSession(ctx context.Context, caller ciphertoken.Call
 	return CheckBrokerSessionAssignment(ctx, s.Deps.System.Pool, caller)
 }
 
+func (s *Server) CallerStillResolves(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); presented {
+		return s.BrokerTokenCheck(r)
+	}
+	_, _, err := s.OptionalActor(WithoutResolvedCaller(r))
+	return err
+}
+
+func WithoutResolvedCaller(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ResolvedCallerKey{}, nil))
+}
+
 func ErrNoBrokerConfigured() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
 }

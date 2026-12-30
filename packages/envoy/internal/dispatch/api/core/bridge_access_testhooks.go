@@ -24,23 +24,7 @@ var AllowedProjectLoginForTest = AllowedProjectLogin
 
 const AskReadersForTest = askReaders
 
-const AuthBrokerTokenForTest = authBrokerToken
-
-const AuthCookieForTest = authCookie
-
-type AuthCredentialForTest = authCredential
-
 const AuthHeaderForTest = authHeader
-
-const AuthIAPForTest = authIAP
-
-const AuthNoneForTest = authNone
-
-const AuthPersonalTokenForTest = authPersonalToken
-
-const AuthServiceTokenForTest = authServiceToken
-
-const AuthSharedTokenForTest = authSharedToken
 
 func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
 
@@ -48,17 +32,13 @@ type AuthTimeFieldsForTest struct {
 	Seconds *metrics.Histogram
 }
 
-type AuthTimeForTest = AuthTime
-
 type AuthTimeKeyForTest = AuthTimeKey
-
-func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
 var AuthTimeNameForTest = (*AuthTime).Name
 
 var AuthTimeObserveForTest = (*AuthTime).Observe
 
-func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
+var AuthTimeSpanForTest = (*AuthTime).Span
 
 func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
 
@@ -80,6 +60,8 @@ func CallerKindFactsNoCredentialOfForTest(v CallerKindFacts) bool { return v.NoC
 
 type ClaimAnswerForTest = ClaimAnswer
 
+const CredentialBrokerTokenForTest = CredentialBrokerToken
+
 const CredentialPersonalTokenForTest = credentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
@@ -87,6 +69,8 @@ const CredentialSharedTokenForTest = credentialSharedToken
 const CredentialSignInForTest = CredentialSignIn
 
 var CurrentSessionMoveForTest = CurrentSessionMove
+
+var DetachedFromForTest = DetachedFrom
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
@@ -244,6 +228,8 @@ var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 var ValidateIssueParentForTest = validateIssueParent
 
 var VerifyServiceTokenForTest = verifyServiceToken
+
+var WithoutAuthTimeForTest = WithoutAuthTime
 
 var WriteBlockedByForTest = writeBlockedBy
 

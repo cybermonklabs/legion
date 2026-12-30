@@ -1005,10 +1005,12 @@ type AskLastReply struct {
 // `ask.answered` settlement appends when a person's edit restores an ask block it retracted:
 // the ask returns to the state it had, and the event records no new answer (an `ask.answered`
 // restore carries the answer given before the retraction, credited to the editor who restored it).
+// NoQuestion marks a payload read from a stored one whose question is absent or null.
 // Under is the canonical dispatch:// address of the node of its issue's conversation tree an
 // `ask.opened` names as the place its ask was written under, and empty on every other event.
 type AskEventPayload struct {
 	Ask
+	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
 	Restored        bool     `json:"restored,omitempty"`
 	Quiet           bool     `json:"quiet,omitempty"`
@@ -1083,8 +1085,13 @@ type AskAnsweredEventPayload struct {
 // near-copy refusal would have stopped it: Past names the issues that refusal named, and is the
 // empty list when the check did not answer. A forced create the refusal would not have stopped
 // carries no Forced at all, so the three states are told apart (dispatch://INFRA-1160/spec#b-r3).
+//
+// NoTitle marks a payload read from a stored one whose title is absent or null, and
+// NoResolvedPriority one that names no resolved_priority at all: null is an issue with none.
 type IssueEventPayload struct {
 	Issue
+	NoTitle            bool `json:"-"`
+	NoResolvedPriority bool `json:"-"`
 	ReferenceChangesPayload
 	Changed                  []string                `json:"changed,omitzero"`
 	Reason                   *string                 `json:"reason,omitempty"`
@@ -1191,9 +1198,11 @@ func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any
 }
 
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made
-// the edit, and what the new question text moved in the reference graph.
+// the edit, and what the new question text moved in the reference graph. NoQuestion marks a payload
+// read from a stored one whose question is absent or null.
 type AskEditEventPayload struct {
 	Ask
+	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
 	Previous        AskEditPrevious `json:"previous"`
 	EditedBy        Actor           `json:"edited_by"`
@@ -1285,7 +1294,7 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 // shows: the labels it selected, ", " between them, then " - " and the text it was given, with
 // either half alone where the other is empty, and nothing where both are. An ask's answer part
 // (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
-// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// event (outbox's payloadSummary) and the Inbox's reply row of an answer (api's answerReplyRows)
 // are each this line. The TypeScript client renders its own copy (askAnswerText in
 // packages/envoy-client/src/ask-answer.ts); the shared cases of
 // testdata/cases/ask-answer-lines.json hold both to the same line.
@@ -1594,40 +1603,18 @@ func (c ReferenceChanges) Truncated() bool {
 	return len(c.TruncatedKinds) > 0
 }
 
-// The three wire keys every event that reports reference changes carries. A typed payload spells
-// them in its struct tags through ReferenceChangesPayload and a map payload through
-// NameReferenceChanges, and model_test.go pins the two spellings together.
-// ReferencesChangedTruncatedKey stays beside the kinds for a reader written before them, which
-// falls back for every kind.
-const (
-	ReferencesChangedKey               = "references_changed"
-	ReferencesChangedTruncatedKey      = "references_changed_truncated"
-	ReferencesChangedTruncatedKindsKey = "references_changed_truncated_kinds"
-)
-
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
 // struct tag, the issue detail's ask rows and the map-shaped event payloads all spell it here,
 // and model/reference_changes_test.go pins the spelling against the struct.
 const ReferencedByCountKey = "referenced_by_count"
 
-// ReferenceChangesPayload is the fields a typed event payload carries, embedded so every payload
-// spells them once.
+// ReferenceChangesPayload is the fields an event payload that reports reference changes carries,
+// embedded so every payload spells them once. ReferencesChangedTruncated stays beside the kinds for a
+// reader written before them, which falls back for every kind.
 type ReferenceChangesPayload struct {
 	ReferencesChanged               []ChangedReference `json:"references_changed,omitempty"`
 	ReferencesChangedTruncated      bool               `json:"references_changed_truncated,omitempty"`
 	ReferencesChangedTruncatedKinds []string           `json:"references_changed_truncated_kinds,omitempty"`
-}
-
-// NameReferenceChanges records what a write moved on a map-shaped event payload, in the same
-// keys the typed payloads carry.
-func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
-	if len(changes.Targets) > 0 {
-		payload[ReferencesChangedKey] = changes.Targets
-	}
-	if changes.Truncated() {
-		payload[ReferencesChangedTruncatedKey] = true
-		payload[ReferencesChangedTruncatedKindsKey] = changes.TruncatedKinds
-	}
 }
 
 // ChangedReference is a node whose inbound reference edges one write moved, addressed the way
@@ -1686,11 +1673,13 @@ func EventBodyWithin(body string, bound int) (string, bool) {
 // CommentEventPayload is the wire payload of comment.* and suggestion.* events:
 // the comment's own fields plus the anchored artifact's name. Comment is
 // embedded so the JSON stays flat, which is the shape every consumer reads.
+// NoBody marks a payload read from a stored one whose body is absent or null.
 // Under is the canonical dispatch:// address of the node of its issue's conversation tree a
 // `comment.created` names as the place its comment was written under, and empty on every
 // other event and on a reply, which its reply fields place.
 type CommentEventPayload struct {
 	Comment
+	NoBody             bool      `json:"-"`
 	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
 
 	BodyTruncated            bool     `json:"body_truncated,omitempty"`
@@ -1739,9 +1728,11 @@ type Message struct {
 // characters, ReplyBody), or the preview of the block it names (ReplyBlock), so a reply can
 // render "re: <preview>" without a second lookup. A reply's message.deleted carries neither
 // preview: no ReplyBody, and the ReplyBlock with its routing fields and no text, since a delete
-// event carries no text of another post.
+// event carries no text of another post. NoBody marks a payload read from a stored one whose body
+// is absent or null.
 type MessageEventPayload struct {
 	Message
+	NoBody        bool   `json:"-"`
 	BodyTruncated bool   `json:"body_truncated,omitempty"`
 	ReplyBody     string `json:"reply_body,omitempty"`
 	ThreadTarget  string `json:"thread_target,omitempty"`
@@ -1756,18 +1747,6 @@ type MessageEventPayload struct {
 type UserAgentStateEventPayload struct {
 	Login     string `json:"login"`
 	SessionID string `json:"session_id"`
-}
-
-// PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
-// /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
-// /api/v2 (api/priorities.go). It names the priority and which of the three writes it was, and
-// carries nothing else: a reader refetches its priorities reads on every write, and on a delete
-// also the work under that priority, the work under none and every issue read or listing whose rows
-// advance it (packages/dispatch/web/src/api/event-refresh.ts). It names no owner, since a priority
-// belongs to no project, so the outbox publishes it nowhere and it never notifies (events.Quiet).
-type PriorityEventPayload struct {
-	ID     string `json:"id"`
-	Change string `json:"change"`
 }
 
 //carry:part priorities_model.go

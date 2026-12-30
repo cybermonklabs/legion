@@ -225,6 +225,7 @@ type TestServerOptions struct {
 	DashboardAssets        core.DashboardAssets
 	Relay                  bool
 	Metrics                *metrics.Registry
+	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
@@ -462,6 +463,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
+	}
+	if options.Serve != nil {
+		return options.Serve(served), database, deps, served
 	}
 	return mux, database, deps, served
 }

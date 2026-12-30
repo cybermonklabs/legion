@@ -50,6 +50,7 @@ func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
 // the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
 func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	kind, err := access.MemberKind(ctx, database.Pool, login)
 	return kind == model.MemberRestricted, err
 }
@@ -191,9 +192,6 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	r = core.RequestWithViewer(r, reader.actor)
 	viewer, err := s.RequestViewer(r.Context())
 	if err != nil {
-		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
-			return r, model.Viewer{}, false, socketCheckRefusal(ended)
-		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer})), viewer, true, nil
