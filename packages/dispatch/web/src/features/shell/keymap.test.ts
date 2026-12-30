@@ -345,6 +345,60 @@ test("a key that does not continue the chord is read afresh on its own", () => {
   expect(keymap.pending()).toBe("");
 });
 
+test("presses that complete a key whose binding does not apply run nothing, not their last key read alone", () => {
+  const { keymap, press } = harness();
+  const reply = binding("reply", "u a", { when: () => false });
+  const approve = binding("approve", "a");
+  keymap.register("global", [reply.definition, approve.definition]);
+
+  expect(press("u")).toBe(true);
+  expect(keymap.pending()).toBe("u");
+  press("a");
+  expect(reply.fired()).toBe(0);
+  expect(approve.fired()).toBe(0);
+  expect(keymap.pending()).toBe("");
+
+  expect(press("a")).toBe(true);
+  expect(approve.fired()).toBe(1);
+});
+
+test("actionsOfPress reads presses that complete a key as that key's, not their last key read alone", () => {
+  const { keymap, press } = harness();
+  const reply = binding("reply", "u a", { when: () => false });
+  const approve = binding("approve", "a", { catalogueAction: "inbox.approve" });
+  keymap.register("global", [reply.definition, approve.definition]);
+
+  press("u");
+  expect(keymap.actionsOfPress(new KeyboardEvent("keydown", { key: "a" }))).toEqual([]);
+  expect(keymap.actionsOfPress(new KeyboardEvent("keydown", { key: "j" }))).toEqual([]);
+});
+
+test("in a text field a key's first press waits for the rest only while its binding applies, so a letter typed there stays", () => {
+  const { keymap, press } = harness();
+  let applies = false;
+  const snooze = binding("snooze", "u p", { inEditable: true, when: () => applies });
+  keymap.register("global", [snooze.definition]);
+  const field = document.createElement("input");
+  document.body.appendChild(field);
+  try {
+    expect(press("u", { target: field })).toBe(false);
+    expect(keymap.pending()).toBe("");
+    expect(press("p", { target: field })).toBe(false);
+    expect(snooze.fired()).toBe(0);
+
+    expect(press("u")).toBe(true);
+    expect(keymap.pending()).toBe("u");
+    press("Escape");
+
+    applies = true;
+    expect(press("u", { target: field })).toBe(true);
+    expect(press("p", { target: field })).toBe(true);
+    expect(snooze.fired()).toBe(1);
+  } finally {
+    field.remove();
+  }
+});
+
 test("registering a strict prefix of an existing sequence throws in strict mode", () => {
   const { keymap } = harness();
   keymap.register("global", [binding("go-inbox", "g i").definition]);
