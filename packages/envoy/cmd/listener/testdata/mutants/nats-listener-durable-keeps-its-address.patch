@@ -1,0 +1,15 @@
+# nats-listener-durable-keeps-its-address: a listener leaves its durable at the address of the release before, which names no account.
+# package: ./cmd/listener/
+# must fail: TestADurableAtAnAddressWithoutItsStoresWordMovesAndNoMessageIsLost/the-release-before-has-gone
+# must fail: TestADurableAtAnAddressWithoutItsStoresWordMovesAndNoMessageIsLost/the-release-before-still-receives
+--- a/packages/envoy/cmd/listener/receive_rotate.go
++++ b/packages/envoy/cmd/listener/receive_rotate.go
+@@ -160,7 +160,7 @@
+ }
+ 
+ func (r *durableReceiver) anothersDurable(info *nats.ConsumerInfo) bool {
+-	return anotherBuildsDurable(info) || !r.client.OwnReply(info.Config.DeliverSubject)
++	return anotherBuildsDurable(info)
+ }
+ 
+ func receiveReconnects(ctx context.Context, conn *nats.Conn) (uint64, error) {
