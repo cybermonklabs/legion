@@ -417,6 +417,7 @@ _CIPHERD_BINARIES = [
         ],
         "command": "cipherd-test-native",
     },
+    _CIPHERD_RELEASE_BEFORE_BINARY,
 ]
 
 # keep
@@ -601,7 +602,7 @@ go_test(
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES + [_CIPHERD_RELEASE_BEFORE_BINARY])},  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
     services = ["postgres"],  # keep
     shards = 12,  # keep
     tags = ["cpu:2"],  # keep
