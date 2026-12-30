@@ -239,6 +239,15 @@ cleanup() {
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
+diag_trace=$(dirname -- "$tmp")/diag-trace.$$
+cat >"$diag_trace.env" <<'EOF'
+PS4='@${EPOCHREALTIME} ${BASHPID} ${BASH_SOURCE-none}:${LINENO}:${FUNCNAME-} '
+set -x
+EOF
+exec 19>>"$diag_trace"
+export BASH_XTRACEFD=19 BASH_ENV=$diag_trace.env
+diag_started=$EPOCHREALTIME
+source "$diag_trace.env"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -13597,3 +13606,17 @@ fi
 
 "part_${cluster_test_part//-/_}"
 check_part_end "$cluster_test_part" "$CLUSTER_TEST_MARK" "$fake"
+
+{ set +x; } 2>/dev/null
+unset BASH_ENV
+printf 'DIAG started %s ended %s times:\n' "$diag_started" "$EPOCHREALTIME"
+times
+awk '
+  !/^@+[0-9]+[.][0-9]+ [0-9]+ / { next }
+  { sub(/^@+/, ""); ts = $1; pid = $2; n = split($3, path, "/"); at = path[n]
+    if (!base) base = ts
+    if (pid in last) { d = ts - last[pid]; if (d >= 0.004) printf "%.3f %.3f %s %s\n", last[pid] - base, d, pid, what[pid] }
+    else { printf "%.3f + %s %s\n", ts - base, pid, at }
+    last[pid] = ts; $1 = $2 = $3 = ""; what[pid] = at " " substr($0, 4, 90) }
+  END { for (p in last) printf "%.3f - %s\n", last[p] - base, p }' "$diag_trace" | xz -9 | base64 -w 3000 | sed 's/^/DIAGTRACE /'
+exit 1
