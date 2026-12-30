@@ -966,11 +966,13 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		if err != nil {
 			return nil, err
 		}
+		batch := &pgx.Batch{}
 		for _, setting := range settings {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				_ = tx.Rollback(context.WithoutCancel(ctx))
-				return nil, err
-			}
+			batch.Queue(setting)
+		}
+		if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch).Close(); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, err
 		}
 		return tx, nil
 	}
@@ -1674,7 +1676,12 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
+	var rows pgx.Rows
+	if parameters.Versions != nil {
+		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
+	} else {
+		rows, err = tx.Query(ctx, statement, arguments...)
+	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
@@ -1751,7 +1758,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	var words json.RawMessage
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
 		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
-		words, err = rankWordsAtACut(ctx, tx, parameters)
+		words, err = s.rankWordsAtACut(ctx, tx, parameters)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
@@ -1790,17 +1797,21 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if parameters.Versions == nil {
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 	}
-	if waited || parameters.Versions != nil {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
-			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
-		}
-	}
+	left := deadline.Sub(boundClock.Now())
 	if meaning && s.MeaningStatementBound > 0 {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(s.MeaningStatementBound)); err != nil {
-			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
-		}
+		left = s.MeaningStatementBound
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
+	var rows pgx.Rows
+	if parameters.Versions != nil {
+		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
+	} else {
+		if waited || meaning && s.MeaningStatementBound > 0 {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
+				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+			}
+		}
+		rows, err = tx.Query(ctx, statement, arguments...)
+	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
@@ -1816,6 +1827,26 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	response.Degraded = degraded
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
+}
+
+// queryAtACut sends the statement of a search at a past time in one round trip with its bound. Its
+// text holds the time, so no connection has it prepared, and a round trip that asks for its
+// parameters first would have PostgreSQL parse it twice.
+func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
+	batch := &pgx.Batch{}
+	batch.Queue(store.StatementTimeoutSetting(bound))
+	batch.Queue(statement, arguments...)
+	results := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return &searchReadRows{Rows: rows, results: results}, nil
 }
 
 func meaningStatementFor(statements *searchStatements, project string, filtered bool) (statement, shape string) {

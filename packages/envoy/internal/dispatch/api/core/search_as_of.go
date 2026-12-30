@@ -211,15 +211,15 @@ const (
 	searchWordsMemoryReset = `set local work_mem to default`
 )
 
-func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (json.RawMessage, error) {
-	if _, err := tx.Exec(ctx, searchWordsMemory); err != nil {
-		return nil, err
-	}
+func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (json.RawMessage, error) {
 	var words json.RawMessage
-	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
-		return nil, err
-	}
-	_, err := tx.Exec(ctx, searchWordsMemoryReset)
+	batch := &pgx.Batch{}
+	batch.Queue(searchWordsMemory)
+	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&words)
+	})
+	batch.Queue(searchWordsMemoryReset)
+	err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch).Close()
 	return words, err
 }
 
@@ -579,39 +579,42 @@ var searchAskBlocksMovedStatement = `select k.id::text from ` + askrows.Judged(a
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-// searchAsksAtTheCut leaves out of a page at a past time what no read gives as it stood then: the
-// link of an ask whose block's document changed since, and the text of an ask whose wording then is
-// not known. asks are the page's asks that the reads after it found. Any other is an ask of a project
-// that the reader lost while the search ran, so neither is known of it and both are left out.
-func (s *Server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, asks []string, trees bool) error {
-	cut, atCut := asof.CutFrom(ctx)
-	if !atCut {
-		return nil
-	}
-	var moved []string
-	var wordingUnknown map[string]bool
-	if len(asks) > 0 {
-		rows, err := reads.Query(ctx, searchAskBlocksMovedStatement, asks)
+// asksAtTheCut is what no read gives of a page's asks as they stood at a past time: the asks whose
+// block's document changed since, and those whose wording then is not known.
+type asksAtTheCut struct{ moved, wordingUnknown map[string]bool }
+
+func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *asksAtTheCut {
+	read := &asksAtTheCut{}
+	batch.Queue(searchAskBlocksMovedStatement, asks).Query(func(rows pgx.Rows) error {
+		moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
 		}
-		if moved, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
+		read.moved = map[string]bool{}
+		for _, id := range moved {
+			read.moved[id] = true
 		}
-		if wordingUnknown, err = asof.IDsAt(ctx, reads, asof.AsksWordingUnknownStatement, asks, cut); err != nil {
-			return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
-		}
-	}
+		return nil
+	})
+	asof.QueueIDsAt(batch, asof.AsksWordingUnknownStatement, asks, cut, &read.wordingUnknown)
+	return read
+}
+
+// leaveOut leaves out of a page the link of each ask whose block's document changed since the time,
+// and the text of each whose wording then is not known. asks are the page's asks that the reads
+// after it found. Any other is an ask of a project that the reader lost while the search ran, so
+// neither is known of it and both are left out.
+func (r *asksAtTheCut) leaveOut(ctx context.Context, results []displaymodel.SearchResult, asks []string, trees bool) {
 	for index, result := range results {
 		if result.Kind != "ask" {
 			continue
 		}
 		place := "/results/" + strconv.Itoa(index)
 		lost := !slices.Contains(asks, result.ID)
-		if lost || slices.Contains(moved, result.ID) {
+		if lost || r.moved[result.ID] {
 			asof.LeaveOut(ctx, place+"/href")
 		}
-		if lost || wordingUnknown[result.ID] {
+		if lost || r.wordingUnknown[result.ID] {
 			asof.LeaveOut(ctx, place+"/snippet")
 			if trees {
 				asof.LeaveOut(ctx, place+"/snippet_tree")
@@ -619,5 +622,4 @@ func (s *Server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, re
 			}
 		}
 	}
-	return nil
 }

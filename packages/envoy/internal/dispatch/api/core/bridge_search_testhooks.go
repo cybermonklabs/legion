@@ -6,9 +6,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -604,7 +606,19 @@ const SearchStepAsksAtCutForTest = searchStepAsksAtCut
 
 const SearchStepDisplayForTest = searchStepDisplay
 
-var ServerSearchAsksAtTheCutForTest = (*Server).searchAsksAtTheCut
+func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results []displaymodel.SearchResult, asks []string, trees bool) error {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut || len(asks) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	read := queueAsksAtTheCut(batch, asks, cut)
+	if err := pool.SendBatchInOneTrip(ctx, batch).Close(); err != nil {
+		return err
+	}
+	read.leaveOut(ctx, results, asks, trees)
+	return nil
+}
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
 
