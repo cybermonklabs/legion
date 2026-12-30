@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -176,6 +177,7 @@ func flushed(t *testing.T, conns ...*nats.Conn) {
 
 func (h roleHub) publishes(t *testing.T, conn *nats.Conn, subject string) bool {
 	t.Helper()
+	before := conn.LastError()
 	sub, err := h.admin.SubscribeSync(subject)
 	require.NoError(t, err)
 	flushed(t, h.admin)
@@ -185,24 +187,35 @@ func (h roleHub) publishes(t *testing.T, conn *nats.Conn, subject string) bool {
 	require.NoError(t, err)
 	require.NoError(t, sub.Unsubscribe())
 	if arrived == 0 {
-		require.ErrorContains(t, conn.LastError(), `Permissions Violation for Publish to "`+subject+`"`)
+		requireRefusedSince(t, conn, before, `Permissions Violation for Publish to "`+subject+`"`)
 	}
 	return arrived > 0
 }
 
 func (h roleHub) receives(t *testing.T, conn *nats.Conn, subject, queue, probe string) bool {
 	t.Helper()
+	before := conn.LastError()
 	got := make(chan *nats.Msg, 1)
 	sub, err := conn.ChanQueueSubscribe(subject, queue, got)
 	require.NoError(t, err)
 	flushed(t, conn)
 	require.NoError(t, h.admin.Publish(probe, []byte("probe")))
 	flushed(t, h.admin, conn)
-	_ = sub.Unsubscribe()
+	require.NoError(t, sub.Unsubscribe())
+	flushed(t, conn)
 	if len(got) == 0 {
-		require.ErrorContains(t, conn.LastError(), `Permissions Violation for Subscription to "`+subject+`"`)
+		requireRefusedSince(t, conn, before, `Permissions Violation for Subscription to "`+subject+`"`)
 	}
 	return len(got) > 0
+}
+
+func requireRefusedSince(t *testing.T, conn *nats.Conn, before error, violation string) {
+	t.Helper()
+	after := conn.LastError()
+	if bus.SameError(after, before) {
+		t.Fatalf("nothing arrived and the hub refused nothing, so another subscription took the message or it is late; want %s", violation)
+	}
+	require.ErrorContains(t, after, violation)
 }
 
 type roleTarget struct{ name, subject string }
