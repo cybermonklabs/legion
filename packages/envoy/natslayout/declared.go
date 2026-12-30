@@ -71,6 +71,14 @@ type store struct {
 	clients     clientCalls
 }
 
+func (st store) moveMethod() MoveMethod {
+	switch st.stream {
+	case bus.Stream, topology.CIEventsStream:
+		return MoveByMirror
+	}
+	return MoveByBackupRestore
+}
+
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, todaysCalls},
@@ -377,7 +385,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 
 	var moves []Move
 	for _, st := range table {
-		moves = append(moves, Move{Store: st.stream, From: SourceGlobal, To: st.containment})
+		moves = append(moves, Move{Store: st.stream, From: SourceGlobal, To: st.containment, Method: st.moveMethod()})
 	}
 	return Layout{
 		Step:                  step,
@@ -789,6 +797,8 @@ func validate(l Layout) error {
 			return fmt.Errorf("natslayout: %s moves %s into %s, but %s holds it", l.Step, m.Store, m.To, holder)
 		case m.From != SourceGlobal && !declared(m.From):
 			return fmt.Errorf("natslayout: %s moves %s from %s, an account it does not declare", l.Step, m.Store, m.From)
+		case m.Method != MoveByBackupRestore && m.Method != MoveByMirror:
+			return fmt.Errorf("natslayout: %s moves %s by %q, which is no way a store moves", l.Step, m.Store, m.Method)
 		}
 	}
 	for _, d := range l.Disjoint {

@@ -40,6 +40,12 @@ func backupStream(t *testing.T, nc *nats.Conn, stream string) (streamBackup, err
 	if err := json.Unmarshal(info.Data, &loaded); err != nil || loaded.Error != nil {
 		return streamBackup{}, fmt.Errorf("load stream %s (STREAM.INFO): %s", stream, info.Data)
 	}
+	return snapshotStream(t, nc, stream)
+}
+
+func snapshotStream(t *testing.T, nc *nats.Conn, stream string) (streamBackup, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
 	inbox := nc.NewRespInbox()
 	done := make(chan error, 1)
 	var mu sync.Mutex

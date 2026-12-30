@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -70,7 +71,7 @@ func roleLeaseKeepers(key string) []string {
 		}
 		keepers = append(keepers, operatorBuilder(phase))
 		if phase == OperatorPhaseHeld {
-			keepers = append(keepers, writerStoreOperator)
+			keepers = append(keepers, writerStoreOperator, writerClosedStore)
 		}
 	}
 	return keepers
@@ -94,6 +95,8 @@ func builderOwner(name, key string) ConsumerOwner {
 		return DaemonOwner()
 	case writerHeldOperator, writerStoreOperator:
 		return OperatorOwner(OperatorPhaseHeld)
+	case writerClosedStore:
+		return ClosedOperatorOwner([]string{bus.Stream})
 	case "ClickHouse":
 		return ClickHouseOwner()
 	case "ProofFrontier":

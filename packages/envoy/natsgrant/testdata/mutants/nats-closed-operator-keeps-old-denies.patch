@@ -1,0 +1,17 @@
+# nats-closed-operator-keeps-old-denies: the closed hub's operator is judged as the held one, so its grant allows the create, the reset and the delete of a mirrored stream's protected consumer and its denies refuse them.
+# package: ./natsgrant/
+# must fail: TestClosedOperatorKeepsOnlyMirroredReaderMutations
+# package: ./internal/cipher/natscallout/
+# must fail: TestClosedOperatorCopiesReaderAtItsPosition
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -325,9 +325,6 @@
+ 		if owner.phase != OperatorPhaseHeld {
+ 			return 0
+ 		}
+-		if slices.Contains(owner.mirrored, name.stream) {
+-			return consumerCreate | consumerReset | consumerDelete
+-		}
+ 		// The rollout of the dedicated CI streams retires dispatch-ci on the notification stream under
+ 		// a hold, and no other grant can delete it.
+ 		if name.family == consumerDispatchCI || name.family == consumerRetention && name.generation < retentionGeneration {

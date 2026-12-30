@@ -1,0 +1,16 @@
+# nats-held-operator-takes-closed-rights: a store account's operator user takes the closed hub's grant and owner in every hold, so a hub in use gives it the calls on the copied consumers.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAClosedHubDecidesForTheOperatorAlone/serving
+# must fail: TestServingOperatorCannotMutateCopiedProtectedReaders
+# must fail: TestClosedOperatorCreatesAndUpdatesEachDestinationStore
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -300,7 +300,7 @@
+ 		if !held || !declared {
+ 			return Decision{}, false, nil
+ 		}
+-		if closed {
++		if held {
+ 			mirrored := layout.MirroredStreams(store.Name)
+ 			grant, owner = natsgrant.OperatorClosedIn(store.JetStream.Streams, mirrored), natsgrant.ClosedOperatorOwner(mirrored)
+ 			grant = withPublish(grant, comparedRows(layout, store.Name))

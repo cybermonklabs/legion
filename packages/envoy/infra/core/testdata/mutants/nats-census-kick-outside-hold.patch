@@ -5,13 +5,13 @@
 # must fail: TestTheHoldCensusSeesEveryAccount/kick-outside-hold
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -246,9 +246,6 @@
- 		}
+@@ -290,9 +290,6 @@
+ 		owner = natsgrant.OperatorOwner(phase)
  		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
  	case natscred.HoldCensusUser:
 -		if !held {
 -			return Decision{}, false, nil
 -		}
  		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
+ 		owner = natsgrant.OperatorOwner(phase)
  	default:
- 		store, declared := storeAccountOf(layout, user)

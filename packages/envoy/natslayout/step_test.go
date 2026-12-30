@@ -77,3 +77,34 @@ func TestParseStepRefusesAnUnknownStep(t *testing.T) {
 		require.Equal(t, natslayout.StepNone, got)
 	}
 }
+
+// The tag closed alone closes a hub, beside a step's tag or without one, and it leaves the step as it
+// is. No tag that only holds the word closes one, and the step tag of no declared step stays refused
+// beside it.
+func TestTheClosedTagIsNoStep(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "closed", natslayout.ClosedHubTag)
+	for _, row := range []struct {
+		name   string
+		tags   []string
+		step   natslayout.Step
+		closed bool
+	}{
+		{"no-tags", nil, natslayout.StepNone, false},
+		{"step-alone", []string{"envoy-layout-containment"}, natslayout.StepContainment, false},
+		{"closed-alone", []string{"closed"}, natslayout.StepNone, true},
+		{"closed-after-the-step", []string{"envoy-layout-containment", "closed"}, natslayout.StepContainment, true},
+		{"closed-before-the-step", []string{"closed", natsgrant.PrivateProjectsServerTag, "envoy-layout-containment"}, natslayout.StepContainment, true},
+		{"words-that-hold-it", []string{"closed-hub", "envoy-closed", "envoy-layout-containment"}, natslayout.StepContainment, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.closed, natslayout.ClosedFromTags(row.tags), "ClosedFromTags(%q)", row.tags)
+			step, err := natslayout.StepFromTags(row.tags)
+			require.NoError(t, err, "StepFromTags(%q)", row.tags)
+			require.Equal(t, row.step, step, "StepFromTags(%q)", row.tags)
+		})
+	}
+	_, err := natslayout.StepFromTags([]string{"closed", "envoy-layout-closed"})
+	require.ErrorContains(t, err, "envoy-layout-closed")
+}

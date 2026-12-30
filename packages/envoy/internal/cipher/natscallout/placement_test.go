@@ -3,7 +3,9 @@
 package natscallout
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,7 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,6 +44,10 @@ const containmentTag = "envoy-layout-containment"
 
 // stepTags are the step tags of the steps this release carries, by the step's name.
 var stepTags = map[string]string{"containment": containmentTag}
+
+// closedTag is the tag that the servers of a new hub carry until its stores have moved in, written by
+// hand apart from natslayout.ClosedHubTag, so the test holds it to this one.
+const closedTag = "closed"
 
 // storeOperatorUsers are the operator users of each step's store accounts, with the account each
 // sits in, written by hand apart from the declaration.
@@ -225,8 +234,9 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // With no step tag, which the default render carries, the auth service places every client in the
 // account BROKER_NATS_ACCOUNT names: a client of each kind with a grant there (hubServiceKinds),
 // ClickHouse's reader, a session, and the operator in each phase of the
-// hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
-// the source rows of the step's moves out of the global account that Operator(held) lacks
+// hold row with that phase's grant (natsgrant.Operator) and its one addition (noTagOperatorGrant):
+// while released, the reads of the mirrored streams' consumers, and while held, the source rows of
+// the step's moves out of the global account that Operator(held) lacks
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
 // a store without a step. The one exception is the hold's census user, placed in the system account
 // while the hold row reads held and refused otherwise.
@@ -381,6 +391,195 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 		r := newPlacementRig(t, config.NATSOperator)
 		r.setPhase(t, natsgrant.OperatorPhaseHeld)
 		r.refusedAs(t, labelServiceNotListed, natslayout.Occupant{Kind: natsgrant.KindOperator, User: "operator-nosuch"}, containmentTag)
+	})
+}
+
+// A server that carries the tag closed lets in the operator's own entry alone, whatever the hold's row
+// says and without a read of it. Each user of that entry is answered as while the row reads held: its
+// user service in CLIENTS with the prepare phase's grant, the census user in $SYS with the census's
+// grant, and each store account's operator user in its account with the closed hub's grant
+// (closedStoreGrant) and owner, so that it makes a protected consumer of a mirrored stream and pulls
+// from none. Every other kind, a session and ClickHouse's reader are refused hub_closed, and a session
+// is refused before its token or its path is asked for, since its first sign-in stores the path. A
+// server beside it without the tag, asked in turn by the same auth service, is answered as ever
+// (serving). The tag is no step: beside a tag that names no step this release carries, or two steps,
+// everybody is refused layout_unknown (unknown-step), and without a step's tag the operator is
+// answered as under a hold on the old hub (no-step). No other credential gains the operator's rights by
+// the operator's CONNECT user, and a token of the operator's account that a serving hub refuses is
+// refused here too (identity).
+func TestAClosedHubDecidesForTheOperatorAlone(t *testing.T) {
+	t.Parallel()
+	kinds := config.NATSServiceKinds()
+	everybodyElse := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
+	for _, kind := range kinds {
+		if kind != config.NATSOperator {
+			everybodyElse = append(everybodyElse, serviceOccupant(kind))
+		}
+	}
+	storeOperator := func(user string) natslayout.Occupant {
+		return natslayout.Occupant{Kind: natsgrant.KindOperator, User: user}
+	}
+	layout := declaredLayout(t, natslayout.StepContainment)
+	for _, row := range []struct {
+		name string
+		set  func(t *testing.T, r *placementRig)
+	}{
+		{"released", func(t *testing.T, r *placementRig) { r.setPhase(t, natsgrant.OperatorPhaseReleased) }},
+		{"prepare", func(t *testing.T, r *placementRig) { r.setPhase(t, natsgrant.OperatorPhasePrepare) }},
+		{"held", func(t *testing.T, r *placementRig) { r.setPhase(t, natsgrant.OperatorPhaseHeld) }},
+		{"unknown", func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{}) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, kinds...)
+			r.deps.Introspect = func(context.Context, string) (oauthwire.Introspection, error) {
+				t.Error("a closed hub asked for a session's token")
+				return oauthwire.Introspection{}, errors.New("no session")
+			}
+			r.deps.Paths = func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+				t.Error("a closed hub asked for a session's path")
+				return sessionpath.Admission{}, nil, errors.New("no session")
+			}
+			row.set(t, r)
+			for _, tags := range [][]string{{containmentTag, closedTag}, {closedTag, natsgrant.PrivateProjectsServerTag, containmentTag}} {
+				decision, user, refused := r.placed(t, operatorService, tags...)
+				require.Nil(t, refused, "the operator's service user from a server tagged %q", tags)
+				require.Equal(t, "CLIENTS", user.Audience)
+				require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare), decision.Grant)
+				require.Equal(t, natsgrant.OperatorOwner(natsgrant.OperatorPhasePrepare), decision.Owner)
+
+				decision, user, refused = r.placed(t, holdCensus, tags...)
+				require.Nil(t, refused, "the census user from a server tagged %q", tags)
+				require.Equal(t, "$SYS", user.Audience)
+				require.Equal(t, holdCensusGrant, decision.Grant)
+
+				for name, account := range storeOperatorUsers["containment"] {
+					decided := time.Now()
+					decision, user, refused := r.placed(t, storeOperator(name), tags...)
+					require.Nil(t, refused, "%s from a server tagged %q", name, tags)
+					require.Equal(t, account, user.Audience, name)
+					require.WithinDuration(t, decided.Add(operatorLife), decision.Expires, time.Second, "%s outlives the operator's user", name)
+					declared, ok := layout.Account(account)
+					require.True(t, ok, account)
+					want := closedStoreGrant(layout, declared)
+					require.ElementsMatch(t, want.Publish, decision.Grant.Publish, "%s's allows", name)
+					require.Equal(t, want.PublishDeny, decision.Grant.PublishDeny, "%s's denies", name)
+					require.Equal(t, want.Subscribe, decision.Grant.Subscribe, name)
+					var mirrored []string
+					if stream, ok := mirroredStreams[account]; ok {
+						mirrored = []string{stream}
+					}
+					require.Equal(t, natsgrant.ClosedOperatorOwner(mirrored), decision.Owner, "%s's owner", name)
+				}
+				_, user, refused = r.placed(t, storeOperator("operator-notifications"), tags...)
+				require.Nil(t, refused)
+				answered := natsgrant.Permissions{Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny}
+				require.True(t, admits(answered, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"))
+				require.False(t, admits(answered, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"))
+
+				for _, occupant := range everybodyElse {
+					r.refusedAs(t, "hub_closed", occupant, tags...)
+				}
+			}
+			require.Zero(t, r.hold.called(), "a decision on a closed hub read the hold's row")
+		})
+	}
+	t.Run("serving", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, kinds...)
+		for _, phase := range operatorPhases {
+			r.setPhase(t, phase)
+			for name, account := range storeOperatorUsers["containment"] {
+				require.Equal(t, account, r.account(t, storeOperator(name), containmentTag, closedTag), name)
+				if phase != natsgrant.OperatorPhaseHeld {
+					r.refusedAs(t, "operator_user_not_held", storeOperator(name), containmentTag)
+					continue
+				}
+				decision, _, refused := r.placed(t, storeOperator(name), containmentTag)
+				require.Nil(t, refused, name)
+				declared, ok := layout.Account(account)
+				require.True(t, ok, account)
+				require.Equal(t, storeOperatorGrant(layout, declared), decision.Grant, "%s's grant on a serving hub under a hold", name)
+				require.Equal(t, natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), decision.Owner, name)
+			}
+			require.Equal(t, "$SYS", r.account(t, holdCensus, containmentTag, closedTag))
+			if phase != natsgrant.OperatorPhaseHeld {
+				r.refusedAs(t, "operator_user_not_held", holdCensus, containmentTag)
+			}
+			require.Equal(t, "CLIENTS", r.account(t, serviceOccupant(config.NATSListener), containmentTag))
+			require.Equal(t, "CLIENTS", r.account(t, sessionOccupant, containmentTag))
+			require.Equal(t, "CLICKHOUSE", r.account(t, clickHouseOccupant, containmentTag))
+		}
+	})
+	t.Run("unknown-step", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, kinds...)
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		for _, tags := range [][]string{{"envoy-layout-serving", closedTag}, {closedTag, containmentTag, containmentTag}} {
+			for _, occupant := range append([]natslayout.Occupant{operatorService, holdCensus, storeOperator("operator-notifications")}, everybodyElse...) {
+				r.refusedAs(t, "layout_unknown", occupant, tags...)
+			}
+		}
+	})
+	t.Run("no-step", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, kinds...)
+		r.setPhase(t, natsgrant.OperatorPhaseReleased)
+		decision, user, refused := r.placed(t, operatorService, closedTag)
+		require.Nil(t, refused)
+		require.Equal(t, placementAccount, user.Audience)
+		require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), decision.Grant)
+		require.Equal(t, "$SYS", r.account(t, holdCensus, closedTag))
+		r.refusedAs(t, "operator_user_not_held", storeOperator("operator-notifications"), closedTag)
+		for _, occupant := range everybodyElse {
+			r.refusedAs(t, "hub_closed", occupant, closedTag)
+		}
+	})
+	t.Run("identity", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, kinds...)
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		refusal := func(user, token string) string {
+			req := serviceRequest(token)
+			req.User, req.ServerTags = user, []string{containmentTag, closedTag}
+			decision, err := Decide(t.Context(), r.deps, r.services, req)
+			refused := asRefusal(err)
+			require.NotNil(t, refused, "%s with the token %q was admitted into %q", user, token, decision.Account)
+			return refused.Label
+		}
+		users := []string{natscred.ServiceUser, natscred.HoldCensusUser, "operator-notifications", "operator-store"}
+		for _, user := range users[1:] {
+			for _, kind := range kinds {
+				if kind != config.NATSOperator {
+					require.Equal(t, "service_not_listed", refusal(user, string(kind)+"-token"), "%s with a %s token", user, kind)
+				}
+			}
+		}
+		verify := r.deps.ServiceToken
+		for _, row := range []struct {
+			label  string
+			change func(*identity.Caller)
+		}{
+			{"service_not_listed", func(c *identity.Caller) { c.Account = inCluster("system:serviceaccount:example-placement:unlisted") }},
+			{"service_not_listed", func(c *identity.Caller) { c.Issuer = "another-cluster" }},
+			{"token_too_long", func(c *identity.Caller) { c.IssuedAt = c.IssuedAt.Add(-2 * time.Hour) }},
+			{"token_not_live", func(c *identity.Caller) {
+				c.IssuedAt, c.Expiry = c.IssuedAt.Add(-2*time.Hour), c.Expiry.Add(-2*time.Hour)
+			}},
+		} {
+			r.deps.ServiceToken = func(ctx context.Context, raw string) (identity.Caller, error) {
+				caller, err := verify(ctx, raw)
+				row.change(&caller)
+				return caller, err
+			}
+			for _, user := range users {
+				require.Equal(t, row.label, refusal(user, "operator-token"), user)
+			}
+		}
+		r.deps.ServiceToken = verify
+		for _, user := range users {
+			require.Equal(t, "service_token_not_verified", refusal(user, r.session.token), "%s with a session's token", user)
+		}
 	})
 }
 

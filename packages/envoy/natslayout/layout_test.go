@@ -61,6 +61,8 @@ var containmentHolders = map[string]string{
 	"ENVOY_CONTROL":               "STORE",
 }
 
+var mirroredStreams = []string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_EVENTS"}
+
 var containmentWords = map[string]string{
 	"JETSTREAM":      "notifications",
 	"MAILBOXES":      "mailboxes",
@@ -815,12 +817,17 @@ func TestDeclaredRefusesAMalformedAliasItIsHanded(t *testing.T) {
 	}
 }
 
-// The containment cut moves every store from the global account into the account that holds it.
+// The containment cut moves every store from the global account into the account that holds it, the
+// two streams of mirroredStreams by a mirror and every other store by backup and restore.
 func TestEachStepDeclaresItsMoves(t *testing.T) {
 	t.Parallel()
 	var moves []Move
 	for stream, account := range containmentHolders {
-		moves = append(moves, Move{Store: stream, From: SourceGlobal, To: account})
+		method := MoveByBackupRestore
+		if slices.Contains(mirroredStreams, stream) {
+			method = MoveByMirror
+		}
+		moves = append(moves, Move{Store: stream, From: SourceGlobal, To: account, Method: method})
 	}
 	require.ElementsMatch(t, moves, declared(t, StepContainment, Inputs{}).Moves)
 }
@@ -841,6 +848,19 @@ func TestGlobalSourceStoresAreTheMovesOutOfG(t *testing.T) {
 		{Store: "KV_envoy_roles", From: SourceGlobal, To: JetStreamAccount},
 	}}
 	require.Equal(t, []string{"ENVOY_MAILBOXES", "KV_envoy_roles"}, mixed.GlobalSourceStores(), "the stores of the moves out of the global account, in the moves' order")
+}
+
+// The streams a mirror carries into JETSTREAM and into STORE are one each, both leave the global
+// account, and no other store account takes one; with no layout there are none.
+func TestMirroredStreamsAreTheAccountsOwn(t *testing.T) {
+	t.Parallel()
+	l := declared(t, StepContainment, Inputs{})
+	require.Equal(t, mirroredStreams, l.MirroredStreams(SourceGlobal))
+	for _, account := range l.StoreAccounts() {
+		want := map[string][]string{"JETSTREAM": {"ENVOY_NOTIFICATIONS"}, "STORE": {"ENVOY_CI_EVENTS"}}[account.Name]
+		require.Equal(t, want, l.MirroredStreams(account.Name), account.Name)
+	}
+	require.Empty(t, Layout{}.MirroredStreams(SourceGlobal))
 }
 
 // A move is refused, naming what is wrong with it, when its store is none the step declares, its
@@ -866,6 +886,21 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 			require.GreaterOrEqual(t, i, 0)
 			row.mutate(&l.Moves[i])
 			require.ErrorContains(t, validate(l), row.named)
+		})
+	}
+}
+
+// A move that names no way to carry its store, or a way that is neither, is refused naming the store.
+func TestAMoveRefusesAnUnknownMethod(t *testing.T) {
+	t.Parallel()
+	for name, method := range map[string]MoveMethod{"none": "", "unknown": "copy"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := declared(t, StepContainment, Inputs{})
+			i := slices.IndexFunc(l.Moves, func(m Move) bool { return m.Store == "KV_envoy_interests" })
+			require.GreaterOrEqual(t, i, 0)
+			l.Moves[i].Method = method
+			require.ErrorContains(t, validate(l), "KV_envoy_interests")
 		})
 	}
 }
@@ -1382,7 +1417,7 @@ func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
 	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
 	contained := declared(t, StepContainment, Inputs{})
-	require.Contains(t, contained.Moves, Move{Store: stream, From: "$G", To: "STORE"})
+	require.Contains(t, contained.Moves, Move{Store: stream, From: "$G", To: "STORE", Method: MoveByBackupRestore})
 	services, streams := importsReaching(t, contained, "CLIENTS", stream, "$KV."+bucket+".>")
 	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
 	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)

@@ -44,7 +44,7 @@ func serverPublishes(grant natsgrant.Permissions, subject string) bool {
 }
 
 func heldOperator(name string) bool {
-	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn")
+	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn") || strings.HasPrefix(name, "OperatorClosedIn")
 }
 
 // Each held row of the held operator, both barriers, the agent-input cut and the
@@ -188,6 +188,46 @@ func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 		require.Equal(t, stream == "ENVOY_MAILBOXES", slices.Contains(got.Publish, mailboxBarrier), "OperatorHeldIn(%s) and the mailbox barrier", stream)
 		require.Equal(t, stream == "ENVOY_NOTIFICATIONS", slices.Contains(got.Publish, holdBarrier) && slices.Contains(got.Publish, agentInputCut),
 			"OperatorHeldIn(%s) and the notification barrier and cut", stream)
+	}
+}
+
+// On a closed hub the operator user of each store account holds the held rows of its streams and,
+// after them, exactly the create and the update of each of its streams and, for the stream of it that
+// a mirror copies, the stored-message get, the reads of its consumers and the create, the reset and the
+// delete of every one.
+// No added row names a stream of another account, and the denies stay.
+func TestClosedOperatorRowsStayInTheirStoreAccount(t *testing.T) {
+	t.Parallel()
+	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
+	require.NoError(t, err)
+	mirrors := map[string]string{"JETSTREAM": "ENVOY_NOTIFICATIONS", "STORE": "ENVOY_CI_EVENTS"}
+	accounts := layout.StoreAccounts()
+	require.NotEmpty(t, accounts)
+	for _, account := range accounts {
+		streams := account.JetStream.Streams
+		var rows, mirrored []string
+		for _, stream := range streams {
+			rows = append(rows, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+		}
+		if stream, ok := mirrors[account.Name]; ok {
+			require.Contains(t, streams, stream)
+			mirrored = []string{stream}
+			rows = append(rows, "$JS.API.STREAM.MSG.GET."+stream,
+				"$JS.API.STREAM.INFO."+stream, "$JS.API.CONSUMER.NAMES."+stream, "$JS.API.CONSUMER.LIST."+stream, "$JS.API.CONSUMER.INFO."+stream+".*",
+				"$JS.API.CONSUMER.CREATE."+stream+".>", "$JS.API.CONSUMER.RESET."+stream+".*", "$JS.API.CONSUMER.DELETE."+stream+".*")
+		}
+		held := natsgrant.OperatorHeldIn(streams)
+		want := slices.DeleteFunc(rows, func(row string) bool { return slices.Contains(held.Publish, row) })
+		got := natsgrant.OperatorClosedIn(streams, mirrored)
+		require.Equal(t, held.Publish, got.Publish[:len(held.Publish)], "the held rows in %s", account.Name)
+		added := got.Publish[len(held.Publish):]
+		require.ElementsMatch(t, want, added, "the rows a closed hub adds in %s", account.Name)
+		for _, row := range added {
+			require.Contains(t, streams, natsgrant.HeldEntryStream(row), "%s's row %q names a stream of another account", account.Name, row)
+		}
+		require.Equal(t, held.Subscribe, got.Subscribe, account.Name)
+		require.Equal(t, held.PublishDeny, got.PublishDeny, account.Name)
+		require.Equal(t, held.SubscribeDeny, got.SubscribeDeny, account.Name)
 	}
 }
 

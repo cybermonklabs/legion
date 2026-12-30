@@ -1,0 +1,16 @@
+# nats-closed-hub-admits-a-service: a closed hub lets in every listed service beside the operator.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAClosedHubDecidesForTheOperatorAlone/released
+# must fail: TestClosedHubAdmitsOnlyItsVerifiedOperator
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -602,9 +602,6 @@
+ 		}
+ 		return Decision{}, refuse(labelServiceNotListed, reason)
+ 	}
+-	if closed && entry.Kind != config.NATSOperator {
+-		return Decision{}, refuse(labelHubClosed, hubClosedReason)
+-	}
+ 	records := serviceRecords(caller.Account.Address, caller.Pod)
+ 	if entry.Kind == config.NATSOperator {
+ 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, closed, caller.Expiry)
