@@ -6,6 +6,7 @@ import collections
 import contextlib
 import ctypes
 import enum
+import fnmatch
 import functools
 import glob
 import importlib.util
@@ -20,6 +21,7 @@ import pathlib
 import pickle
 import posix
 import py_compile
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -298,6 +300,55 @@ def test_what_somebody_else_puts_there_meanwhile_is_not_as_it_saw_it(
     assert record["found_in"] == {"work": answer()}
 
 
+@pytest.mark.parametrize("is_there", [False, True])
+def test_a_glob_in_a_directory_that_it_makes_takes_the_names_of_others_like_it(
+    is_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """Its own names are there again whenever it ran, so they are no answer."""
+
+    def work() -> None:
+        os.makedirs("work", exist_ok=True)
+        for name in ("own.txt", "gone.txt"):
+            (root / "work" / name).write_text("x")
+        if is_there:
+            with _hooks.quiet():
+                (root / "work/other.txt").write_text("x")
+                (root / "work/other.csv").write_text("x")
+        glob.glob("work/*.txt")
+        os.remove("work/gone.txt")
+
+    record = stage(work)
+    assert used(record) == {
+        "like": [("work", TEXTS, ["other.txt"] if is_there else [])],
+        "made_in": {"work": ["own.txt"]},
+    }
+
+
+def test_a_name_that_it_made_and_removed_is_no_answer_of_a_glob(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+
+    def work() -> None:
+        (root / "notes/gone.txt").write_text("x")
+        glob.glob("notes/*.txt")
+        os.remove("notes/gone.txt")
+
+    assert stage(work)["like"] == [("notes", TEXTS, [])]
+
+
+@pytest.mark.parametrize("is_removed", [False, True])
+def test_what_it_waits_for_in_a_directory_that_it_makes_counts(
+    is_removed: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    change = _changed_by_others(root / "work/go", was_there=False)
+    waits = "os.mkdir('work')\nwhile not os.path.exists('work/go'):\n    change()\n"
+    more = "os.remove('work/go')\n" if is_removed else ""
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits + more, change))
+    expected = ([], {}) if is_removed else (["work/go"], {"work/go": "file"})
+    assert (record["links"], record["got"]) == expected
+
+
 def test_what_it_does_not_find_in_a_directory_that_it_makes_counts(
     root: pathlib.Path, stage: Finish
 ) -> None:
@@ -526,14 +577,21 @@ def test_the_names_of_a_directory_that_it_moved_away_are_not_its_own(
     assert used(stage(work)) == {"dirs": ["notes"], "left": ["notes"]}
 
 
+TEXTS = glob.translate("*.txt")
+
+
 @pytest.mark.parametrize(
     ("before", "expected"),
     [
         ("os.path.exists('new/other.txt')", {"links": ["new/other.txt"]}),
-        ("glob.glob('new/*.txt')", {"dirs": ["new"], "made_in": {"new": ["own.txt", "sub"]}}),
+        ("glob.glob('new/*/')", {"dirs": ["new"], "made_in": {"new": ["own.txt", "sub"]}}),
+        (
+            "glob.glob('new/*.txt')",
+            {"like": [("new", TEXTS, [])], "made_in": {"new": ["own.txt", "sub"]}},
+        ),
         ("os.path.exists('new')", {}),
         ("os.path.exists('new/sub')", {}),
-        ("glob.glob('new/sub/*.txt')", {"dirs": ["new/sub"]}),
+        ("glob.glob('new/sub/*.txt')", {"like": [("new/sub", TEXTS, [])]}),
     ],
 )
 def test_what_it_looked_for_in_a_directory_that_it_then_made_counts(
@@ -550,7 +608,7 @@ def test_what_it_looked_for_in_a_directory_that_it_then_made_counts(
     assert used(record) == expected
     assert record["found_in"] == {path: answer() for path in record["dirs"]}
     as_of = {path for path, at in record["as_of"].items() if at > record["began"]}
-    assert as_of == {*record["links"]}
+    assert as_of == {*record["links"], *(folder for folder, _, _ in record["like"])}
 
 
 def test_what_was_in_a_directory_that_it_removes_gives_it_nothing(
@@ -581,6 +639,106 @@ def test_a_file_that_it_read_before_it_removed_and_made_it_is_left(
         (root / "own.txt").write_text("new")
 
     assert used(stage(work)) == {"left": ["own.txt"]}
+
+
+GLOBS = {
+    "glob.glob('notes/*.csv')": ["b.csv"],
+    "list(glob.iglob('notes/*.csv', recursive=True))": ["b.csv"],
+    "glob.glob('notes/*.csv', include_hidden=True)": [".c.csv", "b.csv"],
+    "glob.glob('notes/.*')": [".c.csv"],
+    "glob.glob('notes/*')": ["a.txt", "b.csv", "sub"],
+    "glob.glob(b'notes/*.csv')": None,
+    "glob.glob('*.csv', root_dir='notes')": ["b.csv"],
+    "glob.glob('notes/[ab].*')": ["a.txt", "b.csv"],
+    "glob.glob('notes/*/')": None,
+    "glob.glob('notes/**', recursive=True)": None,
+    "list(pathlib.Path('notes').glob('*.csv'))": [".c.csv", "b.csv"],
+    "list(pathlib.Path('.').glob('notes/*.csv'))": [".c.csv", "b.csv"],
+    "list(pathlib.Path('notes').glob('*.CSV', case_sensitive=False))": None,
+    "list(pathlib.Path('notes').glob('*'))": None,
+    "list(pathlib.Path('notes').glob('*/'))": None,
+    "list(pathlib.Path('notes').rglob('*.csv'))": None,
+    "os.listdir('notes')": None,
+    "fnmatch.filter(os.listdir('notes'), '*.csv')": None,
+}
+
+
+@pytest.mark.parametrize("asks", GLOBS)
+def test_a_glob_for_one_name_takes_only_the_names_like_it(
+    asks: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes/sub").mkdir(parents=True)
+    for name in ("a.txt", "b.csv", ".c.csv"):
+        (root / "notes" / name).write_text("x")
+    given = {"os": os, "glob": glob, "pathlib": pathlib, "fnmatch": fnmatch}
+    found = list[object]()
+    record = stage(lambda: found.extend(eval(asks, given)))
+    if (names := GLOBS[asks]) is None:
+        assert "notes" in record["dirs"]
+        return
+    assert record["dirs"] == []
+    ((folder, like, found_there),) = record["like"]
+    assert (folder, found_there) == ("notes", names)
+    assert [one for one in sorted(os.listdir("notes")) if re.match(like, one)] == names
+    assert sorted(os.path.basename(str(one)) for one in found) == names
+
+
+def test_a_directory_that_it_lists_both_ways_is_in_both(root: pathlib.Path, stage: Finish) -> None:
+    (root / "notes").mkdir()
+
+    def work() -> None:
+        glob.glob("notes/*.csv")
+        glob.glob("notes/*.txt")
+        os.listdir("notes")
+
+    record = stage(work)
+    assert record["dirs"] == ["notes"]
+    assert [folder for folder, _, _ in record["like"]] == ["notes", "notes"]
+
+
+@pytest.mark.parametrize(
+    ("name", "is_own", "dirs"),
+    [("new.csv", False, ["notes"]), ("new.csv", True, []), ("new.txt", False, [])],
+)
+def test_two_looks_for_names_that_found_others_are_a_whole_list(
+    name: str, is_own: bool, dirs: list[str], root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    (root / "notes/old.csv").write_text("x")
+
+    def work() -> None:
+        glob.glob("notes/*.csv")
+        if is_own:
+            (root / "notes" / name).write_text("x")
+        else:
+            with _hooks.quiet():
+                (root / "notes" / name).write_text("x")
+        glob.glob("notes/*.csv")
+
+    record = stage(work)
+    assert [found for _, _, found in record["like"]] == [["old.csv"]]
+    assert record["dirs"] == dirs
+
+
+def test_a_directory_that_is_not_there_has_no_names(root: pathlib.Path, stage: Finish) -> None:
+    ((folder, _, names),) = stage(lambda: glob.glob("notes/*.csv"))["like"]
+    assert (folder, names) == ("notes", [])
+
+
+def test_what_it_made_where_it_looks_for_names_is_said(root: pathlib.Path, stage: Finish) -> None:
+    (root / "notes").mkdir()
+    os.utime(root / "notes", (1, 1))
+
+    def work() -> None:
+        glob.glob("notes/*.csv")
+        (root / "notes/own.csv").write_text("x")
+        os.path.exists("notes/other.txt")
+
+    record = stage(work)
+    assert (record["dirs"], record["made_in"]) == ([], {"notes": ["own.csv"]})
+    assert record["links"] == ["notes/other.txt"]
+    assert record["as_of"].keys() == {"notes", "notes/other.txt"}
+    assert record["wrote_in"] == ["notes"]
 
 
 def test_a_name_that_it_failed_to_make_is_not_said(root: pathlib.Path, stage: Finish) -> None:
@@ -1772,7 +1930,7 @@ LISTS: dict[str, Callable[[], object]] = {
     "the first of scandir": lambda: next(os.scandir("data")),
     "scandir in a block": lambda: any(entry.name for entry in os.scandir("data").__enter__()),
     "iterdir": lambda: [*pathlib.Path("data").iterdir()],
-    "glob": lambda: glob.glob("data/*"),
+    "glob of directories": lambda: glob.glob("data/*/"),
     "walk": lambda: [*os.walk("data")],
 }
 
@@ -1793,6 +1951,21 @@ def test_what_a_list_gave_is_known_whatever_comes_and_goes_after_it(
     record = stage(work)
     assert record["dirs"] == ["data"]
     assert record["found_in"] == {"data": answer("given")}
+
+
+def test_what_a_pattern_took_is_known_whatever_comes_and_goes_after_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+    (root / "data/given.txt").write_text("x")
+    grow_older(root / "data")
+
+    def work() -> None:
+        glob.glob("data/*.txt")
+        subprocess.run(["sh", "-c", "touch data/other.txt; rm data/given.txt"], check=True)
+
+    record = stage(work)
+    assert (record["dirs"], record["like"]) == ([], [("data", TEXTS, ["given.txt"])])
 
 
 @pytest.mark.parametrize("take", ["before", "none"])

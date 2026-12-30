@@ -21,6 +21,7 @@ import operator
 import os
 import pathlib
 import posix
+import re
 import stat
 import subprocess  # noqa: F401  # before `_posixsubprocess` gets a function of ours
 import sys
@@ -101,10 +102,12 @@ class Listener(Protocol):
     def linked(self, source: str, made: str) -> None:
         """From now on these are two names of one file."""
 
-    def list(self, path: str) -> None: ...
+    def list(self, path: str, like: str | None = None) -> None:
+        """`like` is a regular expression, where only the names that it matches are taken."""
+
     def gave(self, path: str, names: Sequence[Name]) -> None:
-        """What the list gave of which `list` told last. Nobody says it where a program or C code
-        lists, or where somebody took the function before it was heard."""
+        """What the list gave of which `list` told last, where all of it counts. Nobody says it where
+        a program or C code lists, or where somebody took the function before it was heard."""
 
     def ask(self, path: str) -> None: ...
     def looks_in(self, folder: str) -> bool:
@@ -395,6 +398,32 @@ def _is_removal() -> bool:
     return frame.f_code.co_filename.startswith(STANDARD_LIBRARY)
 
 
+def _names_like() -> str | None:
+    """Which names of the list are taken where `glob` lists one directory for one name, as in
+    `glob.glob("data/*.csv")` or `pathlib.Path("data").glob("*.csv")`."""
+    frame: types.FrameType | None = caller(2)
+    if frame.f_code.co_filename == listening.__code__.co_filename:
+        frame = frame.f_back  # what stands before `os.scandir`
+    if frame is None or frame.f_code.co_filename != glob.__file__:
+        return None
+    if frame.f_code.co_name == "select_wildcard":
+        pattern = getattr(frame.f_locals.get("match"), "__self__", None)
+        if not isinstance(pattern, re.Pattern) or frame.f_locals.get("dir_only"):
+            return None
+        text = pattern.pattern
+        return text if isinstance(text, str) and not pattern.flags & re.IGNORECASE else None
+    while frame is not None and frame.f_code.co_name in {"_iterdir", "_listdir"}:
+        frame = frame.f_back
+    if frame is None or frame.f_code.co_name != "_glob1":
+        return None
+    given = frame.f_locals
+    pattern = given["pattern"]
+    is_plain = isinstance(pattern, str) and given["dir_fd"] is None and not given["dironly"]
+    if not is_plain:
+        return None
+    return glob.translate(pattern, include_hidden=given["include_hidden"] or pattern[0] == ".")
+
+
 def _is_for_packages() -> bool:
     """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
     frame: types.FrameType | None = caller(2)
@@ -445,8 +474,9 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             if not _is_import() and (told.hears_all or not _asker().startswith(own)):
                 path = _whole_from(None, path or ".")
                 if not _is_for_packages():
-                    told.list(path)
-                    _here.lists = path
+                    like = _names_like()
+                    told.list(path, like)
+                    _here.lists = path if like is None else None
                 else:
                     told.look_for(path, PACKAGES)
         elif event == "os.mkdir":
