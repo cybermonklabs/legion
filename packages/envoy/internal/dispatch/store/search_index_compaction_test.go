@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -86,6 +87,7 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	s := openTestStore(t)
+	facts.LoadHandWrittenRows(t, s.Pool)
 	seedSearchItemsProject(t, s)
 	seedSearchItemsIssue(t, s, 1, "The comment's issue")
 	drainSearchItems(t, s)

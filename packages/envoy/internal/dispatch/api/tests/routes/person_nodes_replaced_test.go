@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -266,6 +267,7 @@ func seedReplacedPersonNodes(t *testing.T, handler http.Handler, database *store
 	visibility := `case when n in (7, 8) then 'author' else 'project' end`
 	state := `case n when 4 then 'gone' when 5 then 'proposed' else 'live' end`
 	author := `case n when 8 then @alice else @bob end`
+	facts.LetRowsDiffer(t, database.Pool)
 	for _, step := range []struct{ what, statement string }{
 		{"the readers", `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('carol', 'full')
 			on conflict (email) do update set member_kind = excluded.member_kind`},

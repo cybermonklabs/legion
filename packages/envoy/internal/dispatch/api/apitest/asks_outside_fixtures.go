@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const OutsideOddsSession = "session-asks-at-odds"
@@ -191,6 +192,7 @@ type asksAtOdds struct{ ClosedIssue, OpenRow, OpenNode askAtOdds }
 
 func PutAsksAtOdds(t *testing.T, database *store.Store, decided, open string) {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	moved, err := database.Pool.Exec(t.Context(), `
 		update graph_tuples set from_id = $2
 		where from_kind = 'ask' and from_id = $1

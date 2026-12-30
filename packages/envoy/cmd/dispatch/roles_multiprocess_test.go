@@ -58,7 +58,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -2723,18 +2722,6 @@ func (r *workerAloneRig) seedDecisionStep() {
 		returning id::text`, []any{issue.Artifact}, &ask)
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
 		at, words := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC), "The base release."
-		places, err := graphstore.ReadAskPlaces(r.ctx, tx, nil, nil, &issue.Artifact)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		nodes, facts, _ := graphstore.AskFacts(ask, "ACME", nil, model.Actor{Kind: "session", ID: "worker-alone"}, at.Add(-time.Hour),
-			graphstore.NoEvent, places)
-		if err := graphstore.Write(r.ctx, tx, nodes, facts); err != nil {
-			r.t.Fatalf("state the ask that the step restores: %v", err)
-		}
-		if _, err := tx.Exec(r.ctx, `update asks set node_kind = 'ask', node_address = id::text where id = $1::uuid`, ask); err != nil {
-			r.t.Fatalf("mark the ask that the step restores: %v", err)
-		}
 		answered := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &words, At: at})
 		answered.Who, answered.At = model.Actor{Kind: "user", ID: "alice"}, at
 		if _, err := asks.SettleAtOnce(r.ctx, tx, ask, answered); err != nil {
