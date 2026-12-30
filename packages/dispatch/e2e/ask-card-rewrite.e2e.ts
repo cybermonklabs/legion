@@ -600,7 +600,10 @@ const PIECE_MS = 400;
 function drawnFirstLine(drawn: string): string {
   return drawn.split("\n")[0] ?? "";
 }
-function questionText(hand: Hand): Promise<string> {
+async function questionText(hand: Hand): Promise<string> {
+  await expect(hand.question, "the question's link shows its label").not.toContainText(
+    "dispatch://"
+  );
   return settledValue("the card's question", () => hand.question.innerText());
 }
 
