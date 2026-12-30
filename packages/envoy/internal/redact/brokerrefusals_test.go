@@ -88,6 +88,8 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 		audience     = "The subject token was refused: the subject token was not minted for https://broker.example.test, which is the audience this broker accepts from "
 		fixed        = "The subject token was refused: exchange: the request names a session the entry does not fix: system:serviceaccount:legion:daemon's tokens name the session "
 		notChosen    = "The subject token was refused: exchange: the request names no session and the entry fixes several: system:serviceaccount:legion:daemon's tokens name the session "
+		allName      = "The subject token was refused: exchange: the entry fixes the session name its tokens carry: system:serviceaccount:legion:daemon's tokens all name the session "
+		anyPod       = ", which every pod of it may use, so its pods are registered for no name."
 		uuid         = "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000"
 		read         = "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter."
 	)
@@ -108,6 +110,7 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 		fixed + "example-probe or example=probe.":                                    true,
 		fixed + uuid + " or " + uuid + ".":                                           true,
 		notChosen + "example-probe or example=probe.":                                true,
+		allName + "example-probe or example=probe" + anyPod:                          true,
 		notChosen + strings.Repeat("example=probe-sender or ", 5) + "example-probe.": true,
 		notChosen + "probe-2026 or probe=2027 or probe-2028.":                        true,
 		notChosen + "1234567890 or example-probe.":                                   true,
