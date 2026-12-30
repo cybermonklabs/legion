@@ -548,7 +548,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			refuse(refusal.status, refusal.code, refusal.why)
 			return
 		}
-		chosen.slot, bound = requests.GitHubSlot(picked.Account), true
+		bound = true
 		if !readAgain() {
 			return
 		}
