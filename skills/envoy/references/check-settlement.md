@@ -23,9 +23,12 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 - **Show the conclusion.** `conclusion` is GitHub's own word (`success`, `skipped`, `neutral`, `timed_out`, or any other word GitHub uses, including a new one).
   Show that word. Order settlements and decide check policy by run IDs and status groups. Tell a worker the result from the distinct runs.
   The `skipped` group contains `skipped` and `neutral` runs, and a check whose newest run has no end on record under its name, where the settlement reports no finished run of its name other than an unresolved pass; none of these proves a pass.
+  It also contains a check with a run that has no result although its rerun ended, where no reported run of its name failed or was cancelled.
   Read the word to tell them apart: a `skipped` run ran nothing on the commit, while a `neutral` run ran and proved nothing.
 - **Read App identity.** `app_id` is the ID of the GitHub App that posted the run.
-  An entry omits `conclusion` or `app_id` when the record holds no value for that field. Earlier listeners omit each field from every entry.
+  An entry omits `conclusion` or `app_id` when the record holds no value for that field.
+  A `check_runs` entry also omits a passing `conclusion` while another run of its name has no result although its rerun ended; `check_run_details` has both runs.
+  Earlier listeners omit each field from every entry.
 - **Check App-pinned rules.** Use `check_runs_by_app` for checks the base branch's rules pin to Apps (`integration_id`), and require a passing run from each named App.
   A newer run from another App can hide a named App's run in `check_runs`.
   Use `check_runs` when `check_runs_by_app` is absent. A run that does not identify the named App does not prove an App-pinned pass.
@@ -63,6 +66,8 @@ Read `check_run_details` before you choose the words or counts of a notice.
    Keep the held runs aside for the next readable settlement. Never use one head's report for another head.
    If a newer `generation` changes only name-level fields, store it and send no notice.
 
+A `current` entry in the `running` or `queued` group is a job whose rerun has ended without its result reaching the listener.
+Say that its result is missing; a later settlement gives it if the listener gets it.
 An entry is `unresolved` when the record cannot show whether another run replaced it.
 The listener publishes a rerun only after its own end is recorded and GitHub's run count for its suite is met, and a job that the rerun kept counts only once Dispatch has read its attempt from GitHub.
 A check run that a workflow posted through the API belongs to no attempt: a rerun does not replace it, a newer posted run of its name in the same suite does.

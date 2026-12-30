@@ -16,6 +16,11 @@ type projectedRun struct {
 	*Check
 	unresolved bool
 	over       bool
+	ended      bool
+}
+
+func (r projectedRun) holds() bool {
+	return !r.over && !r.ended && unfinished(r.Check)
 }
 
 type runView struct {
@@ -54,6 +59,10 @@ type actionsSuite struct {
 
 func (s actionsSuite) sourced() bool {
 	return s.path != "" && s.event != ""
+}
+
+func (s actionsSuite) rerunEnded() bool {
+	return s.attempt > 1 && s.whole && !s.lacks
 }
 
 func (s actionsSuite) follows(st State, run *Check) bool {
@@ -124,7 +133,8 @@ func projectedOf(st State, all []*Check) runView {
 			continue
 		}
 		over := suite.outlived(run) || earlier && unfinished(run)
-		selected = append(selected, projectedRun{Check: run, unresolved: outside || suite.doubted || over, over: over})
+		ended := !outside && suite.rerunEnded() && unfinished(run)
+		selected = append(selected, projectedRun{Check: run, unresolved: outside || suite.doubted || over, over: over, ended: ended})
 	}
 	sortRuns(selected)
 	kept := selected[:0]
@@ -487,6 +497,10 @@ func startOf(run *Check) (time.Time, bool) {
 
 func waitsOnRun(runs []projectedRun) bool {
 	return slices.ContainsFunc(runs, func(run projectedRun) bool { return !run.over && unfinished(run.Check) })
+}
+
+func lacksAResult(runs []projectedRun) bool {
+	return slices.ContainsFunc(runs, func(run projectedRun) bool { return run.ended })
 }
 
 func unfinished(run *Check) bool {

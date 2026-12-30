@@ -43,4 +43,10 @@ body: |-
   skipped, where an earlier daemon would otherwise read it as a success. A suite that
   GitHub counts at zero beside its jobs waits for the end of its attempt, and for a
   job that started after that count or has no start.
+  A run of a rerun that still reads unfinished once the rerun's end, its suite's
+  completion and every member are recorded no longer holds its head. The settlement
+  lists it with its last status and counts it as running or queued, also in the
+  event's summary. No pass of its name stands for it in the name-level groups or in
+  `check_runs`, and where a webhook has written the record the listener keeps asking
+  for a read of its result.
   Workflow-event folding preserves the workflow name for every listed pull request.

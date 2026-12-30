@@ -39,7 +39,7 @@ func SettlementReady(st State) bool {
 }
 
 func readyWithRuns(st State, runs []projectedRun) bool {
-	if st.Overflowed || waitsOnRun(runs) || !hasCheckRunID(runs) {
+	if st.Overflowed || slices.ContainsFunc(runs, projectedRun.holds) || !hasCheckRunID(runs) {
 		return false
 	}
 	for _, suite := range st.Suites {
