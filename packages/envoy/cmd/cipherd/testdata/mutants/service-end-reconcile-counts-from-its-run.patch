@@ -1,0 +1,13 @@
+# service-end-reconcile-counts-from-its-run: an end that is copied to the broker's database counts from the time of the run.
+# package: ./cmd/cipherd/
+# must fail: TestEachDatabaseGetsTheEndsOfTheOther/two_databases
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -112,6 +112,7 @@
+ }
+ 
+ func (r reconciler) endAtBroker(ctx context.Context, end serviceends.End) (met enroll.Inspection, err error) {
++	end.At = time.Time{}
+ 	err = pgx.BeginTxFunc(ctx, r.broker.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+ 		met, err = r.enrollments.EndService(ctx, tx, end)
+ 		return err
