@@ -236,6 +236,30 @@ test.each(["unavailable", "different excerpt"] as const)(
   }
 );
 
+test.each([
+  {
+    name: "inline disclosure",
+    input: "Keep the queue. The owner's proxy wrote this.",
+    expected: "Keep the queue.\n\nThe owner's proxy wrote this.",
+  },
+  {
+    name: "standalone disclosure",
+    input: "Keep the queue.\nThe owner's proxy wrote this.",
+    expected: "Keep the queue.\nThe owner's proxy wrote this.",
+  },
+  {
+    name: "missing disclosure",
+    input: "Keep the queue.",
+    expected: "Keep the queue.\n\nThe owner's proxy wrote this.",
+  },
+])("the first and late act parsers format $name", ({ input, expected }) => {
+  const raw = { verdict: "act", action: "answer", act_text: input, evidence };
+  expect(parseVerdict(raw, [])).toMatchObject({ act_text: expected });
+  expect(
+    judgement.parseLateVerdict(raw, [], { argument: "Keep the queue?", item: "dispatch://TEST-1" })
+  ).toMatchObject({ act_text: expected });
+});
+
 test("the verdict parser refuses model uncertainty as a reason to wait for the owner", () => {
   expect(() =>
     parseVerdict(

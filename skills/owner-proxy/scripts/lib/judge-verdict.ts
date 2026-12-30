@@ -4,6 +4,13 @@ import type { Evidence, JudgeVerdict } from "./judge-stages.ts";
 
 export const ATTRIBUTION = "The owner's proxy wrote this.";
 
+export function withAttribution(value: string): string {
+  const text = value.trim();
+  if (text === ATTRIBUTION || text.endsWith(`\n${ATTRIBUTION}`)) return text;
+  const body = text.endsWith(ATTRIBUTION) ? text.slice(0, -ATTRIBUTION.length).trimEnd() : text;
+  return body ? `${body}\n\n${ATTRIBUTION}` : ATTRIBUTION;
+}
+
 const HOLD_CATEGORIES = new Set([
   "destructive-act",
   "credential",
@@ -65,7 +72,7 @@ export function parseVerdict(
         verdict: "act",
         action,
         evidence,
-        act_text: text.endsWith(ATTRIBUTION) ? text : `${text}\n\n${ATTRIBUTION}`,
+        act_text: withAttribution(text),
         ...(selected === undefined ? {} : { selected: selected as string[] }),
       };
     }

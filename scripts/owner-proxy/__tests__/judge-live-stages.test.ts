@@ -95,6 +95,10 @@ test.each(fixtures)(
       const ledger = join(directory, "ledger.md");
       const marker = join(directory, "verifier-launched");
       const launcher = join(directory, "omp");
+      const modelAnswer =
+        fixture.name === "ordinary question"
+          ? { ...answer, act_text: "Keep the existing build queue. The owner's proxy wrote this." }
+          : answer;
       await writeFile(
         config,
         JSON.stringify({
@@ -166,7 +170,7 @@ for await (const line of console) {
     if (scenario === "unreadable late packet") await Bun.write("packet/argument.json", "{");
     if (scenario === "empty packet without a completed late response")
       await Bun.write("packet/argument.json", JSON.stringify({argument:"",entries:[]}));
-    reply = ${JSON.stringify(answer)};
+    reply = ${JSON.stringify(modelAnswer)};
   } else {
     if (scenario === "refused late response" || scenario === "empty packet without a completed late response") {
       console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
@@ -189,7 +193,7 @@ for await (const line of console) {
               new_fact: "The proposed step creates an external account.",
               new_fact_span: sensitive,
             }
-          : answer
+          : modelAnswer
     )};
   }
   console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(reply)}]}}));

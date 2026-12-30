@@ -18,7 +18,7 @@ import {
   LateStageUnavailable,
   REVISION_PROMPT,
 } from "./judge-stages.ts";
-import { readFirstJudgement } from "./judge-verdict.ts";
+import { readFirstJudgement, withAttribution } from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
   judgeDue,
@@ -183,13 +183,17 @@ async function runJudge(session: string) {
       return;
     }
     const { verdict, ...prior } = result;
+    const finalVerdict =
+      verdict.verdict === "act"
+        ? { ...verdict, act_text: withAttribution(verdict.act_text) }
+        : verdict;
     const sampleDraw = Math.random();
     latest = await appendVerdict(
       ledger,
       newEntry({
         ...fields,
         ...prior,
-        ...verdict,
+        ...finalVerdict,
         type: "verdict",
         state: "final",
         mode: work.mode === "shadow" ? "shadow" : mode,

@@ -30,7 +30,7 @@ Judge one item using the owner's instructions, principles and recorded decisions
 
    | Verdict | Record |
    | --- | --- |
-   | `act` | The proposed act and its text. Quote and link the evidence that supports approval, changes or an answer. Include `The owner's proxy wrote this.` in each act text. |
+   | `act` | The proposed act and its text. Quote and link the evidence that supports approval, changes or an answer. Put `The owner's proxy wrote this.` on its own line in each act text. |
    | `hold` | The matching mandatory hold category or the exact `always_ask` entry, with the evidence for it. |
    | `cannot_judge` | Record the required fact the program could not read or the fixed deployment rule's finding that no clause applies. Leave the item to the owner and report the verdict. |
 
