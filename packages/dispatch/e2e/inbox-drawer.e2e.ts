@@ -13,6 +13,7 @@ import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
 import {
+  closeInboxDrawer,
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
@@ -108,6 +109,7 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
       `the server received the picks in this order; the route passed on ${JSON.stringify(held.forwarded)}`
     ).toEqual([1, 0]);
     expect(await getIssue(key)).toMatchObject({ priority: 0 });
+    await closeInboxDrawer(page);
     await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P0`);
   } finally {
     await context.close();
@@ -172,8 +174,9 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     ).toEqual([]);
     expect(await getIssue(key)).toMatchObject({ assignee: "alice", title: renamed });
     expect((await getAsk(askId)).ask).toMatchObject({ asked_of: null, waiting_on_person: "alice" });
-    await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await closeInboxDrawer(page);
+    await expect(picker).toHaveAccessibleName(`Assignee of ${key} alice`);
   } finally {
     await context.close();
   }

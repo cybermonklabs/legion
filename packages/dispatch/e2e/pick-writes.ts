@@ -203,6 +203,11 @@ export async function openInboxDrawer(page: Page): Promise<void> {
   await expect(drawer(page)).toBeVisible();
 }
 
+export async function closeInboxDrawer(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(drawer(page)).toHaveCount(0);
+}
+
 export async function lastEventSeq(issueKey: string): Promise<number> {
   const events = await getIssueEvents(issueKey);
   return Math.max(0, ...events.map((event) => Number(event.seq)));
