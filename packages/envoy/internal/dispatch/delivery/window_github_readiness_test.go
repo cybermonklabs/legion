@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -68,6 +69,15 @@ func nameOpenReadinessPulls(t *testing.T, r *WindowReconcile) {
 		on conflict do nothing`); err != nil {
 		t.Fatal(err)
 	}
+	rows, err := r.pool.Query(ctx, `select number from pull_request_heads where repo = 'acme/widgets' and state = 'open' order by number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	startReadinessReviews(t, r, open...)
 }
 
 func TestGitHubReadinessKeepsTheConflictPullIdentity(t *testing.T) {
@@ -93,7 +103,7 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	const pullID int64 = 9007199254740993
 	pull := func(repository, id string) map[string]any {
 		p := readinessTestPull("CONFLICTING", "base")
-		p["fullDatabaseId"] = id
+		p["fullDatabaseId"], p["timelineItems"] = id, map[string]any{"nodes": []any{}}
 		p["repository"] = map[string]any{"fullDatabaseId": repository}
 		if observedBase != "" {
 			p["baseRefOid"] = observedBase
@@ -111,16 +121,20 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	}
 	require := func(label string, wantRepository, wantPull int64) {
 		t.Helper()
-		if !wantAuthority {
-			wantRepository, wantPull = 0, 0
-		}
+		var held mergewindow.GitHubPull
 		var repo, pull int64
 		var conflict, base string
 		err := r.pool.QueryRow(t.Context(), `select
 			coalesce((github_readiness->>'repository_id')::bigint, 0),
 			coalesce((github_readiness->>'pull_id')::bigint, 0),
-			github_readiness->>'conflict', github_readiness->>'base'
-			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&repo, &pull, &conflict, &base)
+			github_readiness->>'conflict', github_readiness->>'base', github_readiness->'conflict_pull'
+			from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&repo, &pull, &conflict, &base, &held)
+		if err == nil && held != (mergewindow.GitHubPull{RepositoryID: wantRepository, PullID: wantPull}) {
+			t.Errorf("%s stored the conflict of %+v, want %d/%d", label, held, wantRepository, wantPull)
+		}
+		if !wantAuthority {
+			wantRepository, wantPull = 0, 0
+		}
 		if err != nil || conflict != "CONFLICTING" || base != "base" || repo != wantRepository || pull != wantPull {
 			t.Errorf("%s stored conflict %q at %q with IDs %d/%d, want CONFLICTING at base with %d/%d: %v",
 				label, conflict, base, repo, pull, wantRepository, wantPull, err)
@@ -130,9 +144,7 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		t.Fatal(err)
 	}
 	stageReadinessMember(t, r, 7)
-	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	sweepReadinessConflictTwice(t, r)
 	require("census", repositoryID, pullID)
 	fake.direct[7] = pull("3000000018", "9007199254740994")
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
@@ -143,6 +155,17 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		t.Fatal(err)
 	}
 	require("targeted repair", repositoryID+1, pullID+1)
+}
+
+func sweepReadinessConflictTwice(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if err := r.sweepGitHubReadiness(t.Context()); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the first answer of a conflict ended the sweep with %v, want it incomplete until a second one", err)
+	}
+	passReadinessTime(t, r, windowReadinessConflictRepeat)
+	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) {
@@ -168,7 +191,7 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 			}
 			pull := func(id string) map[string]any {
 				p := readinessTestPull("CONFLICTING", "base")
-				p["baseRefOid"] = "base"
+				p["baseRefOid"], p["timelineItems"] = "base", map[string]any{"nodes": []any{}}
 				p["repository"] = map[string]any{"fullDatabaseId": "300"}
 				if id != "" {
 					p["fullDatabaseId"] = id
@@ -176,6 +199,10 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 				return p
 			}
 			fake.pulls = []map[string]any{pull(tc.id)}
+			if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the first answer of a conflict ended the sweep with %v, want it incomplete until a second one", err)
+			}
+			passReadinessTime(t, r, windowReadinessConflictRepeat)
 			err := r.sweepGitHubReadiness(ctx)
 			if (err == nil) != tc.complete {
 				t.Errorf("sweep returned %v, want complete=%t", err, tc.complete)
@@ -207,6 +234,7 @@ func seedNativeConflictReadinessSubject(t *testing.T, r *WindowReconcile, repo s
 		values ('acme/widgets', 7, 'LINK-1', 'default/work')`); err != nil {
 		t.Fatal(err)
 	}
+	startReadinessReviews(t, r, 7)
 	var state, head, base string
 	var repositoryID, pullID int64
 	if err := r.pool.QueryRow(ctx, `select state, head_sha, base_ref, pull_repository_id, pull_request_id
@@ -398,7 +426,7 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 	cost := &windowPassCost{}
 	cost.rememberReadinessRules(repo, windowRulesRead{branch: "main"}, nil, windowTestStart, time.Time{})
 	r := &WindowReconcile{}
-	got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+	got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, &windowReadinessPages{}, cost)
 	if got.HeadChecks != nil || !strings.Contains(cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_head_checks"], "wrong-head") {
 		t.Fatalf("mismatched commit: checks = %+v, unread causes = %v", got.HeadChecks, cost.unread)
 	}
@@ -504,7 +532,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			nameOpenReadinessPulls(t, r)
-			if err := r.sweepGitHubReadiness(t.Context()); (err != nil) != (tc.name == "stale_base") {
+			if err := r.sweepGitHubReadiness(t.Context()); (err == nil) != (tc.name == "scope") {
 				t.Fatalf("%s: unexpected sweep result %v", tc.name, err)
 			}
 			got := readGitHubReadinessTest(t, r)
@@ -702,13 +730,13 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "MERGEABLE", MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "m2"}, ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
 			{Name: "ci-ok", App: 15368, Run: 200, State: "COMPLETED", Conclusion: "SUCCESS"}}}}
 	covered, err := writer.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: parsed, trunk: "main"},
-		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o, nil)
+		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "MERGEABLE"}, started, o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -833,13 +861,13 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "UNKNOWN", MergeabilityPending: true, ReadAt: started,
+	o := &mergewindow.GitHubReadiness{Head: "h2", BaseRef: "main", Review: "APPROVED", Conflict: "MERGEABLE", MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "m2"}, ReadAt: started,
 		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
 			Checks: mergewindow.BranchRules{CheckApps: map[string][]int64{"ci-ok": {15368}}}},
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "h2", Contexts: []mergewindow.GitHubCheckEvidence{
 			{Name: "ci-ok", App: 15368, Run: 200, State: "COMPLETED", Conclusion: "SUCCESS"}}}}
 	covered, err := sweep.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: parsed, trunk: "main"},
-		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "UNKNOWN"}, started, o, nil)
+		windowGitHubPull{Number: 7, State: "OPEN", Head: "h2", BaseRef: "main", Mergeable: "MERGEABLE"}, started, o, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1229,8 +1257,8 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessBasePushPreservesHeadEvidence masks the test merge on a base
-// push without masking the head rollup, rules or review.
+// TestGitHubReadinessBasePushPreservesHeadEvidence moves the base with an ordinary push, which ends
+// neither the test merge nor the head rollup, rules or review.
 func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1244,12 +1272,12 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_checks"] == nil {
-		t.Fatalf("a default-base push rewrote the whole observation instead of masking it on read: %v", got)
+		t.Fatalf("a default-base push rewrote the observation: %v", got)
 	}
 	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
 	if observation == nil || observation.Review != "APPROVED" || observation.HeadChecks == nil ||
-		observation.Rules == nil || observation.Conflict != "UNKNOWN" || observation.MergeChecks != nil {
-		t.Fatalf("base push hid unchanged head evidence or kept the old merge: %+v", observation)
+		observation.Rules == nil || observation.Conflict != "MERGEABLE" || observation.MergeChecks == nil {
+		t.Fatalf("base push hid the evidence that it leaves standing: %+v", observation)
 	}
 	repo, err := settingRepo("acme/widgets")
 	if err != nil {
@@ -1269,7 +1297,11 @@ func TestGitHubReadinessTargetPushClearsPendingMerge(t *testing.T) {
 	pull["baseRefName"] = "release"
 	pull["potentialMergeCommit"] = nil
 	fake.pulls = []map[string]any{pull}
-	primeReadiness(t, r)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	nameOpenReadinessPulls(t, r)
+	readOwedReadiness(t, r)
 	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] != true || got["base_ref"] != "release" {
 		t.Fatalf("expected a pending observation targeting release before the push: %v", got)
 	}
@@ -1277,12 +1309,12 @@ func TestGitHubReadinessTargetPushClearsPendingMerge(t *testing.T) {
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	body := windowPushBody("base", "base-2", "unrelated.txt")
-	body["ref"] = "refs/heads/release"
+	body["ref"], body["forced"] = "refs/heads/release", true
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "release-push", "push.branch.release", "push", body)); err != nil {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r); got["mergeability_pending"] == true || got["conflict"] != "UNKNOWN" || got["head"] != "head-7" {
-		t.Fatalf("target push did not clear the pending merge while preserving the observed head: %v", got)
+		t.Fatalf("a forced target push did not clear the pending merge while preserving the observed head: %v", got)
 	}
 }
 
@@ -1408,9 +1440,11 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	const member = 900
 	r, fake := newReadinessTestReconcile(t)
 	pull := func(n int, base string) map[string]any {
-		p := readinessTestPull("UNKNOWN", base)
+		p := readinessTestPull("MERGEABLE", base)
 		p["number"], p["headRefName"], p["headRefOid"] = n, fmt.Sprintf("branch-%d", n), fmt.Sprintf("head-%d", n)
 		p["baseRef"] = map[string]any{"target": map[string]any{"oid": base}}
+		p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "statusCheckRollup": nil,
+			"parents": map[string]any{"nodes": []any{map[string]any{"oid": base}, map[string]any{"oid": fmt.Sprintf("head-%d", n)}}}}
 		return p
 	}
 	seedWindowHead(t, ctx, r.pool, repo, member, "main")

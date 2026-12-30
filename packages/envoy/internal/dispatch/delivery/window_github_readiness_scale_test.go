@@ -120,7 +120,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		switch {
 		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "latestOpinionatedReviews") && !strings.Contains(query, "statusCheckRollup"):
 			clock.Advance(5700 * time.Millisecond)
-		case strings.Contains(query, "object(oid:"):
+		case strings.HasPrefix(query, "query readinessPages("):
 			clock.Advance(190 * time.Millisecond)
 		case strings.Contains(query, "statusCheckRollup"):
 			n := strings.Count(query, "pullRequest(number:")
@@ -167,6 +167,11 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			select generate_series($2::integer, $3::integer) as number union all values (4)) named`, repo, firstNamed, lastNamed); err != nil {
 		t.Fatal(err)
 	}
+	reviewed := []int{4}
+	for n := firstNamed; n <= lastNamed; n++ {
+		reviewed = append(reviewed, n)
+	}
+	startReadinessReviews(t, r, reviewed...)
 	stageReadinessMember(t, r, 3)
 	ruleMu.Lock()
 	clear(ruleReads)
@@ -239,6 +244,7 @@ func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.
 		values ('acme/widgets', 7, 'LINK-1', 'default/work'), ('acme/widgets', 8, 'LINK-1', 'default/work')`); err != nil {
 		t.Fatal(err)
 	}
+	startReadinessReviews(t, r, 7, 8)
 
 	exact := readinessTestPull("MERGEABLE", "base")
 	exact["baseRefName"] = branch

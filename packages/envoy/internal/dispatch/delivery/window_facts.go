@@ -28,8 +28,10 @@ import (
 // writers-only review read.
 // An issue write that owes the window the read of an open pull request whose link it changed
 // (Attributor.QueueLinkedReads) requests that read, at its commit, and a read of those that took as
-// many as it may while more were due asks for the next (WindowReconcile.readLinkedHeads). The
-// payload names the repository.
+// many as it may while more were due asks for the next (WindowReconcile.readLinkedHeads). A launch,
+// a report or a plan that makes a task or a merger wait for a pull request's GitHub readiness
+// (OweReviewedReadiness), and a merger's return that nothing could decide (OweGitHubReadiness),
+// request that read. The payload names the repository.
 // mergewindow.MergeWindowChannel instead wakes the evaluator when stored facts change.
 const MergeWindowRefreshChannel = "dispatch_merge_window_refresh"
 
@@ -976,11 +978,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			coalesce(f.approval_check_answered, 0),
 			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end,
 			f.labels,
-			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then
-				case when w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
-					then f.github_readiness || jsonb_build_object('conflict', 'UNKNOWN', 'merge_checks', null)
-					else f.github_readiness end
-			end
+			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
+				then f.github_readiness end
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo

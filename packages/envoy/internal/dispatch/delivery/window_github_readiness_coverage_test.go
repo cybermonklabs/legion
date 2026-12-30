@@ -46,7 +46,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				subject["potentialMergeCommit"] = "not a commit object"
 			}
 			if kind == "newer_pending" {
-				if err := r.sweepGitHubReadiness(ctx); err != nil {
+				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
 					t.Fatal(err)
 				}
 				if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = jsonb_set(
@@ -57,30 +57,32 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 				subject["potentialMergeCommit"] = readinessTestPull("MERGEABLE", "base")["potentialMergeCommit"]
 			}
 			err := r.sweepGitHubReadiness(ctx)
-			wantComplete := kind != "stale_test_merge_wrong_head" && kind != "omitted_mergeability" &&
+			wantPending := kind != "stale_test_merge_wrong_head" && kind != "omitted_mergeability" &&
 				kind != "omitted_merge" && kind != "missing_parents" && kind != "malformed_merge"
-			if (err == nil) != wantComplete {
-				t.Errorf("readiness sweep complete = %t, want %t: %v", err == nil, wantComplete, err)
+			if !errors.Is(err, errReadinessIncomplete) {
+				t.Errorf("a sweep without GitHub's answer about #7 returned %v, want it incomplete", err)
 			}
 			var pending, ready *mergewindow.GitHubReadiness
-			var complete bool
+			var complete, pendingOwed, readyOwed bool
 			if err := r.pool.QueryRow(ctx, `select
 				(select github_readiness from pull_request_window_facts where repo='acme/widgets' and number=7),
 				(select github_readiness from pull_request_window_facts where repo='acme/widgets' and number=8),
+				(select github_readiness_fence->>'retry' = 'true' from pull_request_window_facts where repo='acme/widgets' and number=7),
+				(select coalesce(github_readiness_fence->>'retry' = 'true', false) from pull_request_window_facts where repo='acme/widgets' and number=8),
 				github_readiness_complete_at is not null from merge_window_repositories where repo='acme/widgets'`).
-				Scan(&pending, &ready, &complete); err != nil {
+				Scan(&pending, &ready, &pendingOwed, &readyOwed, &complete); err != nil {
 				t.Fatal(err)
 			}
 			if pending == nil || pending.Head != "head-7" || pending.Conflict != "UNKNOWN" || pending.MergeCommit != "" ||
-				pending.MergeabilityPending != wantComplete || pending.MergeChecks != nil || pending.HeadChecks == nil ||
+				pending.MergeabilityPending != wantPending || pending.MergeChecks != nil || pending.HeadChecks == nil ||
 				pending.Rules == nil || pending.Review != "APPROVED" {
 				t.Fatalf("pending pull request did not retain its independent observations: %+v", pending)
 			}
-			if ready == nil || ready.Head != "head-8" || ready.Conflict != "MERGEABLE" || ready.MergeChecks == nil || !complete && wantComplete {
-				t.Fatalf("the ready sibling or its repository was left uncovered: readiness=%+v complete=%t", ready, complete)
+			if ready == nil || ready.Head != "head-8" || ready.Conflict != "MERGEABLE" || ready.MergeChecks == nil || readyOwed {
+				t.Fatalf("the ready sibling was left uncovered: readiness=%+v owed=%t", ready, readyOwed)
 			}
-			if !wantComplete && complete {
-				t.Fatal("omitted evidence set the repository completion clock")
+			if !pendingOwed || complete {
+				t.Fatalf("without GitHub's answer another read is owed=%t and the repository is complete=%t, want true and false", pendingOwed, complete)
 			}
 		})
 	}

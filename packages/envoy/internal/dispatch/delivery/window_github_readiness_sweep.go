@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -23,42 +25,113 @@ const (
 	windowReadinessSweepInterval = 5 * time.Minute
 	windowReadinessSweepTimeout  = 6*time.Minute + 30*time.Second
 	windowReadinessSweepShare    = 18 * time.Second
+	windowReadinessSweepQueries  = 26
 	windowReadinessEventShare    = 6 * time.Second
 	windowReadinessCheckBatch    = 20
 )
 
 const windowReadinessIdentity = `number fullDatabaseId repository{fullDatabaseId} state headRefOid baseRefName baseRefOid isDraft mergeable reviewDecision reviewRequests{totalCount} stack{number baseRefName}`
 
-const windowReadinessNamed = `named as (
-		with issue as materialized (
-			select distinct s.issue_key as key from workflow_task_slots s join issues i on i.key = s.issue_key where i.closed_at is null
-		), pull as materialized (
-			select b.repo, b.number from workflow_task_pull_requests b join issue on issue.key = b.issue_key
-			union
-			select lower(l.placement->>'repository'), (l.placement->>'pull_request')::integer
-			from workflow_run_launches l join issue on issue.key = l.issue_key
-			where (l.placement->>'pull_request')::integer > 0
-			union
-			select lower(p.result_pull_request->>'repository'), (p.result_pull_request->>'number')::integer
-			from workflow_run_reports p join issue on issue.key = p.issue_key
-			where p.result_pull_request is not null and p.state <> 'returned'
-		), subject as (
-			select number from pull where repo = $1
-			union
-			select h.number from pull
-			join pull_request_heads o on lower(o.repo) = pull.repo and o.number = pull.number
-			join pull_request_heads h on h.number = o.number and lower(h.repo) = $1
-				and h.pull_repository_id = o.pull_repository_id and h.pull_request_id = o.pull_request_id
-			where pull.repo <> $1 and o.pull_repository_id > 0 and o.pull_request_id > 0
-		)
-		select h.number, h.head_sha, h.base_ref, coalesce(h.pull_repository_id, 0) as repository_id, coalesce(h.pull_request_id, 0) as pull_id
-		from subject cross join lateral (
-			select * from pull_request_heads where lower(repo) = $1 and number = subject.number
-			order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1
-		) h
+var windowReadinessNamed = windowReadinessSet("$1", "$2")
+
+func windowReadinessNamedIn(repo, issues string) string {
+	return "with " + windowReadinessSet(repo, issues) + " select * from named"
+}
+
+func windowReadinessSet(repo, issues string) string {
+	return strings.NewReplacer("$1", repo, "$2", issues).Replace(windowReadinessSetOf)
+}
+
+const windowReadinessSetOf = `duty as materialized (
+		select s.issue_key, s.task_key, s.task_id, a.id as attempt, l.placement, l.retired, p.seq as reported, p.commit_id,
+			s.task_key like 'generated/merger/%' as merges, p.verdict = 'pass' and p.task_decision in ('pass', 'waiting') as passed
+		from workflow_task_slots s
+		join issues i on i.key = s.issue_key and i.closed_at is null
+		join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = coalesce(s.attempt, s.result_attempt)
+		cross join lateral (
+			select placement, retired from workflow_run_launches
+			where issue_key = a.issue_key and run_id = a.id order by launch desc limit 1
+		) l
+		left join workflow_run_reports p on p.issue_key = a.issue_key and p.run_id = a.id and p.state in ('accepted', 'applied')
+		where ($2::text[] is null or s.issue_key = any($2)) and not s.cancelled and l.placement is not null
+			and (s.task_key like 'generated/merger/%' or a.task @? '$ ? (@.role != "acceptance" && @.role != "tester")
+				? (@.role == "reviewer" || @.type == "review" || @.type == "reviewing")'
+				and a.task->>'type' is distinct from 'testing')
+	), waiting as materialized (
+		select s.issue_key, s.task_key, s.task_id from workflow_task_slots s
+		where not s.cancelled and s.issue_key in (select issue_key from duty where passed and not merges) and not exists (
+			select from workflow_run_reports p where p.issue_key = s.issue_key
+				and p.run_id = coalesce(s.attempt, s.result_attempt) and p.state in ('accepted', 'applied'))
+	), wanted as (
+		select d.* from duty d where d.reported is null and not d.retired
+		union all
+		select d.* from duty d where d.passed and not d.merges and (
+			exists (select from waiting w where w.issue_key = d.issue_key
+				and (w.task_key like 'generated/merger/%' or w.task_key like 'generated/retro/%'))
+			or exists (
+				select from (
+					select n.attributes->'tasks' as tasks
+					from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+					where t.to_kind = 'issue' and t.to_id = d.issue_key and t.kind = 'part_of' and t.from_kind = 'plan' and t.asserted
+					order by coalesce((n.attributes->>'generation')::bigint, 0) desc, n.made_at desc, n.id collate "C" desc limit 1
+				) plan
+				cross join lateral jsonb_array_elements(case when jsonb_typeof(plan.tasks) = 'array' then plan.tasks else '[]' end) task(value)
+				join waiting w on w.issue_key = d.issue_key and w.task_id = task.value->>'id'
+				where task.value->'needs' ? d.task_id or task.value->'attests' ? d.task_id
+					or task.value->'qualified_needs' @> jsonb_build_array(jsonb_build_object('issue', d.issue_key, 'task_key', d.task_key)))
+			or exists (
+				select from workflow_nodes n where n.kind = 'plan' and n.attributes @> jsonb_build_object('tasks', jsonb_build_array(
+					jsonb_build_object('qualified_needs', jsonb_build_array(jsonb_build_object('issue', d.issue_key)))))))
+	), pull as (
+		select lower(placement->>'repository') as repo, (placement->>'pull_request')::integer as number,
+			case when not merges then reported end as reported
+		from wanted where (placement->>'pull_request')::integer > 0
+		union all
+		select lower(made.pull->>'repository'), coalesce(made.pull->>'number', made.pull->>'pull_request')::integer, w.reported
+		from wanted w
+		join workflow_task_attempt_inputs n on n.issue_key = w.issue_key and n.attempt = w.attempt and n.attests
+		join workflow_run_reports p on p.issue_key = n.issue_key and p.run_id = n.input_attempt and p.state in ('accepted', 'applied')
+		join workflow_run_launches l on l.issue_key = p.issue_key and l.run_id = p.run_id and l.launch = p.launch
+		cross join lateral (select coalesce(p.result_pull_request, l.placement) as pull) made
+		where not w.merges and coalesce((w.placement->>'pull_request')::integer, 0) = 0
+			and (w.commit_id is null or w.commit_id = p.commit_id)
+			and lower(made.pull->>'repository') = lower(w.placement->>'repository')
+	), subject as (
+		select number, reported from pull where repo = $1
+		union all
+		select h.number, pull.reported from pull
+		join pull_request_heads o on lower(o.repo) = pull.repo and o.number = pull.number
+		join pull_request_heads h on h.number = o.number and lower(h.repo) = $1
+			and h.pull_repository_id = o.pull_repository_id and h.pull_request_id = o.pull_request_id
+		where pull.repo <> $1 and o.pull_repository_id > 0 and o.pull_request_id > 0
+	), named as (
+		select s.number, h.head_sha as head, h.base_ref as base, h.repository_id, h.pull_id, s.reported
+		from (select number, coalesce(max(reported), 0) as reported from subject group by number) s
+		cross join lateral (` + windowReadinessLatestHead + `) h
 		where h.state = 'open' and h.head_sha <> '' and h.base_ref <> ''
 			and exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
 	)`
+
+const windowReadinessLatestHead = `select state, head_sha, base_ref, coalesce(pull_repository_id, 0) as repository_id, coalesce(pull_request_id, 0) as pull_id
+	from pull_request_heads where lower(repo) = $1 and number = s.number
+	order by event_at desc nulls last, checked_at desc nulls last, repo collate "C" limit 1`
+
+var windowReadinessMembers = `with ` + windowReadinessNamed + `, landing as (` + windowReadinessLandingMembers + `), member as (
+		select number, coalesce(n.head, '') as head, coalesce(n.base, '') as base, coalesce(n.repository_id, 0) as repository_id,
+			coalesce(n.pull_id, 0) as pull_id, coalesce(n.reported, 0) as reported, l.base as landing
+		from named n full join (
+			select l.number, min(h.base_ref) as base from landing l
+			join pull_request_heads h on lower(h.repo) = $1 and h.number = l.number and h.head_sha = l.head and h.state = 'open'
+			group by l.number
+		) l using (number)
+	)`
+
+const windowReadinessAskedAt = `coalesce((f.github_readiness_fence#>>'{asked,at}')::timestamptz, (f.github_readiness->>'read_at')::timestamptz)`
+
+const windowReadinessUnansweredSince = `(select case when event_at >= asked then event_at
+		else least(case when f.github_readiness_invalidated_at >= asked then f.github_readiness_invalidated_at end, case when wanted > asked then wanted end) end
+	from (select (f.github_readiness_fence->>'event_at')::timestamptz as event_at, (f.github_readiness_fence#>>'{wanted,at}')::timestamptz as wanted,
+		coalesce(` + windowReadinessAskedAt + `, '-infinity') as asked) seen)`
 
 const windowReadinessReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}`
 
@@ -79,7 +152,27 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 	})
 }
 
+type windowReadinessTurn struct {
+	scope   windowReadinessRepo
+	started time.Time
+	end     time.Time
+	cost    windowPassCost
+	reads   windowReadinessReads
+	numbers []int
+	err     error
+}
+
 func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
+	ctx, cancel := r.clock.WithTimeout(githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock)), windowReadinessSweepTimeout)
+	defer cancel()
+	begun := r.clock.Now()
+	budget := &windowQueryBudget{left: windowReadinessSweepQueries}
+	type member struct {
+		turn *windowReadinessTurn
+		windowReadinessMember
+	}
+	var turns []*windowReadinessTurn
+	var members []member
 	var errs []error
 	for _, full := range r.readiness {
 		repo, err := settingRepo(full)
@@ -87,74 +180,140 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
-		cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
-		start := r.clock.Now()
-		readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
-		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), windowReadinessSweepTimeout)
-		err = r.sweepGitHubReadinessRepository(readCtx, repo, &cost)
-		cancel()
-		r.logger.Info("dispatch: merge window readiness sweep", "repo", full, "complete", err == nil,
-			"subjects", cost.readinessSubjects, "rules_reads", cost.readinessRuleReads,
-			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "error", err)
-		r.logUnread(&cost)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", full, err))
+		turn := &windowReadinessTurn{end: begun.Add(windowReadinessSweepTimeout), cost: windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare, queryBudget: budget}}
+		turns = append(turns, turn)
+		var found []windowReadinessMember
+		found, turn.err = r.openReadinessTurn(turn.cost.requests.Observe(ctx, full), repo, turn)
+		for _, m := range found {
+			members = append(members, member{turn, m})
+		}
+	}
+	slices.SortStableFunc(members, func(a, b member) int { return a.asked.Compare(b.asked) })
+	var order []*windowReadinessTurn
+	for _, m := range members[:min(len(members), budget.left*windowReadinessCheckBatch)] {
+		if len(m.turn.numbers) == 0 {
+			order = append(order, m.turn)
+		}
+		m.turn.numbers = append(m.turn.numbers, m.number)
+	}
+	for _, turn := range order {
+		turn.err = r.takeReadinessTurn(turn.cost.requests.Observe(ctx, turn.scope.full), turn)
+	}
+	for _, turn := range turns {
+		cost, full := &turn.cost, turn.scope.full
+		if turn.err == nil {
+			turn.err = readinessCoverageError(turn.reads.uncovered)
+		}
+		if turn.err == nil {
+			turn.err = r.completeReadinessCoverage(ctx, full, turn.started)
+		}
+		r.logger.Info("dispatch: merge window readiness sweep", "repo", full, "complete", turn.err == nil,
+			"subjects", cost.readinessSubjects, "asked", turn.reads.asked, "queries", cost.queries, "rules_reads", cost.readinessRuleReads,
+			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(begun), "error", turn.err)
+		r.logUnread(cost)
+		if turn.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", full, turn.err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) error {
-	queue, err := r.readQueueForCoverage(ctx, repo, cost)
+func (r *WindowReconcile) openReadinessTurn(ctx context.Context, repo windowRepo, turn *windowReadinessTurn) ([]windowReadinessMember, error) {
+	turn.scope.windowRepo = repo
+	queue, err := r.readQueueForCoverage(ctx, repo, &turn.cost)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	turn.started = queue.started
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := r.pool.Exec(ctx, `delete from merge_window_readiness_check_runs
 		where repo = $1 and recorded_at < clock_timestamp() - $2::interval`, repo.full, windowGapKeep); err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := r.pool.Exec(ctx, `with `+windowReadinessNamed+`, landing as (`+windowReadinessLandingMembers+`)
-		update pull_request_window_facts f set github_readiness = null, readiness_retries = 0, readiness_retry_at = null
-		where f.repo = $1 and f.github_readiness is not null
-			and not exists (select from named where named.number = f.number)
-			and not exists (select from landing where landing.number = f.number)
+	if _, err := r.pool.Exec(ctx, windowReadinessMembers+`
+		update pull_request_window_facts f set github_readiness = null, readiness_retries = 0, readiness_retry_at = null,
+			github_readiness_fence = nullif(f.github_readiness_fence - array['asked', 'wanted', 'event_at'], '{}')
+		where f.repo = $1 and (f.github_readiness is not null or f.github_readiness_fence ?| array['asked', 'wanted'])
+			and not exists (select from member where member.number = f.number)
 			and exists (select from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number and h.state = 'open')`,
-		repo.full); err != nil {
-		return err
+		repo.full, nil); err != nil {
+		return nil, err
 	}
-	scope, err := r.readinessRepo(ctx, repo, queue.branch)
+	members, err := r.collectReadinessMembers(ctx, windowReadinessMembers+`
+		select l.number, l.head, l.base, l.repository_id, l.pull_id, l.reported, `+windowReadinessAskedAt+`, $3::text
+		from member l left join pull_request_window_facts f on f.repo = $1 and f.number = l.number
+		order by l.number`, repo.full, nil, queue.branch)
+	turn.scope = readinessScope(repo, queue.branch, members)
+	turn.cost.readinessSubjects = len(members)
+	return members, err
+}
+
+func (r *WindowReconcile) takeReadinessTurn(ctx context.Context, turn *windowReadinessTurn) error {
+	budget := turn.cost.queryBudget
+	for numbers := range slices.Chunk(turn.numbers, windowReadinessCheckBatch) {
+		if pages := turn.reads.pages.queries(); budget.left <= pages || turn.end.Sub(r.clock.Now()) < turn.cost.pacedQuery()*time.Duration(pages+1) {
+			break
+		}
+		if err := r.askReadinessBatch(ctx, turn.scope, numbers, &turn.reads, &turn.cost); err != nil {
+			if ctx.Err() == nil && !errors.Is(err, errWindowQueryBudget) {
+				if _, limited := githubapp.AsRateLimit(err); !limited {
+					err = errors.Join(err, r.skipReadinessBatch(ctx, turn.scope, numbers, err))
+				}
+			}
+			return err
+		}
+		if err := r.finishReadinessReads(ctx, turn.scope, &turn.reads, &turn.cost, false); err != nil {
+			return err
+		}
+	}
+	err := r.finishReadinessReads(ctx, turn.scope, &turn.reads, &turn.cost, true)
+	if errors.Is(err, errWindowQueryBudget) {
+		return nil
+	}
+	return err
+}
+
+func (c *windowPassCost) pacedQuery() time.Duration {
+	if c.queries == 0 {
+		return 0
+	}
+	return (c.github + c.wait) / time.Duration(c.queries)
+}
+
+func (r *WindowReconcile) skipReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, cause error) error {
+	started, err := r.windowClock(ctx)
 	if err != nil {
 		return err
 	}
-	cost.readinessSubjects = len(scope.numbers)
-	uncovered := map[int]error{}
-	for numbers := range slices.Chunk(scope.numbers, windowReadinessCheckBatch) {
-		missing, err := r.readReadinessBatch(ctx, scope, numbers, cost)
-		if err != nil {
-			return err
-		}
-		maps.Copy(uncovered, missing)
+	skipped := make([]windowReadinessSubject, 0, len(numbers))
+	uncovered := make(map[int]error, len(numbers))
+	for _, number := range numbers {
+		skipped = append(skipped, windowReadinessSubject{pull: windowGitHubPull{Number: number}, started: started})
+		uncovered[number] = cause
 	}
-	if err := readinessCoverageError(uncovered); err != nil {
-		return err
-	}
-	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
-		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
-		repo.full, queue.started)
-	if err == nil && tag.RowsAffected() == 0 {
-		return fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
-	}
+	return r.recordReadinessAsked(ctx, repo, skipped, uncovered)
+}
+
+func (r *WindowReconcile) completeReadinessCoverage(ctx context.Context, repo string, started time.Time) error {
+	_, err := r.pool.Exec(ctx, windowReadinessMembers+`, covered as (
+			select coalesce(min(`+windowReadinessAskedAt+`), $3) as at,
+				coalesce(bool_and(`+windowReadinessAskedAt+` is not null and f.readiness_retries = 0
+					and f.github_readiness_fence->>'retry' is distinct from 'true'), true) as whole
+			from member l left join pull_request_window_facts f on f.repo = $1 and f.number = l.number
+		)
+		update merge_window_repositories set github_readiness_complete_at = covered.at from covered
+		where repo = $1 and covered.whole and (github_readiness_complete_at is null or github_readiness_complete_at < covered.at)`,
+		repo, nil, started)
 	return err
 }
 
 type windowReadinessRepo struct {
 	windowRepo
 	trunk        string
-	numbers      []int
 	taskSubjects map[int]windowReadinessTaskSubject
+	reported     map[int]int64
 }
 
 type windowReadinessTaskSubject struct {
@@ -162,31 +321,40 @@ type windowReadinessTaskSubject struct {
 	repositoryID, pullID int64
 }
 
-func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, trunk string) (windowReadinessRepo, error) {
-	scope := windowReadinessRepo{windowRepo: repo, trunk: trunk, taskSubjects: map[int]windowReadinessTaskSubject{}}
-	rows, err := r.pool.Query(ctx, `with `+windowReadinessNamed+`, landing as (`+windowReadinessLandingMembers+`)
-		select number, coalesce(head_sha, ''), coalesce(base_ref, ''), coalesce(repository_id, 0), coalesce(pull_id, 0)
-		from named full join (
-			select l.number from landing l where exists (select from pull_request_heads h
-				where lower(h.repo) = $1 and h.number = l.number and h.head_sha = l.head and h.state = 'open')
-			group by l.number) member using (number)
-		order by number`, repo.full)
+type windowReadinessMember struct {
+	number int
+	windowReadinessTaskSubject
+	reported int64
+	asked    time.Time
+	trunk    string
+}
+
+func (r *WindowReconcile) collectReadinessMembers(ctx context.Context, query string, args ...any) ([]windowReadinessMember, error) {
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
-		return scope, err
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var number int
-		var subject windowReadinessTaskSubject
-		if err := rows.Scan(&number, &subject.head, &subject.base, &subject.repositoryID, &subject.pullID); err != nil {
-			return scope, err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessMember, error) {
+		var m windowReadinessMember
+		var asked *time.Time
+		err := row.Scan(&m.number, &m.head, &m.base, &m.repositoryID, &m.pullID, &m.reported, &asked, &m.trunk)
+		if asked != nil {
+			m.asked = *asked
 		}
-		scope.numbers = append(scope.numbers, number)
-		if subject.head != "" {
-			scope.taskSubjects[number] = subject
+		return m, err
+	})
+}
+
+func readinessScope(repo windowRepo, trunk string, members []windowReadinessMember) windowReadinessRepo {
+	scope := windowReadinessRepo{windowRepo: repo, trunk: trunk,
+		taskSubjects: make(map[int]windowReadinessTaskSubject, len(members)), reported: make(map[int]int64, len(members))}
+	for _, m := range members {
+		scope.reported[m.number] = m.reported
+		if m.head != "" {
+			scope.taskSubjects[m.number] = m.windowReadinessTaskSubject
 		}
 	}
-	return scope, rows.Err()
+	return scope
 }
 
 func windowReadinessRulesRef(p windowGitHubPull) string {
@@ -225,7 +393,29 @@ func readinessCoverageError(uncovered map[int]error) error {
 	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
 }
 
+type windowReadinessReads struct {
+	pages     windowReadinessPages
+	open      []windowReadinessSubject
+	asked     int
+	uncovered map[int]error
+}
+
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) (map[int]error, error) {
+	var reads windowReadinessReads
+	if err := r.askReadinessBatch(ctx, repo, numbers, &reads, cost); err != nil {
+		return nil, err
+	}
+	err := r.finishReadinessReads(ctx, repo, &reads, cost, true)
+	return reads.uncovered, err
+}
+
+func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) (map[int]error, error) {
+	reads := windowReadinessReads{open: subjects}
+	err := r.finishReadinessReads(ctx, repo, &reads, cost, true)
+	return reads.uncovered, err
+}
+
+func (r *WindowReconcile) askReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, reads *windowReadinessReads, cost *windowPassCost) error {
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
 	var declared, fields strings.Builder
 	for i, number := range numbers {
@@ -239,76 +429,118 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){
 		repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if data.Repository == nil || !strings.EqualFold(data.Repository.NameWithOwner, repo.gitHubName()) {
-		return nil, errors.New("the readiness batch did not answer its repository")
+		return errors.New("the readiness batch did not answer its repository")
 	}
-	observations := make([]windowReadinessSubject, 0, len(numbers))
-	missing := map[int]error{}
+	var missing []windowReadinessSubject
 	for i, number := range numbers {
 		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
 		if p == nil || p.Number != number || p.Refused != "" {
-			missing[number] = fmt.Errorf("the batch did not answer #%d", number)
+			missing = append(missing, windowReadinessSubject{pull: windowGitHubPull{Number: number}, started: started})
+			reads.leave(number, fmt.Errorf("the batch did not answer #%d", number))
 			continue
 		}
-		observations = append(observations, windowReadinessSubject{pull: *p, started: started})
+		reads.open = append(reads.open, windowReadinessSubject{pull: *p, started: started})
 	}
-	uncovered, err := r.storeReadinessSubjects(ctx, repo, observations, cost)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(missing, uncovered)
-	return missing, r.recordReadinessWaits(ctx, repo.full, numbers, missing, started)
+	reads.asked += len(missing)
+	return r.recordReadinessAsked(ctx, repo, missing, reads.uncovered)
 }
 
-func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) (map[int]error, error) {
-	if len(subjects) == 0 {
-		return nil, nil
+func (reads *windowReadinessReads) leave(number int, cause error) {
+	if reads.uncovered == nil {
+		reads.uncovered = make(map[int]error)
 	}
-	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
-	if err != nil {
-		return nil, err
-	}
-	incomplete := map[int]error{}
-	for _, subject := range subjects {
-		p := subject.pull
-		if task, native := repo.taskSubjects[p.Number]; native && p.State != "OPEN" {
-			repositoryID, pullID := p.readinessPullIDs()
-			if p.State != "CLOSED" && p.State != "MERGED" ||
-				repositoryID <= 0 || pullID <= 0 || repositoryID != task.repositoryID || pullID != task.pullID {
-				incomplete[p.Number] = fmt.Errorf("#%d has no terminal answer for its native pull identity", p.Number)
+	reads.uncovered[number] = cause
+}
+
+func (r *WindowReconcile) finishReadinessReads(ctx context.Context, repo windowReadinessRepo, reads *windowReadinessReads, cost *windowPassCost, last bool) error {
+	for len(reads.open) != 0 {
+		reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
+		if err != nil {
+			return err
+		}
+		reads.pages.wanted = nil
+		var waiting, stored []windowReadinessSubject
+		for _, subject := range reads.open {
+			reads.pages.missed = false
+			evidence := r.readinessEvidence(ctx, repo, subject, reviewFences[subject.pull.Number], &reads.pages, cost)
+			if reads.pages.missed {
+				waiting = append(waiting, subject)
 				continue
 			}
-		}
-		var observation *mergewindow.GitHubReadiness
-		var verified map[windowReadinessReviewProof]bool
-		if p.State == "OPEN" {
-			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
-			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
-				if !p.ReviewsUnread {
-					observation.HeadApprovals, observation.AllApprovalsCurrent = currentHeadApprovals(p)
-					verified = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
-				}
+			cause, err := r.storeReadinessEvidence(ctx, repo, subject, evidence)
+			if err != nil {
+				return err
 			}
-		}
-		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation, verified)
-		if err != nil {
-			return nil, err
-		}
-		if !covered {
-			if observation == nil {
-				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
-			} else if p.ReviewsUnread {
-				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
-			} else {
-				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
-					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
+			if cause != nil {
+				reads.leave(subject.pull.Number, cause)
 			}
+			stored = append(stored, subject)
+		}
+		reads.open = waiting
+		reads.asked += len(stored)
+		if err := r.recordReadinessAsked(ctx, repo, stored, reads.uncovered); err != nil {
+			return err
+		}
+		if len(waiting) == 0 || !last && len(reads.pages.wanted) < windowReadinessCheckBatch {
+			return nil
+		}
+		if err := r.readReadinessPages(ctx, repo, &reads.pages, cost); err != nil {
+			return err
 		}
 	}
-	return incomplete, nil
+	return nil
+}
+
+type windowReadinessEvidence struct {
+	pull        windowGitHubPull
+	observation *mergewindow.GitHubReadiness
+	verified    map[windowReadinessReviewProof]bool
+}
+
+func (r *WindowReconcile) readinessEvidence(ctx context.Context, repo windowReadinessRepo, subject windowReadinessSubject,
+	fences windowReadinessReviewFences, pages *windowReadinessPages, cost *windowPassCost) windowReadinessEvidence {
+	evidence := windowReadinessEvidence{pull: subject.pull}
+	p := &evidence.pull
+	if p.State != "OPEN" {
+		return evidence
+	}
+	o := r.githubReadiness(ctx, repo, *p, subject.started, pages, cost)
+	evidence.observation = o
+	if o == nil || o.Review != "APPROVED" && o.Review != "NONE" {
+		return evidence
+	}
+	p.Reviews.Nodes = slices.Clip(p.Reviews.Nodes)
+	_ = finishWindowReviews(p, func(cursor string) (*windowGitHubPull, error) { return pages.reviews(*p, cursor) })
+	if !p.ReviewsUnread {
+		o.HeadApprovals, o.AllApprovalsCurrent = currentHeadApprovals(*p)
+		evidence.verified = readinessVerifiedReviews(repo.windowRepo, *p, o.Review, fences.reviewsToVerify(*p), pages, cost)
+	}
+	return evidence
+}
+
+func (r *WindowReconcile) storeReadinessEvidence(ctx context.Context, repo windowReadinessRepo, subject windowReadinessSubject, evidence windowReadinessEvidence) (error, error) {
+	p, o := evidence.pull, evidence.observation
+	if task, native := repo.taskSubjects[p.Number]; native && p.State != "OPEN" {
+		repositoryID, pullID := p.readinessPullIDs()
+		if p.State != "CLOSED" && p.State != "MERGED" ||
+			repositoryID <= 0 || pullID <= 0 || repositoryID != task.repositoryID || pullID != task.pullID {
+			return fmt.Errorf("#%d has no terminal answer for its native pull identity", p.Number), nil
+		}
+	}
+	covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, o, evidence.verified)
+	switch {
+	case err != nil || covered:
+		return nil, err
+	case o == nil:
+		return fmt.Errorf("#%d has no observation for its head and target base", p.Number), nil
+	case p.ReviewsUnread:
+		return fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews]), nil
+	}
+	return fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
+		p.Number, o.Review, o.Conflict, o.Rules != nil, o.HeadChecks != nil, o.MergeChecks != nil), nil
 }
 
 func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
@@ -345,9 +577,9 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if task, native := repo.taskSubjects[p.Number]; native && (p.Mergeable == "CONFLICTING" || o.Conflict == "CONFLICTING") {
 		repositoryID, pullID := p.readinessPullIDs()
 		return p.Mergeable == "CONFLICTING" && o.Conflict == "CONFLICTING" &&
-			o.Head == task.head && o.BaseRef == task.base && o.Base == p.ReadinessBaseOID &&
+			o.Head == task.head && o.BaseRef == task.base &&
 			repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID &&
-			o.RepositoryID == repositoryID && o.PullID == pullID
+			o.ConflictPull != nil && *o.ConflictPull == mergewindow.GitHubPull{RepositoryID: repositoryID, PullID: pullID}
 	}
 	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
 		return true
@@ -356,7 +588,7 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if o.NonCandidate && ref != "" && repo.trunk != "" && ref != repo.trunk {
 		return true
 	}
-	return o.Rules != nil && o.HeadChecks != nil && (o.MergeabilityPending || o.Conflict == "MERGEABLE" && o.MergeChecks != nil)
+	return o.Rules != nil && o.HeadChecks != nil && o.Conflict == "MERGEABLE" && (o.MergeabilityPending || o.MergeChecks != nil)
 }
 
 func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time,
@@ -415,10 +647,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	newerHeld := held != nil && held.ReadAt.After(started)
 	if newerHeld {
-		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef || held.Base != o.Base {
+		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef {
 			return false, tx.Commit(ctx)
 		}
 		o = held
+	} else if o != nil {
+		settleReadinessConflict(o, held, p)
 	}
 	checkHead := ""
 	if o != nil && o.HeadChecks != nil {
@@ -442,16 +676,19 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	covered := repo.covered(p, o)
-	if fence != nil {
-		fence.Retry = !covered && (invalidated != nil || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+	if fence == nil && !covered {
+		fence = &windowReadinessFence{Head: p.Head}
 	}
-	if o != nil && o.BaseRef != "" && o.Base != "" {
-		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
+	if fence != nil {
+		fence.Retry = !covered
+	}
+	if o != nil && p.ReadinessBase != nil && p.ReadinessBase.Target.OID != "" {
+		moved, err := recordWindowTaskBase(ctx, tx, repo.full, p.BaseRef, p.ReadinessBase.Target.OID, started)
 		if err != nil {
 			return false, err
 		}
 		if moved {
-			if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, o.BaseRef); err != nil {
+			if err := oweWindowTaskReadiness(ctx, tx, repo.full, 0, p.BaseRef); err != nil {
 				return false, err
 			}
 		}

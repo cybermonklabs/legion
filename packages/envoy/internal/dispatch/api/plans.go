@@ -335,6 +335,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if selected.TaskForm() {
+		waitsOn := []string{key}
+		for _, task := range selected.Tasks {
+			waitsOn = task.AppendReferenceIssues(waitsOn)
+		}
+		defer s.oweReviewedReadiness(r.Context(), waitsOn...)
+	}
 	record := core.PlanRecord(written)
 	if hasDisposition {
 		if dispositionWrite == nil || selected == nil || selected.ID != written.ID ||

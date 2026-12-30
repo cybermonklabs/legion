@@ -408,6 +408,13 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 		seedHeads(t, ctx, r.pool, `
 			insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
 			select $1, n, 'LINK-1', 'default/work' from generate_series(1, $2::integer) n where n % 100 < $3`, callsRepo, open, namedPer100)
+		var reviewed []int
+		for n := 1; n <= open; n++ {
+			if n%100 < namedPer100 {
+				reviewed = append(reviewed, n)
+			}
+		}
+		startReadinessReviews(t, r, reviewed...)
 		// The triggers of the facts send nothing to GitHub, and take more than half of a sweep's time.
 		if _, err := r.pool.Exec(ctx, `alter table pull_request_window_facts disable trigger user`); err != nil {
 			t.Fatal(err)
@@ -416,8 +423,9 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 		counted := counts.log(t, "pass", open, mergewindow.GitHubCaller)
-		if queries, least := counted[mergewindow.GitHubCaller].graphQL, open/100*namedPer100/windowReadinessCheckBatch; queries < least {
-			t.Errorf("a sweep of %d pull requests, %d of 100 named by a task, sent %d queries, under %d", open, namedPer100, queries, least)
+		const most = 26
+		if queries, least := counted[mergewindow.GitHubCaller].graphQL, min(open/100*namedPer100/windowReadinessCheckBatch, most); queries < least || queries > most {
+			t.Errorf("a sweep of %d pull requests, %d of 100 named by a task, sent %d queries, want %d to %d", open, namedPer100, queries, least, most)
 		}
 	})
 }

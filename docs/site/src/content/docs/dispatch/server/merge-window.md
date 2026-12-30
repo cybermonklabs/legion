@@ -143,10 +143,28 @@ GitHub's review aggregate, effective rules and check rollup can lag a delivered 
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 An incomplete observation is read again after 1, 2, 4, 8 and then each 15 minutes (`pull_request_window_facts.readiness_retry_at`), since GitHub computes its answer in its own time.
+An observation in which GitHub does not say whether the pull request conflicts is incomplete.
 An event of its pull request ends that wait, and so does a new base for a member of a staging that lands.
-The repair reads at most once a minute, so an event can wait for the next whole minute before its pull request is read.
-The sweep and the repair read, by number, the open pull requests that a task of an open issue names (its binding, the place of its run or its report) and the members of a staging that lands, since nothing else reads an observation.
-The sweep drops the observation of every other open pull request, so one that a task names again is unknown until its next read.
+The repair reads what these waits end, and what no event announced, at most once a minute.
+It reads a pull request at its next wake after an event of it, after a launch, a report or a plan that makes a task or a merger wait for it, and, for a member of a staging that lands, after a new base.
+It takes the members of a landing staging first, then the pull request whose event has waited longest (`event_at` in `pull_request_window_facts.github_readiness_fence`), and incomplete observations last.
+
+The sweep and the repair read, by number, only the open pull requests that a decision waits for, since nothing else reads an observation:
+
+- those of a review that runs;
+- those of a review that reported a pass, while the task, merger or retro that takes it has not reported, and while a plan of another issue needs it;
+- that of a merger that runs;
+- the members of a staging that lands.
+
+The sweep drops the observation of every other open pull request, so one that comes back is unknown until its next read.
+Each sweep takes the pull requests asked longest ago first and sends at most 26 queries (`windowReadinessSweepQueries`), further pages included, so a large set takes several sweeps.
+
+GitHub's answer whether a pull request conflicts counts for its head and its base branch until a newer answer comes, and `UNKNOWN` is no answer.
+An ordinary push to the base does not end it, since a base that gets a push every few seconds would leave no answer standing.
+A new head, another base branch, and a forced push or a deletion of the base do end it.
+After such a change GitHub can still give the former answer, so one that does not show which merge it is for counts once a read a minute later repeats it.
+A merger that returns its work because of a conflict needs a conflict that exists at its report: Dispatch's git worker tries the merge onto the recorded tip of the base, and only without its answer does GitHub's stored `CONFLICTING` at that tip decide.
+No merge, delivery or close rests on the stored answer.
 
 ### The `merge-window` check run
 

@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
   The merge window no longer asks GitHub every few seconds for a pull request whose readiness GitHub has not computed yet.
-  It asks again after 1, 2, 4, 8 and then each 15 minutes, or in the next minute after an event of that pull request.
-  All such readiness repairs together run at most once a minute.
+  It asks again after 1, 2, 4, 8 and then each 15 minutes, at most once a minute for all of them together, or at once after an event of that pull request.
 time: 2026-12-30T03:10:00Z
 custom:
   Issue: merge-window-readiness-repair

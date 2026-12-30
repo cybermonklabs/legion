@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -887,6 +888,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, taskWriteError(err)
 	}
+	*write.reviewChanged = a.Definition.Role == "merger" || workflowstore.PlanTask(a.Definition).ReviewsWork()
 	if comparison := confirmation.ReviewComparison; comparison != nil && comparison.PreviousReceipt != "" {
 		receipt, err := workflowstore.ReadRunReport(ctx, write.tx, workflow.Issue, a.Previous, comparison.PreviousReceipt)
 		if err == nil {
@@ -1142,7 +1144,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	return decision, serial, failed, nil
 }
 
-func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
+func validateTaskMergeReport(ctx context.Context, write *runReportWrite, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, placement *report.Placement, facts report.Facts) error {
 	submitted := facts.PullRequest
 	recordedMerge := submitted != nil && submitted.MergeCommit != ""
 	merger := attempt.Definition.Role == "merger" && slot != nil && slot.Serves != nil
@@ -1153,7 +1155,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		return nil
 	}
 	if submitted == nil && facts.Verdict == "fail" && facts.ReturnTo == nil {
-		return validateMergerReturn(workflow, attempt, placement, facts)
+		return validateMergerReturn(write, workflow, attempt, placement, facts)
 	}
 	if !recordedMerge || !commitid.Valid(submitted.MergeCommit) ||
 		!strings.EqualFold(submitted.Repository, placement.Repository) || submitted.Number != placement.PullRequest ||
@@ -1179,7 +1181,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		return core.ErrReportStale
 	}
 	var attributed bool
-	err := q.QueryRow(ctx, `
+	err := write.tx.QueryRow(ctx, `
 		select exists(
 			select 1 from events where issue_key = $1 and type = $2
 			and lower(payload->>'repository') = lower($3)
@@ -1196,9 +1198,7 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	return nil
 }
 
-// validateMergerReturn accepts a bound merger's return for a required check failure or an
-// unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23).
-func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
+func validateMergerReturn(write *runReportWrite, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
 	source, pull, failed := workflow.MergerReturnChecks(attempt)
 	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
 		return core.Errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
@@ -1215,11 +1215,23 @@ func validateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 	if source.Report.Commit != pull.Head {
 		return core.Errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
 	}
-	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
-		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
-			"a merger reports an incidental defect without returning work", pull.Head)
+	if len(failed) != 0 {
+		return nil
 	}
-	return nil
+	verdict, err := write.mergerConflict(workflow, source, pull, placement)
+	if err != nil || verdict == conflicts.VerdictChangeConflictsBase {
+		return err
+	}
+	refusal := "Dispatch has recorded no required check that failed at %s; a merger reports an incidental defect without returning work"
+	switch {
+	case verdict == conflicts.VerdictClean:
+		return core.Errorf(apicode.RunReportConflict, refusal+". The head merges into %s at %s without a conflict",
+			pull.Head, pull.Base, write.conflictRead.question.Tip)
+	case write.conflictRead.owed != nil:
+		return core.Errorf(apicode.RunReportConflict, refusal+". Dispatch could not confirm a conflict with %s now and reads GitHub again: "+
+			"if the conflict is still there, send this report again in two minutes, as a new request", pull.Head, pull.Base)
+	}
+	return core.Errorf(apicode.RunReportConflict, refusal, pull.Head)
 }
 
 type taskReportWrite struct {
@@ -1280,7 +1292,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, core.Errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
-	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
+	if err := validateTaskMergeReport(ctx, write, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
 	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)

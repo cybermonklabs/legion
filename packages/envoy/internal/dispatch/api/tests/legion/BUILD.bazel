@@ -81,6 +81,7 @@ go_test(
         "workflow_joined_input_ancestry_test.go",
         "workflow_joined_merger_test.go",
         "workflow_merged_through_default_branch_test.go",
+        "workflow_merger_conflict_test.go",
         "workflow_merger_return_test.go",
         "workflow_open_round_regression_test.go",
         "workflow_people_test.go",

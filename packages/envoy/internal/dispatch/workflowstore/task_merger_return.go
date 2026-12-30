@@ -2,12 +2,15 @@ package workflowstore
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // GeneratedMerger reports whether a task key names a generated merger.
@@ -65,11 +68,48 @@ func (w *TaskWorkflow) MergerReturnChecks(merger *TaskAttempt) (source *TaskAtte
 	return source, pull, failed
 }
 
+// MergerConflictQuestion names the merge that a merger returns its work for: the head of its pull
+// request onto the commit that Dispatch has recorded as the tip of the base branch.
+type MergerConflictQuestion struct {
+	Repository, Head, Tip string
+}
+
+// MergerConflictQuestion returns the merge that decides a merger's return, for Dispatch's own git
+// worker. It is nil where the pull request is not proven to be the one the merger was launched on,
+// or where Dispatch has recorded no tip of its base branch.
+func (w *TaskWorkflow) MergerConflictQuestion(ctx context.Context, q store.Queryer, source *TaskAttempt, pull *TaskPull, placement *report.Placement) (*MergerConflictQuestion, error) {
+	facts := w.pullFacts(pull)
+	if !facts.latest || !w.mergesOriginalPull(source, pull, placement) {
+		return nil, nil
+	}
+	question := MergerConflictQuestion{Repository: strings.ToLower(pull.Repository), Head: pull.Head}
+	err := q.QueryRow(ctx, `
+		select coalesce(workflow_task_readiness_base_tip(h.base_ref, tip.sha, tip.observed_at,
+			r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), '')
+		from pull_request_heads h
+		left join merge_window_repositories r on r.repo = lower(h.repo)
+		left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
+		where h.repo = $1 and h.number = $2 and h.head_sha = $3 and h.repo = (`+taskPullLatestIdentity+`)`,
+		pull.Repository, pull.Number, pull.Head).Scan(&question.Tip)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || !commitid.Valid(question.Tip) {
+		return nil, err
+	}
+	return &question, nil
+}
+
 // MergerHasCurrentConflict verifies an open pull conflict against the accepted producer
 // receipt, the merger's launch and the latest observation of the same GitHub pull.
 func (w *TaskWorkflow) MergerHasCurrentConflict(source *TaskAttempt, pull *TaskPull, placement *report.Placement) bool {
+	return w.pullFacts(pull).currentConflict && w.mergesOriginalPull(source, pull, placement)
+}
+
+func (w *TaskWorkflow) mergesOriginalPull(source *TaskAttempt, pull *TaskPull, placement *report.Placement) bool {
 	facts := w.pullFacts(pull)
-	if !facts.currentConflict || placement.Revision != pull.Head || !strings.EqualFold(pull.HeadRepository, pull.Repository) ||
+	if facts.repositoryID <= 0 || facts.pullRequestID <= 0 ||
+		placement.Revision != pull.Head || !strings.EqualFold(pull.HeadRepository, pull.Repository) ||
 		placement.RepositoryID != 0 && placement.RepositoryID != facts.repositoryID ||
 		placement.PullID != 0 && placement.PullID != facts.pullRequestID {
 		return false

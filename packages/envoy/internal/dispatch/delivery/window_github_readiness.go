@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -26,14 +27,37 @@ var windowReadinessCheckArgs = "first:" + strconv.Itoa(windowReadinessCheckPageS
 var windowReadinessRollup = `{commit{oid} contexts(` + windowReadinessCheckArgs + `){` + windowReadinessRollupNodes + `}}`
 
 var windowReadinessSelection = ` baseRef{target{oid}} readinessHead:statusCheckRollup` + windowReadinessRollup +
-	` potentialMergeCommit{oid parents(first:3){nodes{oid}} readinessMerge:statusCheckRollup` + windowReadinessRollup + `}`
+	` potentialMergeCommit{oid committedDate parents(first:3){nodes{oid}} readinessMerge:statusCheckRollup` + windowReadinessRollup + `}` +
+	` baseChange:timelineItems(last:1,itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT,BASE_REF_FORCE_PUSHED_EVENT]){nodes{` +
+	`... on BaseRefChangedEvent{createdAt} ... on AutomaticBaseChangeSucceededEvent{createdAt} ... on BaseRefForcePushedEvent{createdAt}}}`
+
+const windowReadinessConflictRepeat = time.Minute
+
+type windowReadinessBaseChange struct {
+	Nodes []struct {
+		At time.Time `json:"createdAt"`
+	} `json:"nodes"`
+}
+
+func (c *windowReadinessBaseChange) before(at time.Time) bool {
+	if c == nil || c.Nodes == nil || at.IsZero() {
+		return false
+	}
+	for _, change := range c.Nodes {
+		if change.At.IsZero() || !change.At.Before(at) {
+			return false
+		}
+	}
+	return true
+}
 
 type windowReadinessOID struct {
 	OID string `json:"oid"`
 }
 
 type windowReadinessMerge struct {
-	OID     string `json:"oid"`
+	OID     string    `json:"oid"`
+	At      time.Time `json:"committedDate"`
 	Parents struct {
 		Nodes []windowReadinessOID `json:"nodes"`
 	} `json:"parents"`
@@ -89,8 +113,7 @@ func windowReviewDecision(raw json.RawMessage) string {
 	}
 }
 
-func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo windowRepo, cost *windowPassCost,
-	raw json.RawMessage, sha string, required []string) (*mergewindow.GitHubReadinessChecks, error) {
+func windowReadinessChecks(pages *windowReadinessPages, raw json.RawMessage, sha string, required []string) (*mergewindow.GitHubReadinessChecks, error) {
 	out := &mergewindow.GitHubReadinessChecks{Commit: sha, Contexts: []mergewindow.GitHubCheckEvidence{}}
 	if string(raw) == "null" {
 		return out, nil
@@ -199,34 +222,24 @@ func (r *WindowReconcile) windowReadinessChecks(ctx context.Context, repo window
 		}
 		cursor = page.Page.Cursor
 		var data struct {
-			Repository struct {
-				Commit struct {
-					Checks json.RawMessage `json:"statusCheckRollup"`
-				} `json:"object"`
-			} `json:"repository"`
+			Checks json.RawMessage `json:"statusCheckRollup"`
 		}
-		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){
-		repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{commit{oid}
-		contexts(`+windowReadinessCheckArgs+`,after:$after){`+windowReadinessRollupNodes+`}}}}} rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "oid": sha, "after": cursor}, &data, cost); err != nil {
+		if err := pages.next(windowReadinessPage{commit: sha, after: cursor}, &data); err != nil {
 			return nil, fmt.Errorf("read check rollup page %d: %w", pageIndex+2, err)
 		}
-		raw = data.Repository.Commit.Checks
+		raw = data.Checks
 	}
 	return nil, fmt.Errorf("check rollup still has a continuation after %d pages", windowReadinessCheckPages)
 }
 
-func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) *mergewindow.GitHubReadiness {
+func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time, pages *windowReadinessPages, cost *windowPassCost) *mergewindow.GitHubReadiness {
 	if p.Head == "" || p.BaseRef == "" || p.ReadinessBase == nil || p.ReadinessBase.Target.OID == "" {
 		return nil
 	}
-	base := p.ReadinessBase.Target.OID
-	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
+	tip := p.ReadinessBase.Target.OID
+	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: tip,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	if p.Mergeable == "CONFLICTING" && p.ReadinessBaseOID == base {
-		out.RepositoryID, out.PullID = p.readinessPullIDs()
-	}
 	if p.ReviewRequests != nil {
 		out.OpenReviewRequests = p.ReviewRequests.TotalCount
 	}
@@ -234,19 +247,27 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	merge := projection.commit
 	mergeRead := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
-	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
+	mergesHead := mergeRead && merge.Parents.Nodes[1].OID == p.Head
+	mergeMatches := mergesHead && (merge.Parents.Nodes[0].OID == tip || p.ReadinessBaseChange.before(merge.At))
 	if mergeMatches {
 		out.MergeCommit = merge.OID
 	}
 	switch {
-	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
-		out.Conflict = p.Mergeable
+	case p.Mergeable == "CONFLICTING":
+		out.Conflict, out.ConflictReadAt = p.Mergeable, started
+		if repositoryID, pullID := p.readinessPullIDs(); repositoryID > 0 {
+			out.ConflictPull = &mergewindow.GitHubPull{RepositoryID: repositoryID, PullID: pullID}
+			if p.ReadinessBaseOID == tip {
+				out.RepositoryID, out.PullID = repositoryID, pullID
+			}
+		}
+	case p.Mergeable == "MERGEABLE" && mergeMatches:
+		out.Conflict, out.ConflictReadAt, out.Base = p.Mergeable, started, merge.Parents.Nodes[0].OID
 	case p.Mergeable == "UNKNOWN":
 		out.MergeabilityPending = true
 	case p.Mergeable == "MERGEABLE":
-		staleBase := mergeRead && merge.Parents.Nodes[0].OID == p.ReadinessBaseOID && merge.Parents.Nodes[1].OID == p.Head
 		nullMerge := projection.present && merge == nil && projection.err == nil
-		out.MergeabilityPending = staleBase || nullMerge
+		out.MergeabilityPending = mergesHead || nullMerge
 	}
 	if out.NonCandidate {
 		return out
@@ -282,17 +303,59 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started, PolicyAt: result.policyAt,
 		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
 	var err error
-	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
-	if err != nil {
+	out.HeadChecks, err = windowReadinessChecks(pages, p.ReadinessHead, p.Head, rules.required)
+	if err != nil && !errors.Is(err, errReadinessPageWanted) {
 		cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_head_checks")
 	}
 	if mergeMatches {
-		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
-		if err != nil {
+		out.MergeChecks, err = windowReadinessChecks(pages, merge.Checks, merge.OID, rules.required)
+		if err != nil && !errors.Is(err, errReadinessPageWanted) {
 			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_merge_checks")
 		}
 	}
 	return out
+}
+
+func settleReadinessConflict(o, held *mergewindow.GitHubReadiness, p windowGitHubPull) {
+	change := p.ReadinessBaseChange
+	var seen string
+	var seenAt time.Time
+	if held != nil && held.Head == o.Head && held.BaseRef == o.BaseRef {
+		at := held.ConflictReadAt
+		if at.IsZero() {
+			at = held.ReadAt
+		}
+		counts := held.Conflict == "MERGEABLE" || held.Conflict == "CONFLICTING" && !held.ConflictReadAt.IsZero()
+		if counts && change.before(at) {
+			if o.Conflict == "UNKNOWN" {
+				o.Conflict, o.ConflictReadAt, o.Base = held.Conflict, held.ConflictReadAt, held.Base
+				o.ConflictPull, o.RepositoryID, o.PullID = held.ConflictPull, held.RepositoryID, held.PullID
+			}
+			return
+		}
+		seen, seenAt = held.ConflictSeen, held.ConflictSeenAt
+		if held.Conflict == "CONFLICTING" {
+			seen, seenAt = held.Conflict, at
+		}
+		if !change.before(seenAt) {
+			seen, seenAt = "", time.Time{}
+		}
+	}
+	switch {
+	case o.Conflict == "UNKNOWN":
+		o.ConflictSeen, o.ConflictSeenAt = seen, seenAt
+		return
+	case o.Conflict == "MERGEABLE" && (change == nil || len(change.Nodes) == 0 || o.Base == p.ReadinessBase.Target.OID):
+		return
+	}
+	if o.Conflict != seen {
+		seen, seenAt = o.Conflict, o.ReadAt
+	}
+	if o.ReadAt.Sub(seenAt) < windowReadinessConflictRepeat {
+		base := o.Base
+		o.EndConflict()
+		o.Base, o.ConflictSeen, o.ConflictSeenAt, o.MergeabilityPending = base, seen, seenAt, true
+	}
 }
 
 func (p windowGitHubPull) readinessPullIDs() (int64, int64) {

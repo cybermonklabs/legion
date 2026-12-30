@@ -101,6 +101,7 @@ type windowTestGitHub struct {
 	refuseDirectReads    int
 	readinessRepos       map[string]bool
 	readinessPages       map[string]map[string]any
+	refusedPages         map[string]bool
 	readinessQueryTime   func(repo, query string)
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
@@ -153,6 +154,50 @@ func (g *windowTestGitHub) refusal(path ...any) map[string]any {
 		return map[string]any{"type": "INTERNAL", "message": g.internal(), "path": path}
 	}
 	return map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": path}
+}
+
+func (g *windowTestGitHub) reviewPage(number int) map[string]any {
+	page := map[string]any{"hasNextPage": false}
+	nodes := g.nextReviews[number]
+	if g.reviewsPastBound {
+		page = map[string]any{"hasNextPage": g.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", g.reviewPages)}
+		nodes = []any{}
+	}
+	return map[string]any{"number": number, "headRefOid": g.reviewPageHead,
+		"latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": nodes}}
+}
+
+func (g *windowTestGitHub) answerReadinessPages(data map[string]any, selection windowQuerySelection, variables map[string]any) (errs []any) {
+	repositoryFields := selection.at("repository")
+	repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": g.nameWithOwner(variables)}, nil)
+	data["repository"] = repository
+	for i := range windowReadinessCheckBatch {
+		alias := fmt.Sprintf("a%d", i)
+		cursor := variables[fmt.Sprintf("c%d", i)]
+		fields := repositoryFields.field(alias).children
+		if commit, asked := variables[fmt.Sprintf("o%d", i)]; asked {
+			key := fmt.Sprintf("%v:%v", commit, cursor)
+			if g.refusedPages[key] {
+				repository[alias] = nil
+				errs = append(errs, g.refusal("repository", alias))
+				continue
+			}
+			repository[alias] = fields.projectObject(map[string]any{"__typename": "Commit", "statusCheckRollup": g.readinessPages[key]}, nil)
+		}
+		if number, asked := variables[fmt.Sprintf("r%d", i)].(float64); asked {
+			g.reviewPages++
+			repository[alias] = fields.projectObject(g.reviewPage(int(number)), g.readers)
+		}
+		if id, asked := variables[fmt.Sprintf("i%d", i)]; asked {
+			data[alias] = nil
+			if g.readinessReviewNode != nil && id == g.readinessReviewNode["id"] {
+				node := maps.Clone(g.readinessReviewNode)
+				node["__typename"] = "PullRequestReview"
+				data[alias] = selection.field(alias).children.projectObject(node, nil)
+			}
+		}
+	}
+	return errs
 }
 
 func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ...any) (any, map[string]any) {
@@ -243,7 +288,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		scope := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
 		rollup := strings.Contains(body.Query, "statusCheckRollup")
 		readinessRollup := strings.Contains(body.Query, "readinessHead:statusCheckRollup") ||
-			strings.Contains(body.Query, "object(oid:$oid)")
+			strings.HasPrefix(body.Query, "query readinessPages(")
 		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
@@ -304,6 +349,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			return
 		}
 		switch {
+		case strings.HasPrefix(body.Query, "query readinessPages("):
+			errs = state.answerReadinessPages(data, selection, body.Variables)
 		case strings.Contains(body.Query, "mergeQueue") && state.queueRateLimited:
 			state.queueReads++
 			w.Header().Set("X-RateLimit-Remaining", "0")
@@ -333,14 +380,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
-			page := map[string]any{"hasNextPage": false}
-			nodes := state.nextReviews[int(number)]
-			if state.reviewsPastBound {
-				page = map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}
-				nodes = []any{}
-			}
-			pull := map[string]any{"headRefOid": state.reviewPageHead, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": nodes}}
-			data["repository"] = repositoryFields.projectObject(map[string]any{"pullRequest": pull}, state.readers)
+			data["repository"] = repositoryFields.projectObject(map[string]any{"pullRequest": state.reviewPage(int(number))}, state.readers)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			state.listReads++
 			if strings.Contains(body.Query, "mergeable") && !strings.Contains(body.Query, "stack{") {
@@ -389,16 +429,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
 			}
 			data["repository"] = repository
-		case strings.Contains(body.Query, "node(id:$id)"):
-			if state.readinessReviewNode != nil && body.Variables["id"] == state.readinessReviewNode["id"] {
-				node := maps.Clone(state.readinessReviewNode)
-				node["__typename"] = "PullRequestReview"
-				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
-			}
-		case strings.Contains(body.Query, "object(oid:$oid)"):
-			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
-			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
-			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
 		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
 			if !state.directRefused {
 				state.refuseDirectReads--

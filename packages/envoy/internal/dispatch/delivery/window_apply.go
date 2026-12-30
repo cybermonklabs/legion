@@ -58,13 +58,14 @@ func streamSeqOf(ctx context.Context) uint64 {
 }
 
 type windowSource struct {
-	repo            string
-	p               map[string]string
-	fields          map[string]json.RawMessage
-	owes            string
-	number          int
-	readinessStatus *windowReadinessStatus
-	readinessPolicy *windowReadinessPolicy
+	repo              string
+	p                 map[string]string
+	fields            map[string]json.RawMessage
+	owes              string
+	number            int
+	readinessStatus   *windowReadinessStatus
+	readinessPolicy   *windowReadinessPolicy
+	omittedPushForced string
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
@@ -128,7 +129,8 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		}
 		if body.Event == "push" {
 			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
-				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
+				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"},
+				omittedPushForced: payload[contracts.GithubPushForcedField]}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {

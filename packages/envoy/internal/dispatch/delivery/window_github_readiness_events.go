@@ -1,8 +1,8 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -234,6 +235,14 @@ type windowReadinessFence struct {
 	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
 	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
 	Retry      bool                           `json:"retry,omitempty"`
+	Asked      *windowReadinessAsk            `json:"asked,omitempty"`
+	Wanted     *windowReadinessAsk            `json:"wanted,omitempty"`
+	EventAt    *time.Time                     `json:"event_at,omitempty"`
+}
+
+type windowReadinessAsk struct {
+	At     time.Time `json:"at"`
+	Report int64     `json:"report"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {
@@ -416,12 +425,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if !ok || branch == "" {
 			return nil
 		}
-		var recorded bool
-		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
-			where repo = $1 and default_branch = $2 and base_sha = $3)`, source.repo, branch, p["after"]).Scan(&recorded); err != nil {
-			return err
-		}
-		if recorded {
+		forced := cmp.Or(p[contracts.GithubPushForcedField], source.omittedPushForced)
+		if forced == "false" && p["after"] != "" && !commitid.Zero(p["after"]) {
 			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
 				return err
 			}
@@ -591,18 +596,25 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		case "push":
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
+				h.o.EndConflict()
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
+				if head := p["head_sha"]; head != "" && head != h.o.Head {
+					h.o.EndConflict()
+				}
+				if base := p["base_ref"]; base != "" && base != h.o.BaseRef {
+					h.o.EndConflict()
+				}
+				h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = false, "", nil, nil
 				h.o.NonCandidate = false
 			}
 		}
-		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,
-			github_readiness_invalidated_at = case when $5 then clock_timestamp() else github_readiness_invalidated_at end
-			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f, invalidate); err != nil {
+		if _, err := tx.Exec(ctx, `update pull_request_window_facts f set github_readiness = $3,
+			github_readiness_fence = case when $5 then $4::jsonb || jsonb_build_object('event_at', coalesce(`+windowReadinessUnansweredSince+`, clock_timestamp())) else $4 end,
+			github_readiness_invalidated_at = case when $5 then clock_timestamp() else f.github_readiness_invalidated_at end
+			where f.repo = $1 and f.number = $2`, source.repo, h.number, h.o, h.f, invalidate); err != nil {
 			return err
 		}
 		changed = changed || invalidate
@@ -611,6 +623,22 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		return nil
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
+	return err
+}
+
+// OweGitHubReadiness makes a read of the pull request's GitHub readiness due, as an event of the pull
+// request does, and keeps the stored observation.
+func OweGitHubReadiness(ctx context.Context, pool *store.Pool, repo string, number int, head string) error {
+	_, err := pool.Exec(ctx, `
+		with owed as (
+			insert into pull_request_window_facts as f (repo, number, head_sha, github_readiness_invalidated_at)
+			values (lower($1), $2, $3, clock_timestamp())
+			on conflict (repo, number) do update set github_readiness_invalidated_at = excluded.github_readiness_invalidated_at,
+				github_readiness_fence = coalesce(f.github_readiness_fence, '{}') ||
+					jsonb_build_object('event_at', coalesce(`+windowReadinessUnansweredSince+`, excluded.github_readiness_invalidated_at))
+			returning f.repo
+		)
+		select pg_notify($4, repo) from owed`, repo, number, head, MergeWindowRefreshChannel)
 	return err
 }
 
@@ -661,42 +689,4 @@ func (f windowReadinessReviewFences) reviewsToVerify(p windowGitHubPull) []windo
 		}
 	}
 	return proofs
-}
-
-func (r *WindowReconcile) readVerifiedReadinessReviews(ctx context.Context, repo windowRepo, p windowGitHubPull, decision string,
-	proofs []windowReadinessReviewProof, cost *windowPassCost) map[windowReadinessReviewProof]bool {
-	var witnessed map[windowReadinessReviewProof]bool
-	for _, d := range proofs {
-		var data struct {
-			Node *struct {
-				ID     string             `json:"id"`
-				State  string             `json:"state"`
-				Commit windowReadinessOID `json:"commit"`
-				Pull   struct {
-					Number int             `json:"number"`
-					Head   string          `json:"headRefOid"`
-					Review json.RawMessage `json:"reviewDecision"`
-					Repo   struct {
-						Name string `json:"nameWithOwner"`
-					} `json:"repository"`
-				} `json:"pullRequest"`
-			} `json:"node"`
-		}
-		if _, err := r.query(ctx, repo, `query($id:ID!){node(id:$id){... on PullRequestReview{
-		   id state commit{oid} pullRequest{number headRefOid reviewDecision repository{nameWithOwner}}
-		}} rateLimit{cost}}`, map[string]any{"id": d.Node}, &data, cost); err != nil {
-			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_review")
-			continue
-		}
-		n := data.Node
-		if n != nil && n.ID == d.Node && n.State == d.state &&
-			n.Commit.OID == d.Commit && n.Pull.Number == p.Number && n.Pull.Head == p.Head &&
-			strings.EqualFold(n.Pull.Repo.Name, repo.gitHubName()) && windowReviewDecision(n.Pull.Review) == decision {
-			if witnessed == nil {
-				witnessed = make(map[windowReadinessReviewProof]bool)
-			}
-			witnessed[d] = true
-		}
-	}
-	return witnessed
 }

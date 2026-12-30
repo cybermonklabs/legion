@@ -174,6 +174,7 @@ type windowPassCost struct {
 	unread                                         map[PullRequestKey]map[string]string
 
 	queryShare            time.Duration
+	queryBudget           *windowQueryBudget
 	readinessRules        map[windowReadinessRuleKey]windowReadinessRuleResult
 	readinessReviewFences map[string]map[int]windowReadinessReviewFences
 	readinessSubjects     int
@@ -261,16 +262,20 @@ const (
 //   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
 //     the ordinary loop and a separate bounded reader under repairLeases. It repairs the
 //     observations of the pull requests that the sweep reads, without waiting for the ordinary
-//     census, and never advances the coverage clock. It looks once a minute without a wake, since no
-//     wake tells of a task that names a pull request. It reads at most once a minute, and nothing
-//     where nothing is owed. A subject whose read is incomplete waits 1, 2, 4, 8 and then 15 minutes
-//     for the next one. An event of its pull request ends the wait, as a new base does for a member
-//     of a staging that lands.
+//     census. It looks once a minute without a wake, and reads nothing where nothing is owed. A
+//     wake brings the read of a pull request that has an event, that a launch, a report or a plan
+//     has just made a task or a merger wait for (OweReviewedReadiness), or that is a member of a
+//     staging that lands on a new base; the one that has waited longest is read first. A subject
+//     whose read is incomplete, also because GitHub does not say whether it conflicts, waits 1, 2,
+//     4, 8 and then 15 minutes for the next one, or for one of these.
 //   - With readiness enabled, runGitHubReadinessSweep uses sweepLeases on its own schedule. It reads
-//     by number the open pull requests that a task of an open issue names and the members of a
-//     staging that lands, since nothing else reads an observation. It drops the observation of
-//     every other open pull request, so one that a task names again is read before it counts.
-//     Only a complete sweep advances repository coverage.
+//     by number the open pull requests that a decision waits for: those of a review that runs, those
+//     of a passed review whose next task, merger or retro has not reported or that a plan of another
+//     issue needs, that of a merger that runs, and the members of a staging that lands. It drops the
+//     observation of every other open pull request, so one that comes back is read before it counts.
+//     It takes the pull requests asked longest ago first and sends at most
+//     windowReadinessSweepQueries queries, so a large set takes several sweeps. The repository's
+//     coverage is the oldest of these reads once each member has a complete one.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -873,9 +878,15 @@ func (r *WindowReconcile) send(ctx context.Context, repo windowRepo, query strin
 			return nil, 0, nil, githubapp.GraphQLTimes{}, err
 		}
 		started = at
+		if cost.queryBudget != nil && cost.queryBudget.left <= 0 {
+			return nil, 0, nil, githubapp.GraphQLTimes{}, errWindowQueryBudget
+		}
 		body, status, header, times, err := r.askGraphQL(asked, token, query, vars, cost.lane, dest)
 		if times.Sent {
 			cost.queries++
+			if cost.queryBudget != nil {
+				cost.queryBudget.left--
+			}
 		}
 		cost.github += times.GitHub
 		cost.wait += times.Wait
@@ -1152,6 +1163,7 @@ type windowGitHubPull struct {
 	ReadinessBaseOID    string                         `json:"baseRefOid"`
 	ReadinessHead       json.RawMessage                `json:"readinessHead"`
 	ReadinessMerge      windowReadinessMergeProjection `json:"potentialMergeCommit"`
+	ReadinessBaseChange *windowReadinessBaseChange     `json:"baseChange"`
 	Reviews             windowReviews                  `json:"latestOpinionatedReviews"`
 	Stack               *windowStack                   `json:"stack"`
 	StackUnread         bool                           `json:"-"`
@@ -1466,7 +1478,9 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 }
 
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
-	failed := r.finishWindowReviews(ctx, repo, &p, "", cost)
+	failed := finishWindowReviews(&p, func(cursor string) (*windowGitHubPull, error) {
+		return r.nextWindowReviewPage(ctx, repo, p.Number, cursor, cost)
+	})
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
 	if p.Stack != nil && (p.Stack.Number <= 0 || p.Stack.BaseRef == "") {
 		p.Stack, p.StackUnread = nil, true
@@ -1515,7 +1529,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	return wrote, nil
 }
 
-func (r *WindowReconcile) finishWindowReviews(ctx context.Context, repo windowRepo, p *windowGitHubPull, head string, cost *windowPassCost) error {
+func finishWindowReviews(p *windowGitHubPull, read func(cursor string) (*windowGitHubPull, error)) error {
 	var cursor *string
 	var failed error
 	for page := 1; p.Reviews.PageInfo.HasNextPage; page++ {
@@ -1531,7 +1545,7 @@ func (r *WindowReconcile) finishWindowReviews(ctx context.Context, repo windowRe
 			break
 		}
 		var next *windowGitHubPull
-		next, failed = r.nextWindowReviewPage(ctx, repo, p.Number, *cursor, head, cost)
+		next, failed = read(*cursor)
 		if failed != nil {
 			p.ReviewsUnread = true
 			p.leave(mergewindow.UnreadReviews, fmt.Sprintf("the read of page %d of its reviews failed: %v", page+1, failed))
@@ -1548,17 +1562,13 @@ func (r *WindowReconcile) finishWindowReviews(ctx context.Context, repo windowRe
 	return failed
 }
 
-func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor, head string, cost *windowPassCost) (*windowGitHubPull, error) {
-	identity, nodes := "", windowReviewNodes
-	if head != "" {
-		identity, nodes = "headRefOid ", windowReadinessReviewNodes
-	}
+func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
 	var data struct {
 		Repository *struct {
 			Pull *windowGitHubPull `json:"pullRequest"`
 		} `json:"repository"`
 	}
-	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
+	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
 		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
@@ -1567,14 +1577,6 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	}
 	if data.Repository == nil {
 		return nil, nil
-	}
-	if p := data.Repository.Pull; head != "" && p != nil {
-		if p.Head != head {
-			return nil, fmt.Errorf("GitHub answered reviews at head %q, not %q", p.Head, head)
-		}
-		if p.Reviews.Nodes == nil {
-			return nil, errors.New("GitHub answered no review nodes")
-		}
 	}
 	return data.Repository.Pull, nil
 }
@@ -2300,6 +2302,11 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			default:
 				return windowGraphQLRefusal(e)
 			}
+		case *windowReadinessPagesRead:
+			if !data.refuse(e) {
+				return windowGraphQLRefusal(e)
+			}
+			continue
 		default:
 			return windowGraphQLRefusal(e)
 		}

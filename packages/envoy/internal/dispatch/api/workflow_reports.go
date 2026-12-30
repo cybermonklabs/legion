@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -78,6 +79,8 @@ type runReportWrite struct {
 	events                    []model.Event
 	defaultHead               taskLaunchHead
 	pullRead                  *runReportPullRead
+	conflictRead              *runReportConflictRead
+	reviewChanged             *bool
 	reviewPullProof           *report.Placement
 	reviewComparison          *report.ReviewComparison
 	reviewComparisonPullID    int64
@@ -104,7 +107,8 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	prepared := runReportWrite{RunReportTarget: target, request: r, writer: writer}
+	prepared := runReportWrite{RunReportTarget: target, request: r, writer: writer, reviewChanged: new(bool),
+		conflictRead: &runReportConflictRead{worker: s.Deps.ConflictWorker != nil && s.Deps.GitHub != nil}}
 	if prepare != nil {
 		if err := prepare(&prepared); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -112,12 +116,27 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	answer, events, err := s.commitRunReport(prepared, daemonOnly, run)
-	var missing *runReportPullRead
-	if errors.As(err, &missing) {
-		// The provider call must run after the first transaction releases the issue lock.
-		s.readRunReportPull(r.Context(), missing)
-		prepared.pullRead = missing
+	for {
+		var missing *runReportPullRead
+		var conflict *runReportConflictRead
+		if errors.As(err, &missing) {
+			s.readRunReportPull(ctx, missing)
+			prepared.pullRead = missing
+		} else if errors.As(err, &conflict) {
+			s.readRunReportConflict(ctx, conflict)
+		} else {
+			break
+		}
 		answer, events, err = s.commitRunReport(prepared, daemonOnly, run)
+	}
+	if owed := prepared.conflictRead.owed; owed != nil {
+		pool, poolErr := s.ReadyPool()
+		if poolErr == nil {
+			poolErr = delivery.OweGitHubReadiness(ctx, pool, owed.Repository, owed.Number, owed.Head)
+		}
+		if poolErr != nil {
+			slog.WarnContext(ctx, "dispatch: owe a GitHub read after a refused merger's return", "error", poolErr)
+		}
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -127,10 +146,23 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		core.WriteError(w, r, refused.code, refused.message)
 		return
 	}
+	if *prepared.reviewChanged {
+		s.oweReviewedReadiness(ctx, target.Issue)
+	}
 	if len(events) != 0 {
 		s.Publish(ctx, events...)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) oweReviewedReadiness(ctx context.Context, issues ...string) {
+	pool, err := s.ReadyPool()
+	if err == nil {
+		err = delivery.OweReviewedReadiness(ctx, pool, issues...)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: owe a GitHub read of what a task waits for", "error", err)
+	}
 }
 
 func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
@@ -179,7 +211,7 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && !writer.ProvesProjectDaemon(write.executingProject()) {
 		return nil, nil, errReportDaemon
 	}
-	if write.pullRead != nil {
+	if write.pullRead != nil || write.conflictRead.asked {
 		if err := s.recheckBrokerWriter(write.request, tx, writer.Caller); err != nil {
 			return nil, nil, err
 		}
@@ -192,6 +224,80 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 		return nil, nil, err
 	}
 	return answer, write.events, nil
+}
+
+const runReportConflictTimeout = 4 * time.Second
+
+type runReportConflictRead struct {
+	worker   bool
+	asked    bool
+	until    time.Time
+	question workflowstore.MergerConflictQuestion
+	verdict  conflicts.Verdict
+	owed     *workflowstore.TaskPull
+}
+
+func (*runReportConflictRead) Error() string {
+	return "the merger's return needs the git worker's answer"
+}
+
+func (s *server) readRunReportConflict(ctx context.Context, read *runReportConflictRead) {
+	if !read.asked {
+		read.asked, read.until = true, time.Now().Add(runReportConflictTimeout)
+	}
+	read.verdict = ""
+	ctx, cancel := context.WithDeadline(githubrate.WithCaller(ctx, "run-report"), read.until)
+	defer cancel()
+	owner, repo, err := refs.SplitGitHubRepo(read.question.Repository)
+	if err != nil {
+		return
+	}
+	token, _, err := s.Deps.GitHub.RepositoryContentsToken(ctx, owner, repo)
+	if err != nil {
+		slog.InfoContext(ctx, "dispatch: read a merger's conflict: no token for the git worker", "error", err)
+		return
+	}
+	question := conflicts.Question{Head: read.question.Head, Protected: read.question.Tip}
+	response, err := s.Deps.ConflictWorker.Conflicts(ctx, conflicts.Request{Repo: read.question.Repository, FetchToken: token,
+		Base: read.question.Tip, Questions: []conflicts.Question{question}})
+	if err != nil {
+		slog.InfoContext(ctx, "dispatch: read a merger's conflict from the git worker", "error", err)
+		return
+	}
+	answer := response.Answers[0]
+	if answer.Question != question || answer.Method != conflicts.MethodVersion {
+		return
+	}
+	if answer.Verdict == conflicts.VerdictClean || answer.Verdict == conflicts.VerdictChangeConflictsBase {
+		read.verdict = answer.Verdict
+	}
+}
+
+func (write *runReportWrite) mergerConflict(workflow *workflowstore.TaskWorkflow, source *workflowstore.TaskAttempt, pull *workflowstore.TaskPull, placement *report.Placement) (conflicts.Verdict, error) {
+	read := write.conflictRead
+	read.owed = nil
+	if read.worker {
+		question, err := workflow.MergerConflictQuestion(write.request.Context(), write.tx, source, pull, placement)
+		if err != nil {
+			return "", err
+		}
+		if question != nil {
+			if *question != read.question && (!read.asked || time.Now().Before(read.until)) {
+				read.question = *question
+				return "", read
+			}
+			if *question == read.question && read.verdict != "" {
+				return read.verdict, nil
+			}
+		}
+	}
+	if workflow.MergerHasCurrentConflict(source, pull, placement) {
+		return conflicts.VerdictChangeConflictsBase, nil
+	}
+	if pull.GitHubReadiness != nil {
+		read.owed = pull
+	}
+	return "", nil
 }
 
 type runReportPullRead struct {
@@ -1122,6 +1228,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
+		*write.reviewChanged = workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
 		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
 			return nil, taskWriteError(err)

@@ -279,7 +279,7 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
-			o := r.githubReadiness(ctx, scope, p, started, &windowPassCost{})
+			o := r.githubReadiness(ctx, scope, p, started, &windowReadinessPages{}, &windowPassCost{})
 			if o == nil || o.Review != "APPROVED" || o.Rules == nil {
 				t.Fatalf("the pending first read must be positive: %+v", o)
 			}

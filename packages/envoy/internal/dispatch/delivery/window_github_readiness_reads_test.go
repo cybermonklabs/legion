@@ -47,6 +47,29 @@ func countWindowReads(fake *windowTestGitHub) *windowReads {
 	return reads
 }
 
+func awaitReadinessQueries(fake *windowTestGitHub) func(t *testing.T, what string) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	sent, count := make(chan struct{}, 1), fake.readinessQueryTime
+	fake.readinessQueryTime = func(name, query string) {
+		if count != nil {
+			count(name, query)
+		}
+		select {
+		case sent <- struct{}{}:
+		default:
+		}
+	}
+	return func(t *testing.T, what string) {
+		t.Helper()
+		select {
+		case <-sent:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s was not read before the minute's edge", what)
+		}
+	}
+}
+
 func (w *windowReads) take() map[string]int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -75,16 +98,61 @@ func (g *windowTestGitHub) setPull(pull map[string]any) {
 
 func nameReadinessPulls(t *testing.T, r *WindowReconcile, numbers ...int) {
 	t.Helper()
+	var tasks []workflowstore.PlanTask
+	for _, number := range numbers {
+		work := fmt.Sprintf("work-%d", number)
+		tasks = append(tasks, workflowstore.PlanTask{ID: work, Role: "implementer"},
+			workflowstore.PlanTask{ID: fmt.Sprintf("check-%d", number), Role: "reviewer", Needs: &[]string{work}})
+	}
+	nameReadinessTasks(t, r, tasks, numbers...)
+	startReadinessReviews(t, r, numbers...)
+}
+
+func startReadinessReviews(t *testing.T, r *WindowReconcile, numbers ...int) {
+	t.Helper()
+	startReadinessReviewsOf(t, r, "LINK-1", numbers...)
+}
+
+func startReadinessReviewsOf(t *testing.T, r *WindowReconcile, issue string, numbers ...int) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `
+		with slot as (
+			insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
+			select $3, 'default/check-' || n, 'check-' || n, gen_random_uuid() from unnest($2::integer[]) n
+			on conflict (issue_key, task_key) do update set attempt = excluded.attempt
+			returning issue_key, task_key, task_id, attempt
+		), attempt as (
+			insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			select issue_key, attempt, task_key, task_id, gen_random_uuid(), 'LINK', 'f515dcaf-6e70-4b49-91f8-fd014db0bdea', 1,
+				jsonb_build_object('id', task_id, 'role', 'reviewer') from slot
+			returning issue_key, id, task_id, split_part(task_id, '-', 2)::integer as number
+		)
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+		select issue_key, id, 1, id::text, 'task', 0, 1, 'session-' || task_id, gen_random_uuid(),
+			jsonb_build_object('workspace', 'pod', 'repository', $1::text, 'pull_request', number, 'revision', 'head-' || number)
+		from attempt`, readinessReadsRepo, numbers, issue); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stopReadinessReviews(t *testing.T, r *WindowReconcile, numbers ...int) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update workflow_run_launches set retired = true
+		where issue_key = 'LINK-1' and session in (select 'session-check-' || n from unnest($1::integer[]) n)`, numbers); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nameReadinessTasks(t *testing.T, r *WindowReconcile, tasks []workflowstore.PlanTask, numbers ...int) {
+	t.Helper()
 	ctx := t.Context()
 	const issue = "LINK-1"
 	seedLinkIssues(t, ctx, r.pool, 1)
 	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{readinessReadsRepo}); err != nil {
 		t.Fatal(err)
 	}
-	var tasks []workflowstore.PlanTask
 	for _, number := range numbers {
 		seedWindowHead(t, ctx, r.pool, readinessReadsRepo, number, "main")
-		tasks = append(tasks, workflowstore.PlanTask{ID: fmt.Sprintf("work-%d", number), Role: "implementer"})
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -139,8 +207,13 @@ func passReadinessTime(t *testing.T, r *WindowReconcile, d time.Duration) {
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set
 			github_readiness_invalidated_at = github_readiness_invalidated_at - $1::interval,
 			readiness_retry_at = readiness_retry_at - $1::interval,
-			github_readiness = case when github_readiness ? 'read_at' then jsonb_set(github_readiness, '{read_at}',
-				to_jsonb((github_readiness->>'read_at')::timestamptz - $1::interval)) else github_readiness end`, d); err != nil {
+			github_readiness = github_readiness || (select coalesce(jsonb_object_agg(key, value::timestamptz - $1::interval), '{}')
+				from jsonb_each_text(github_readiness) where key in ('read_at', 'conflict_read_at', 'conflict_seen_at')),
+			github_readiness_fence = github_readiness_fence || (select coalesce(jsonb_object_agg(key,
+					value || jsonb_build_object('at', (value->>'at')::timestamptz - $1::interval)), '{}')
+				from jsonb_each(github_readiness_fence) where key in ('asked', 'wanted')) ||
+				(select coalesce(jsonb_object_agg(key, value::timestamptz - $1::interval), '{}')
+				from jsonb_each_text(github_readiness_fence) where key = 'event_at')`, d); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories set base_moved_at = base_moved_at - $1::interval`, d); err != nil {
@@ -148,15 +221,18 @@ func passReadinessTime(t *testing.T, r *WindowReconcile, d time.Duration) {
 	}
 }
 
-func readinessReadsIntake(t *testing.T, r *WindowReconcile) func(number int) {
+func readinessReadsIntake(t *testing.T, r *WindowReconcile) func(number int, base ...string) {
 	t.Helper()
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
 		windowRepos: []string{readinessReadsRepo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	event := 0
-	return func(number int) {
+	return func(number int, base ...string) {
 		t.Helper()
 		event++
 		body := windowPullRequestBody("review_request_removed", number, fmt.Sprintf("head-%d", number), "2026-09-03T12:03:00Z", 1, 2, 1)
+		if len(base) != 0 {
+			body["pull_request"].(map[string]any)["base"].(map[string]any)["ref"] = base[0]
+		}
 		delivery := windowBodyEnvelope(t, fmt.Sprintf("event-%d", event), fmt.Sprintf("pr.%d", number), "pull_request", body)
 		if _, err := in.route(t.Context(), nil, delivery); err != nil {
 			t.Fatal(err)
@@ -321,9 +397,9 @@ func TestANewBaseEndsTheWaitOfALandingMember(t *testing.T) {
 	}
 }
 
-// TestTheReadinessRepairReadsOnceAMinute gives the repair's loop a wake for each of three events in
-// one minute.
-func TestTheReadinessRepairReadsOnceAMinute(t *testing.T) {
+// TestTheReadinessRepairReadsEachEventAtItsWake gives the repair's loop a wake for each of three events
+// in one minute.
+func TestTheReadinessRepairReadsEachEventAtItsWake(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
 	fake.readinessBranchRules = []any{}
@@ -337,6 +413,7 @@ func TestTheReadinessRepairReadsOnceAMinute(t *testing.T) {
 	}
 	event := readinessReadsIntake(t, r)
 	reads := countWindowReads(fake)
+	awaitRead := awaitReadinessQueries(fake)
 	wake := make(chan struct{})
 	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
 		r.splitReadinessWake(ctx, leases, wake, windowReadinessRepairInterval)
@@ -352,6 +429,7 @@ func TestTheReadinessRepairReadsOnceAMinute(t *testing.T) {
 	clock.Advance(2 * windowWakeGap)
 	event(7)
 	wake <- struct{}{}
+	awaitRead(t, "the first event")
 	edge := windowTestStart.Add(windowReadinessRepairInterval)
 	clock.AwaitArmedAt(t, "the next minute after the repair", edge)
 	requireTaskReadiness(t, r, "after the first event's repair", map[int]string{7: "YES", 8: "YES", 9: "YES"})
@@ -363,22 +441,22 @@ func TestTheReadinessRepairReadsOnceAMinute(t *testing.T) {
 		event(number)
 		clock.Advance(2 * windowWakeGap)
 		wake <- struct{}{}
+		awaitRead(t, fmt.Sprintf("the event of wake %d", i+2))
 		clock.AwaitArmedAt(t, fmt.Sprintf("the next minute after wake %d", i+2), edge)
+		if got, want := reads.take(), map[string]int{"by number": 1, "branch rules": 1}; !maps.Equal(got, want) {
+			t.Errorf("the repair at wake %d of the same minute sent %v, want %v", i+2, got, want)
+		}
 	}
-	if got := reads.take(); len(got) != 0 {
-		t.Errorf("two events later in the same minute sent %v, want no read before the next one", got)
-	}
-	requireTaskReadiness(t, r, "before the next minute", map[int]string{7: "YES", 8: "UNKNOWN", 9: "UNKNOWN"})
+	requireTaskReadiness(t, r, "before the next minute", map[int]string{7: "YES", 8: "YES", 9: "YES"})
 	clock.Set(edge)
-	clock.AwaitArmedAt(t, "the minute after the second repair", edge.Add(windowReadinessRepairInterval))
-	requireTaskReadiness(t, r, "after the next minute's repair", map[int]string{7: "YES", 8: "YES", 9: "YES"})
-	if got, want := reads.take(), map[string]int{"by number": 1, "branch rules": 1}; !maps.Equal(got, want) {
-		t.Errorf("the repair of the two later events sent %v, want %v", got, want)
+	clock.AwaitArmedAt(t, "the look a minute later", edge.Add(windowReadinessRepairInterval))
+	if got := reads.take(); len(got) != 0 {
+		t.Errorf("the look at the next minute sent %v after each event was read, want nothing", got)
 	}
 }
 
 // TestTheReadinessSweepReadsOnlyWhatATaskOrAStagingNames sweeps ten times as many open pull
-// requests with the same three named ones.
+// requests with the same three that a review or a staging waits for.
 func TestTheReadinessSweepReadsOnlyWhatATaskOrAStagingNames(t *testing.T) {
 	t.Parallel()
 	for _, open := range []int{25, 250} {
@@ -396,9 +474,7 @@ func TestTheReadinessSweepReadsOnlyWhatATaskOrAStagingNames(t *testing.T) {
 				t.Fatal(err)
 			}
 			nameReadinessPulls(t, r, 7, 8, 10)
-			if _, err := r.pool.Exec(ctx, `delete from workflow_task_pull_requests where number = 10`); err != nil {
-				t.Fatal(err)
-			}
+			stopReadinessReviews(t, r, 10)
 			stageReadinessMember(t, r, 9)
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatal(err)
@@ -437,20 +513,17 @@ func TestTheReadinessSweepReadsOnlyWhatATaskOrAStagingNames(t *testing.T) {
 				t.Errorf("an event of a named pull request sent %v, want %v", got, want)
 			}
 
-			if _, err := r.pool.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-				values ($1, 10, 'LINK-1', 'default/work-10')`, readinessReadsRepo); err != nil {
-				t.Fatal(err)
-			}
+			startReadinessReviews(t, r, 10)
 			if err := r.refreshGitHubReadiness(ctx); err != nil {
 				t.Fatal(err)
 			}
-			requireTaskReadiness(t, r, "after a task names another pull request", map[int]string{7: "YES", 8: "YES", 10: "YES"})
+			requireTaskReadiness(t, r, "after a review of another pull request starts", map[int]string{7: "YES", 8: "YES", 10: "YES"})
 		})
 	}
 }
 
-// TestAPullRequestNamedAgainIsReadBeforeItCounts loses the event of a change that came while no task
-// named the pull request.
+// TestAPullRequestNamedAgainIsReadBeforeItCounts loses the event of a change that came while no review
+// and no task waited for the pull request.
 func TestAPullRequestNamedAgainIsReadBeforeItCounts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -464,90 +537,21 @@ func TestAPullRequestNamedAgainIsReadBeforeItCounts(t *testing.T) {
 	if err := r.sweepGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireTaskReadiness(t, r, "while a task names it", map[int]string{7: "YES", 8: "YES"})
-	bind := func(statement string) {
-		t.Helper()
-		if _, err := r.pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bind(`delete from workflow_task_pull_requests where number = 7; update pull_request_heads set issue_key = null where number = 7`)
+	requireTaskReadiness(t, r, "while its review runs", map[int]string{7: "YES", 8: "YES"})
+	stopReadinessReviews(t, r, 7)
 	if err := r.sweepGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
+	requireTaskReadiness(t, r, "after its review ended without a report", map[int]string{7: "UNKNOWN", 8: "YES"})
 	waiting := namedReadinessPull(7, "base")
 	waiting["reviewRequests"] = map[string]any{"totalCount": 1}
 	fake.setPull(waiting)
-	bind(`update pull_request_heads set issue_key = 'LINK-1' where number = 7;
-		insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/widgets', 7, 'LINK-1', 'default/work-7')`)
-	requireTaskReadiness(t, r, "named again, before a read", map[int]string{7: "UNKNOWN", 8: "YES"})
+	startReadinessReviews(t, r, 7)
+	requireTaskReadiness(t, r, "under review again, before a read", map[int]string{7: "UNKNOWN", 8: "YES"})
 	if err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireTaskReadiness(t, r, "named again, after the repair", map[int]string{7: "NO", 8: "YES"})
-}
-
-// TestTheReadinessSweepFollowsEachWayToNameAPullRequest names one pull request in each way that a
-// task's review or merge finds it, and others in ways that name none.
-func TestTheReadinessSweepFollowsEachWayToNameAPullRequest(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
-	fake.readinessBranchRules = []any{}
-	fake.pulls = nil
-	for n := 7; n <= 15; n++ {
-		seedWindowHead(t, ctx, r.pool, readinessReadsRepo, n, "main")
-		fake.pulls = append(fake.pulls, namedReadinessPull(n, "base"))
-	}
-	if err := r.Pass(ctx); err != nil {
-		t.Fatal(err)
-	}
-	nameReadinessPulls(t, r, 7, 9)
-	stageReadinessMember(t, r, 8)
-	if _, err := r.pool.Exec(ctx, `update pull_request_heads set pull_repository_id = 300, pull_request_id = 900 where number = 9`); err != nil {
-		t.Fatal(err)
-	}
-	bindTaskReadinessPullUnderFormerName(t, r, "acme/widgets-legacy")
-	if _, err := r.pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, status, created_by, rank, closed_at)
-		values ('LINK-2', 'LINK', 2, 'closed', 'done', '{"kind":"system","id":"test"}', 'b', now()),
-			('LINK-3', 'LINK', 3, 'no task', 'todo', '{"kind":"system","id":"test"}', 'c', null);
-		insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-2', 'default/work', 'work');
-		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
-		select issue, ('00000000-0000-0000-0000-0000000000' || number)::uuid, 1, 'work', 'task', 0, number, 'session', gen_random_uuid(),
-			case when placed then jsonb_build_object('workspace', 'pod', 'repository', 'Acme/Widgets', 'pull_request', number) end
-		from (values ('LINK-1', 10, true), ('LINK-1', 11, false), ('LINK-1', 12, false), ('LINK-2', 13, true), ('LINK-3', 14, true)) l(issue, number, placed);
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, reason, result_pull_request)
-		select 'LINK-1', ('00000000-0000-0000-0000-0000000000' || number)::uuid, 1, '', 'done', '', '{}', state, reason,
-			jsonb_build_object('repository', 'acme/widgets', 'number', number)
-		from (values (11, 'accepted', ''), (12, 'returned', 'refused')) p(number, state, reason)`); err != nil {
-		t.Fatal(err)
-	}
-	for n := 7; n <= 15; n++ {
-		fake.takeReadsOf(n)
-	}
-	if err := r.sweepGitHubReadiness(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		way    string
-		number int
-		reads  int
-	}{
-		{"a task's binding", 7, 1},
-		{"a staging that lands", 8, 1},
-		{"a binding under the repository's former name", 9, 1},
-		{"the place of a run", 10, 1},
-		{"a report", 11, 1},
-		{"a returned report", 12, 0},
-		{"the place of a closed issue's run", 13, 0},
-		{"the place of a run without a task", 14, 0},
-		{"nothing", 15, 0},
-	} {
-		if got := fake.takeReadsOf(tc.number); got != tc.reads {
-			t.Errorf("named by %s: the sweep read it %d times, want %d", tc.way, got, tc.reads)
-		}
-	}
+	requireTaskReadiness(t, r, "under review again, after the repair", map[int]string{7: "NO", 8: "YES"})
 }
 
 func stageReadinessMember(t *testing.T, r *WindowReconcile, number int) {

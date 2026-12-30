@@ -216,21 +216,18 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		var facts taskPullState
 		var readiness *taskPullWindowReadiness
 		var conflictInvalidatedAt *time.Time
-		var configured, baseCurrent, policyCurrent, latestIdentity bool
+		var configured, baseCurrent, answerStands, policyCurrent, latestIdentity bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts,
-			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &policyCurrent, &latestIdentity,
+			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &answerStands, &policyCurrent, &latestIdentity,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest); err != nil {
 			return err
 		}
-		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
-		facts.currentConflict = facts.latest && latestIdentity && configured && baseCurrent && readiness != nil &&
-			readiness.Head == p.Head && readiness.BaseRef == p.Base && readiness.Conflict == "CONFLICTING" &&
-			!readiness.ReadAt.IsZero() && (conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) &&
-			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
-			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
+		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, baseCurrent || answerStands, policyCurrent)
+		facts.currentConflict = facts.latest && latestIdentity && configured && baseCurrent &&
+			readiness.conflictsAt(p, ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}, conflictInvalidatedAt)
 		w.addPull(p, facts)
 	}
 	if err := rows.Err(); err != nil {
@@ -349,10 +346,15 @@ const openPullsForCloseQuery = `
 	order by h.repo, h.number`
 
 type taskPullWindowReadiness struct {
-	Head                string                `json:"head"`
-	BaseRef             string                `json:"base_ref"`
-	Review              string                `json:"review"`
-	Conflict            string                `json:"conflict"`
+	Head           string    `json:"head"`
+	BaseRef        string    `json:"base_ref"`
+	Review         string    `json:"review"`
+	Conflict       string    `json:"conflict"`
+	ConflictReadAt time.Time `json:"conflict_read_at"`
+	ConflictPull   *struct {
+		RepositoryID int64 `json:"repository_id"`
+		PullID       int64 `json:"pull_id"`
+	} `json:"conflict_pull"`
 	RepositoryID        int64                 `json:"repository_id"`
 	PullID              int64                 `json:"pull_id"`
 	ReadAt              time.Time             `json:"read_at"`
@@ -388,7 +390,7 @@ type taskPullCheck struct {
 	At    time.Time `json:"at"`
 }
 
-func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
+func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, answerStands, policyCurrent bool) *report.GitHubReadiness {
 	if !configured {
 		return nil
 	}
@@ -402,11 +404,25 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, p
 	case o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" ||
 		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING":
 		fact.State = report.GitHubReadinessNo
-	case !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
+	case !o.NonCandidate && answerStands && policyCurrent && o.Conflict == "MERGEABLE" &&
 		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet() && o.requiredChecksEnded():
 		fact.State = report.GitHubReadinessYes
 	}
 	return fact
+}
+
+func (o *taskPullWindowReadiness) conflictsAt(p TaskPull, pull ReportPullIdentity, invalidated *time.Time) bool {
+	if o == nil || !pull.Known() || o.Head != p.Head || o.BaseRef != p.Base || o.Conflict != "CONFLICTING" {
+		return false
+	}
+	if o.ConflictReadAt.IsZero() && (o.ReadAt.IsZero() || invalidated != nil && !o.ReadAt.After(*invalidated)) {
+		return false
+	}
+	repositoryID, pullID := o.RepositoryID, o.PullID
+	if o.ConflictPull != nil {
+		repositoryID, pullID = o.ConflictPull.RepositoryID, o.ConflictPull.PullID
+	}
+	return repositoryID == pull.RepositoryID && pullID == pull.PullID
 }
 
 func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
@@ -460,6 +476,13 @@ func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
 	}
 	return true
 }
+
+const taskPullLatestIdentity = `select p.repo from pull_request_heads p
+	where p.number = h.number and p.pull_repository_id = h.pull_repository_id
+	  and p.pull_request_id = h.pull_request_id
+	order by p.event_at desc nulls last, p.checked_at desc nulls last,
+	  ((p.state, p.head_sha, p.base_ref) is distinct from (h.state, h.head_sha, h.base_ref)) desc,
+	  p.repo collate "C" limit 1`
 
 const taskPullUnownedJoin = `proof.own and exists (
 	select from pull_request_heads terminal
@@ -531,17 +554,16 @@ const taskPullEvidenceQuery = `
 	       w.github_readiness, w.github_readiness_invalidated_at, watched.repo is not null,
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
+	       coalesce(w.github_readiness ? 'conflict_read_at', false) and not exists (
+	           select from merge_window_base_force_pushes forced
+	           where forced.repo = lower(h.repo) and forced.base_ref = h.base_ref and not forced.uncertain
+	             and forced.invalidated_at >= (w.github_readiness->>'conflict_read_at')::timestamptz),
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
 	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref)
 	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
 	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false),
 	       coalesce(case when w.github_readiness->>'conflict' = 'CONFLICTING' then
-	           h.repo = (select p.repo from pull_request_heads p
-	                     where p.number = h.number and p.pull_repository_id = h.pull_repository_id
-	                       and p.pull_request_id = h.pull_request_id
-	                     order by p.event_at desc nulls last, p.checked_at desc nulls last,
-	                       ((p.state, p.head_sha, p.base_ref) is distinct from (h.state, h.head_sha, h.base_ref)) desc,
-	                       p.repo collate "C" limit 1)
+	           h.repo = (` + taskPullLatestIdentity + `)
 	       end, false),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,

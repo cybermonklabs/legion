@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  GitHub's answer whether a pull request conflicts now counts for its head and base branch until a newer answer comes, so a finished review lets the next step start although the base branch gets pushes all the time.
+  A new head, another base branch, and a forced push or a deletion of the base end the answer.
+  A merger that returns its work because of a conflict is decided by Dispatch's own trial merge onto the base's current commit.
+  The readiness sweep reads only the pull requests that a running or passed review, a running merger or a landing merge staging waits for, asked longest ago first, with at most 26 queries.
+time: 2026-12-30T10:00:00Z
+custom:
+  Issue: github-conflict-answer-stands
