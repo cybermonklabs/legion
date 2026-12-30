@@ -18,7 +18,7 @@ import {
   legacyAgentSubject,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { type AgentStreamEvent, AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -374,6 +374,87 @@ test("a catch-up handed a transcript-only row a restore keeps sends it once to a
       { text: "Today is March 24.", type: "text" },
     ],
   })
+})
+
+function apiErrorRow(uuid: string, parentUuid: string, words: string) {
+  return native(uuid, parentUuid, {
+    isApiErrorMessage: true,
+    message: {
+      content: [text(words)],
+      id: `${uuid}-message`,
+      model: "<synthetic>",
+      role: "assistant",
+      stop_reason: "stop_sequence",
+      type: "message",
+    },
+    type: "assistant",
+  })
+}
+
+test("a turn whose reply failed shows a Claude Code notice with Claude Code's own error words, once, after a reload and live from the transcript", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const words = "API Error: 401 OAuth token has expired. Please run /login"
+  const rows = [
+    user("asked", null, "Summarize the log.", { origin: { kind: "user" } }),
+    apiErrorRow("failed", "asked", words),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const failure = {
+    content: words,
+    eventKind: "notice",
+    id: "failed",
+    origin: "Claude Code reply failed",
+    role: "event",
+    timestamp: AT,
+  } satisfies AgentStreamEvent
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ eventKind, id, parts }) => [id, eventKind ?? null, parts])).toEqual(
+    [
+      ["u:asked", null, [text("Summarize the log.")]],
+      ["e:failed", "notice", [text("Claude Code reply failed:"), text(words)]],
+    ],
+  )
+  expect(claudeTimelineRow(rows[1] as Record<string, unknown>, SESSION)?.event).toEqual(failure)
+  view.publisher.backfill(agentStreamFramesSubject(SESSION), [
+    { event: failure, position: { at: AT } },
+  ])
+  expect(view.replayed().filter(({ id }) => id === "e:failed")).toHaveLength(1)
+})
+
+test("a reply Claude Code tried again and that then succeeded leaves no failure notice", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("asked", null, "Summarize the log.", { origin: { kind: "user" } }),
+    native("retrying", "asked", {
+      error: { status: 529 },
+      level: "error",
+      retryAttempt: 1,
+      retryInMs: 500,
+      subtype: "api_error",
+      type: "system",
+    }),
+    assistant("answered", "retrying", "msg_ok", 0, text("The log is clean.")),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:asked", "a:native:msg_ok"])
+  expect(rows.map((row) => claudeTimelineRow(row, SESSION)?.event)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ])
 })
 
 test("a teammate's message shows its words under the teammate who sent it, as a card, after a reload, with no rendering saved, and the mod's own copy of it claims no kind", async () => {
