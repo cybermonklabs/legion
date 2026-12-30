@@ -41,8 +41,10 @@ export interface RunLocal {
   readonly busy: RunBusy | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
+  readonly replaced: boolean;
   readonly reply: string | undefined;
   readonly steps: readonly string[];
+  readonly streamed: string;
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
 }
@@ -54,8 +56,10 @@ function freshLocal(id: string | undefined): RunLocal {
     busy: undefined,
     id,
     note: undefined,
+    replaced: false,
     reply: undefined,
     steps: [],
+    streamed: "",
     stuck: undefined,
     undo: undefined,
   };
@@ -293,6 +297,21 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
         switch (event.kind) {
           case "call":
             update((current) => ({ steps: [...current.steps, event.label] }));
+            return;
+          case "text":
+            update((current) => ({ streamed: current.streamed + event.text }));
+            return;
+          case "replace":
+            update((current) => ({
+              answer: undefined,
+              replaced:
+                current.replaced ||
+                current.streamed !== "" ||
+                current.answer !== undefined ||
+                current.reply !== undefined,
+              reply: undefined,
+              streamed: "",
+            }));
             return;
           case "reply":
             update(() => (event.beforePlan ? { answer: event.text } : { reply: event.text }));

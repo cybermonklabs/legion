@@ -42,6 +42,8 @@ export interface NewRun {
 export type RunEvent =
   | { readonly kind: "call"; readonly label: string }
   | { readonly kind: "reply"; readonly text: string; readonly beforePlan: boolean }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "replace" }
   | { readonly kind: "plan" }
   | { readonly kind: "row" }
   | { readonly kind: "end"; readonly reason: string; readonly state: string };
@@ -169,6 +171,10 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
         kind: "reply",
         text: textOf(data, "text"),
       };
+    case "text":
+      return { kind: "text", text: textOf(data, "text") };
+    case "replace":
+      return { kind: "replace" };
     case "plan":
       return { kind: "plan" };
     case "row":
