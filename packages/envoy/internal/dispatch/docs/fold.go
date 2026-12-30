@@ -130,6 +130,7 @@ type storedLog struct {
 	generation int64
 	rows       int
 	bytes      int64
+	oldest     int64
 	marked     bool
 }
 
@@ -137,6 +138,7 @@ func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog
 	var stored storedLog
 	if err := q.QueryRow(ctx, `
 		select s.version, s.row_xmin, r.updates, r.bytes,
+			coalesce((select min(version) from doc_updates where artifact_id = $1), 0),
 			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version),
 			`+historyGenerationSQL+`
 		from (`+documentStampSQL+`
@@ -145,7 +147,7 @@ func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked, &stored.generation); err != nil {
+	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked, &stored.generation); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil

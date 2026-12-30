@@ -150,8 +150,8 @@ func roomSyncRise(t *testing.T, registry *metrics.Registry, act func()) map[stri
 // own transaction; a removal
 // sends its channel at the joined transaction's commit, and on a transaction no ledger knows, as
 // api's removal and a pre-mortem's retirement make it, once its writer counts what the
-// announcement handed it after the commit; the awareness relay, a room query, its answer and a fold
-// of the stored updates each send through the NOTIFY sender. A joined append that rolls back adds nothing, and neither does a
+// announcement handed it after the commit; the awareness relay, a room query and its answer each
+// send through the NOTIFY sender. A joined append that rolls back adds nothing, and neither does a
 // removal that rolls back. dispatch_issue_open_changed is a channel rooms listen on and never send
 // (a trigger sends it): closing an issue moves no channel. A channel added to the handlers without
 // a row here fails the test.
@@ -164,7 +164,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 	taskB := newMeteredService(t, storetest.SecondProcess(t, database), registryB)
 	wantInitial := map[string]int64{
 		documentHeadChannel: 0, documentChangedChannel: 0, documentAwarenessChannel: 0,
-		documentRemovedChannel: 0, documentQueryChannel: 0, documentAnswerChannel: 0, documentFoldedChannel: 0,
+		documentRemovedChannel: 0, documentQueryChannel: 0, documentAnswerChannel: 0,
 	}
 	for _, registry := range []*metrics.Registry{registryA, registryB} {
 		if initial := roomSyncSends(t, registry); !maps.Equal(initial, wantInitial) {
@@ -243,7 +243,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			removed := createIssueDocument(t, database, 2, "# Removed")
 			removal := map[string]int64{documentRemovedChannel: 1}
 			rose := roomSyncRise(t, registryA, func() {
-				var sent RoomSyncSends
+				var sent RoomSignals
 				if err := joinedWrite(taskA, func(ctx context.Context) error {
 					var err error
 					sent, err = AnnounceDocumentRemoved(ctx, ledgerFrom(ctx).tx, removed)
@@ -251,7 +251,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("a joined removal: %v", err)
 				}
-				taskA.CountRoomSyncSends(sent)
+				taskA.PublishRoomSignals(sent)
 			})
 			if !maps.Equal(rose, removal) {
 				t.Errorf("a joined removal raised %v at its commit, want %v", rose, removal)
@@ -263,7 +263,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 					t.Fatalf("begin a removal no ledger knows: %v", err)
 				}
 				testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-				var sent RoomSyncSends
+				var sent RoomSignals
 				rose := roomSyncRise(t, registryA, func() {
 					if sent, err = AnnounceDocumentRemoved(ctx, tx, removed); err != nil {
 						t.Fatalf("a removal no ledger knows: %v", err)
@@ -282,7 +282,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 					if err := tx.Commit(ctx); err != nil {
 						t.Fatalf("commit the removal: %v", err)
 					}
-					taskA.CountRoomSyncSends(sent)
+					taskA.PublishRoomSignals(sent)
 				})
 				want := map[string]int64{}
 				if commits {
@@ -295,7 +295,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 		},
 		documentAwarenessChannel: func(t *testing.T) {
 			rose := roomSyncRise(t, registryA, func() {
-				if err := taskA.notifyAwareness(context.Background(), "{}"); err != nil {
+				if err := taskA.notifyAwareness(context.Background(), artifactID, "{}"); err != nil {
 					t.Fatalf("send an awareness notification: %v", err)
 				}
 			})
@@ -306,24 +306,18 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 		documentQueryChannel + " and " + documentAnswerChannel: func(t *testing.T) {
 			beforeB := roomSyncSends(t, registryB)
 			rose := roomSyncRise(t, registryA, func() {
-				answers, asked, err := taskA.roomQueries.ask(context.Background(), database.Pool, artifactID, roomQueryFlush)
-				if err != nil || !asked || len(answers) != 1 {
-					t.Fatalf("task A's flush = %+v, asked %t, %v; want task B's one answer", answers, asked, err)
+				answers := askLegacyRoom(t, processPair{database: database, artifactID: artifactID, taskA: taskA, taskB: taskB}, roomQueryFlush)
+				if len(answers) != 1 {
+					t.Fatalf("the legacy flush answers = %+v, want task B's one answer", answers)
 				}
 			})
-			if want := map[string]int64{documentQueryChannel: 1}; !maps.Equal(rose, want) {
-				t.Errorf("task A's query raised %v, want %v", rose, want)
+			if len(rose) != 0 {
+				t.Errorf("answering an older build's query raised A's sends %v, want none", rose)
 			}
 			testwait.Until(t, "task B's answer to raise its "+documentAnswerChannel+" count", func() (int64, bool) {
 				answered := roomSyncSends(t, registryB)[documentAnswerChannel] - beforeB[documentAnswerChannel]
 				return answered, answered >= 1
 			})
-		},
-		documentFoldedChannel: func(t *testing.T) {
-			rose := roomSyncRise(t, registryA, func() { taskA.roomFolded(context.Background(), artifactID) })
-			if want := map[string]int64{documentFoldedChannel: 1}; !maps.Equal(rose, want) {
-				t.Errorf("a fold raised %v, want %v", rose, want)
-			}
 		},
 		issueOpenChangedChannel: func(t *testing.T) {
 			before := []map[string]int64{roomSyncSends(t, registryA), roomSyncSends(t, registryB)}
@@ -347,7 +341,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			}
 		},
 	}
-	var handled []string
+	handled := []string{documentAnswerChannel}
 	for _, handler := range newRoomSync(taskA).handlers() {
 		for _, channel := range handler.channels {
 			handled = append(handled, channel.name)
@@ -362,7 +356,7 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 	}
 	for _, name := range []string{
 		documentHeadChannel + " and " + documentChangedChannel, documentRemovedChannel, documentAwarenessChannel,
-		documentQueryChannel + " and " + documentAnswerChannel, documentFoldedChannel, issueOpenChangedChannel,
+		documentQueryChannel + " and " + documentAnswerChannel, issueOpenChangedChannel,
 	} {
 		t.Run(name, rows[name])
 	}
@@ -370,7 +364,9 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 
 // A prune, a rebuild, a history delete and a retirement count their notifications once the
 // transaction that announces them has committed: a prune in each of its two transactions, the others
-// in one. Where Postgres refuses the commit it delivers no notification, and none is counted.
+// in one. Where Postgres refuses the commit it delivers no notification, and none is counted. The
+// refusal passes over a write of the row's owner alone, since a prune takes its document in a commit
+// of its own before it announces anything.
 func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -394,7 +390,7 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 				end if;
 				return new;
 			end $$`,
-		`create constraint trigger refuse_the_commit after insert or update on doc_room_state
+		`create constraint trigger refuse_the_commit after insert or update of generation, head on doc_room_state
 			deferrable initially deferred for each row execute function refuse_the_commit('` + first + `')`,
 		`create constraint trigger refuse_the_commit after insert on artifact_retirements
 			deferrable initially deferred for each row execute function refuse_the_commit('` + first + `')`,
@@ -452,7 +448,6 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 			if commit.refused != none && (err == nil || !strings.Contains(err.Error(), refusal)) {
 				t.Fatalf("the %s with %s commit refused answered %v, want %q", sender.name, commit.refused, err, refusal)
 			}
-			delete(rose, documentQueryChannel)
 			if !maps.Equal(rose, commit.want) {
 				t.Errorf("the %s (commit refused: %s) raised %v, want %v", sender.name, commit.refused, rose, commit.want)
 			}

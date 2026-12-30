@@ -182,6 +182,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		unfolded := covers(t, service, id, "typed", before)
 
 		foldAgedRows(t, service, id)
+		rereadRooms(t, service)
 		if stored := storedBytes(t, service, id); stored > 2*typed {
 			t.Fatalf("the fold left %d bytes of rows, so it joined no run and its charge tests nothing", stored)
 		}

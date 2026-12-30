@@ -16,11 +16,13 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -608,22 +610,34 @@ func foldAgedRows(t *testing.T, service *Service, id string) {
 	}
 }
 
+// storedRelay is what the process that stored the rows of id past through sends to the others.
+func storedRelay(t *testing.T, database *store.Store, id string, generation, through int64) roombus.Relay {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(),
+		`select update from doc_updates where artifact_id = $1 and version > $2 order by version`, id, through)
+	if err != nil {
+		t.Fatalf("read the stored rows: %v", err)
+	}
+	updates, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatalf("read the stored rows: %v", err)
+	}
+	return roombus.Relay{
+		Room: id, Generation: generation, First: uint64(through) + 1, Head: uint64(through) + uint64(len(updates)), Updates: updates,
+	}
+}
+
 func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	database := storetest.Open(t)
 	here, hereServer := newTestServiceInstance(t, database)
 	there, thereServer := newTestServiceInstance(t, database)
-	stopListening := runRoomSync(t, newRoomSync(here))
-	runRoomSync(t, newRoomSync(there))
-	id := createDocuments(t, database, 1)[0]
+	ids := createDocuments(t, database, 2)
+	id, closed := ids[0], ids[1]
 	admitSocket(t, hereServer.URL, id, "a page of the first process")
 	live, opened := here.srv.GetDoc(id), chargeOf(here, id)
-	requireSameDocument := func(when string) {
-		t.Helper()
-		if here.srv.GetDoc(id) != live {
-			t.Fatalf("%s: the first process closed the document, so its charge did not fall by the fold; want it open throughout", when)
-		}
-	}
+	cursor := here.cursorOf(live)
 
 	writer := connectBrowser(t, thereServer.URL, id, "bob")
 	const typed = 400
@@ -632,49 +646,40 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 			t.Fatalf("type %d: %v", index, err)
 		}
 	}
-	testwait.Until(t, "the first process to hold what the second stored", func() (int, bool) {
-		held := strings.Count(liveMarkdown(t, here, id), "x")
+	testwait.Until(t, "the second process to take what its page typed", func() (int, bool) {
+		held := strings.Count(liveMarkdown(t, there, id), "x")
 		return held, held == typed
 	})
 	waitForLandedAppends(t, there, id)
+
+	relay := storedRelay(t, database, id, cursor.historyGeneration(), cursor.heldThrough())
+	here.Relayed(ctx, relay)
+	if held := strings.Count(liveMarkdown(t, here, id), "x"); held != typed {
+		t.Fatalf("the first process holds %d of the %d relayed edits", held, typed)
+	}
 	raised, stored := chargeOf(here, id), storedBytes(t, here, id)
 	if raised < roomCharge(stored) || raised <= opened {
 		t.Errorf("the first process charges %d after the second stored %d bytes of rows, want at least their %d", raised, stored, roomCharge(stored))
 	}
-
-	foldAgedRows(t, there, id)
-	folded := storedBytes(t, here, id)
-	testwait.Until(t, "the first process to charge less after the second folded the rows", func() (int64, bool) {
-		charge := chargeOf(here, id)
-		return charge, charge < raised
-	})
-	requireSameDocument("after the fold")
-	if charge := chargeOf(here, id); charge < roomCharge(folded) {
-		t.Errorf("the first process charges %d after the fold, below the %d of the folded rows", charge, roomCharge(folded))
-	}
-
-	for index := range typed / 4 {
-		if _, err := writer.Send(limitParagraph("x")); err != nil {
-			t.Fatalf("type %d after the fold: %v", index, err)
-		}
-	}
-	testwait.Until(t, "the first process to hold what the second stored after the fold", func() (int, bool) {
-		held := strings.Count(liveMarkdown(t, here, id), "x")
-		return held, held == typed+typed/4
-	})
-	waitForLandedAppends(t, there, id)
-	stopListening()
-	raised = chargeOf(here, id)
-	foldAgedRows(t, there, id)
+	rereadRooms(t, here)
 	if charge := chargeOf(here, id); charge != raised {
-		t.Fatalf("the first process charges %d of %d after a fold it could not hear, so its return tests nothing", charge, raised)
+		t.Errorf("a reread of rows that did not fold moved the charge from %d to %d", raised, charge)
 	}
-	runRoomSync(t, newRoomSync(here))
-	testwait.Until(t, "the first process to charge less once it listens again", func() (int64, bool) {
-		charge := chargeOf(here, id)
-		return charge, charge < raised
-	})
-	requireSameDocument("after the fold it did not hear")
+	relay.Room = closed
+	here.Relayed(ctx, relay)
+	if open := openDocuments(here); !slices.Equal(open, ids[:1]) || chargedSum(here) != raised {
+		t.Errorf("a relay for a document that is not open left %v open and %d charged, want only %s and its %d", open, chargedSum(here), id, raised)
+	}
+
+	foldAgedRows(t, there, id)
+	rereadRooms(t, here)
+	folded := storedBytes(t, here, id)
+	if charge := chargeOf(here, id); charge >= raised || charge < roomCharge(folded) {
+		t.Errorf("the first process charges %d after the second folded the rows, want less than %d and at least the %d of what is left", charge, raised, roomCharge(folded))
+	}
+	if here.srv.GetDoc(id) != live {
+		t.Error("the first process closed the document, so its charge did not fall by the fold; want it open throughout")
+	}
 }
 
 func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {

@@ -22,6 +22,7 @@ type connectionState struct {
 	issue         issueRead
 	added         bool
 	admission     *schemaAdmission
+	page          *pageAwareness
 	held          *roomState
 	previousHolds []*roomState
 	received      time.Time
@@ -284,10 +285,7 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
 	}
-	result, err := a.store.compactRoom(ctx, room, tailRule, failed)
-	if err == nil && result.outcome == compactCompacted {
-		a.service.roomFolded(ctx, room)
-	}
+	_, err := a.store.compactRoom(ctx, room, tailRule, failed)
 	return err
 }
 
@@ -410,11 +408,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err := s.roomFailure(room); err != nil {
 		return err
 	}
-	var storedBytes int64
+	var rows storedLog
 	if held {
-		storedBytes = load.(*roomLoad).storedBytes()
+		rows = load.(*roomLoad).storedLog()
 	}
-	counted := s.roomLoaded(room, storedBytes)
+	counted := s.roomLoaded(room, rows)
 	resident := false
 	defer func() {
 		if !resident {
@@ -440,8 +438,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			return err
 		}
 	}
-	mark := s.markEditSource(room)
-	owed, lastActor, err := readOwedSettlement(ctx, rooms, room)
+	owed, _, err := readOwedSettlement(ctx, rooms, room)
 	if err != nil {
 		return err
 	}
@@ -496,9 +493,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if s.afterLoadDeletesVerified != nil {
 		s.afterLoadDeletesVerified(room)
 	}
+	if issue, err = s.roomReread.readAtLoad(ctx, rooms, room, issue); err != nil {
+		return err
+	}
 	state := s.lockState(room)
 	state.recordIssueLocked(issue)
-	open := !state.closed
 	if isSettlementLoad(ctx) && state.liveWriter == nil {
 		state.warmed = &warmedRoom{doc: doc, load: counted}
 	}
@@ -509,15 +508,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		state.askBlocks = nil
 	} else {
 		state.observeAskBlocks(askBlocks, nil)
-	}
-	switch {
-	case !open || !mark.rowIsCurrent(state):
-	case owed && lastActor != nil:
-		state.lastActor = lastActor
-		state.unsettled = true
-	default:
-		state.lastActor = nil
-		state.unsettled = false
 	}
 	if state.failed == nil && owed && !state.settleWarming {
 		s.scheduleSettleLocked(room, state)
@@ -766,8 +756,6 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	record := connectedCreditLocked(state)
 	record.seq = state.creditSeq.Add(1)
 	state.inflight[record.seq] = record
-	state.lastActor = record.lastActor
-	state.unsettled = true
 	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
 }
 

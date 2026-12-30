@@ -38,15 +38,12 @@ func TestMoreUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
 		state := service.lockState(ids[0])
 		defer service.unlockState(ids[0], state)
 		due := service.stopSettleTimer(state.settle)
-		if due {
-			state.unsettled = false
-		}
 		return due, due
 	})
 	requireUnstoredTextAlone := func(when string) {
 		t.Helper()
 		state := service.lockState(ids[0])
-		saves := state.settling > 0 || state.unsettled || service.isSettleTimerArmed(state.settle)
+		saves := state.settling > 0 || service.isSettleTimerArmed(state.settle)
 		service.unlockState(ids[0], state)
 		if now := storedBytes(t, service, ids[0]); saves || !service.hasDurableAppend(ids[0]) || now != stored {
 			t.Fatalf("%s: a save of the document is due or runs: %t, its text waits to be stored: %t, and its rows went from %d to %d bytes; want unstored text and no save",

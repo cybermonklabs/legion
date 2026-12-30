@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -171,45 +170,16 @@ func (s *Service) openRooms() []string {
 	return rooms
 }
 
-const documentFoldedChannel = "dispatch_doc_folded"
-
-type documentFolded struct {
-	Room    string `json:"r"`
-	Process string `json:"p"`
-}
-
-// roomFolded lowers the charge of room after this process folded its stored rows, and tells the
-// other processes that may have it open to do the same.
-func (s *Service) roomFolded(ctx context.Context, room string) {
-	s.reviseRoomCharge(ctx, room)
-	payload, err := json.Marshal(documentFolded{Room: room, Process: s.processID})
-	if err == nil {
-		sending, cancel := s.clock.WithTimeout(ctx, roomSyncSendTimeout)
-		defer cancel()
-		err = s.roomSyncSender.Notify(sending, documentFoldedChannel, string(payload))
+// foldedSinceCharged answers whether the rows of an open document, the oldest of which is oldest,
+// folded after its charge was read.
+func (s *Service) foldedSinceCharged(room string, oldest int64) bool {
+	instance := s.liveInstance(room)
+	if instance == nil || instance.resident == nil {
+		return false
 	}
-	if err != nil && ctx.Err() == nil {
-		s.log().Warn("dispatch: tell the other processes that a document's stored updates folded; one that has it open charges it as before until the next fold", "room", room, "error", err)
-	}
-}
-
-func (s *Service) foldNotified(ctx context.Context, payload string) {
-	var folded documentFolded
-	if err := json.Unmarshal([]byte(payload), &folded); err != nil || folded.Room == "" {
-		s.log().Warn("dispatch: drop a document fold notification that does not decode", "payload", payload, "error", err)
-		return
-	}
-	if folded.Process != s.processID {
-		s.reviseRoomCharge(ctx, folded.Room)
-	}
-}
-
-// reviseRoomCharges reads every open document's charge anew, for the folds announced while this
-// process was not listening.
-func (s *Service) reviseRoomCharges(ctx context.Context) {
-	for _, room := range s.openRooms() {
-		s.reviseRoomCharge(ctx, room)
-	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	return instance.resident.oldest != oldest
 }
 
 // reviseRoomCharge lowers the charge of an open document to its stored rows, once they folded.
@@ -237,6 +207,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if load.ended {
 		return
 	}
+	load.oldest = stored.oldest
 	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+load.taken-taken))
 }
 

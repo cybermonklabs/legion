@@ -48,7 +48,7 @@ func (s *Service) retireRoom(ctx context.Context, room string, may func(state *r
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
-		retired, retireErr = s.srv.retireInstance(room, held, func() bool {
+		retired, retireErr = s.srv.retireInstance(ctx, room, held, func() bool {
 			if reserved = s.reserveRetirement(room, held, may); reserved != nil && s.afterRetireReserved != nil {
 				s.afterRetireReserved(room)
 			}

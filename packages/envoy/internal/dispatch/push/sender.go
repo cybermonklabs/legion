@@ -24,6 +24,8 @@ const (
 	membershipAge  = time.Hour
 	lastRequestAge = 30 * 24 * time.Hour
 	requestTimeout = 3 * time.Second
+	recordTimeout  = 3 * time.Second
+	claimLapse     = 2 * (requestTimeout + recordTimeout)
 )
 
 var holdOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second}
