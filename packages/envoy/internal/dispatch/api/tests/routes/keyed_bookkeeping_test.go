@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,13 +30,13 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := t.Context()
 	const key = "recreated-report-key"
-	seed := func(digest string, age time.Duration) api.RequestKeyClaimForTest {
+	seed := func(digest string, age time.Duration) core.RequestKeyClaimForTest {
 		t.Helper()
-		claim := *api.NewRequestKeyClaimForTest(api.RequestKeyClaimFieldsForTest{Login: "alice", Key: key, Attempt: 2})
+		claim := *core.NewRequestKeyClaimForTest(core.RequestKeyClaimFieldsForTest{Login: "alice", Key: key, Attempt: 2})
 		err := database.Pool.QueryRow(ctx, `
 			insert into request_keys (login, idempotency_key, request_digest, method, path, attempt, created_at)
 			values ($1, $2, $3, 'PUT', '/api/v2/issues/A-1/runs/1/reports', 2, now() - make_interval(secs => $4))
-			returning created_at`, api.RequestKeyClaimLoginForTest(&claim), key, digest, age.Seconds()).Scan(&(*api.RequestKeyClaimCreatedAtForTest(&claim)))
+			returning created_at`, core.RequestKeyClaimLoginForTest(&claim), key, digest, age.Seconds()).Scan(&(*core.RequestKeyClaimCreatedAtForTest(&claim)))
 		if err != nil {
 			t.Fatalf("seed the report claim: %v", err)
 		}
@@ -44,12 +45,12 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 	original := seed("old report digest", 48*time.Hour)
 	deleted, err := database.Pool.Exec(ctx, `
 		delete from request_keys where login = $1 and idempotency_key = $2 and `+api.RequestKeyExpiredForTest("$3")+`
-	`, api.RequestKeyClaimLoginForTest(&original), key, (24 * time.Hour).Seconds())
+	`, core.RequestKeyClaimLoginForTest(&original), key, (24 * time.Hour).Seconds())
 	if err != nil || deleted.RowsAffected() != 1 {
 		t.Fatalf("expire the original claim: %v (%v)", deleted, err)
 	}
 	replacement := seed("new report digest", 0)
-	if api.RequestKeyClaimCreatedAtForTest(&original).Equal((*api.RequestKeyClaimCreatedAtForTest(&replacement))) {
+	if core.RequestKeyClaimCreatedAtForTest(&original).Equal((*core.RequestKeyClaimCreatedAtForTest(&replacement))) {
 		t.Fatal("the replacement has the original generation")
 	}
 	served := testserver.DirectServer(deps)
@@ -58,8 +59,8 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stale := context.WithValue(ctx, api.RequestKeyClaimKeyForTest{}, original)
-	if err := api.BindRequestKeyRecoveryForTest(stale, tx, api.RunReportRecoveryForTest{Receipt: "old"}); !errors.Is(err, api.ErrRequestKeyTakenOverForTest) {
+	stale := context.WithValue(ctx, core.RequestKeyClaimKeyForTest{}, original)
+	if err := core.BindRequestKeyRecoveryForTest(stale, tx, core.RunReportRecoveryForTest{Receipt: "old"}); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
 		t.Fatalf("the expired claim bound the replacement key: %v", err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -75,7 +76,7 @@ func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
 }
 
 type keyedBookkeepingEnd struct {
-	claim    api.RequestKeyClaimForTest
+	claim    core.RequestKeyClaimForTest
 	answered bool
 }
 
@@ -106,10 +107,10 @@ func TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock(t *testing.T) {
 func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepingOperation, expire bool) {
 	ctx := context.Background()
 	fake := clocktest.New(apitest.FakeClockEpoch)
-	deadline := apitest.FakeClockEpoch.Add(api.KeyedBookkeepingForTest)
+	deadline := apitest.FakeClockEpoch.Add(core.KeyedBookkeepingForTest)
 	database := storetest.Open(t)
-	callStore, pid := testserver.OneConnectionStore(t, api.Deps{Store: database})
-	served := testserver.DirectServer(api.Deps{Store: callStore, Clock: fake})
+	callStore, pid := testserver.OneConnectionStore(t, core.Deps{Store: database})
+	served := testserver.DirectServer(core.Deps{Store: callStore, Clock: fake})
 	if operation.seed != nil {
 		operation.seed(t, database)
 	}
@@ -129,7 +130,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	go func() { finished <- operation.call(served, response, request) }()
 	if end, early := storetest.WaitForQueuedBehind(t, holder, pid, finished); early {
 		t.Fatalf("%s returned before its backend queued behind the held key: answered=%t attempt=%d status=%d",
-			name, end.answered, api.RequestKeyClaimAttemptForTest(&end.claim), response.Code)
+			name, end.answered, core.RequestKeyClaimAttemptForTest(&end.claim), response.Code)
 	}
 	if armed, arms := fake.Armed(), fake.Arms(); len(armed) != 1 || !armed[0].Equal(deadline) || arms != 1 {
 		t.Fatalf("%s: want one bookkeeping deadline armed on the server clock, at %s after one arm; it holds %v after %d arm(s)",
@@ -189,7 +190,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			t.Fatalf("lock the seeded key: %v", err)
 		}
 	}
-	seeded := *api.NewRequestKeyClaimForTest(api.RequestKeyClaimFieldsForTest{Login: "alice", Key: keyedBookkeepingKey, Attempt: 1, CreatedAt: seededAt})
+	seeded := *core.NewRequestKeyClaimForTest(core.RequestKeyClaimFieldsForTest{Login: "alice", Key: keyedBookkeepingKey, Attempt: 1, CreatedAt: seededAt})
 	return []keyedBookkeepingOperation{
 		{
 			name: "claim",
@@ -200,14 +201,14 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				}
 			},
 			call: func(served *api.ServerForTest, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
-				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", api.KeyedRouteForTest{})
+				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.KeyedRouteForTest{})
 				return keyedBookkeepingEnd{claim: claim, answered: answered}
 			},
 			freed: func(t *testing.T, database *store.Store, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if end.answered || api.RequestKeyClaimAttemptForTest(&end.claim) != 1 {
+				if end.answered || core.RequestKeyClaimAttemptForTest(&end.claim) != 1 {
 					t.Errorf("claim/freed: answered=%t attempt=%d status=%d body=%s, want the key claimed at attempt 1",
-						end.answered, api.RequestKeyClaimAttemptForTest(&end.claim), response.Code, response.Body.String())
+						end.answered, core.RequestKeyClaimAttemptForTest(&end.claim), response.Code, response.Body.String())
 				}
 				var digest string
 				var attempt int
@@ -225,10 +226,10 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			// The failed insert is answered through refuseKeyed, which for a route with no refusal of
 			expired: func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if !end.answered || api.RequestKeyClaimAttemptForTest(&end.claim) != 0 || response.Code != http.StatusInternalServerError ||
+				if !end.answered || core.RequestKeyClaimAttemptForTest(&end.claim) != 0 || response.Code != http.StatusInternalServerError ||
 					apitest.ResponseCode(t, response) != "INTERNAL" {
 					t.Errorf("claim/expired: answered=%t attempt=%d status=%d body=%s, want the request answered 500 INTERNAL with no claim",
-						end.answered, api.RequestKeyClaimAttemptForTest(&end.claim), response.Code, response.Body.String())
+						end.answered, core.RequestKeyClaimAttemptForTest(&end.claim), response.Code, response.Body.String())
 				}
 			},
 		},
@@ -237,7 +238,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			seed: seed,
 			hold: lockSeed,
 			call: func(served *api.ServerForTest, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
-				answer := api.NewKeyedAnswerForTest(api.KeyedAnswerFieldsForTest{W: response})
+				answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: response})
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
 				_, _ = answer.Write([]byte("kept answer"))

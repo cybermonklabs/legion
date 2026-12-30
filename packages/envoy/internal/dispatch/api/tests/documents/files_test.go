@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps api.Deps) {
+func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps core.Deps) {
 	t.Helper()
 	served := api.RegisterForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
@@ -318,7 +319,7 @@ func (p uploadLockProbe) String() string {
 }
 
 func (p uploadLockProbe) uploadHoldsTheLock() string {
-	if p.holder == nil || !strings.Contains(p.holder.Query, api.IssueStatusReadForTest) {
+	if p.holder == nil || !strings.Contains(p.holder.Query, core.IssueStatusReadForTest) {
 		return ""
 	}
 	return fmt.Sprintf("the upload holds the issue's owner lock while its bytes are in the store: %s", p.holder)

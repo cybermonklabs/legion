@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -124,7 +125,7 @@ func newRepairRig(t *testing.T) repairRig {
 	return repairRig{RuleRig: rig, loaded: loaded, keys: slices.Sorted(maps.Keys(loaded))}
 }
 
-func repairAtBoot(ctx context.Context, deps api.Deps, projects []string) error {
+func repairAtBoot(ctx context.Context, deps core.Deps, projects []string) error {
 	rule, err := api.NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
 		return err
@@ -180,7 +181,7 @@ func (rig repairRig) requireIssues(t *testing.T, want map[string]repairIssue) {
 	stored := rig.Stored(t)
 	for _, key := range rig.keys {
 		got, wanted := stored[key], want[key]
-		if got.Status != wanted.Status || !api.StringPointersEqualForTest(got.Parent, wanted.Parent) || !slices.Equal(got.Labels, wanted.Labels) {
+		if got.Status != wanted.Status || !core.StringPointersEqualForTest(got.Parent, wanted.Parent) || !slices.Equal(got.Labels, wanted.Labels) {
 			t.Errorf("%s is %s under %s with labels %q, want %s under %s with labels %q",
 				key, got.Status, repairParentName(got.Parent), got.Labels, wanted.Status, repairParentName(wanted.Parent), wanted.Labels)
 		}
@@ -328,9 +329,9 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 	}
 	got := make([]string, 0, len(stored))
 	for _, event := range stored {
-		if event.actorKind != api.ParentStatusRuleActorForTest.Kind || event.actorID != api.ParentStatusRuleActorForTest.ID {
+		if event.actorKind != core.ParentStatusRuleActorForTest.Kind || event.actorID != core.ParentStatusRuleActorForTest.ID {
 			t.Errorf("the %s of %s was written by %s:%s, want Dispatch's system actor %s:%s",
-				event.kind, event.issue, event.actorKind, event.actorID, api.ParentStatusRuleActorForTest.Kind, api.ParentStatusRuleActorForTest.ID)
+				event.kind, event.issue, event.actorKind, event.actorID, core.ParentStatusRuleActorForTest.Kind, core.ParentStatusRuleActorForTest.ID)
 		}
 		fields := []string{"key", "status", "parent", "changed"}
 		switch event.kind {
@@ -363,7 +364,7 @@ func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 	rig := newRepairRig(t)
 	second := rig.Deps
 	second.Store = storetest.SecondProcess(t, rig.Database)
-	starts := []api.Deps{rig.Deps, second}
+	starts := []core.Deps{rig.Deps, second}
 	failed := make([]error, len(starts))
 	begin := make(chan struct{})
 	var started sync.WaitGroup
@@ -496,12 +497,12 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	before := apitest.DatabaseFingerprint(t, rig.Database)
 	deps := rig.Deps
 	deps.ParentStatusRule = rule
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: deps})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
 	written, err := api.ServerWriteIssueForTest(s, t.Context(), api.ParentStatusRepairCallForTest(repairs[index], t.Context()))
 	if err != nil {
 		t.Fatalf("the reopen of ACME-921: %v", err)
 	}
-	if api.IssueWriteResultWroteForTest(&written) {
+	if core.IssueWriteResultWroteForTest(&written) {
 		t.Errorf("the reopen of ACME-921 wrote, with no open issue below it any more")
 	}
 	apitest.AssertUnchanged(t, "the reopen of an issue with nothing open below it", before, apitest.DatabaseFingerprint(t, rig.Database))

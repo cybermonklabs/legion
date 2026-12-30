@@ -7,13 +7,13 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func CreateCorruptedDocument(t *testing.T, handler http.Handler, database *store.Store, deps api.Deps, issueKey, name string, corrupt func(context.Context, *store.Store, string) error) model.Artifact {
+func CreateCorruptedDocument(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, issueKey, name string, corrupt func(context.Context, *store.Store, string) error) model.Artifact {
 	t.Helper()
 	artifact := CreateBeforeDocument(t, handler, issueKey, name)
 	CorruptDocument(t, database, deps, artifact.ID, corrupt)
@@ -33,7 +33,7 @@ func CreateBeforeDocument(t *testing.T, handler http.Handler, issueKey, name str
 	}](t, created).Artifact
 }
 
-func CorruptDocument(t *testing.T, database *store.Store, deps api.Deps, artifactID string, corrupt func(context.Context, *store.Store, string) error) {
+func CorruptDocument(t *testing.T, database *store.Store, deps core.Deps, artifactID string, corrupt func(context.Context, *store.Store, string) error) {
 	t.Helper()
 	documents, ok := DocumentServiceOf(deps.Docs)
 	if !ok {

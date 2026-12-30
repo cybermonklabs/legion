@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -65,7 +65,7 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 		if saved.Code != http.StatusOK {
 			t.Fatalf("snooze %s: status=%d body=%s", askID, saved.Code, saved.Body.String())
 		}
-		if got := apitest.DecodeBody[api.UserAskSnoozeForTest](t, saved); !apitest.ParseTimestamp(t, got.SnoozedUntil).Equal(until) {
+		if got := apitest.DecodeBody[core.UserAskSnoozeForTest](t, saved); !apitest.ParseTimestamp(t, got.SnoozedUntil).Equal(until) {
 			t.Fatalf("snooze %s answered %q, want %s", askID, got.SnoozedUntil, until.Format(time.RFC3339Nano))
 		}
 	}

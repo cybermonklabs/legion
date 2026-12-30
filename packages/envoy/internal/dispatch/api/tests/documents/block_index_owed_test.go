@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,8 +91,8 @@ func TestAnOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeIt(t *testing.T) {
 	other := testserver.CreateProjectIssue(t, rig.Handler, "OWED", "Another issue of the project", ":::requirement{#r7}\nAnother issue's requirement.\n:::\n")
 	requireNodeNotFound := func(name, key string, response *httptest.ResponseRecorder) {
 		t.Helper()
-		if text := apitest.RequireRefusedNaming(t, name, response, http.StatusNotFound, "NOT_FOUND").Error; text != api.NodeNotFoundForTest(key, rig.Address("r1")).Error() {
-			t.Fatalf("%s: 404 %q, want the words of a node nobody holds, %q", name, text, api.NodeNotFoundForTest(key, rig.Address("r1")).Error())
+		if text := apitest.RequireRefusedNaming(t, name, response, http.StatusNotFound, "NOT_FOUND").Error; text != core.NodeNotFoundForTest(key, rig.Address("r1")).Error() {
+			t.Fatalf("%s: 404 %q, want the words of a node nobody holds, %q", name, text, core.NodeNotFoundForTest(key, rig.Address("r1")).Error())
 		}
 	}
 	apitest.WithHiddenDocument(t, rig.Database, rig.RefKey, func() {
@@ -151,12 +152,12 @@ func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *test
 	}, "alice"), http.StatusCreated))
 	constrained := func(from string) *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(from, "pointers"), map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": api.PointerAppendForTest, "to": constraint.Address,
+			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint.Address,
 		}, "alice")
 	}
 	prevented := func(check string) *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(risk.Address, "pointers"), map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": api.PointerAppendForTest, "to": check,
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check,
 		}, "alice")
 	}
 	apitest.RequireRefusedNaming(t, "a constrained_by out of the owed version's decision d1", constrained(rig.Address("d1")), http.StatusBadRequest, "INVALID_POINTER")
@@ -417,7 +418,7 @@ func TestAPointersFromAtAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks
 	}, "alice"), http.StatusCreated))
 	retarget := func(from, to string) *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(risk.Address, "pointers"), map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": api.PointerRetargetForTest, "from": from, "to": to,
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": from, "to": to,
 		}, "alice")
 	}
 	before := retarget(rig.Address("d1"), rig.Address("d0"))
@@ -433,7 +434,7 @@ func TestAPointersFromAtAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks
 		}
 	}
 	apitest.WantStatus(t, "a prevented_by to k1 once indexed", rig.Post(apitest.NodePath(risk.Address, "pointers"), map[string]any{
-		"kind": graphstore.TuplePreventedBy, "action": api.PointerAppendForTest, "to": rig.Address("k1"),
+		"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": rig.Address("k1"),
 	}, "alice"), http.StatusOK)
 	moved := apitest.DecodeBody[api.PointerWrittenForTest](t, apitest.WantStatus(t, "a retarget from k1 to k2 once indexed",
 		retarget(rig.Address("k1"), rig.Address("k2")), http.StatusOK))
@@ -531,7 +532,7 @@ func TestAnOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeIt(t
 		}, login)
 	}
 	apitest.WithHiddenDocument(t, rig.Database, rig.RefKey, func() {
-		want := api.NodeNotFoundForTest(rig.Issue, rig.Address("k1")).Error()
+		want := core.NodeNotFoundForTest(rig.Issue, rig.Address("k1")).Error()
 		if text := apitest.RequireRefusedNaming(t, "bob's risk prevented by k1 of the spec alice keeps to herself", risk("bob"),
 			http.StatusNotFound, "NOT_FOUND").Error; text != want {
 			t.Fatalf("bob's risk prevented by k1 is 404 %q, want the words of a check nobody holds, %q", text, want)

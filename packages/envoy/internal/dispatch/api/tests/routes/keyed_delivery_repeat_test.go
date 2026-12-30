@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +47,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", input,
 			map[string]string{"key": issue}),
 		LeasedAgo: 2 * time.Minute,
-		Recovery:  api.MessageRecoveryForTest{MessageID: messageID, Delivery: "steer"},
+		Recovery:  core.MessageRecoveryForTest{MessageID: messageID, Delivery: "steer"},
 	})
 
 	repeat := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", input, "alice", "press-1")

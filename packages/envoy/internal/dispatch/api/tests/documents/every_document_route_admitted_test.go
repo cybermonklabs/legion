@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -58,8 +59,8 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig := newAdmittedDocumentRig(t)
 	testserver.AwaitSettled(t, rig.Database, rig.Private.Document, rig.Public.Document)
 
-	table := api.ServerRoutesForTest((&api.ServerForTest{}))
-	var routes []api.ApiRouteForTest
+	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
@@ -229,7 +230,7 @@ type chainOutcome struct {
 	refusal    string
 }
 
-func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route api.ApiRouteForTest, callers []admissionCaller, reached map[string]int) []string {
+func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRouteForTest, callers []admissionCaller, reached map[string]int) []string {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	wildcard := testserver.TargetWildcard(route)
@@ -239,10 +240,10 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route api.ApiRoute
 		outcome.ran++
 		outcome.seen = r.PathValue(wildcard)
 		if wildcard == "id" {
-			switch _, err := api.LoadArtifactRowByIDForTest(r.Context(), rig.Database.Pool, outcome.seen); {
+			switch _, err := core.LoadArtifactRowByIDForTest(r.Context(), rig.Database.Pool, outcome.seen); {
 			case err == nil:
 				outcome.read = "the document"
-			case api.IsArtifactNotFoundForTest(err):
+			case core.IsArtifactNotFoundForTest(err):
 				outcome.read = "no document"
 			default:
 				outcome.read = err.Error()
@@ -291,7 +292,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route api.ApiRoute
 	return faults
 }
 
-func (rig *admittedDocumentRig) deniedAnswerFault(t *testing.T, route api.ApiRouteForTest, caller, allowed admissionCaller, index int) string {
+func (rig *admittedDocumentRig) deniedAnswerFault(t *testing.T, route core.ApiRouteForTest, caller, allowed admissionCaller, index int) string {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	body := ""

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -227,7 +228,7 @@ func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 						t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 					}
 					viewer, err := api.ServerViewerOfForTest(served, t.Context(), caller)
-					if err != nil || !api.ViewerReadsForTest(viewer, "OPEN") || api.ViewerReadsForTest(viewer, "VAULT") != (login == "alice") {
+					if err != nil || !core.ViewerReadsForTest(viewer, "OPEN") || core.ViewerReadsForTest(viewer, "VAULT") != (login == "alice") {
 						t.Fatalf("project access fixture for %s: %+v, %v; only Alice should see VAULT", login, viewer, err)
 					}
 				}
@@ -425,7 +426,7 @@ func e4RequireProjectAccess(t *testing.T, served *api.ServerForTest, login, proj
 		t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 	}
 	viewer, err := api.ServerViewerOfForTest(served, t.Context(), caller)
-	if err != nil || api.ViewerReadsForTest(viewer, project) != want {
+	if err != nil || core.ViewerReadsForTest(viewer, project) != want {
 		t.Fatalf("%s access to %s: viewer=%+v err=%v, want readable=%t", login, project, viewer, err, want)
 	}
 }
@@ -662,8 +663,8 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 	t.Parallel()
 	for _, tc := range []struct{ name, reason string }{
 		{"live control", ""},
-		{"generation revoked", api.GoingGrantSessionEndedForTest},
-		{"cookie grant expired", api.GoingGrantSignInExpiredForTest},
+		{"generation revoked", core.GoingGrantSessionEndedForTest},
+		{"cookie grant expired", core.GoingGrantSignInExpiredForTest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -709,7 +710,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			apitest.SeedExec(t, db, "keep the lease live throughout the sign-in case",
 				`update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id)
 			var expiry time.Time
-			if tc.reason == api.GoingGrantSignInExpiredForTest {
+			if tc.reason == core.GoingGrantSignInExpiredForTest {
 				err := db.Pool.QueryRow(ctx, `update going_run_grants set expires_at=$2
 					where run_id=$1 and kind='sign_in' returning expires_at`, id, time.Now().Add(15*time.Second)).Scan(&expiry)
 				if err != nil {
@@ -738,7 +739,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 			switch tc.reason {
-			case api.GoingGrantSessionEndedForTest:
+			case core.GoingGrantSessionEndedForTest:
 				if err := sessions.RevokeSessions(ctx, login); err != nil {
 					t.Fatal(err)
 				}
@@ -746,7 +747,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				if err != nil || !found || current == generation {
 					t.Fatalf("session generation did not change: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
-			case api.GoingGrantSignInExpiredForTest:
+			case core.GoingGrantSignInExpiredForTest:
 				if !time.Now().Before(expiry) {
 					t.Fatal("cookie grant already expired when the membership hold was observed")
 				}
@@ -831,8 +832,8 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 					t.Fatalf("resolve %s's sign-in: actor=%s human=%t err=%v", login, caller.ID, human, err)
 				}
 				viewer, err := api.ServerViewerOfForTest(served, ctx, caller)
-				if err != nil || !viewer.AnyPrivate || api.ViewerReadsForTest(viewer, project) != want {
-					t.Fatalf("%s can read private project %s = %t, want %t (viewer=%+v, err=%v)", login, project, api.ViewerReadsForTest(viewer, project), want, viewer, err)
+				if err != nil || !viewer.AnyPrivate || core.ViewerReadsForTest(viewer, project) != want {
+					t.Fatalf("%s can read private project %s = %t, want %t (viewer=%+v, err=%v)", login, project, core.ViewerReadsForTest(viewer, project), want, viewer, err)
 				}
 			}
 			ownerCookie, _ := signIn(owner, "Alice")

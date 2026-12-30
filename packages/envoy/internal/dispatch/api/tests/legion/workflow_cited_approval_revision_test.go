@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +21,7 @@ func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
 	t.Run("named document", func(t *testing.T) {
 		rig := testserver.NewTaskWorkflowRig(t)
 		apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-		apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+		apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 		apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 1)
 		const name = "archive-scope.md"
 		doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, name,
@@ -42,7 +43,7 @@ func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
 	t.Run("older exact version", func(t *testing.T) {
 		rig := testserver.NewTaskWorkflowRig(t)
 		apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-		apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+		apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 		testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
 		testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 3, "Return three archive entries.")
 		apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 3)
@@ -58,7 +59,7 @@ func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
 				t.Fatal(err)
 			}
 			server := rig.Served
-			artifact, err := api.ArtifactMetadataForTest(ctx, tx, rig.Issue.Document)
+			artifact, err := core.ArtifactMetadataForTest(ctx, tx, rig.Issue.Document)
 			if err != nil {
 				t.Fatal(err)
 			}

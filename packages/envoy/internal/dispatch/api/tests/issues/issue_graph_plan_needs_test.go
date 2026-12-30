@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -142,7 +142,7 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 		tour.Serve(waiter.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", target.Need("work"), hidden.Need("work")))), http.StatusOK)
 	restore()
 	t.Cleanup(graphViewWriter(t, 25))
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(hidden.Issue.Key))
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
 	apitest.WantStatus(t, "the reader cannot open the private target", hidden.Call(t, http.MethodGet, "", testserver.TourPerson("bob"), nil), http.StatusNotFound)
 
 	plan, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, waiter.Issue.Key)
@@ -261,7 +261,7 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 		tour.Serve(waiter.Selection(t, uuid.NewString(), 3, apitest.GraphTask("work",
 			target.Need("work"), hidden.Need("work"), mid.Need("work"), buried.Need("work")))), http.StatusOK)
 	restoreLinks()
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(buried.Issue.Key))
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(buried.Issue.Key))
 	apitest.WantStatus(t, "the reader cannot open buried", buried.Call(t, http.MethodGet, "", testserver.TourPerson("bob"), nil), http.StatusNotFound)
 
 	t.Run("map hidden viewer gets no plan-need arrow or card", func(t *testing.T) {

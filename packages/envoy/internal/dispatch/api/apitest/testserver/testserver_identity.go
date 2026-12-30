@@ -8,11 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type identityTestOptions struct {
-	Oidc            api.ServiceTokenVerifier
+	Oidc            core.ServiceTokenVerifier
 	BrokerTokens    func(*store.Store) *ciphertoken.Verifier
 	AgentSecretsURL string
 }

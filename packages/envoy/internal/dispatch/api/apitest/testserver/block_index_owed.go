@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -24,7 +24,7 @@ type owedSpecRig struct {
 	t                    *testing.T
 	Handler              http.Handler
 	Database             *store.Store
-	Deps                 api.Deps
+	Deps                 core.Deps
 	Issue                string
 	Spec, SpecID, RefKey string
 	Owed                 int

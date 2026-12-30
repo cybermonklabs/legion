@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var sha256Commit = strings.Repeat("c7", 32)
@@ -78,7 +78,7 @@ func TestASnippetLinkAtASHA256CommitNamesItsCommit(t *testing.T) {
 		strings.Repeat("ab", 21):      false,
 		"main":                        false,
 	} {
-		if got := api.GitHubCommitRefForTest(ref); got != want {
+		if got := core.GitHubCommitRefForTest(ref); got != want {
 			t.Errorf("gitHubCommitRef(%q) = %v, want %v", ref, got, want)
 		}
 	}

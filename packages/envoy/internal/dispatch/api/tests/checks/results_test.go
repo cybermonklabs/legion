@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -68,17 +69,17 @@ func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	tok := testserver.ClaimTokenOf(issue, "tester")
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []api.IssueRoleHolderSetEntryForTest{
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{
 		{Role: "tester", Session: "ses-keyed", Claim: tok, WorksStep: true},
 		{Role: "tester", Session: "ses-own"},
 	})
 	for _, session := range []string{"ses-own", "ses-keyed"} {
-		role, err := api.ReadIssueActorRoleForTest(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
+		role, err := core.ReadIssueActorRoleForTest(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
 		if err != nil {
 			t.Fatalf("read role for %s: %v", session, err)
 		}
-		if api.IssueActorRoleRoleForTest(&role) != "tester" {
-			t.Fatalf("a result of %s stores role %q, want tester", session, api.IssueActorRoleRoleForTest(&role))
+		if core.IssueActorRoleRoleForTest(&role) != "tester" {
+			t.Fatalf("a result of %s stores role %q, want tester", session, core.IssueActorRoleRoleForTest(&role))
 		}
 	}
 }
@@ -355,7 +356,7 @@ func TestResultsStandingKeepsPassStands(t *testing.T) {
 			{ID: "by-subject"},
 		},
 	}
-	api.KeepStandingResultsForTest(&check)
+	core.KeepStandingResultsForTest(&check)
 	var kept []string
 	for _, result := range check.Results {
 		kept = append(kept, result.ID)
@@ -404,7 +405,7 @@ func TestResultsStandingPropertyFixture(t *testing.T) {
 			check.Results = append(check.Results, result)
 		}
 		check.PassStands.Results = []string{strconv.Itoa(int(next() & 7))}
-		api.KeepStandingResultsForTest(&check)
+		core.KeepStandingResultsForTest(&check)
 		for _, result := range check.Results {
 			row, err := strconv.Atoi(result.ID)
 			if err != nil {
@@ -2634,7 +2635,7 @@ func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 	}
-	assertUnread(t, apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "c1"), "no answer within "+api.CiReadDeadlineForTest.String())
+	assertUnread(t, apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "c1"), "no answer within "+core.CiReadDeadlineForTest.String())
 
 	keyless, keylessDatabase, deps := testserver.NewTestServer(t, testserver.TestServerOptions{StagedCI: true})
 	if deps.GitHub != nil {

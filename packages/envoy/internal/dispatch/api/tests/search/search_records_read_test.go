@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -46,7 +47,7 @@ type searchRecordAnswer struct {
 	RealCaller     bool                         `json:"real_caller"`
 	Results        []map[string]json.RawMessage `json:"results"`
 	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
-	Steps          []api.SearchStepForTest      `json:"steps"`
+	Steps          []core.SearchStepForTest     `json:"steps"`
 }
 
 type searchRecordsAnswer struct {
@@ -707,7 +708,7 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	ofDave := apitest.SearchIDOf(t, "dave's search through a broker token", apitest.ServeSearch(rig.Handler, davesMachine.Presenting(t, http.MethodGet, target, davesToken, nil)))
 	ofFleet := apitest.SearchIDOf(t, "the fleet's search through its service token", apitest.ServeSearch(rig.Handler, fleet.Presenting(t, http.MethodGet, target, fleetsToken, nil)))
 	api.ServerDetachedForTest(rig.Served).Wait()
-	for id, want := range map[string]string{ofDave: dave, ofFleet: api.ServiceLoginPrefixForTest + apitest.BrokerTestService} {
+	for id, want := range map[string]string{ofDave: dave, ofFleet: core.ServiceLoginPrefixForTest + apitest.BrokerTestService} {
 		if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.CallerKind != accesslog.KindBrokerToken || record.CallerID != want {
 			t.Fatalf("search %s is recorded as caller %s %q, want %s %q", id, record.CallerKind, record.CallerID, accesslog.KindBrokerToken, want)
 		}

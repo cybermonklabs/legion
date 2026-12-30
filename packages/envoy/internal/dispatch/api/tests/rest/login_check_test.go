@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // on every write method. The person who pressed it runs it, however their login is cased; the
@@ -144,7 +145,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			}
 			_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
 			status, code := http.StatusConflict, contracts.DispatchLoginChanged
-			if caller == "agent-token" && route.Caller.Kind == api.CallerBrowserSignInForTest {
+			if caller == "agent-token" && route.Caller.Kind == core.CallerBrowserSignInForTest {
 				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
 			}
 			if refused.Code != status || refusal.Code != code {

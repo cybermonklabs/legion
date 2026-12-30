@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,23 +40,23 @@ func TestTheLiveSocketsMountSignalsItsUpgradesResolution(t *testing.T) {
 		if _, after, method := strings.Cut(path, " "); method {
 			path = after
 		}
-		if path == api.LiveSocketPatternForTest {
+		if path == core.LiveSocketPatternForTest {
 			mounts = append(mounts, mount.Pattern)
 		}
 	}
 	if len(mounts) != 1 {
-		t.Fatalf("register mounted %d patterns at %s (%v), want one", len(mounts), api.LiveSocketPatternForTest, mounts)
+		t.Fatalf("register mounted %d patterns at %s (%v), want one", len(mounts), core.LiveSocketPatternForTest, mounts)
 	}
 	opened := process.Clock.Now()
-	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, process.WsURL(api.LiveSocketPatternForTest+"?"+contracts.LiveSocketWebBuildParam+"=dev"), apitest.WithBearer("agent-token")).Read()
-	socket := testwait.Until(t, "the live socket mounted at "+mounts[0]+" to register", func() (*api.LiveSocketForTest, bool) {
-		open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(process.Served))
+	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, process.WsURL(core.LiveSocketPatternForTest+"?"+contracts.LiveSocketWebBuildParam+"=dev"), apitest.WithBearer("agent-token")).Read()
+	socket := testwait.Until(t, "the live socket mounted at "+mounts[0]+" to register", func() (*core.LiveSocketForTest, bool) {
+		open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(process.Served))
 		if len(open) != 1 {
 			return nil, false
 		}
 		return open[0], true
 	})
-	resolved, carried := api.LiveSocketCtxForTest(socket).Value(api.LiveUpgradeResolvedKeyForTest{}).(chan struct{})
+	resolved, carried := core.LiveSocketCtxForTest(socket).Value(api.LiveUpgradeResolvedKeyForTest{}).(chan struct{})
 	if !carried || !apitest.Ended(resolved) {
 		t.Fatalf("the live socket mounted at %q opened with its upgrade's resolution never signalled (signal carried: %t): its checks never start", mounts[0], carried)
 	}

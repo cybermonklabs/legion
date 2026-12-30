@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -167,7 +168,7 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester", "workspace": "issue"})
 	owner := f.Worker(t, "session-architect")
 	apitest.WantStatus(t, "register the architect for an inconclusive report", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-headless-tester")
 	binding := uuid.NewString()
@@ -223,7 +224,7 @@ func TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce(t *testing.T) {
 				map[string]any{"id": "current", "role": "tester"})
 			owner := f.Worker(t, "session-architect")
 			apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-				map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			producer := f.Take(t, "join", f.Team)
 			f.ReportJoin(t, producer, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 			late := f.Take(t, "late", f.Team)
@@ -357,7 +358,7 @@ func TestTaskTesterMergedFailureSurvivesReload(t *testing.T) {
 
 func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
-	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})}
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
 	worker := f.Worker(t, "session-imported-tester")
 	importID, planID, attempt, binding := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	facts := report.Facts{Summary: "A test that completed before cutover", Verdict: "pass", Commit: apitest.TaskWorkflowHead}

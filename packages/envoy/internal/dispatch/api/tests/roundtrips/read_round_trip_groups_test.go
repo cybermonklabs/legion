@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -140,10 +141,10 @@ func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, 1)
-	read := apitest.RoundTripSeedRead[api.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), 1000)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), 1000)
-	comments := apitest.RoundTripSeedRead[api.CommentReadForTest](t, handler, at("/api/v1/comments/"+corpus.comment))
+	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+corpus.comment))
 	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), 1000)
 }
 
@@ -163,7 +164,7 @@ func TestTheSecondPartOfTheRoundTripCorpusHoldsItsAsksAtACut(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheThirdPartOfTheRoundTripCorpusHoldsItsAnswersAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, len(roundTripCorpusParts))
-	read := apitest.RoundTripSeedRead[api.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
 	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), 1000)
 }
 
@@ -329,7 +330,7 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 
 func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus threadCorpus, n int, table *strings.Builder, counts map[string]readCounts) {
 	t.Helper()
-	testserver.SeedMember(t, rig.Database, api.Deps{}, apitest.AccessRestricted, "restricted", "")
+	testserver.SeedMember(t, rig.Database, core.Deps{}, apitest.AccessRestricted, "restricted", "")
 	for _, project := range []string{"RHEAVY", "RINB"} {
 		granted := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/projects/"+project+"/access/persons/"+apitest.AccessRestricted, nil, "alice")
 		if granted.Code != http.StatusOK {

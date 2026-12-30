@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -179,7 +180,7 @@ type callerWorld struct {
 	server                         callerServer
 	handler                        http.Handler
 	database                       *store.Store
-	deps                           api.Deps
+	deps                           core.Deps
 	served                         *api.ServerForTest
 	broker                         *ciphertokentest.StubBroker
 	key                            *testserver.BrokerCaller
@@ -199,9 +200,9 @@ type callerWorld struct {
 
 var callerQuiet = slog.New(slog.DiscardHandler)
 
-var callerProjectRepositoryReaders = []api.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}}
+var callerProjectRepositoryReaders = []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}}
 
-var callerPrivacyStores = api.PrivacyStores{callerProjectRepositoryReaders[0]: "archive"}
+var callerPrivacyStores = core.PrivacyStores{callerProjectRepositoryReaders[0]: "archive"}
 
 var callerAdmins = []string{"alice"}
 
@@ -328,7 +329,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		Logger:                   callerQuiet,
 		DocumentLogger:           callerQuiet,
 		AgentStream:              agentStream,
-		RewriteDefine:            api.NewRewriteDefine(api.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 signIn,
 		Tracer:                   statements,
@@ -337,9 +338,9 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	if server.hooks {
 		callerHookedDocuments(t, served, &deps, database)
 	}
-	routes := map[string]api.ApiRouteForTest{}
+	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(served) {
-		if api.ApiRouteV2BoundForTest(route) {
+		if core.ApiRouteV2BoundForTest(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -399,7 +400,7 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 	return nil, callerMount{}
 }
 
-func callerHookedDocuments(t *testing.T, served *api.ServerForTest, deps *api.Deps, database *store.Store) {
+func callerHookedDocuments(t *testing.T, served *api.ServerForTest, deps *core.Deps, database *store.Store) {
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(apitest.TestServerURL, nil, nil),

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -67,7 +68,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	unsized, none := stored("unsized-bin"), stored("unversioned-bin")
 	apitest.SeedExec(t, database, "a version that records no size", `insert into artifact_versions (artifact_id, number) values ($1, 1)`, unsized)
 
-	listed := apitest.DecodeBody[api.PageForTest[map[string]json.RawMessage]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/artifacts", nil, "alice"))
+	listed := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/artifacts", nil, "alice"))
 	rows := map[string]apitest.NewestVersionFacts{}
 	for _, row := range listed.Items {
 		var id string
@@ -116,7 +117,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		t.Fatalf("read the document's slug: %v", err)
 	}
 	apitest.CreateReferenceAPIComment(t, handler, citing.Key, "dispatch://"+issue.Key+"/artifact/"+slug)
-	closure := apitest.DecodeBody[api.PageForTest[struct {
+	closure := apitest.DecodeBody[core.PageForTest[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`
 	}]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+citing.Key+"/references", nil, "alice"))
 	if len(closure.Items) != 1 {
@@ -134,7 +135,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 
 	citation := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citation.md",
 		"# Citation\n\nSee dispatch://"+issue.Key+"/artifact/unversioned-bin for the file.\n").Artifact.ID
-	out := apitest.DecodeBody[api.PageForTest[struct {
+	out := apitest.DecodeBody[core.PageForTest[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`
 	}]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+citation+"/references?direction=out", nil, "alice"))
 	var cited map[string]json.RawMessage
@@ -235,7 +236,7 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 				t.Errorf("GET %s?%s answered %d %s, want 200", row.list, query, answered.Code, answered.Body.String())
 				continue
 			}
-			got := apitest.DecodeBody[api.PageForTest[map[string]json.RawMessage]](t, answered)
+			got := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, answered)
 			if got.Limit != limit {
 				t.Errorf("GET %s?%s read a page of %d, want %d", row.list, query, got.Limit, limit)
 			}

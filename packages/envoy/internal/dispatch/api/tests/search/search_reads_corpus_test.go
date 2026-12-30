@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -97,7 +98,7 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 		for _, form := range []struct {
 			statement, keywordsOnly string
 			scan                    []string
-		}{{"fused", "false", (*api.SearchMeaningScanForTest)}, {"keyword", "true", (*api.SearchKeywordScanForTest)}} {
+		}{{"fused", "false", (*core.SearchMeaningScanForTest)}, {"keyword", "true", (*core.SearchKeywordScanForTest)}} {
 			recorder.reset()
 			response := apitest.SearchRequest(t, handler, url.Values{
 				"q": {query.text}, "limit": {"20"}, "keywords_only": {form.keywordsOnly},
@@ -305,13 +306,13 @@ func settingKeyValue(setting string) (string, string, error) {
 }
 
 func requireBM25PlanReset(ctx context.Context, tx pgx.Tx) error {
-	for _, setting := range api.SearchBM25PlanSettingsForTest {
+	for _, setting := range core.SearchBM25PlanSettingsForTest {
 		var got, reset string
-		if err := tx.QueryRow(ctx, "select current_setting($1), reset_val from pg_settings where name = $1", api.SearchBM25PlanSettingsNameForTest(&setting)).Scan(&got, &reset); err != nil {
-			return fmt.Errorf("read %s: %w", api.SearchBM25PlanSettingsNameForTest(&setting), err)
+		if err := tx.QueryRow(ctx, "select current_setting($1), reset_val from pg_settings where name = $1", core.SearchBM25PlanSettingsNameForTest(&setting)).Scan(&got, &reset); err != nil {
+			return fmt.Errorf("read %s: %w", core.SearchBM25PlanSettingsNameForTest(&setting), err)
 		}
 		if got != reset {
-			return fmt.Errorf("the page statement runs with %s = %s, not reset to %s, so the BM25 read's plan settings were not cleared before it", api.SearchBM25PlanSettingsNameForTest(&setting), got, reset)
+			return fmt.Errorf("the page statement runs with %s = %s, not reset to %s, so the BM25 read's plan settings were not cleared before it", core.SearchBM25PlanSettingsNameForTest(&setting), got, reset)
 		}
 	}
 	return nil

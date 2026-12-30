@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -87,7 +88,7 @@ func TestARouteStatusPageInTheOneOrderShowsTheRosterItWasJudgedBy(t *testing.T) 
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Settle: time.Hour})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	r := &apitest.CrossRankRig{T: t, H: handler, Db: database, Projects: map[string]bool{}}
 	key := r.Issue("RS", "M", 1)
 	if routed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"route": "role:legion-merger"}, "alice"); routed.Code != http.StatusOK {

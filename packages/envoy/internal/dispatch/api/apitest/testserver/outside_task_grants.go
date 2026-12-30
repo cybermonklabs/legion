@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func RosterGrantFromWorkflow(t *testing.T, source TaskWorkflowRig, attempt, teamRun, teamIssue string) apitest.RosterGrant {
@@ -27,9 +27,9 @@ func SeedOutsideTaskGrantRead(t *testing.T, broker *BrokerTokenRig) (apitest.Ros
 	t.Helper()
 	tour := &RouteTour{Handler: broker.Handler, Database: broker.Database, BrokerTokens: broker.Broker}
 	issue := tour.Issue(t)
-	source := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+	source := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 	const repository = "acme/roster-audit"
-	SetDefaultRepository(t, tour.Handler, api.LegionProjectOfForTest(issue.Key), repository)
+	SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(issue.Key), repository)
 	source.SetPlan(t, map[string]any{"id": apitest.ReadProbeTask, "role": "reviewer"})
 	executor, team := ActiveTaskTeam(t, tour)
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "seed an outside grant",

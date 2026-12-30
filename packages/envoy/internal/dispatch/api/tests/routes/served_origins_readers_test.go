@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -46,7 +47,7 @@ func (link servedOriginsLink) Page() string {
 type servedOriginsRig struct {
 	handler   http.Handler
 	database  *store.Store
-	deps      api.Deps
+	deps      core.Deps
 	documents *docs.Service
 	links     []servedOriginsLink
 	text      string
@@ -263,10 +264,10 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
 		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
 		{"a result line's word drop (lineWordsFor)", func(t *testing.T) map[string]bool {
-			words := api.LineWordsForForTest(nil, rig.deps.Origins)
+			words := core.LineWordsForForTest(nil, rig.deps.Origins)
 			read := map[string]bool{}
 			for _, link := range rig.links {
-				read[link.address] = api.LineWordsDropsForTest(words, strings.TrimPrefix(link.Page(), "https://"))
+				read[link.address] = core.LineWordsDropsForTest(words, strings.TrimPrefix(link.Page(), "https://"))
 			}
 			return read
 		}},

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func writeRequest(t *testing.T, thing string, body []byte, login, key string, undeclared bool) *http.Request {
@@ -51,7 +52,7 @@ func (rig *lookupRig) Write(_ int32, w http.ResponseWriter, r *http.Request) {
 		api.ServerWriteHandlerErrorForTest(rig.Server, w, r, err)
 		return
 	}
-	api.WriteJSON(w, http.StatusCreated, map[string]int32{"stored": rig.stored.Add(1)})
+	core.WriteJSON(w, http.StatusCreated, map[string]int32{"stored": rig.stored.Add(1)})
 }
 
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
@@ -97,7 +98,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			name = "a body that declared no length runs past the route's limit"
 		}
 		t.Run(name, func(t *testing.T) {
-			body, err := json.Marshal(strings.Repeat("x", int(api.MaxJSONRequestBytesForTest)+1))
+			body, err := json.Marshal(strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)+1))
 			if err != nil {
 				t.Fatal(err)
 			}

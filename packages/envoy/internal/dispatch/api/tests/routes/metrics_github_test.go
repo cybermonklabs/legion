@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -440,7 +441,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			}
 			return &http.Response{StatusCode: row.status, Header: header, Body: io.NopCloser(strings.NewReader(row.body))}, nil
 		}))
-		request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), dispatchapi.GitHubCaller), http.MethodGet, row.path, nil)
+		request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), core.GitHubCaller), http.MethodGet, row.path, nil)
 		request.Header.Set("Authorization", "Bearer "+row.token)
 		response, err := client.RoundTrip(request)
 		if err != nil {
@@ -460,7 +461,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 		calls++
 		return nil, io.ErrUnexpectedEOF
 	}))
-	request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), dispatchapi.GitHubCaller), http.MethodGet, "/repos/fixture/private", nil)
+	request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), core.GitHubCaller), http.MethodGet, "/repos/fixture/private", nil)
 	request.Header.Set("Authorization", "Bearer fixture-token-first")
 	if _, err := failure.RoundTrip(request); err != io.ErrUnexpectedEOF {
 		t.Errorf("transport failure = %v, want %v", err, io.ErrUnexpectedEOF)

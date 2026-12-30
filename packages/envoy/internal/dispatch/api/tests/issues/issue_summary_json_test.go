@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -99,11 +100,11 @@ func TestClonedActorsOwnEveryNestedReference(t *testing.T) {
 	t.Parallel()
 	var source model.Actor
 	fillIssueSummaryJSONValue(t, reflect.ValueOf(&source).Elem(), "actor", 0)
-	cloned := api.CloneActorForTest(&source)
+	cloned := core.CloneActorForTest(&source)
 	if !reflect.DeepEqual(cloned, &source) {
 		t.Fatalf("cloneActor = %#v, want a deep-equal copy of %#v", cloned, &source)
 	}
-	if api.CloneActorForTest(nil) != nil {
+	if core.CloneActorForTest(nil) != nil {
 		t.Error("cloneActor(nil) is nonnil")
 	}
 

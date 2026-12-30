@@ -12,7 +12,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -82,8 +83,8 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 				t.Fatalf("%s: the read made no call to GitHub that the counter saw, so it cannot say under which kind the read's calls count", route.Name)
 			}
 			for _, caller := range callers {
-				if caller != api.ResultsCaller {
-					t.Fatalf("%s: the read's calls to GitHub count under %q; want every one under %q", route.Name, callers, api.ResultsCaller)
+				if caller != core.ResultsCaller {
+					t.Fatalf("%s: the read's calls to GitHub count under %q; want every one under %q", route.Name, callers, core.ResultsCaller)
 				}
 			}
 		})
@@ -115,7 +116,7 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 	apitest.WriteHead(t, database, "acme/widgets", 70, head, "open", issue.Key)
 	for _, route := range testserver.CiReadsRoutes {
 		c1 := route.Checks(t, handler, issue.Key)["c1"]
-		apitest.AssertCI(t, c1, apitest.CiCheckRun, model.CIStateUnread, api.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c1", apitest.CiCheckRun, api.CiCaseReadFailedForTest))
+		apitest.AssertCI(t, c1, apitest.CiCheckRun, model.CIStateUnread, core.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c1", apitest.CiCheckRun, core.CiCaseReadFailedForTest))
 		for _, words := range []string{"Dispatch could not read its CI record of acme/widgets#70 at " + head, "the database did not answer"} {
 			if !strings.Contains(c1.CI.Detail, words) {
 				t.Fatalf("%s: c1's detail %q does not carry %q", route.Name, c1.CI.Detail, words)
@@ -215,7 +216,7 @@ func TestAGapReadsUnreadAtTheNamesItTouchesAlone(t *testing.T) {
 		if len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:411" {
 			t.Fatalf("%s: c1 holds %+v, want the one result derived from go-test's run 411", route.Name, c1.Results)
 		}
-		apitest.AssertCI(t, c2, "lint", model.CIStateUnread, api.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c2", "lint", api.CiCaseReadFailedForTest))
+		apitest.AssertCI(t, c2, "lint", model.CIStateUnread, core.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c2", "lint", core.CiCaseReadFailedForTest))
 		for _, words := range []string{"does not hold every fact of the runs named lint", "check suite 42 has not completed"} {
 			if !strings.Contains(c2.CI.Detail, words) {
 				t.Fatalf("%s: c2's detail %q does not name the gap (%q)", route.Name, c2.CI.Detail, words)
@@ -272,7 +273,7 @@ func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
 					}
 					continue
 				}
-				apitest.AssertCI(t, c1, ciApprovalCheck.Name, model.CIStateNoResult, api.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c1", ciApprovalCheck.Name, api.CiCaseAbsentForTest))
+				apitest.AssertCI(t, c1, ciApprovalCheck.Name, model.CIStateNoResult, core.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c1", ciApprovalCheck.Name, core.CiCaseAbsentForTest))
 				if !strings.HasSuffix(c1.CI.Detail, "a run Dispatch writes proves no check.") {
 					t.Fatalf("%s: c1's detail %q does not end saying a run Dispatch writes proves no check", route.Name, c1.CI.Detail)
 				}

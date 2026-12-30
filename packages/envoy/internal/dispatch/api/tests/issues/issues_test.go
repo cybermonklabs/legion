@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -219,7 +219,7 @@ func TestCreateExternalIssueIsIdempotentDuringConcurrentCreation(t *testing.T) {
 	}
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from issue_external_links where url = $1
-	`, api.ExternalURLForTest("owner/repo", "777")).Scan(&linkRows); err != nil {
+	`, core.ExternalURLForTest("owner/repo", "777")).Scan(&linkRows); err != nil {
 		t.Fatalf("count external links: %v", err)
 	}
 	if issueRows != 1 || linkRows != 1 {
@@ -727,7 +727,7 @@ func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plan mode: %v", err)
 	}
-	if _, err := tx.Exec(ctx, "prepare list_open_asks (text, jsonb) as "+api.ReaderIssueAsksQueryOpenForTest); err != nil {
+	if _, err := tx.Exec(ctx, "prepare list_open_asks (text, jsonb) as "+core.ReaderIssueAsksQueryOpenForTest); err != nil {
 		t.Fatalf("prepare open asks query: %v", err)
 	}
 	for i := range 6 {

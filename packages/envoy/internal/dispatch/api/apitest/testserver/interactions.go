@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,7 +21,7 @@ func NewInteractionHandler(t *testing.T, makeDocs func(*store.Store) docs.API, a
 	return handler, database
 }
 
-func NewInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, api.Deps, *api.ServerForTest) {
+func NewInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, adjust ...func(*api.DepsInput)) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
 	database := storetest.Open(t)
 	var docsAPI docs.API

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -42,13 +43,13 @@ func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	for _, check := range []string{"comment_mentions_delivery_check", "comment_deliveries_delivery_check", "message_deliveries_delivery_check"} {
-		holdStringCheckRows(t, db, check, "delivery", api.ValidDeliveryForTest, "btw", "aside", "steer", "", "Btw", "normal")
+		holdStringCheckRows(t, db, check, "delivery", core.ValidDeliveryForTest, "btw", "aside", "steer", "", "Btw", "normal")
 	}
 }
 
 func TestTheCheckRowsAgreeWithValidMessageUrgency(t *testing.T) {
 	t.Parallel()
-	holdStringCheckRows(t, storetest.Open(t), "message_deliveries_urgency_check", "urgency", api.ValidMessageUrgencyForTest,
+	holdStringCheckRows(t, storetest.Open(t), "message_deliveries_urgency_check", "urgency", core.ValidMessageUrgencyForTest,
 		"low", "med", "high", "blocking", "", "Low", "medium")
 }
 
@@ -57,10 +58,10 @@ func TestTheCheckRowsAgreeWithParseIssuePriority(t *testing.T) {
 	rows := make([]storetest.CheckRow, 0, 7)
 	for _, value := range []int{-1, 0, 1, 2, 3, 4} {
 		raw := strconv.Itoa(value)
-		_, _, err := api.ParseIssuePriorityForTest(json.RawMessage(raw))
+		_, _, err := core.ParseIssuePriorityForTest(json.RawMessage(raw))
 		rows = append(rows, storetest.CheckRow{Name: raw, Values: map[string]any{"priority": value}, Go: err == nil})
 	}
-	_, _, err := api.ParseIssuePriorityForTest(json.RawMessage("null"))
+	_, _, err := core.ParseIssuePriorityForTest(json.RawMessage("null"))
 	rows = append(rows, storetest.CheckRow{Name: "null", Values: map[string]any{"priority": nil}, Go: err == nil})
 	storetest.HoldCheckRows(t, storetest.Open(t), "issues_priority_check", rows)
 }
@@ -68,11 +69,11 @@ func TestTheCheckRowsAgreeWithParseIssuePriority(t *testing.T) {
 func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	valid := api.CheckResultInputForTest{Check: "done", Commit: apitest.HeadCommit, Verdict: "fail"}
+	valid := core.CheckResultInputForTest{Check: "done", Commit: apitest.HeadCommit, Verdict: "fail"}
 	holdStringCheckRows(t, db, "check_results_verdict_check", "verdict", func(value string) bool {
 		input := valid
 		input.Verdict = value
-		return api.CheckResultInputRefusalForTest(input) == nil
+		return core.CheckResultInputRefusalForTest(input) == nil
 	}, "pass", "fail", "", "Pass", "could_not_run")
 	for _, column := range []string{"failed", "skipped", "excluded"} {
 		var rows []storetest.CheckRow
@@ -86,7 +87,7 @@ func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 			case "excluded":
 				input.Excluded = value
 			}
-			rows = append(rows, storetest.CheckRow{Name: strconv.Itoa(value), Values: map[string]any{column: value}, Go: api.CheckResultInputRefusalForTest(input) == nil})
+			rows = append(rows, storetest.CheckRow{Name: strconv.Itoa(value), Values: map[string]any{column: value}, Go: core.CheckResultInputRefusalForTest(input) == nil})
 		}
 		storetest.HoldCheckRows(t, db, "check_results_"+column+"_check", rows)
 	}
@@ -98,7 +99,7 @@ func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 			rows = append(rows, storetest.CheckRow{
 				Name:   fmt.Sprintf("%s failed=%d skipped=%d excluded=%d", verdict, counts[0], counts[1], counts[2]),
 				Values: map[string]any{"verdict": verdict, "failed": counts[0], "skipped": counts[1], "excluded": counts[2]},
-				Go:     api.CheckResultInputRefusalForTest(input) == nil,
+				Go:     core.CheckResultInputRefusalForTest(input) == nil,
 			})
 		}
 	}

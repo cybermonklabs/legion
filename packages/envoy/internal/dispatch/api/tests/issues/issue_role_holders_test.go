@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -345,9 +346,9 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 				apitest.RequireRefused(t, response, http.StatusForbidden, credential.Code)
 			} else {
 				apitest.RequireRefused(t, response, http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN")
-				if _, message := testserver.RefusalOf(t, response); !strings.Contains(message, api.LegionDaemonSessionOfForTest(issue)) || !strings.Contains(message, "legion-status") {
+				if _, message := testserver.RefusalOf(t, response); !strings.Contains(message, core.LegionDaemonSessionOfForTest(issue)) || !strings.Contains(message, "legion-status") {
 					t.Errorf("the refusal's message %q names not both the daemon's session %s and the legion-status scope",
-						message, api.LegionDaemonSessionOfForTest(issue))
+						message, core.LegionDaemonSessionOfForTest(issue))
 				}
 			}
 			if after := apitest.ReadStoredRoleHolders(t, rig.Database, issue); !sameStoredRoleHolders(after, kept) {
@@ -419,7 +420,7 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	caller := testserver.NewBrokerCaller(t)
 	apitest.CreateAdviceProject(t, rig.Handler, apitest.BrokerTestProject)
 	issue := testserver.CreateAdviceIssue(t, rig.Handler, apitest.BrokerTestProject, "Role holders on a proven project", nil).Key
-	daemon := api.LegionDaemonSessionOfForTest(issue)
+	daemon := core.LegionDaemonSessionOfForTest(issue)
 	path := "/api/v1/issues/" + issue + "/role-holders"
 	provenSessions := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
 	published := []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "tester", Session: "ses-tester"}}

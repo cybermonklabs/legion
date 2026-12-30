@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -44,9 +45,9 @@ func TestASubscriberListFromAListenerThatIgnoresIdsIsRefused(t *testing.T) {
 			default:
 				t.Errorf("listener received subject %q, want %q or %q", subject, wantSubject, wantProject)
 			}
-			api.WriteJSON(w, http.StatusOK, rows)
+			core.WriteJSON(w, http.StatusOK, rows)
 		case "GET /v1/sessions":
-			api.WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{
+			core.WriteJSON(w, http.StatusOK, []listenerwire.SessionInfo{
 				{SessionID: "live", Title: "planner", LastSeen: 1800000000000},
 				{SessionID: "elsewhere", Title: "another issue's follower", LastSeen: 1800000000001},
 			})
@@ -66,7 +67,7 @@ func TestASubscriberListFromAListenerThatIgnoresIdsIsRefused(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 
 	var logs logtest.Buffer
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))}})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))}})
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
 	rows, ok := api.ServerSubscribersOfForTest(s, response, request, api.IssueSubscriberBasesForTest("TEST", "TEST-1")...)

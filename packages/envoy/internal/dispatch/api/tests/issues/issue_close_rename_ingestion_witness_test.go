@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -125,7 +126,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 				testserver.WantCloseRefused(t, response, apicode.ClosePullRequestOpen, fmt.Sprintf("%s#%d", apitest.InclusionRepo, inclusionPull+1))
 				return
 			}
-			testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 		})
 	}
 }

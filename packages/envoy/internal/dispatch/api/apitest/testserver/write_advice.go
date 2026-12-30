@@ -19,20 +19,21 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type TestWriteAdvice struct {
-	IssueStatus             string                           `json:"issue_status"`
-	SessionWritesSinceHuman int                              `json:"session_writes_since_human"`
-	YourOpenAsks            []apitest.TestAdviceAsk          `json:"your_open_asks"`
-	DecisionBlocks          *int                             `json:"decision_blocks"`
-	DecisionBlocksAdded     *int                             `json:"decision_blocks_added"`
-	SupersededApproval      *api.SupersededApprovalForTest   `json:"superseded_approval"`
-	MovedApprovalRequest    *api.MovedApprovalRequestForTest `json:"moved_approval_request"`
-	LegionManagedStatus     *bool                            `json:"legion_managed_status"`
+	IssueStatus             string                            `json:"issue_status"`
+	SessionWritesSinceHuman int                               `json:"session_writes_since_human"`
+	YourOpenAsks            []apitest.TestAdviceAsk           `json:"your_open_asks"`
+	DecisionBlocks          *int                              `json:"decision_blocks"`
+	DecisionBlocksAdded     *int                              `json:"decision_blocks_added"`
+	SupersededApproval      *core.SupersededApprovalForTest   `json:"superseded_approval"`
+	MovedApprovalRequest    *core.MovedApprovalRequestForTest `json:"moved_approval_request"`
+	LegionManagedStatus     *bool                             `json:"legion_managed_status"`
 	UnparsedOpeners         *struct {
 		Count    int      `json:"count"`
 		Examples []string `json:"examples"`
@@ -87,7 +88,7 @@ type AdviceLimitProbe struct {
 
 func (p *AdviceLimitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	last, _ := p.last.Swap(conn, data.SQL)
-	if last == store.StatementTimeoutSetting(api.AdviceBoundForTest) && strings.Contains(data.SQL, p.Read) {
+	if last == store.StatementTimeoutSetting(core.AdviceBoundForTest) && strings.Contains(data.SQL, p.Read) {
 		p.started.Add(1)
 	}
 	return ctx
@@ -98,7 +99,7 @@ func (*AdviceLimitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 func (p *AdviceLimitProbe) RequireLimitedRead(t *testing.T) {
 	t.Helper()
 	if started := p.started.Load(); started != 1 {
-		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.Read, api.AdviceBoundForTest)
+		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.Read, core.AdviceBoundForTest)
 	}
 }
 

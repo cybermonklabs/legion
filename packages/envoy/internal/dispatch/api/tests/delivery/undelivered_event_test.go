@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -24,31 +25,31 @@ func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 	t.Parallel()
 	issue, document := new("T-1"), new("0b5a2f3e-0c57-4f0e-9a39-5b8f6f1d2c44")
 	writtenAt := time.Date(2026, 12, 27, 21, 15, 40, 0, time.UTC)
-	spec := *api.NewUndeliveredDocumentForTest(api.UndeliveredDocumentFieldsForTest{Id: document, IssueKey: issue, Project: "TT", Slug: "spec", Kind: "doc", Primary: true})
-	notes := *api.NewUndeliveredDocumentForTest(api.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: "notes-md", Kind: "doc"})
-	long := *api.NewUndeliveredDocumentForTest(api.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: strings.Repeat("a", 5000), Kind: "doc"})
+	spec := *core.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, IssueKey: issue, Project: "TT", Slug: "spec", Kind: "doc", Primary: true})
+	notes := *core.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: "notes-md", Kind: "doc"})
+	long := *core.NewUndeliveredDocumentForTest(core.UndeliveredDocumentFieldsForTest{Id: document, Project: "TT", Slug: strings.Repeat("a", 5000), Kind: "doc"})
 	for _, row := range []struct {
 		name  string
-		event api.UndeliveredEventForTest
+		event core.UndeliveredEventForTest
 		want  string
 	}{
-		{"an issue's comment", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c1"}), "`comment.created` about dispatch://T-1/comment/c1"},
-		{"an issue's suggestion", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "suggestion.accepted", IssueKey: issue, PostID: "c2"}), "`suggestion.accepted` about dispatch://T-1/comment/c2"},
-		{"an issue's answer", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "ask.answered", IssueKey: issue, PostID: "a1"}), "`ask.answered` about dispatch://T-1/ask/a1"},
-		{"a project document's comment", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "comment.created", ArtifactID: document, PostID: "c3", Document: notes}),
+		{"an issue's comment", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c1"}), "`comment.created` about dispatch://T-1/comment/c1"},
+		{"an issue's suggestion", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "suggestion.accepted", IssueKey: issue, PostID: "c2"}), "`suggestion.accepted` about dispatch://T-1/comment/c2"},
+		{"an issue's answer", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "ask.answered", IssueKey: issue, PostID: "a1"}), "`ask.answered` about dispatch://T-1/ask/a1"},
+		{"a project document's comment", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "comment.created", ArtifactID: document, PostID: "c3", Document: notes}),
 			"`comment.created` about dispatch://TT/artifact/notes-md/comment/c3"},
-		{"a comment on an issue's document", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c4", Document: spec}), "`comment.created` about dispatch://T-1/comment/c4"},
-		{"an issue's document", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "artifact.version", IssueKey: issue, Document: spec}), "`artifact.version` about the document dispatch://T-1/spec"},
-		{"a project's document", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: notes}),
+		{"a comment on an issue's document", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "comment.created", IssueKey: issue, PostID: "c4", Document: spec}), "`comment.created` about dispatch://T-1/comment/c4"},
+		{"an issue's document", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.version", IssueKey: issue, Document: spec}), "`artifact.version` about the document dispatch://T-1/spec"},
+		{"a project's document", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: notes}),
 			"`artifact.version` about the document dispatch://TT/artifact/notes-md"},
-		{"an issue's event with no reference", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "issue.updated", IssueKey: issue, WrittenAt: writtenAt}),
+		{"an issue's event with no reference", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "issue.updated", IssueKey: issue, WrittenAt: writtenAt}),
 			"`issue.updated` about this issue, written at 2026-12-27 21:15 UTC,"},
-		{"a project document's event with no reference", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "artifact.renamed", ArtifactID: document, WrittenAt: writtenAt}),
+		{"a project document's event with no reference", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.renamed", ArtifactID: document, WrittenAt: writtenAt}),
 			"`artifact.renamed` about this document, written at 2026-12-27 21:15 UTC,"},
-		{"a reference too long to write", *api.NewUndeliveredEventForTest(api.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: long}),
+		{"a reference too long to write", *core.NewUndeliveredEventForTest(core.UndeliveredEventFieldsForTest{EventType: "artifact.version", ArtifactID: document, Document: long}),
 			"`artifact.version` about the document with id " + *document},
 	} {
-		if got := api.UndeliveredEventNameForTest(row.event); got != row.want {
+		if got := core.UndeliveredEventNameForTest(row.event); got != row.want {
 			t.Errorf("%s is named %.200s, want %s", row.name, got, row.want)
 		}
 	}
@@ -175,7 +176,7 @@ func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
 			}
 			defer tx.Rollback(t.Context())
 			event, err := api.ServerDepsForTest(rig.server).Events.Append(t.Context(), tx,
-				api.OwnerEventForTest(api.IssueOwnerForTest(rig.issue), row.kind+".created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"id": post.ID}))
+				core.OwnerEventForTest(core.IssueOwnerForTest(rig.issue), row.kind+".created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"id": post.ID}))
 			if err != nil {
 				t.Fatalf("append the event of the %s: %v", row.kind, err)
 			}
@@ -208,14 +209,14 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 	}
 	rig := newPostRig(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	appended := func(t *testing.T, on api.OwnerForTest, eventType string, payload map[string]any) (int64, string) {
+	appended := func(t *testing.T, on core.OwnerForTest, eventType string, payload map[string]any) (int64, string) {
 		t.Helper()
 		tx, err := rig.database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatalf("begin the event: %v", err)
 		}
 		defer tx.Rollback(t.Context())
-		event, err := api.ServerDepsForTest(rig.server).Events.Append(t.Context(), tx, api.OwnerEventForTest(on, eventType, alice, payload))
+		event, err := api.ServerDepsForTest(rig.server).Events.Append(t.Context(), tx, core.OwnerEventForTest(on, eventType, alice, payload))
 		if err != nil {
 			t.Fatalf("append the event: %v", err)
 		}
@@ -226,14 +227,14 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatalf("commit the event: %v", err)
 		}
-		return event.ID, api.UndeliveredEventNameForTest(read)
+		return event.ID, core.UndeliveredEventNameForTest(read)
 	}
 	for _, row := range undeliveredRoles() {
 		t.Run(row.name, func(t *testing.T) {
-			on, eventType := api.IssueOwnerForTest(rig.issue), "issue.updated"
+			on, eventType := core.IssueOwnerForTest(rig.issue), "issue.updated"
 			if row.onDocument {
 				document := testserver.CreateProjectDocument(t, rig.handler, "TEST", "Notes of "+row.name, "For the role.\n")
-				on, eventType = api.DocumentOwnerForTest(document.ID), "artifact.version"
+				on, eventType = core.DocumentOwnerForTest(document.ID), "artifact.version"
 			}
 			id, what := appended(t, on, eventType, map[string]any{})
 			var secrets []string
@@ -275,7 +276,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry(false)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			id, _ := appended(t, api.IssueOwnerForTest(rig.issue), row.eventType, row.payload(row.key))
+			id, _ := appended(t, core.IssueOwnerForTest(rig.issue), row.eventType, row.payload(row.key))
 			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id}, row.want, row.key, row.eventType)
 		})
 	}
@@ -288,7 +289,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		{"a step of the issue itself", "step.recorded", map[string]any{"issue": rig.issue}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			id, what := appended(t, api.IssueOwnerForTest(rig.issue), row.eventType, row.payload)
+			id, what := appended(t, core.IssueOwnerForTest(rig.issue), row.eventType, row.payload)
 			if !strings.Contains(what, row.eventType) {
 				t.Fatalf("the event is named %q, want its type in it", what)
 			}

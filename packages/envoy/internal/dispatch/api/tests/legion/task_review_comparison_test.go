@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -61,7 +62,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`, expires, repositoryID, repo)
 			})
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			work := h.Origin.Clone(t)
 			mergeBase := h.Origin.SHA("main")
 			base := h.Origin.Commit(t, work, mergeBase, "Target moves", map[string]string{"target.txt": "target\n"})

@@ -5,14 +5,14 @@ package testserver
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func MadeUpRow() api.RouteRowForTest {
-	return api.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/widgets", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Description: "A made-up row.",
+func MadeUpRow() core.RouteRowForTest {
+	return core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: "/widgets", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Description: "A made-up row.",
 		Handler:  func(http.ResponseWriter, *http.Request) {},
-		Resource: "widgets", Kind: api.KindCollectionForTest, List: api.ListBoundsForTest{Default: 50, Max: 200},
-		Shape: api.RouteShapeForTest{Status: http.StatusOK, Response: []string{}},
+		Resource: "widgets", Kind: core.KindCollectionForTest, List: core.ListBoundsForTest{Default: 50, Max: 200},
+		Shape: core.RouteShapeForTest{Status: http.StatusOK, Response: []string{}},
 	}
 }

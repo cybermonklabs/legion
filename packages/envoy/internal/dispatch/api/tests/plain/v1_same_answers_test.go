@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -87,7 +88,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 		t.Fatal("parse V1_ANSWERS_DATABASE_URL")
 	}
 	adminURL := testdb.DatabaseURL(*server, "postgres")
-	rows := make([]api.ApiRouteForTest, 0)
+	rows := make([]core.ApiRouteForTest, 0)
 	writeDBs := map[string]string{}
 	leftOut := map[string]bool{}
 	for _, route := range testserver.ReadOnlyTable() {
@@ -100,7 +101,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 			continue
 		}
 		rows = append(rows, route)
-		if route.Read.Writes == api.ReadWritesStateForTest || route.Pattern == "/api/v1/issues/{key}/results" {
+		if route.Read.Writes == core.ReadWritesStateForTest || route.Pattern == "/api/v1/issues/{key}/results" {
 			writeDBs[route.Pattern] = testdb.DatabaseOn(t, adminURL, cfg.Database, "v1_same")
 		}
 	}
@@ -130,7 +131,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	for _, route := range rows {
 		row := "GET " + route.Pattern
 		drive, ok := testserver.ReadRowDrives[row]
-		if route.Read.Writes == api.ReadWritesStateForTest {
+		if route.Read.Writes == core.ReadWritesStateForTest {
 			drive, ok = apitest.GetWriteDrives[row]
 		}
 		if !ok {
@@ -328,7 +329,7 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 		if answer == nil {
 			t.Fatal("the corpus answer write returned no answer")
 		}
-		previous = new(api.TimestampValueForTest(answer.At))
+		previous = new(core.TimestampValueForTest(answer.At))
 	}
 	personal := &apitest.DismissedScaleShape{Database: w.Raw, Issue: values["issue"]}
 	apitest.DismissedScaleCommentPairs(t, personal, "Comparison personal", v1CorpusSize, 2)
@@ -522,7 +523,7 @@ func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerS
 	return result
 }
 
-func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, route api.ApiRouteForTest, drive apitest.RowDrive, encoder *json.Encoder) int {
+func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, route core.ApiRouteForTest, drive apitest.RowDrive, encoder *json.Encoder) int {
 	t.Helper()
 	row := "GET " + route.Pattern
 	cutVolatile := drive.Volatile
@@ -543,7 +544,7 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 	deployRepos := map[string]bool{}
 	pairs := world.Pairs()
 	sends := []apitest.DriveSend{pairs[0][0], pairs[0][1], pairs[1][0], pairs[1][1]}
-	if route.Read.Writes == api.ReadWritesStateForTest {
+	if route.Read.Writes == core.ReadWritesStateForTest {
 		sends = []apitest.DriveSend{pairs[0][1]}
 	}
 	count := 0
@@ -581,9 +582,9 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 					for _, trees := range []bool{false, true} {
 						request := credential.Request(t, path)
 						if trees {
-							request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+							request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 						} else {
-							request.Header.Del(api.DisplayTreesHeaderForTest)
+							request.Header.Del(core.DisplayTreesHeaderForTest)
 						}
 						response := world.Rig.Serve(request)
 						checkV1AnswerStatus(t, route, drive, credential, path, cut, response)
@@ -635,7 +636,7 @@ func v1HeaderIdentity(person string) string { return "header identity: " + perso
 
 var v1AnswerPrincipalStatus = map[string]int{"/api/v1/me/github-account": http.StatusOK}
 
-func checkV1AnswerStatus(t *testing.T, route api.ApiRouteForTest, drive apitest.RowDrive, credential apitest.DriveSend, path string, cut bool, response *httptest.ResponseRecorder) {
+func checkV1AnswerStatus(t *testing.T, route core.ApiRouteForTest, drive apitest.RowDrive, credential apitest.DriveSend, path string, cut bool, response *httptest.ResponseRecorder) {
 	t.Helper()
 	want := drive.Status
 	if status, held := v1AnswerPrincipalStatus[route.Pattern]; held && credential.Who == v1HeaderIdentity(apitest.DrivePerson) {
@@ -645,15 +646,15 @@ func checkV1AnswerStatus(t *testing.T, route api.ApiRouteForTest, drive apitest.
 		want = http.StatusOK
 	}
 	var code string
-	passesTheRule := route.Caller.Kind == api.CallerBrowserForTest && strings.HasPrefix(credential.Who, v1HeaderIdentity(""))
-	facts := api.CallerKindFactsOfForTest(route.Caller.Kind)
-	refusesEarly := api.CallerKindFactsRefusesForTest(&facts) != nil || api.CallerKindFactsRefusesUnlistedForTest(&facts)
+	passesTheRule := route.Caller.Kind == core.CallerBrowserForTest && strings.HasPrefix(credential.Who, v1HeaderIdentity(""))
+	facts := core.CallerKindFactsOfForTest(route.Caller.Kind)
+	refusesEarly := core.CallerKindFactsRefusesForTest(&facts) != nil || core.CallerKindFactsRefusesUnlistedForTest(&facts)
 	if want == http.StatusForbidden && refusesEarly && (!cut || !passesTheRule) {
-		code, _ = api.RenderCodeForTest(route.Version, api.CallerRuleRefusalCodeForTest(route.Caller), 0)
+		code, _ = core.RenderCodeForTest(route.Version, core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	} else if cut && !testserver.RowAnswersAsOf(route) {
 		want, code = http.StatusBadRequest, contracts.DispatchAsOfNotServed
-		if api.ApiRouteDecodedForTest(route) {
-			code, _ = api.RenderCodeForTest(route.Version, apicode.QueryKeyUnknown, 0)
+		if core.ApiRouteDecodedForTest(route) {
+			code, _ = core.RenderCodeForTest(route.Version, apicode.QueryKeyUnknown, 0)
 		}
 	}
 	if drive.ReadOnlyRefused && credential.ReadOnly {

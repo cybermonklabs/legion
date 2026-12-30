@@ -12,7 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,7 +33,7 @@ type preparedPlacementFixture struct {
 func newPreparedPlacementFixture(t *testing.T) preparedPlacementFixture {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.PreparedFixtureRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.PreparedFixtureRepo)
 	f := preparedPlacementFixture{
 		TaskWorkflowRig: rig, importID: uuid.NewString(), planID: uuid.NewString(), attempt: uuid.NewString(), team: uuid.NewString(),
 		want: report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Repository: apitest.PreparedFixtureRepo,
@@ -507,7 +508,7 @@ func TestPreparedPlacementCapabilityOnlyOnPreparedPull(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue := rig.Issue.Key
 	servePreparedRepositoryRead(rig)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(issue), apitest.PreparedFixtureRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), apitest.PreparedFixtureRepo)
 	call := func(reason string, supported bool) {
 		t.Helper()
 		response := apitest.WantStatus(t, "check the prepared pull", rig.Call(t, http.MethodPost, apitest.PreparedPullRoute, rig.Daemon, apitest.PreparedPullBody(issue)), http.StatusOK)

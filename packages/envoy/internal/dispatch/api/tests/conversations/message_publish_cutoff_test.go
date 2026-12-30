@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -210,7 +211,7 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 				t.Errorf("the relay answered %+v, saying it made no send: %t; want %t", outcome, outcome.Unsent, unsent)
 			}
 			if stored := testserver.IntentOfPost(t, database, message.ID); stored.State != model.IntentFailed ||
-				api.DerefForTest(stored.LastError) != row.failure || stored.FirstTriedAt == nil {
+				core.DerefForTest(stored.LastError) != row.failure || stored.FirstTriedAt == nil {
 				t.Errorf("the relay left %+v, want it failed with %q and its first try kept", stored, row.failure)
 			}
 		})
@@ -259,7 +260,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		t.Fatalf("created message = %s, want %s from the queued frame", message.ID, messageID)
 	}
 	if got := testserver.MessageAttempts(t, database, messageID); len(got) != 1 || got[0].Attempt != 1 ||
-		got[0].State != model.DeliveryStateSent || got[0].SessionID != "ghost" || api.DerefForTest(got[0].ReplyID) != reply.ID ||
+		got[0].State != model.DeliveryStateSent || got[0].SessionID != "ghost" || core.DerefForTest(got[0].ReplyID) != reply.ID ||
 		got[0].Error != nil || got[0].EnvelopeID != nil || got[0].Duplicate {
 		t.Fatalf("stored attempts = %#v, want attempt 1 sent with reply %s and no publish result", got, reply.ID)
 	}

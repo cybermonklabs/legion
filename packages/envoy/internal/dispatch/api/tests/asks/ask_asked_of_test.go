@@ -15,7 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -355,7 +356,7 @@ func TestAskAskedOf(t *testing.T) {
 
 		payloads := apitest.AskEventPayloads(t, database, issue.Key)
 		for _, eventType := range slices.Sorted(maps.Keys(payloads)) {
-			if !api.AskEventKindsForTest[eventType] {
+			if !core.AskEventKindsForTest[eventType] {
 				continue
 			}
 			events := payloads[eventType]

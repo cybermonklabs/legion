@@ -7,7 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -20,7 +21,7 @@ func resultsLimitedToken() testserver.LimitedToken {
 		Answer: func(jkt string) ciphertoken.Introspection {
 			return apitest.ResultsOnlyToken(jkt, apitest.ResultsTokenProject)
 		},
-		Listed:  func(route api.ApiRouteForTest) bool { return route.ResultsScope || route.CallerIntrospection },
+		Listed:  func(route core.ApiRouteForTest) bool { return route.ResultsScope || route.CallerIntrospection },
 		Refusal: apicode.ResultsOnlyToken.Name(),
 		ListAnswers: map[string]apitest.LimitedAnswer{
 			"POST /api/v1/projects/{key}/results": {Status: http.StatusBadRequest, Code: "RESULT_INPUT"},

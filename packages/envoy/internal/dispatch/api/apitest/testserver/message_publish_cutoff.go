@@ -8,11 +8,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func NewTakeOverWindowServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, api.Deps) {
+func NewTakeOverWindowServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
 	options.TakeoverWindow = api.ListenerTakeoverWindowForTest
 	return NewTestServer(t, options)

@@ -16,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -32,7 +33,7 @@ type layerRefusal struct {
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
-	_, document := testserver.ReadOpenAPI(t, api.ApiV2ForTest)
+	_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
 	asPerson := func(request *http.Request) *http.Request {
 		request.Header.Set("X-Dispatch-User", "alice")
 		return request

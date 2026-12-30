@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -496,7 +497,7 @@ func keywordLatestEvent(t *testing.T, database *store.Store, eventType, issue st
 type keywordServer struct {
 	handler   http.Handler
 	database  *store.Store
-	deps      api.Deps
+	deps      core.Deps
 	served    *api.ServerForTest
 	latency   *sessionanswers.Latency
 	fillClock clock.Clock

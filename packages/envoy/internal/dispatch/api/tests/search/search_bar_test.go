@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -533,8 +534,8 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	marks := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer})
-	if err := api.ServerReadAfterPageForTest(served, api.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), api.SearchReadsAfterPageForTest(api.ServerSearchReadsForTest(served, marks)), marks, commentPage.Results); err != nil {
+	marks := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer})
+	if err := api.ServerReadAfterPageForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), core.SearchReadsAfterPageForTest(api.ServerSearchReadsForTest(served, marks)), marks, commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 

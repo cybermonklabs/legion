@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -36,9 +37,9 @@ import (
 
 const whoamiTarget = "/api/v1/whoami"
 
-func authCounts(t *testing.T, registry *metrics.Registry) map[api.AuthCredentialForTest]int64 {
+func authCounts(t *testing.T, registry *metrics.Registry) map[core.AuthCredentialForTest]int64 {
 	t.Helper()
-	counts := map[api.AuthCredentialForTest]int64{}
+	counts := map[core.AuthCredentialForTest]int64{}
 	prefix := api.AuthSecondsMetricForTest + `_count{credential="`
 	for line := range strings.Lines(apitest.Scrape(t, registry)) {
 		rest, ok := strings.CutPrefix(line, prefix)
@@ -53,12 +54,12 @@ func authCounts(t *testing.T, registry *metrics.Registry) map[api.AuthCredential
 		if err != nil {
 			t.Fatalf("read the series' count line %q: %v", line, err)
 		}
-		counts[api.AuthCredentialForTest(label)] = value
+		counts[core.AuthCredentialForTest(label)] = value
 	}
 	return counts
 }
 
-func authSum(t *testing.T, registry *metrics.Registry, label api.AuthCredentialForTest) float64 {
+func authSum(t *testing.T, registry *metrics.Registry, label core.AuthCredentialForTest) float64 {
 	t.Helper()
 	prefix := api.AuthSecondsMetricForTest + `_sum{credential="` + string(label) + `"} `
 	for line := range strings.Lines(apitest.Scrape(t, registry)) {
@@ -73,9 +74,9 @@ func authSum(t *testing.T, registry *metrics.Registry, label api.AuthCredentialF
 	return 0
 }
 
-func requireAuthMoved(t *testing.T, what string, before, after, want map[api.AuthCredentialForTest]int64) {
+func requireAuthMoved(t *testing.T, what string, before, after, want map[core.AuthCredentialForTest]int64) {
 	t.Helper()
-	moved := map[api.AuthCredentialForTest]int64{}
+	moved := map[core.AuthCredentialForTest]int64{}
 	for label, count := range after {
 		if by := count - before[label]; by != 0 {
 			moved[label] = by
@@ -88,7 +89,7 @@ func requireAuthMoved(t *testing.T, what string, before, after, want map[api.Aut
 
 type authRow struct {
 	name   string
-	want   api.AuthCredentialForTest
+	want   core.AuthCredentialForTest
 	status int
 	send   func() *httptest.ResponseRecorder
 }
@@ -99,7 +100,7 @@ func (row authRow) requireTimedOnce(t *testing.T, registry *metrics.Registry) {
 	if response := row.send(); response.Code != row.status {
 		t.Errorf("%s: status %d, want %d: %s", row.name, response.Code, row.status, response.Body.String())
 	}
-	requireAuthMoved(t, row.name, before, authCounts(t, registry), map[api.AuthCredentialForTest]int64{row.want: 1})
+	requireAuthMoved(t, row.name, before, authCounts(t, registry), map[core.AuthCredentialForTest]int64{row.want: 1})
 }
 
 func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
@@ -112,19 +113,19 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		personal := apitest.MintAgentToken(t, handler).Token
 		serviceAccount := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 		for _, row := range []authRow{
-			{"header identity", api.AuthHeaderForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+			{"header identity", core.AuthHeaderForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, handler, http.MethodGet, whoamiTarget, nil, "alice")
 			}},
-			{"a personal token", api.AuthPersonalTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+			{"a personal token", core.AuthPersonalTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, handler, http.MethodGet, whoamiTarget, nil, personal)
 			}},
-			{"the shared token", api.AuthSharedTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+			{"the shared token", core.AuthSharedTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, handler, http.MethodGet, whoamiTarget, nil, "agent-token")
 			}},
-			{"a service-account token", api.AuthServiceTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+			{"a service-account token", core.AuthServiceTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 				return apitest.AgentRequest(t, handler, http.MethodGet, whoamiTarget, nil, serviceAccount)
 			}},
-			{"no credential", api.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
+			{"no credential", core.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, handler, http.MethodGet, whoamiTarget, nil, "")
 			}},
 		} {
@@ -159,7 +160,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 			return send(handler, method, target, body)
 		}
 
-		authRow{"a sign-in cookie", api.AuthCookieForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+		authRow{"a sign-in cookie", core.AuthCookieForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 			return signedIn(http.MethodGet, whoamiTarget, nil)
 		}}.requireTimedOnce(t, registry)
 
@@ -167,7 +168,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 			t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 		}
 		looked := logins.Looked.Load()
-		authRow{"an issue create", api.AuthCookieForTest, http.StatusCreated, func() *httptest.ResponseRecorder {
+		authRow{"an issue create", core.AuthCookieForTest, http.StatusCreated, func() *httptest.ResponseRecorder {
 			return signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Timed once"})
 		}}.requireTimedOnce(t, registry)
 		if resolved := logins.Looked.Load() - looked; resolved != 1 {
@@ -182,7 +183,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 		looked = logins.Looked.Load()
-		authRow{"a request that resolves its caller twice", api.AuthCookieForTest, http.StatusNoContent, func() *httptest.ResponseRecorder {
+		authRow{"a request that resolves its caller twice", core.AuthCookieForTest, http.StatusNoContent, func() *httptest.ResponseRecorder {
 			return send(twice, http.MethodGet, whoamiTarget, nil)
 		}}.requireTimedOnce(t, registry)
 		if resolved := logins.Looked.Load() - looked; resolved != 2 {
@@ -196,7 +197,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		caller := testserver.NewBrokerCaller(t)
 		const presented = "a-token-the-broker-holds-live"
 		rig.Broker.Says(presented, apitest.LiveNamedToken(caller.Jkt))
-		authRow{"a broker-issued token", api.AuthBrokerTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+		authRow{"a broker-issued token", core.AuthBrokerTokenForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 			return rig.Serve(caller.Presenting(t, http.MethodGet, whoamiTarget, presented, nil))
 		}}.requireTimedOnce(t, registry)
 	})
@@ -207,7 +208,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		keys := apitest.NewIAPSocketKeys(t, database, clock.Real())
 		handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Metrics: registry, Identity: keys.Identity})
 		assertion := keys.Assertion(t, time.Now().Add(9*time.Minute))
-		authRow{"an IAP assertion", api.AuthIAPForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+		authRow{"an IAP assertion", core.AuthIAPForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, whoamiTarget, nil, "")
 			maps.Copy(request.Header, assertion)
 			response := httptest.NewRecorder()
@@ -269,7 +270,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 			name:    "the live socket",
 			prepare: func(*testing.T, *testserver.DocumentSocketTokenRig) {},
 			open: func(t *testing.T, rig *testserver.DocumentSocketTokenRig) {
-				testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+api.LiveSocketPatternForTest+"?"+contracts.LiveSocketWebBuildParam+"=dev",
+				testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+core.LiveSocketPatternForTest+"?"+contracts.LiveSocketWebBuildParam+"=dev",
 					http.Header{"Cookie": {rig.Cookie.Name + "=" + rig.Cookie.Value}})
 			},
 		},
@@ -292,10 +293,10 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 			before := authCounts(t, registry)
 			socket.open(t, rig)
 			upgraded := authCounts(t, registry)
-			requireAuthMoved(t, socket.name+"'s upgrade", before, upgraded, map[api.AuthCredentialForTest]int64{api.AuthCookieForTest: 1})
+			requireAuthMoved(t, socket.name+"'s upgrade", before, upgraded, map[core.AuthCredentialForTest]int64{core.AuthCookieForTest: 1})
 
 			apitest.ResolvedThrough(t, fake, opened.Add(check), 20, check, rig.Logins)
-			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[api.AuthCredentialForTest]int64{})
+			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[core.AuthCredentialForTest]int64{})
 		})
 	}
 }
@@ -331,14 +332,14 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 			(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
 			caller := testserver.NewBrokerCaller(t)
 			const token = "a-token-whose-upgrade-asks-the-broker-afresh"
-			answer, path := apitest.LiveNamedTokenAt(caller.Jkt, opened), api.LiveSocketPatternForTest
+			answer, path := apitest.LiveNamedTokenAt(caller.Jkt, opened), core.LiveSocketPatternForTest
 			if socket.document {
 				rig.CreateSpec(t)
 				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 				path = "/ws/doc/" + rig.ArtifactID
 			}
 			rig.Broker.Says(token, answer)
-			before, spent := authCounts(t, registry), authSum(t, registry, api.AuthBrokerTokenForTest)
+			before, spent := authCounts(t, registry), authSum(t, registry, core.AuthBrokerTokenForTest)
 			releaseSpend := spends.holdNext(t)
 			upgrade := dialHeld(t, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+path,
 				apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, path, token, nil)))
@@ -353,8 +354,8 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 			if upgrade.err != nil {
 				t.Fatalf("%s's upgrade that asked the broker afresh was answered %s (%v), want 101", socket.name, upgrade.Answer(), upgrade.err)
 			}
-			requireAuthMoved(t, socket.name+"'s upgrade", before, authCounts(t, registry), map[api.AuthCredentialForTest]int64{api.AuthBrokerTokenForTest: 1})
-			if observed := authSum(t, registry, api.AuthBrokerTokenForTest) - spent; observed < hold.Seconds() {
+			requireAuthMoved(t, socket.name+"'s upgrade", before, authCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthBrokerTokenForTest: 1})
+			if observed := authSum(t, registry, core.AuthBrokerTokenForTest) - spent; observed < hold.Seconds() {
 				t.Errorf("%s's upgrade was observed with %.3f s on authentication, want at least the %s the broker held its fresh ask", socket.name, observed, hold)
 			}
 		})
@@ -419,20 +420,20 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	}
 
 	for _, row := range []authRow{
-		{"cookie through TimeSignIn", api.AuthCookieForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+		{"cookie through TimeSignIn", core.AuthCookieForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 			req.AddCookie(cookie)
 			return serve(cookieIdentity, req)
 		}},
-		{"no cookie through TimeSignIn", api.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
+		{"no cookie through TimeSignIn", core.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 			return serve(cookieIdentity, httptest.NewRequest(http.MethodGet, "/auth/whoami", nil))
 		}},
-		{"header through TimeSignIn", api.AuthHeaderForTest, http.StatusOK, func() *httptest.ResponseRecorder {
+		{"header through TimeSignIn", core.AuthHeaderForTest, http.StatusOK, func() *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 			req.Header.Set(identity.UserHeader, person)
 			return serve(headerIdentity, req)
 		}},
-		{"no header through TimeSignIn", api.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
+		{"no header through TimeSignIn", core.AuthNoneForTest, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 			return serve(headerIdentity, httptest.NewRequest(http.MethodGet, "/auth/whoami", nil))
 		}},
 	} {
@@ -447,7 +448,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	if unlabelled.Code != http.StatusNoContent {
 		t.Fatalf("unlabelled handler: status %d, want 204", unlabelled.Code)
 	}
-	requireAuthMoved(t, "a TimeAuth handler that resolves no credential", before, authCounts(t, registry), map[api.AuthCredentialForTest]int64{})
+	requireAuthMoved(t, "a TimeAuth handler that resolves no credential", before, authCounts(t, registry), map[core.AuthCredentialForTest]int64{})
 
 	unwrapped := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	unwrapped.AddCookie(cookie)
@@ -455,13 +456,13 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	if err != nil || got != person {
 		t.Fatalf("TimeSignIn on an unwrapped request = %q, %v; want %q, nil", got, err, person)
 	}
-	requireAuthMoved(t, "TimeSignIn without TimeAuth", before, authCounts(t, registry), map[api.AuthCredentialForTest]int64{})
+	requireAuthMoved(t, "TimeSignIn without TimeAuth", before, authCounts(t, registry), map[core.AuthCredentialForTest]int64{})
 }
 
-func authSpent(timed *api.AuthTimeForTest) (time.Duration, int, api.AuthCredentialForTest) {
-	api.AuthTimeMuForTest(timed).Lock()
-	defer api.AuthTimeMuForTest(timed).Unlock()
-	return api.AuthTimeSpentForTest(timed), api.AuthTimeOpenForTest(timed), api.AuthTimeCredentialForTest(timed)
+func authSpent(timed *core.AuthTimeForTest) (time.Duration, int, core.AuthCredentialForTest) {
+	core.AuthTimeMuForTest(timed).Lock()
+	defer core.AuthTimeMuForTest(timed).Unlock()
+	return core.AuthTimeSpentForTest(timed), core.AuthTimeOpenForTest(timed), core.AuthTimeCredentialForTest(timed)
 }
 
 func sessionCookie(t testing.TB, person string) *http.Cookie {
@@ -487,23 +488,23 @@ func passTime(t testing.TB, d time.Duration) {
 func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		timed := &api.AuthTimeForTest{}
-		api.AuthTimeStartForTest(timed)
+		timed := &core.AuthTimeForTest{}
+		core.AuthTimeStartForTest(timed)
 		passTime(t, time.Second)
-		api.AuthTimeStartForTest(timed)
+		core.AuthTimeStartForTest(timed)
 		passTime(t, 2*time.Second)
-		api.AuthTimeStopForTest(timed)
+		core.AuthTimeStopForTest(timed)
 		if spent, open, _ := authSpent(timed); spent != 0 || open != 1 {
 			t.Fatalf("after the inner span's stop the request had spent %s with %d spans open, want nothing until the outer span stops, and that one open", spent, open)
 		}
 		passTime(t, 4*time.Second)
-		api.AuthTimeStopForTest(timed)
+		core.AuthTimeStopForTest(timed)
 		if spent, open, _ := authSpent(timed); spent != 7*time.Second || open != 0 {
 			t.Fatalf("after the outer span's stop the request had spent %s with %d spans open, want 7s, the outer span's whole time, and none open", spent, open)
 		}
-		api.AuthTimeStartForTest(timed)
+		core.AuthTimeStartForTest(timed)
 		passTime(t, time.Second)
-		api.AuthTimeStopForTest(timed)
+		core.AuthTimeStopForTest(timed)
 		if spent, _, _ := authSpent(timed); spent != 8*time.Second {
 			t.Fatalf("after a later span of 1s the request had spent %s, want 8s", spent)
 		}
@@ -518,14 +519,14 @@ func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
 func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	timed := api.NewAuthTimeForTest(api.AuthTimeFieldsForTest{Seconds: api.RegisterAuthSecondsForTest(registry)})
+	timed := core.NewAuthTimeForTest(core.AuthTimeFieldsForTest{Seconds: api.RegisterAuthSecondsForTest(registry)})
 	signedIn := httptest.NewRequest(http.MethodGet, whoamiTarget, nil)
 	signedIn.AddCookie(sessionCookie(t, apitest.DocumentSocketPerson))
 	before := authCounts(t, registry)
-	api.AuthTimeNameForTest(timed, api.CredentialSharedTokenForTest, nil, nil)
-	api.AuthTimeNameForTest(timed, api.CredentialSignInForTest, identity.CookieIdentity{}, signedIn)
-	api.AuthTimeObserveForTest(timed)
-	requireAuthMoved(t, "a request named a shared token's, then a sign-in's", before, authCounts(t, registry), map[api.AuthCredentialForTest]int64{api.AuthSharedTokenForTest: 1})
+	core.AuthTimeNameForTest(timed, core.CredentialSharedTokenForTest, nil, nil)
+	core.AuthTimeNameForTest(timed, core.CredentialSignInForTest, identity.CookieIdentity{}, signedIn)
+	core.AuthTimeObserveForTest(timed)
+	requireAuthMoved(t, "a request named a shared token's, then a sign-in's", before, authCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthSharedTokenForTest: 1})
 }
 
 // Every method of a nil *authTime does nothing, which the socket checks rest on: the request a
@@ -535,11 +536,11 @@ func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
 // Control: start without its nil guard panics.
 func TestANilAuthTimeDoesNothing(t *testing.T) {
 	t.Parallel()
-	var carried *api.AuthTimeForTest
-	api.AuthTimeStartForTest(carried)
-	api.AuthTimeNameForTest(carried, api.CredentialSharedTokenForTest, nil, nil)
-	api.AuthTimeStopForTest(carried)
-	api.AuthTimeObserveForTest(carried)
+	var carried *core.AuthTimeForTest
+	core.AuthTimeStartForTest(carried)
+	core.AuthTimeNameForTest(carried, core.CredentialSharedTokenForTest, nil, nil)
+	core.AuthTimeStopForTest(carried)
+	core.AuthTimeObserveForTest(carried)
 }
 
 type sleepingSignIn struct {
@@ -566,35 +567,35 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 	t.Parallel()
 	const person = "alice@d.example"
 	signIn := &sleepingSignIn{person: person}
-	served := testserver.DirectServer(api.Deps{Identity: signIn})
+	served := testserver.DirectServer(core.Deps{Identity: signIn})
 	cookie := sessionCookie(t, person)
-	signedIn := func(timed *api.AuthTimeForTest) *http.Request {
+	signedIn := func(timed *core.AuthTimeForTest) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, whoamiTarget, nil)
 		r.AddCookie(cookie)
-		return r.WithContext(context.WithValue(r.Context(), api.AuthTimeKeyForTest{}, timed))
+		return r.WithContext(context.WithValue(r.Context(), core.AuthTimeKeyForTest{}, timed))
 	}
 	testwait.Bubble(t, func(t testing.TB) {
 		signIn.t = t
-		alone := &api.AuthTimeForTest{}
+		alone := &core.AuthTimeForTest{}
 		if login, err := api.ServerSignInLoginForTest(served, signedIn(alone)); err != nil || login != person {
 			t.Fatalf("signInLogin of a request with a fresh authTime = %q, %v; want %q", login, err, person)
 		}
-		if spent, open, credential := authSpent(alone); spent != 2*time.Second || open != 0 || credential != api.AuthCookieForTest {
-			t.Fatalf("(a) a sign-in read alone spent %s with %d spans open, labelled %q, want 2s, none open, labelled %q", spent, open, credential, api.AuthCookieForTest)
+		if spent, open, credential := authSpent(alone); spent != 2*time.Second || open != 0 || credential != core.AuthCookieForTest {
+			t.Fatalf("(a) a sign-in read alone spent %s with %d spans open, labelled %q, want 2s, none open, labelled %q", spent, open, credential, core.AuthCookieForTest)
 		}
 
-		nested := &api.AuthTimeForTest{}
+		nested := &core.AuthTimeForTest{}
 		r := signedIn(nested)
-		api.AuthTimeStartForTest(nested)
-		api.AuthTimeNameForTest(nested, api.CredentialSharedTokenForTest, nil, r)
+		core.AuthTimeStartForTest(nested)
+		core.AuthTimeNameForTest(nested, core.CredentialSharedTokenForTest, nil, r)
 		passTime(t, time.Second)
 		if login, err := api.ServerSignInLoginForTest(served, r); err != nil || login != person {
 			t.Fatalf("signInLogin inside an outer span = %q, %v; want %q", login, err, person)
 		}
 		passTime(t, time.Second)
-		api.AuthTimeStopForTest(nested)
-		if spent, open, credential := authSpent(nested); spent != 4*time.Second || open != 0 || credential != api.AuthSharedTokenForTest {
-			t.Fatalf("(b) an outer span around a sign-in read spent %s with %d spans open, labelled %q, want 4s, none open, labelled %q", spent, open, credential, api.AuthSharedTokenForTest)
+		core.AuthTimeStopForTest(nested)
+		if spent, open, credential := authSpent(nested); spent != 4*time.Second || open != 0 || credential != core.AuthSharedTokenForTest {
+			t.Fatalf("(b) an outer span around a sign-in read spent %s with %d spans open, labelled %q, want 4s, none open, labelled %q", spent, open, credential, core.AuthSharedTokenForTest)
 		}
 
 		if login, err := api.ServerSignInLoginForTest(served, signedIn(nil)); err != nil || login != person {

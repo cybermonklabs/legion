@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -182,25 +182,25 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	if issueListResp.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/artifacts: %d %s", issue.Key, issueListResp.Code, issueListResp.Body.String())
 	}
-	issueList := apitest.DecodeBody[api.PageForTest[map[string]json.RawMessage]](t, issueListResp)
+	issueList := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, issueListResp)
 
 	projListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/VCRD/artifacts?limit=200", nil, "alice")
 	if projListResp.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/projects/VCRD/artifacts: %d %s", projListResp.Code, projListResp.Body.String())
 	}
-	projList := apitest.DecodeBody[api.PageForTest[map[string]json.RawMessage]](t, projListResp)
+	projList := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, projListResp)
 
 	agentListResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/"+sessionID+"/artifacts?limit=200", nil, "alice")
 	if agentListResp.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/agents/%s/artifacts: %d %s", sessionID, agentListResp.Code, agentListResp.Body.String())
 	}
-	agentList := apitest.DecodeBody[api.PageForTest[map[string]json.RawMessage]](t, agentListResp)
+	agentList := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, agentListResp)
 
 	outRefsResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+citingDoc+"/references?direction=out&limit=200", nil, "alice")
 	if outRefsResp.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/artifacts/%s/references?direction=out: %d %s", citingDoc, outRefsResp.Code, outRefsResp.Body.String())
 	}
-	outRefs := apitest.DecodeBody[api.PageForTest[struct {
+	outRefs := apitest.DecodeBody[core.PageForTest[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`
 	}]](t, outRefsResp)
 	outRefRows := make([]map[string]json.RawMessage, 0, len(outRefs.Items))
@@ -214,7 +214,7 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	if issueRefsResp.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s/references: %d %s", citingIssue.Key, issueRefsResp.Code, issueRefsResp.Body.String())
 	}
-	issueRefs := apitest.DecodeBody[api.PageForTest[struct {
+	issueRefs := apitest.DecodeBody[core.PageForTest[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`
 	}]](t, issueRefsResp)
 	issueRefRows := make([]map[string]json.RawMessage, 0, len(issueRefs.Items))
@@ -255,7 +255,7 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 				if resp.Code != http.StatusOK {
 					t.Fatalf("GET /api/v2/artifacts/%s/versions: %d %s", id, resp.Code, resp.Body.String())
 				}
-				got := apitest.DecodeBody[api.PageForTest[json.RawMessage]](t, resp)
+				got := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, resp)
 				if got.Total != tc.wantCount {
 					t.Errorf("%s: total = %d, want %d", label, got.Total, tc.wantCount)
 				}

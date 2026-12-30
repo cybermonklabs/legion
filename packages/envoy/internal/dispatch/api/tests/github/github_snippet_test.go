@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -190,7 +192,7 @@ func (g *snippetGitHub) Serve(t *testing.T) http.Handler {
 type snippetRig struct {
 	handler  http.Handler
 	database *store.Store
-	deps     api.Deps
+	deps     core.Deps
 	served   *api.ServerForTest
 	github   *snippetGitHub
 }
@@ -268,20 +270,20 @@ func snippetTarget(repository, ref, path string, from, to int) string {
 	return "/api/v2/repositories/" + repository + "/snippet?" + query.Encode()
 }
 
-func (rig *snippetRig) snippet(t *testing.T, login, repository, ref, path string, from, to int) (api.GitHubSnippetAnswerForTest, string) {
+func (rig *snippetRig) snippet(t *testing.T, login, repository, ref, path string, from, to int) (apiMoveGithub.GitHubSnippetAnswerForTest, string) {
 	t.Helper()
 	return snippetAnswer(t, apitest.DispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(repository, ref, path, from, to), nil, login))
 }
 
-func snippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (api.GitHubSnippetAnswerForTest, string) {
+func snippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (apiMoveGithub.GitHubSnippetAnswerForTest, string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the snippet route answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.GitHubSnippetAnswerForTest](t, response), response.Body.String()
+	return apitest.DecodeBody[apiMoveGithub.GitHubSnippetAnswerForTest](t, response), response.Body.String()
 }
 
-func requireLines(t *testing.T, answer api.GitHubSnippetAnswerForTest, commit string, from, to int) {
+func requireLines(t *testing.T, answer apiMoveGithub.GitHubSnippetAnswerForTest, commit string, from, to int) {
 	t.Helper()
 	if answer.Snippet == nil {
 		t.Fatalf("the answer holds no snippet, want lines %d to %d at %s", from, to, commit)
@@ -295,7 +297,7 @@ func requireLines(t *testing.T, answer api.GitHubSnippetAnswerForTest, commit st
 	}
 }
 
-func requireNoSnippet(t *testing.T, what string, answer api.GitHubSnippetAnswerForTest, body string) {
+func requireNoSnippet(t *testing.T, what string, answer apiMoveGithub.GitHubSnippetAnswerForTest, body string) {
 	t.Helper()
 	if answer.Snippet != nil || strings.Contains(body, "lines") || strings.Contains(body, "line ") {
 		t.Fatalf("%s: the answer is %s, want {\"snippet\":null} with no line", what, body)
@@ -428,7 +430,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.privateProjectNaming(t, "VAULT", snippetRepository)
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC).UnixNano())
-	(*api.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(rig.served))) = func() time.Time { return time.Unix(0, clock.Load()) }
+	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(rig.served))) = func() time.Time { return time.Unix(0, clock.Load()) }
 	answer, _ := rig.snippet(t, "alice", snippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, snippetBranchHead, 1, 2)
 
@@ -588,7 +590,7 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			requireLines(t, answer, snippetTagHead, 1, 1)
 
 			joined := make(chan string, 20)
-			(*api.GitHubSnippetFilesJoinedForTest(api.ServerGithubSnippetsForTest(rig.served))) = func(key string) { joined <- key }
+			(*core.GitHubSnippetFilesJoinedForTest(api.ServerGithubSnippetsForTest(rig.served))) = func(key string) { joined <- key }
 			hold := make(chan struct{})
 			rig.github.mu.Lock()
 			rig.github.hold = hold

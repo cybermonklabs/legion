@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -72,7 +73,7 @@ func TestABrokerInitialUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 						o.Replay = countingProofStore{asked: &spends}
 					}))
 					(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
-					path := api.LiveSocketPatternForTest
+					path := core.LiveSocketPatternForTest
 					if document {
 						rig.CreateSpec(t)
 						path = "/ws/doc/" + rig.ArtifactID
@@ -390,8 +391,8 @@ func TestABrokerLiveUpgradeKeepsAPrompt503WhileItsReadWaits(t *testing.T) {
 				apitest.PublishBuild(t, rig.Database, "build-live", entry)
 				apitest.RegisterProcess(t, rig.Database, "build-live", 0)
 				upgrade, release = holdLiveUpgradeRead(t, rig.Database, "dashboard_builds", "read of its page's build", func() *heldUpgrade {
-					return dialHeld(t, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+api.LiveSocketPatternForTest+"?"+contracts.LiveSocketWebBuildParam+"="+entry,
-						apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, api.LiveSocketPatternForTest, token, nil)))
+					return dialHeld(t, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+core.LiveSocketPatternForTest+"?"+contracts.LiveSocketWebBuildParam+"="+entry,
+						apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, core.LiveSocketPatternForTest, token, nil)))
 				})
 			} else {
 				upgrade, release = liveUpgradeHeld(t, rig, caller, token)

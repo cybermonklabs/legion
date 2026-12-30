@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func init() {
@@ -49,7 +49,7 @@ func init() {
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
 	copyRead("/events", "/events/log", "/events?after=0")
-	copyRead("/going-actions", strings.TrimPrefix(api.GoingCataloguePathForTest, "/api/v1"), "/going-actions")
+	copyRead("/going-actions", strings.TrimPrefix(core.GoingCataloguePathForTest, "/api/v1"), "/going-actions")
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")

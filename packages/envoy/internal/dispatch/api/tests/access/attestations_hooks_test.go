@@ -8,9 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -23,7 +23,7 @@ func seedHiddenAttestation(t *testing.T, tour *testserver.RouteTour, f *testserv
 		t.Fatalf("begin the attestation of HIDDEN's issue: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	daemon := model.Actor{Kind: "session", ID: api.LegionDaemonSessionPrefixForTest + apitest.SightHidden, Proven: true}
+	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefixForTest + apitest.SightHidden, Proven: true}
 	if _, err := workflowstore.PutAttestation(ctx, tx, workflowstore.AttestationWrite{
 		Issue: f.Hidden.Issue, Project: apitest.SightHidden, Generation: 1, Task: "a", Attester: "c", Place: 1,
 		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: apitest.HexOf("a"), ReadHead: apitest.HexOf("c"),

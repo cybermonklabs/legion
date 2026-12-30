@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -25,10 +25,10 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	for _, author := range []string{"", "alice"} {
 		for _, mode := range []string{"custom", "generic"} {
 			t.Run("author="+author+"/"+mode, func(t *testing.T) {
-				parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "wombat", Project: fixture.projects[0], Author: author, Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-				statement := api.SearchStatementsMeaningJoinedForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters))))
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "wombat", Project: fixture.projects[0], Author: author, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+				statement := core.SearchStatementsMeaningJoinedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 				arguments := testserver.PresentMeaningArguments(t, ctx, fixture.database, parameters, vectors[0], fixture.embedder.Identity())
-				settings := api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest)
+				settings := core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest)
 				var plan json.RawMessage
 				if mode == "generic" {
 					connection, err := fixture.database.Pool.Acquire(ctx)

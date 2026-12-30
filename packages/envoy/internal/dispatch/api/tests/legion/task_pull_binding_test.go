@@ -8,9 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +32,7 @@ func TestTaskPlanBindsOnlyAReadHeadInItsSourceRepository(t *testing.T) {
 			const repo = "acme/widgets"
 			const number = 73
 			rig.ServeRepositoryRead(repo)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 			selected := func() model.PlanRecord {
 				t.Helper()

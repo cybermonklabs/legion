@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,11 +71,11 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 	if next.ID != second || next.State != "open" || next.Answer != nil || next.Answered != nil || next.Opened.Seq <= answered.Seq {
 		t.Errorf("second ask = %+v, want an open question after the first answer at %d", next, answered.Seq)
 	}
-	daemon := testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As
+	daemon := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	apitest.WantStatus(t, "publish the proven architect of the issue", testserver.PeopleRequest(t, tour, http.MethodPut,
 		"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
-			"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
-			"actor":   map[string]string{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue.Key)},
+			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 		}), http.StatusOK)
 	register := func(id, ask string, revision int, caller testserver.TourCaller) *httptest.ResponseRecorder {
 		return testserver.PeopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue.Key+"/workflow/waits/"+id, caller,
@@ -186,7 +187,7 @@ func TestWorkflowPeopleWritesOnlyHoldTheirOwnIssue(t *testing.T) {
 	a := tour.Issue(t)
 	person := testserver.TourPerson("alice")
 	b := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create B in A's project", testserver.PeopleRequest(t, tour, http.MethodPost,
-		"/api/v1/issues", person, map[string]string{"project": api.LegionProjectOfForTest(a.Key), "title": "Independent issue"}), http.StatusCreated))
+		"/api/v1/issues", person, map[string]string{"project": core.LegionProjectOfForTest(a.Key), "title": "Independent issue"}), http.StatusCreated))
 	pending, err := tour.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +197,7 @@ func TestWorkflowPeopleWritesOnlyHoldTheirOwnIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
-	writeA := tour.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + a.Key + "/asks"}}),
+	writeA := tour.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + a.Key + "/asks"}}),
 		testserver.TourRequest{As: person, Body: map[string]string{"question": "Is A ready?"}}, "")
 	go func() { done <- tour.Serve(writeA) }()
 	storetest.WaitForLockWaiters(t, pending, 1)
@@ -245,7 +246,7 @@ func TestWorkflowPeopleKeepsApprovalAndStatusAtTheirStandingRevisions(t *testing
 	if len(people.Approvals) != 1 || people.Approvals[0].Artifact != issue.Document || people.Approvals[0].Review == nil || people.Approvals[0].Review.ID != review.ID || people.Approvals[0].Review.Version != 1 || people.Approvals[0].Review.State != "approved" {
 		t.Errorf("standing approvals = %+v, want review %s on version 1 of %s", people.Approvals, review.ID, issue.Document)
 	}
-	missing := testserver.PeopleRequest(t, tour, http.MethodGet, "/api/v2/issues/"+api.LegionProjectOfForTest(issue.Key)+"-99999/workflow", person, nil)
+	missing := testserver.PeopleRequest(t, tour, http.MethodGet, "/api/v2/issues/"+core.LegionProjectOfForTest(issue.Key)+"-99999/workflow", person, nil)
 	apitest.WantStatus(t, "an unavailable issue has no empty workflow snapshot", missing, http.StatusNotFound)
 }
 
@@ -254,11 +255,11 @@ func TestWorkflowPeopleDoesNotDropAnAnswerToAnEarlierDeclaredWait(t *testing.T) 
 	issue := tour.Issue(t)
 	architect := testserver.PeopleSession(t, tour, issue, apitest.TourSession)
 	person := testserver.TourPerson("alice")
-	daemon := testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As
+	daemon := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	issuePath := "/api/v2/issues/" + issue.Key
 	apitest.WantStatus(t, "publish the architect", testserver.PeopleRequest(t, tour, http.MethodPut, issuePath+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
-		"actor":   map[string]string{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue.Key)},
+		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+		"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 	}), http.StatusOK)
 
 	declare := func(question string) (string, string) {
@@ -315,8 +316,8 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	legacy := testserver.PeopleSession(t, f.Tour, f.Issue, legacySession)
 	rolePath := f.Path + "/role-holder-session-set"
 	publication := map[string]any{
-		"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: legacySession}},
-		"actor":   apitest.DaemonSessionOf(api.LegionProjectOfForTest(f.Issue.Key)),
+		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: legacySession}},
+		"actor":   apitest.DaemonSessionOf(core.LegionProjectOfForTest(f.Issue.Key)),
 	}
 	apitest.WantStatus(t, "publish the legacy holder", apitest.BearerRequest(t, f.Tour.Handler, http.MethodPut, rolePath, publication), http.StatusOK)
 	var proven, requiresProof bool
@@ -611,8 +612,8 @@ func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) 
 	see(f.Architect, true)
 	apitest.WantStatus(t, "publish the next architect", testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/role-holder-session-set",
 		f.Daemon, map[string]any{
-			"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: nextSession}},
-			"actor":   map[string]string{"kind": "session", "id": api.LegionDaemonSessionOfForTest(f.Issue.Key)},
+			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: nextSession}},
+			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
 		}), http.StatusOK)
 	see(f.Architect, false)
 	see(next, true)
@@ -695,7 +696,7 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 			return
 		}
 		if send.Role == "" {
-			api.WriteJSON(w, http.StatusOK, map[string]any{
+			core.WriteJSON(w, http.StatusOK, map[string]any{
 				"event_id": "direct-to-former", "recipient": former, "state": "connected",
 			})
 			return
@@ -706,7 +707,7 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 			return
 		}
 		listener.Claim(role, current, true)
-		api.WriteJSON(w, http.StatusAccepted, map[string]any{
+		core.WriteJSON(w, http.StatusAccepted, map[string]any{
 			"event_id": "kept-for-role", "recipient": former, "holder": current, "kept": true,
 			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
 		})

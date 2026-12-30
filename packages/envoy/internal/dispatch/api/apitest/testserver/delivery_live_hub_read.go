@@ -3,13 +3,13 @@
 package testserver
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func NoteIs(what string) func(api.DeliveryHubNoteForTest) bool {
-	return func(note api.DeliveryHubNoteForTest) bool { return api.DeliveryHubNoteWhatForTest(&note) == what }
+func NoteIs(what string) func(core.DeliveryHubNoteForTest) bool {
+	return func(note core.DeliveryHubNoteForTest) bool { return core.DeliveryHubNoteWhatForTest(&note) == what }
 }
 
 func (r *HubRig) RecomputesSince(mark int) int {
-	return r.Count(mark, RecomputeBegin(api.DeliveryCauseChangeForTest))
+	return r.Count(mark, RecomputeBegin(core.DeliveryCauseChangeForTest))
 }

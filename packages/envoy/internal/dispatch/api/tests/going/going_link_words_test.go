@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -81,13 +82,13 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 		}
 		reply, _ := json.Marshal(map[string]string{"text": strings.Join(sent, "\n\n")})
 		step := agentwire.StepRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Step: 1, Kind: agentwire.StepModel,
-			Body: json.RawMessage(`{}`), Frames: []agentwire.Frame{{Name: api.GoingReplyFrameForTest, Data: reply}}}
+			Body: json.RawMessage(`{}`), Frames: []agentwire.Frame{{Name: core.GoingReplyFrameForTest, Data: reply}}}
 		if _, err := client.Step(ctx, step); err != nil {
 			t.Fatal(err)
 		}
 		var stored string
 		if err := rig.Database.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = $2`,
-			id, api.GoingReplyFrameForTest).Scan(&stored); err != nil {
+			id, core.GoingReplyFrameForTest).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
 		got := strings.Split(stored, "\n\n")

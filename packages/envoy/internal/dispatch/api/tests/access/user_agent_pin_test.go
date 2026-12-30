@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func pinAgent(t *testing.T, handler http.Handler, login, sessionID string, pinned bool) api.UserAgentStateForTest {
+func pinAgent(t *testing.T, handler http.Handler, login, sessionID string, pinned bool) core.UserAgentStateForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/"+sessionID+"/state", map[string]any{
 		"pinned": pinned,
@@ -21,7 +21,7 @@ func pinAgent(t *testing.T, handler http.Handler, login, sessionID string, pinne
 	if response.Code != http.StatusOK {
 		t.Fatalf("pin %v for %s/%s: status=%d body=%s, want 200", pinned, login, sessionID, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.UserAgentStateForTest](t, response)
+	return apitest.DecodeBody[core.UserAgentStateForTest](t, response)
 }
 
 func TestUserAgentPinIsAcceptedAloneAndReadBackWithNoOtherMark(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -150,7 +151,7 @@ func TestV2FileReplacementNamesTheTokenTheVersionsListAnswers(t *testing.T) {
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the newest version of %s: status=%d body=%s", artifactID, read.Code, read.Body.String())
 		}
-		listed := apitest.DecodeBody[api.PageForTest[model.Version]](t, read).Items
+		listed := apitest.DecodeBody[core.PageForTest[model.Version]](t, read).Items
 		if len(listed) != 1 {
 			t.Fatalf("the versions list of %s answered %d versions under limit=1: %s", artifactID, len(listed), read.Body.String())
 		}

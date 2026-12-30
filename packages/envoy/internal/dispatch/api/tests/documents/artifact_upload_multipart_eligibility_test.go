@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const artifactMultipartEligibilityChild = "DISPATCH_MULTIPART_ELIGIBILITY_CHILD"
@@ -95,8 +96,8 @@ type artifactMultipartEligibilityResult struct {
 
 func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType, query string, ordinaryWrap, discardedWrap func(io.Reader) io.Reader) artifactMultipartEligibilityResult {
 	t.Helper()
-	if int64(len(body)) > api.KeyedBodyMaxForTest {
-		t.Fatalf("eligibility fixture has %d bytes, want at most %d", len(body), api.KeyedBodyMaxForTest)
+	if int64(len(body)) > core.KeyedBodyMaxForTest {
+		t.Fatalf("eligibility fixture has %d bytes, want at most %d", len(body), core.KeyedBodyMaxForTest)
 	}
 	request := func(wrap func(io.Reader) io.Reader) *http.Request {
 		var source io.Reader = bytes.NewReader(body)
@@ -110,7 +111,7 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		return r
 	}
 	ordinary := request(ordinaryWrap)
-	input, file, established, ordinaryErr := api.ServerMultipartArtifactUploadForTest((&api.ServerForTest{}), ordinary)
+	input, file, established, ordinaryErr := api.ServerMultipartArtifactUploadForTest((&api.ServerForTest{Server: &core.Server{}}), ordinary)
 	if file != nil {
 		if err := file.Close(); err != nil {
 			t.Fatal(err)
@@ -125,17 +126,17 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		if err == nil {
 			return artifactMultipartEligibilityResult{}
 		}
-		var refusal *api.ApiErrorForTest
+		var refusal *core.ApiErrorForTest
 		if !errors.As(err, &refusal) {
 			t.Fatalf("multipart refusal has type %T: %v, want an API error", err, err)
 		}
-		code, status, _ := api.CodePairForTest(api.ApiV1ForTest, api.ApiErrorCodeForTest(refusal))
-		return artifactMultipartEligibilityResult{status: status, code: code, message: api.ApiErrorMessageForTest(refusal)}
+		code, status, _ := core.CodePairForTest(core.ApiV1ForTest, core.ApiErrorCodeForTest(refusal))
+		return artifactMultipartEligibilityResult{status: status, code: code, message: core.ApiErrorMessageForTest(refusal)}
 	}
 	want := classify(ordinaryErr)
 	want.established = established
 	discarded := request(discardedWrap)
-	actor, repeatedErr := api.RepeatedUploadActorForTest(discarded, api.ArtifactUploadMediaTypeForTest(discarded))
+	actor, repeatedErr := api.RepeatedUploadActorForTest(discarded, core.ArtifactUploadMediaTypeForTest(discarded))
 	got := classify(repeatedErr)
 	got.established = repeatedErr == nil
 	if got.established != want.established {
@@ -150,8 +151,8 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 			t.Errorf("discarded refusal=%d %s %q, want ordinary refusal=%d %s %q",
 				got.status, got.code, got.message, want.status, want.code, want.message)
 		}
-	} else if !reflect.DeepEqual(actor, api.ArtifactUploadInputSuppliedForTest(&input)) {
-		t.Errorf("discarded actor=%+v, want ordinary actor=%+v", actor, api.ArtifactUploadInputSuppliedForTest(&input))
+	} else if !reflect.DeepEqual(actor, core.ArtifactUploadInputSuppliedForTest(&input)) {
+		t.Errorf("discarded actor=%+v, want ordinary actor=%+v", actor, core.ArtifactUploadInputSuppliedForTest(&input))
 	}
 	return want
 }

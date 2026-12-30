@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	const original = "The original plan paragraph."
 	official := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "plan.md", original)
 	selected := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "workflow.md", original+"\n\n:::plan_task{#work}\nCarry out the work.\n:::\n")
@@ -29,7 +30,7 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 
 	edit := func(t *testing.T, actor testserver.TourCaller, document, text string, status int) {
 		t.Helper()
-		request := source.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + document + "/edits"}}),
+		request := source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + document + "/edits"}}),
 			testserver.TourRequest{As: actor, Body: map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}, "summary": text,
 			}}, "")

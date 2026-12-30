@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -190,7 +191,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 			}
 			response := rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t))
 			if tc.status == http.StatusOK || tc.window {
-				testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			} else {
 				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, "no default branch is recorded for "+tc.mergeRepo)
 			}

@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,7 +22,7 @@ import (
 )
 
 type countingQueryer struct {
-	q          api.QueryerForTest
+	q          core.QueryerForTest
 	statements int
 }
 
@@ -68,11 +69,11 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 			judge := func(count int) {
 				documents := []model.AskApprovalDocument{{ArtifactID: issues[count].PrimaryArtifactID, Name: "spec.md", Version: 1}}
 				counter := &countingQueryer{q: tree.Database.Pool}
-				result, err := api.SpecFormSpecFormOfForTest(served, context.Background(), counter, documents, specform.ActRequest)
+				result, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, documents, specform.ActRequest)
 				if err != nil {
 					t.Fatalf("judge %d statements: %v", count, err)
 				}
-				if found, want := len(api.SpecFormResultRefusingForTest(result)), map[bool]int{true: count, false: 0}[test.broken]; found != want {
+				if found, want := len(core.SpecFormResultRefusingForTest(result)), map[bool]int{true: count, false: 0}[test.broken]; found != want {
 					t.Fatalf("the judgment of %d statements has %d findings, want %d", count, found, want)
 				}
 				statements[count] = counter.statements
@@ -117,15 +118,15 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 	sent := map[int]int{}
 	for _, count := range []int{1, 4, 7} {
 		approve(count)
-		read, err := api.SpecFormApprovedSpecTextsForTest(served, context.Background(), tree.Database.Pool, tree.Root)
+		read, err := core.SpecFormApprovedSpecTextsForTest(served, context.Background(), tree.Database.Pool, tree.Root)
 		if err != nil {
 			t.Fatalf("read the approved documents under a root of %d: %v", count, err)
 		}
-		if names := api.ApprovedSpecSystemNamesForTest(read, map[string]bool{judged.PrimaryArtifactID: true}); len(names) != count {
+		if names := core.ApprovedSpecSystemNamesForTest(read, map[string]bool{judged.PrimaryArtifactID: true}); len(names) != count {
 			t.Fatalf("under a root of %d approved documents the judgment read the names %q, want %d", count, names, count)
 		}
 		counter := &countingQueryer{q: tree.Database.Pool}
-		if _, err := api.SpecFormSpecFormOfForTest(served, context.Background(), counter, documents, specform.ActRequest); err != nil {
+		if _, err := core.SpecFormSpecFormOfForTest(served, context.Background(), counter, documents, specform.ActRequest); err != nil {
 			t.Fatalf("judge under a root of %d approved documents: %v", count, err)
 		}
 		sent[count] = counter.statements

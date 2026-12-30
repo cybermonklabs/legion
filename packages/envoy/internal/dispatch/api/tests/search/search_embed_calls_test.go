@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -86,8 +87,8 @@ type recordedEmbedCalls struct {
 	Items []struct {
 		ID    string `json:"id"`
 		Steps []struct {
-			Name  string                       `json:"name"`
-			Calls []api.SearchEmbedCallForTest `json:"calls"`
+			Name  string                        `json:"name"`
+			Calls []core.SearchEmbedCallForTest `json:"calls"`
 		} `json:"steps"`
 	} `json:"items"`
 }
@@ -136,7 +137,7 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 			}
 
 			record := oneSearchRecord(t, database, "id = $1::uuid", id)
-			at := slices.IndexFunc(record.Steps, func(step api.SearchStepForTest) bool { return step.Name == api.SearchStepEmbedForTest })
+			at := slices.IndexFunc(record.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepEmbedForTest })
 			if at < 0 {
 				t.Fatalf("the record lists the steps %v, with no embed step", searchStepNames(record.Steps))
 			}
@@ -153,7 +154,7 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 				found := false
 				for _, item := range answer.Items {
 					for _, step := range item.Steps {
-						if item.ID == id && step.Name == api.SearchStepEmbedForTest {
+						if item.ID == id && step.Name == core.SearchStepEmbedForTest {
 							found = true
 							requireEmbedCalls(t, "GET "+route, step.Calls, tc.want)
 						}
@@ -167,7 +168,7 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 	}
 }
 
-func requireEmbedCalls(t *testing.T, what string, calls []api.SearchEmbedCallForTest, deployments []string) {
+func requireEmbedCalls(t *testing.T, what string, calls []core.SearchEmbedCallForTest, deployments []string) {
 	t.Helper()
 	if len(calls) != 2 {
 		t.Fatalf("%s lists %d calls in the embed step, want 2: %+v", what, len(calls), calls)
@@ -177,22 +178,22 @@ func requireEmbedCalls(t *testing.T, what string, calls []api.SearchEmbedCallFor
 	if !slices.Equal(listed, deployments) {
 		t.Errorf("%s lists calls to %v, want %v", what, listed, deployments)
 	}
-	took := slices.IndexFunc(calls, func(call api.SearchEmbedCallForTest) bool { return call.Taken })
-	if took < 0 || slices.ContainsFunc(calls[took+1:], func(call api.SearchEmbedCallForTest) bool { return call.Taken }) {
+	took := slices.IndexFunc(calls, func(call core.SearchEmbedCallForTest) bool { return call.Taken })
+	if took < 0 || slices.ContainsFunc(calls[took+1:], func(call core.SearchEmbedCallForTest) bool { return call.Taken }) {
 		t.Fatalf("%s marks %+v taken, want exactly one", what, calls)
 	}
 	taken, ended := calls[took], calls[1-took]
-	if taken.Outcome != api.SearchOutcomeOKForTest || taken.Headers["apim-request-id"] != "00000000-0000-0000-0000-000000000000" || taken.Headers["x-ms-region"] != "East US 2" {
+	if taken.Outcome != core.SearchOutcomeOKForTest || taken.Headers["apim-request-id"] != "00000000-0000-0000-0000-000000000000" || taken.Headers["x-ms-region"] != "East US 2" {
 		t.Errorf("%s lists the taken call %+v, want it ok with the stand-in's headers", what, taken)
 	}
 	if !slices.Contains(taken.OtherHeaders, "content-type") || !slices.Contains(taken.OtherHeaders, "date") || !slices.IsSorted(taken.OtherHeaders) ||
 		slices.Contains(taken.OtherHeaders, "apim-request-id") {
 		t.Errorf("%s lists the taken call's other headers %v, want the sorted names of content-type, date and the rest, and no kept header", what, taken.OtherHeaders)
 	}
-	if ended.Outcome != api.SearchOutcomeCanceledForTest || ended.Headers != nil || ended.OtherHeaders != nil {
+	if ended.Outcome != core.SearchOutcomeCanceledForTest || ended.Headers != nil || ended.OtherHeaders != nil {
 		t.Errorf("%s lists the call not taken %+v, want it canceled with no headers", what, ended)
 	}
-	idle := func(call api.SearchEmbedCallForTest) string {
+	idle := func(call core.SearchEmbedCallForTest) string {
 		if call.IdleUS == nil {
 			return "null"
 		}
@@ -228,7 +229,7 @@ func TestAFailingHedgeCallWarnsOnceUntilTheHedgeAnswersAgain(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	hedge := &scriptedHedge{FakeEmbedder: apitest.FakeEmbedder{Vectors: map[string][]float32{searchedWords: apitest.QueryVector()}}}
-	served := testserver.DirectServer(api.Deps{
+	served := testserver.DirectServer(core.Deps{
 		Embedder:      &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){searchedWords: embeddingFails}},
 		HedgeEmbedder: hedge,
 		Logger:        logger,
@@ -236,7 +237,7 @@ func TestAFailingHedgeCallWarnsOnceUntilTheHedgeAnswersAgain(t *testing.T) {
 	warnings := func() []string {
 		var lines []string
 		for line := range strings.Lines(logged.String()) {
-			if strings.Contains(line, "level=WARN") && strings.Contains(line, api.HedgeCallFailedLineForTest) {
+			if strings.Contains(line, "level=WARN") && strings.Contains(line, core.HedgeCallFailedLineForTest) {
 				lines = append(lines, line)
 			}
 		}

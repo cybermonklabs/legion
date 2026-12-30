@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,7 +57,7 @@ func newContinuedWalks(t *testing.T) *continuedWalks {
 	t.Helper()
 	roster := &apitest.FakeRoster{}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: newFakeListenerServer(t, roster), Clock: clocktest.Held()})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
 	corpus, err := issuelistseed.Seed(t.Context(), rig.Database.Pool, issuelistseed.Scale(120))
 	if err != nil {
 		t.Fatalf("seed Scale(120): %v", err)

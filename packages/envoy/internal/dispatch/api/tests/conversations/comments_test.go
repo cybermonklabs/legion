@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -174,7 +175,7 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	}
 	got := comments[0]
 	if len(got.Mentions) != 2 || got.Mentions[0].Target != "role:reviewer" || got.Mentions[0].SessionID != nil ||
-		got.Mentions[1].Target != "session:s2" || api.DerefForTest(got.Mentions[1].SessionID) != "s2" {
+		got.Mentions[1].Target != "session:s2" || core.DerefForTest(got.Mentions[1].SessionID) != "s2" {
 		t.Errorf("listed mentions = %#v, want role:reviewer then session:s2 (resolved to s2), once each", got.Mentions)
 	}
 	if len(got.Deliveries) != 3 {
@@ -186,7 +187,7 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	}{{"session:s1", "", 3}, {"session:s2", "s2", 1}, {"session:s2", "s3", 2}} {
 		attempt := got.Deliveries[index]
 		if attempt.CommentID != comment.ID || attempt.Target != want.target ||
-			attempt.Attempt != want.attempt || api.DerefForTest(attempt.SessionID) != want.session {
+			attempt.Attempt != want.attempt || core.DerefForTest(attempt.SessionID) != want.session {
 			t.Errorf("delivery %d = %#v, want %s attempt %d with session %q", index, attempt, want.target, want.attempt, want.session)
 		}
 	}

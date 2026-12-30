@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -125,7 +126,7 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	group.Pace = share
 	group.Timeout = 10 * time.Minute
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(api.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		EnvoyURL:      listenerURL, EnvoyTimeout: 2 * time.Second,
 	})
 	rig := &testserver.RewriteRig{T: t, Handler: handler, Database: database, Served: served, Stand: stand, Listener: listener}
@@ -195,7 +196,7 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("a Define answered %d %s, want 201", response.Code, response.Body.String())
 		}
-		if defined := rig.CompletedDefinition("alice", apitest.DecodeBody[api.DefinitionReadForTest](t, response)); defined.Failure != "" || len(defined.Definitions) != 1 {
+		if defined := rig.CompletedDefinition("alice", apitest.DecodeBody[core.DefinitionReadForTest](t, response)); defined.Failure != "" || len(defined.Definitions) != 1 {
 			t.Fatalf("a Define answered %+v, want the stand-in's one definition", defined)
 		}
 	}

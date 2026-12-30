@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,17 +25,17 @@ import (
 // ask is the missing ask its IDs answer.
 func TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
-	route := api.MountRowForTest(api.RouteRowForTest{Method: http.MethodGet, Pattern: "/widgets/{id}", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest},
-		IDs: api.V2AskIDsForTest(), Versions: api.OnlyV2ForTest})[0]
+	route := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/widgets/{id}", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
+		IDs: api.V2AskIDsForTest(), Versions: core.OnlyV2ForTest})[0]
 	ran := false
-	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{}), route, func(http.ResponseWriter, *http.Request) { ran = true })
+	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
 		t.Fatalf("%s %s, whose IDs name an ask, is not held to what its caller sees", route.Method, route.Pattern)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/widgets/not-a-uuid", nil)
 	request.SetPathValue("id", "not-a-uuid")
 	response := httptest.NewRecorder()
-	api.WithMountedRouteForTest(route, api.LoneCRWarnerForTest{}, hidden)(response, request)
+	api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, hidden)(response, request)
 	if ran || response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "ASK_NOT_FOUND") {
 		t.Errorf("the hidden answer ran the handler (%t) and answered %d %s, want 404 ASK_NOT_FOUND", ran, response.Code, response.Body.String())
 	}
@@ -45,10 +46,10 @@ func TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees(t *testing.T) {
 // an ask's id that names no stored ask is 404 ASK_NOT_FOUND.
 func TestARouteWhosePathHoldsAMarkIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
-	route := api.MountRowForTest(api.RouteRowForTest{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest},
-		Versions: api.OnlyV2ForTest})[0]
+	route := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
+		Versions: core.OnlyV2ForTest})[0]
 	ran := false
-	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{}), route, func(http.ResponseWriter, *http.Request) { ran = true })
+	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
 		t.Fatalf("%s %s, whose path holds a mark, is not held to what its caller sees", route.Method, route.Pattern)
 	}
@@ -56,7 +57,7 @@ func TestARouteWhosePathHoldsAMarkIsHeldToWhatItsCallerSees(t *testing.T) {
 	request.SetPathValue("kind", "ask")
 	request.SetPathValue("id", "not-a-uuid")
 	response := httptest.NewRecorder()
-	api.WithMountedRouteForTest(route, api.LoneCRWarnerForTest{}, hidden)(response, request)
+	api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, hidden)(response, request)
 	if ran || response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "ASK_NOT_FOUND") {
 		t.Errorf("the hidden answer ran the handler (%t) and answered %d %s, want 404 ASK_NOT_FOUND", ran, response.Code, response.Body.String())
 	}
@@ -67,17 +68,17 @@ func TestARouteWhosePathHoldsAMarkIsHeldToWhatItsCallerSees(t *testing.T) {
 // an id that names no stored thread is 204, which writes nothing.
 func TestARouteWhosePathHoldsAThreadIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
-	route := api.MountRowForTest(api.RouteRowForTest{Method: http.MethodPut, Pattern: "/me/threads/{id}/widget", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest},
-		Versions: api.OnlyV2ForTest})[0]
+	route := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodPut, Pattern: "/me/threads/{id}/widget", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
+		Versions: core.OnlyV2ForTest})[0]
 	ran := false
-	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{}), route, func(http.ResponseWriter, *http.Request) { ran = true })
+	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
 		t.Fatalf("%s %s, whose path holds a thread, is not held to what its caller sees", route.Method, route.Pattern)
 	}
 	request := httptest.NewRequest(http.MethodPut, "/api/v2/me/threads/not-a-uuid/widget", nil)
 	request.SetPathValue("id", "not-a-uuid")
 	response := httptest.NewRecorder()
-	api.WithMountedRouteForTest(route, api.LoneCRWarnerForTest{}, hidden)(response, request)
+	api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, hidden)(response, request)
 	if ran || response.Code != http.StatusNoContent {
 		t.Errorf("the hidden answer ran the handler (%t) and answered %d %s, want 204", ran, response.Code, response.Body.String())
 	}
@@ -89,24 +90,24 @@ func TestARouteWhosePathHoldsAThreadIsHeldToWhatItsCallerSees(t *testing.T) {
 // hidden issue does.
 func TestAStatedIssueTargetLeavesADerivedOneHeld(t *testing.T) {
 	t.Parallel()
-	for _, row := range []api.RouteRowForTest{
+	for _, row := range []core.RouteRowForTest{
 		{Method: http.MethodGet, Pattern: "/widgets/{id}", IDs: api.V2AskIDsForTest()},
 		{Method: http.MethodPut, Pattern: "/me/threads/{id}/widget"},
 		{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget"},
 		{Method: http.MethodPost, Pattern: "/issues/{key}/asks/{id}/widget", IDs: api.V2AskIDsForTest()},
 	} {
-		row.Caller, row.Versions, row.TargetsPathIssue = api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, api.OnlyV2ForTest, true
+		row.Caller, row.Versions, row.TargetsPathIssue = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, core.OnlyV2ForTest, true
 		route := api.MountRowForTest(row)[0]
 		ran := false
-		_, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{}), route, func(http.ResponseWriter, *http.Request) { ran = true })
+		_, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 		request := httptest.NewRequest(route.Method, "/", nil)
 		request.SetPathValue("kind", "ask")
 		request.SetPathValue("id", "not-a-uuid")
-		api.WithMountedRouteForTest(route, api.LoneCRWarnerForTest{}, hidden)(httptest.NewRecorder(), request)
+		api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, hidden)(httptest.NewRecorder(), request)
 		if ran {
 			t.Errorf("%s %s, which states TargetsPathIssue, is held to an issue and not to what its path or IDs name", route.Method, route.Pattern)
 		}
-		if refused := api.MisplacedIssueTargetsForTest([]api.ApiRouteForTest{route}); len(refused) != 1 {
+		if refused := api.MisplacedIssueTargetsForTest([]core.ApiRouteForTest{route}); len(refused) != 1 {
 			t.Errorf("%s %s, which states TargetsPathIssue beside a target its path or IDs name, is refused at start as %q, want one refusal", route.Method, route.Pattern, refused)
 		}
 	}
@@ -115,7 +116,7 @@ func TestAStatedIssueTargetLeavesADerivedOneHeld(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
 	for _, route := range api.ServerRoutesForTest(s) {
 		ran := 0
@@ -141,7 +142,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 			request.SetPathValue("id", "no-ask-id")
 			request.SetPathValue("kind", kind)
 			response := httptest.NewRecorder()
-			api.WithMountedRouteForTest(route, api.LoneCRWarnerForTest{}, hidden)(response, request)
+			api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, hidden)(response, request)
 			if ran != 0 || response.Code != want {
 				t.Errorf("%s %s (kind %q): an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and %d",
 					route.Method, route.Pattern, kind, ran, response.Code, strings.TrimSpace(response.Body.String()), want)
@@ -246,13 +247,13 @@ func TestACommentOnAnIssueMadeAfterItsCheckAnswersAsForAMissingOne(t *testing.T)
 
 func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 	t.Parallel()
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
 	for _, route := range api.ServerRoutesForTest(s) {
 		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
 			continue
 		}
-		if _, comment := route.Shape.Response.(api.CommentWriteResponseForTest); !comment {
+		if _, comment := route.Shape.Response.(core.CommentWriteResponseForTest); !comment {
 			continue
 		}
 		walked++

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -350,16 +351,16 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		rig.Ci.Webhook(own, apitest.EachHeadH1, apitest.CheckStatesJob, 900, "completed", "success", apitest.CiRunCompletedAt)
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "the block holding a recorded fail", rig, route, "k-recorded", own, apitest.EachHeadH1, own, stateAt{state: "no", reason: "fail"})
-		wantBoth(t, "its sibling", rig, route, "k-sibling", own, apitest.EachHeadH1, own, stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}})
+		wantBoth(t, "its sibling", rig, route, "k-sibling", own, apitest.EachHeadH1, own, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 	})
 
 	conclusions := []struct {
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: api.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: api.CiCaseNotCompletedForTest}},
-		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},
 		{"completed", "cancelled", stateAt{state: "no", reason: "no_result", ciCase: "cancelled"}},
@@ -447,15 +448,15 @@ func TestTheSettlersCIStateAtEachOpenHeadIsTheResultsRoutesSubjectStateInLegacyM
 		github.Set(own, apitest.EachHeadH1, apitest.CompletedRun(900, apitest.CheckStatesJob, "success"))
 		testserver.SettleOwed(t, rig)
 		wantBoth(t, "the block holding a recorded fail", rig, route, "k-recorded", own, apitest.EachHeadH1, own, stateAt{state: "no", reason: "fail"})
-		wantBoth(t, "its sibling", rig, route, "k-sibling", own, apitest.EachHeadH1, own, stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}})
+		wantBoth(t, "its sibling", rig, route, "k-sibling", own, apitest.EachHeadH1, own, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 	})
 	conclusions := []struct {
 		status, conclusion string
 		want               stateAt
 	}{
-		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: api.CiCaseNotCompletedForTest}},
-		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: api.CiCaseNotCompletedForTest}},
-		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}}},
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseNotCompletedForTest}},
+		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
 		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
 		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},
 		{"completed", "cancelled", stateAt{state: "no", reason: "no_result", ciCase: "cancelled"}},

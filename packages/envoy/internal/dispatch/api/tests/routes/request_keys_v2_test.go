@@ -7,21 +7,21 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func madeUpGadgetRows() []api.RouteRowForTest {
+func madeUpGadgetRows() []core.RouteRowForTest {
 	put, remove, create := testserver.MadeUpRow(), testserver.MadeUpRow(), testserver.MadeUpRow()
-	put.Method, put.Pattern, put.Kind, put.Resource = http.MethodPut, "/gadgets/{id}", api.KindItemForTest, "gadgets"
-	put.Body = api.RequestBodyForTest{Kind: api.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	remove.Method, remove.Pattern, remove.Kind, remove.Resource = http.MethodDelete, "/gadgets/{id}", api.KindItemForTest, "gadgets"
+	put.Method, put.Pattern, put.Kind, put.Resource = http.MethodPut, "/gadgets/{id}", core.KindItemForTest, "gadgets"
+	put.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
+	remove.Method, remove.Pattern, remove.Kind, remove.Resource = http.MethodDelete, "/gadgets/{id}", core.KindItemForTest, "gadgets"
 	create.Method, create.Pattern, create.Resource = http.MethodPost, "/gadgets", "gadgets"
-	create.Body = api.RequestBodyForTest{Kind: api.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	rows := []api.RouteRowForTest{put, remove, create}
+	create.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
+	rows := []core.RouteRowForTest{put, remove, create}
 	for index := range rows {
-		rows[index].Scope = api.ScopeDeploymentForTest
+		rows[index].Scope = core.ScopeDeploymentForTest
 	}
 	return rows
 }

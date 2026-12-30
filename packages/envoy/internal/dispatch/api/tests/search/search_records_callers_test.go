@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
@@ -97,8 +98,8 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v2/going-requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := api.ServerRunSearchForTest(served, api.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{
-		Text: "lighthouse keeper", Project: "CALLERS", Limit: api.SearchDefaultLimitForTest, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
+	if _, err := api.ServerRunSearchForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+		Text: "lighthouse keeper", Project: "CALLERS", Limit: core.SearchDefaultLimitForTest, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
 		Viewer: apitest.EveryProjectViewer,
 	})); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
@@ -142,7 +143,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
 			lessEmbed := stored.TotalUS
-			if wait := slices.IndexFunc(stored.Steps, func(step api.SearchStepForTest) bool { return step.Name == api.SearchStepEmbedWaitForTest }); wait >= 0 {
+			if wait := slices.IndexFunc(stored.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepEmbedWaitForTest }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US
 			} else if stored.EmbedUS != nil {
 				lessEmbed -= *stored.EmbedUS
@@ -156,11 +157,11 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			case item.Status != stored.Status || !apitest.SameLegionValue(item.FallbackReason, stored.FallbackReason) ||
 				!apitest.SameLegionValue(item.EmbedUS, stored.EmbedUS) || item.LessEmbedUS != lessEmbed || item.TotalUS != stored.TotalUS:
 				t.Errorf("%s (%s %q) is listed with status %s, fallback %v, embed_us %v, less_embed_us %d of total_us %d; its record holds %s, %v, %v, %d of %d",
-					id, item.CallerKind, item.Client, item.Status, api.DerefForTest(item.FallbackReason), item.EmbedUS, item.LessEmbedUS, item.TotalUS,
-					stored.Status, api.DerefForTest(stored.FallbackReason), stored.EmbedUS, lessEmbed, stored.TotalUS)
+					id, item.CallerKind, item.Client, item.Status, core.DerefForTest(item.FallbackReason), item.EmbedUS, item.LessEmbedUS, item.TotalUS,
+					stored.Status, core.DerefForTest(stored.FallbackReason), stored.EmbedUS, lessEmbed, stored.TotalUS)
 			case !expectation.keywordsOnly && (item.EmbedUS == nil || item.FallbackReason != nil):
 				t.Errorf("%s (%s %q), a full search on a server with an embedder, names embed_us %v and fallback %v, want the embedding's time and none",
-					id, item.CallerKind, item.Client, item.EmbedUS, api.DerefForTest(item.FallbackReason))
+					id, item.CallerKind, item.Client, item.EmbedUS, core.DerefForTest(item.FallbackReason))
 			case expectation.keywordsOnly && item.EmbedUS != nil:
 				t.Errorf("%s (%s %q), a keyword-only search, names embed_us %d, want none", id, item.CallerKind, item.Client, *item.EmbedUS)
 			}

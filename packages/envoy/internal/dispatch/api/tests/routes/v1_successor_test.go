@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func unfilledLinkOf(route string) string {
@@ -47,7 +48,7 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 		t.Errorf("GET /api/v2/issues/%s answered %d, want 200", key, v2.Code)
 	}
 	for _, link := range v2.Header().Values("Link") {
-		if strings.Contains(link, api.SuccessorRelForTest) {
+		if strings.Contains(link, core.SuccessorRelForTest) {
 			t.Errorf("GET /api/v2/issues/%s has a successor-version Link %q, want none", key, link)
 		}
 	}
@@ -130,7 +131,7 @@ func TestAKeyedReplayOfASlugWriteLinksWhatItsFirstAnswerLinked(t *testing.T) {
 			again.Code, again.Header().Values("Link"), apitest.Replayed(again), want)
 	}
 	for name := range again.Header() {
-		if strings.HasPrefix(name, api.StoredSuccessorValueForTest) {
+		if strings.HasPrefix(name, core.StoredSuccessorValueForTest) {
 			t.Errorf("the replay carries the stored value %q, which no answer sends", name)
 		}
 	}
@@ -174,10 +175,10 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 
 func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
-	route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{
-		RouteRow:  api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets/{id}/stream"},
-		Version:   api.ApiV1ForTest,
-		Successor: api.SuccessorIsForTest(http.MethodGet, "/widgets/{id}/stream"),
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{
+		RouteRow:  core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets/{id}/stream"},
+		Version:   core.ApiV1ForTest,
+		Successor: core.SuccessorIsForTest(http.MethodGet, "/widgets/{id}/stream"),
 	})
 	handler := api.LinkSuccessorForTest(route,
 		func(w http.ResponseWriter, _ *http.Request) {

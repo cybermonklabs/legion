@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -499,7 +500,7 @@ func TestAPageOfIssuesPlansUnderItsOwnSettings(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read a page: %v", err)
 	}
-	requireOwnPlanSettings(t, usualPlanSettings(t, database), "a page", settings, []string{api.PlainReadWorkMemForTest, "force_custom_plan", "1.1", "", ""})
+	requireOwnPlanSettings(t, usualPlanSettings(t, database), "a page", settings, []string{core.PlainReadWorkMemForTest, "force_custom_plan", "1.1", "", ""})
 }
 
 func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
@@ -1975,7 +1976,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		roster := &apitest.FakeRoster{}
 		roster.Set("ses-sre", "sre")
 		handler, database, served := testserver.CachedRouteStatusServer(t, roster)
-		(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 		setIssueStreamBlockSize(served, 2)
 
 		seedSmallStreamIssues(t, database, "ZERO", 0)
@@ -2050,7 +2051,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		roster := &apitest.FakeRoster{}
 		roster.Down.Store(true)
 		handler, database, served := testserver.CachedRouteStatusServer(t, roster)
-		(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 		for _, key := range seedSmallStreamIssues(t, database, "LATE", 2) {
 			if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:sre', title = key where key = $1`, key); err != nil {
 				t.Fatalf("route %s: %v", key, err)
@@ -2095,8 +2096,8 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 				if err := json.Unmarshal(body, &got); err != nil || len(got) != tc.wantCount {
 					t.Fatalf("body %q: %d issues (%v), want %d", body, len(got), err, tc.wantCount)
 				}
-				if tc.wantCount == 2 && (len(body) < api.CompressibleMinimumForTest || len(body) >= 2*api.CompressibleMinimumForTest) {
-					t.Fatalf("the listing's body is %d bytes: its two issues must cross the stream's first flush at %d bytes together and not alone", len(body), api.CompressibleMinimumForTest)
+				if tc.wantCount == 2 && (len(body) < core.CompressibleMinimumForTest || len(body) >= 2*core.CompressibleMinimumForTest) {
+					t.Fatalf("the listing's body is %d bytes: its two issues must cross the stream's first flush at %d bytes together and not alone", len(body), core.CompressibleMinimumForTest)
 				}
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != tc.wantFetches {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %s", line, fetches, ok, tc.wantFetches)
@@ -2217,7 +2218,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		t.Fatalf("new stream request: %v", err)
 	}
 	req.Header.Set("X-Dispatch-User", "alice")
-	req.Header.Set(api.DisplayTreesHeaderForTest, "1")
+	req.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	req.Header.Set("Accept-Encoding", "identity")
 	go func() {
 		response, err := client.Do(req)
@@ -2505,7 +2506,7 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 		body := rec.Body.Bytes()
 		if rec.Header().Get("Content-Encoding") == "gzip" {
 			body = apitest.Gunzip(t, body)
-		} else if coding == "gzip" && len(body) >= api.CompressibleMinimumForTest {
+		} else if coding == "gzip" && len(body) >= core.CompressibleMinimumForTest {
 			t.Fatalf("%s: a body of %d bytes is not compressed for a request that accepts gzip", filter, len(body))
 		}
 		var listed []displaymodel.IssueSummary
@@ -2684,7 +2685,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 		EnvoyURL: listenerURL,
 		Identity: apitest.HeaderIdentity(sentDB),
 	})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 
 	keys := seedSmallStreamIssues(t, rawDB, "ROST", 4)
 	for _, k := range keys {
@@ -2704,9 +2705,9 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 			    reason = excluded.reason, reason_sent_at = excluded.reason_sent_at`); err != nil {
 			t.Fatalf("seed stale route_roster: %v", err)
 		}
-		api.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
-		(*api.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
-		api.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
+		core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
+		(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
+		core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
 	}
 
 	expireRoster()
@@ -2902,7 +2903,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		EnvoyURL: listenerURL,
 		Identity: apitest.HeaderIdentity(sentDB),
 	})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	setIssueStreamBlockSize(served, 2)
 
 	ctx := t.Context()
@@ -3019,7 +3020,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			roster.Down.Store(row.listenerDown)
-			(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 
 			var wroteBeforeLastFetch atomic.Bool
 			var wroteAny atomic.Bool
@@ -3142,7 +3143,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `
 		update issues set route = case when listed.place % 23 = 12 then case listed.place % 2 when 0 then 'role:sre' else 'role:unheld' end end
 		from (
-			select i.key, row_number() over (order by i.closed_at is not null, `+api.IssueListOrderForTest+`) as place
+			select i.key, row_number() over (order by i.closed_at is not null, `+core.IssueListOrderForTest+`) as place
 			from issues i where i.project_key = $1
 		) listed
 		where issues.key = listed.key`, corpus.PublicProject); err != nil {
@@ -3158,7 +3159,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		EnvoyURL: listenerURL,
 		Identity: apitest.HeaderIdentity(database),
 	})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 	api.ServerDepsForTest(served).Clock = clocktest.New(time.Now())
 	logged := apitest.CaptureLog(t)
 
@@ -3196,7 +3197,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), apitest.CountedRead{}, true), http.MethodGet, target, nil)
 		req.Header.Set("X-Dispatch-User", corpus.PinnedBy)
 		if trees {
-			req.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			req.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		return req
 	}
@@ -3222,7 +3223,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		body := streamed.Body.Bytes()
 		if streamed.Header().Get("Content-Encoding") == "gzip" {
 			body = apitest.Gunzip(t, body)
-		} else if req.Header.Get("Accept-Encoding") == "gzip" && len(body) >= api.CompressibleMinimumForTest {
+		} else if req.Header.Get("Accept-Encoding") == "gzip" && len(body) >= core.CompressibleMinimumForTest {
 			t.Fatalf("%s answered %d bytes that are not compressed to a request that accepts gzip", sizes.name, len(body))
 		}
 		return streamed, body, blocks
@@ -3237,9 +3238,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			}
 			t.Run(sub, func(t *testing.T) {
 				roster.Down.Store(tc.listenerDown)
-				api.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
-				(*api.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
-				api.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
+				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
+				(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
+				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
 				if _, err := database.Pool.Exec(t.Context(), `delete from route_roster`); err != nil {
 					t.Fatalf("clear route_roster: %v", err)
 				}
@@ -3327,11 +3328,11 @@ func mainPriorityAnswer(t *testing.T, served *api.ServerForTest, priority string
 	placed, err := pgx.CollectRows(rows, func(read pgx.CollectableRow) (placedIssue, error) {
 		var total, place int64
 		var more, inPage bool
-		var row api.IssueSummaryRowForTest
+		var row core.IssueSummaryRowForTest
 		if err := read.Scan(frozenSummaryTargets(&row, &total, &more, &inPage, &place)...); err != nil {
 			return placedIssue{}, err
 		}
-		issue, err := api.IssueSummaryRowResolveWithForTest(&row, nil)
+		issue, err := core.IssueSummaryRowResolveWithForTest(&row, nil)
 		return placedIssue{place, issue}, err
 	})
 	if err != nil {
@@ -3356,7 +3357,7 @@ func finishMainsAnswer(t *testing.T, served *api.ServerForTest, issues []display
 	if err != nil {
 		t.Fatalf("resolve %s's projects: %v", login, err)
 	}
-	request = request.WithContext(api.WithHeldViewerForTest(request.Context(), viewer))
+	request = request.WithContext(core.WithHeldViewerForTest(request.Context(), viewer))
 	answer := httptest.NewRecorder()
 	if !api.ServerFinishIssueListingForTest(served, answer, request, issues, false, nil) {
 		t.Fatalf("finish main's rows: %d %s", answer.Code, answer.Body)
@@ -3367,7 +3368,7 @@ func finishMainsAnswer(t *testing.T, served *api.ServerForTest, issues []display
 		})
 	}
 	api.ServerShapeComponentsReasonsForTest(served, request, issues)
-	api.WriteJSON(answer, http.StatusOK, issues)
+	core.WriteJSON(answer, http.StatusOK, issues)
 	return answer
 }
 
@@ -3398,7 +3399,7 @@ func unsetFields(of reflect.Type, at string, set map[string]bool) []string {
 		return []string{at}
 	}
 	var unset []string
-	api.CollectDeclaredMembersForTest(of, func(name string, field reflect.Type) {
+	core.CollectDeclaredMembersForTest(of, func(name string, field reflect.Type) {
 		unset = append(unset, unsetFields(field, at+"."+name, set)...)
 	})
 	return unset

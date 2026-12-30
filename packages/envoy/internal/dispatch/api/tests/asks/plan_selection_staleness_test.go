@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -70,7 +71,7 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 			h := mergewindowtest.NewHarness(t, f.Database)
 			const repo = mergewindowtest.Repo
 			f.ServeTaskPullIdentity(repo, apitest.SettlementPull)
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			testserver.WriteTaskCarryHead(t, f, repo, apitest.TaskWorkflowHead, "")
 			joined := f.Take(t, "join", f.Team)
 			worker := f.Worker(t, "session-joiner")
@@ -109,9 +110,9 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 				}
 				return
 			}
-			var refusal *api.ApiErrorForTest
-			if !errors.Is(err, api.ErrReportStaleForTest) || !errors.As(err, &refusal) || api.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" ||
-				api.ApiErrorCodeForTest(refusal).Status() != http.StatusConflict || all != 0 {
+			var refusal *core.ApiErrorForTest
+			if !errors.Is(err, core.ErrReportStaleForTest) || !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal).Name() != "RUN_REPORT_CONFLICT" ||
+				core.ApiErrorCodeForTest(refusal).Status() != http.StatusConflict || all != 0 {
 				t.Fatalf("the carry of %s at %s after the plan write: err=%v, %d carried heads, want 409 RUN_REPORT_CONFLICT and none",
 					receipt.ID, head, err, all)
 			}

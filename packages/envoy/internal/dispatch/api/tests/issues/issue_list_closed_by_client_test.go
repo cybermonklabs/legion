@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,13 +81,13 @@ func TestAJudgedRouteStatusListingWhoseClientLeftWhileItWaitedIsLoggedClosed(t *
 			fake := clocktest.New(rosterTestStart)
 			listenerURL, calls, _ := apitest.HeldRosterListener(t)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, Clock: fake})
-			(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
+			(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 			key := apitest.RoutedIssueKey(t, handler, "")
 			if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:sre' where key = $1`, key); err != nil {
 				t.Fatalf("route %s to role:sre: %v", key, err)
 			}
 			logged := apitest.CaptureDebugLog(t)
-			bound := rosterTestStart.Add(api.RouteRosterTimeoutForTest)
+			bound := rosterTestStart.Add(core.RouteRosterTimeoutForTest)
 
 			const left, stayed = "client-that-left", "client-that-stayed"
 			leaving, leave := context.WithCancel(t.Context())

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -45,7 +46,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 1)
 			rig.Record(t, "d1", "pass", apitest.MergeCommit)
 			if tc.verified {
-				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 			} else {
 				rig.PatchDone(t, rig.Issue)
 			}
@@ -76,7 +77,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			rig.PassStands(t, "d1", model.PassStandsYes)
 
 			state := rig.CloseState(t, rig.Daemon)
-			open := slices.ContainsFunc(state.Blockers, func(blocker api.IssueCloseBlockerForTest) bool {
+			open := slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
 				return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late.ID})
 			})
 			if open != (tc.verified && !tc.retract) {

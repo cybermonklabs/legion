@@ -17,7 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -99,7 +100,7 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 				t.Logf("both the round trip and the upload refuse this text: %s", answered.Body.String())
 				return
 			}
-			roundTripped := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, answered).Markdown
+			roundTripped := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown
 			if storeErr != nil {
 				refused++
 				t.Logf("the store refuses this text: %v", storeErr)
@@ -175,7 +176,7 @@ func TestMarkdownRoundTripNamesWhatTheStoreChanges(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%.300s", response.Code, response.Body.String())
 			}
-			if answered := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, response).Markdown; answered != test.want {
+			if answered := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, response).Markdown; answered != test.want {
 				t.Fatalf("the round trip of %q answers %q, want %q", test.markdown, answered, test.want)
 			}
 		})
@@ -185,10 +186,10 @@ func TestMarkdownRoundTripNamesWhatTheStoreChanges(t *testing.T) {
 func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	words := strings.Repeat("word ", api.MaxDocumentMarkdownBytesForTest/len("word "))
+	words := strings.Repeat("word ", core.MaxDocumentMarkdownBytesForTest/len("word "))
 	largest := words[:len(words)-1] + "s\n"
-	if len(largest) != api.MaxDocumentMarkdownBytesForTest {
-		t.Fatalf("the text is %d bytes, want a document at the cap of %d", len(largest), api.MaxDocumentMarkdownBytesForTest)
+	if len(largest) != core.MaxDocumentMarkdownBytesForTest {
+		t.Fatalf("the text is %d bytes, want a document at the cap of %d", len(largest), core.MaxDocumentMarkdownBytesForTest)
 	}
 
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
@@ -198,7 +199,7 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 		t.Fatalf("the round trip of the largest text an inline upload stores: status=%d body=%.300s",
 			answered.Code, answered.Body.String())
 	}
-	if stored := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, answered).Markdown; stored != largest {
+	if stored := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown; stored != largest {
 		t.Fatalf("the round trip answers %d bytes, want the %d it was given unchanged", len(stored), len(largest))
 	}
 
@@ -210,9 +211,9 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 		t.Fatalf("the inline upload of that text: status=%d body=%.300s", uploaded.Code, uploaded.Body.String())
 	}
 
-	overDocument := "* " + strings.Repeat("one ", api.MaxDocumentMarkdownBytesForTest/len("one ")) + "two\n"
-	if len(overDocument) <= api.MaxDocumentMarkdownBytesForTest {
-		t.Fatalf("the text is %d bytes, want more than a document's %d", len(overDocument), api.MaxDocumentMarkdownBytesForTest)
+	overDocument := "* " + strings.Repeat("one ", core.MaxDocumentMarkdownBytesForTest/len("one ")) + "two\n"
+	if len(overDocument) <= core.MaxDocumentMarkdownBytesForTest {
+		t.Fatalf("the text is %d bytes, want more than a document's %d", len(overDocument), core.MaxDocumentMarkdownBytesForTest)
 	}
 	over := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
 		"markdown": overDocument,
@@ -224,14 +225,14 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 	}
 
 	past := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
-		"markdown": strings.Repeat("a", api.MarkdownRoundTripLimitForTest),
+		"markdown": strings.Repeat("a", core.MarkdownRoundTripLimitForTest),
 	}, "alice")
 	code, message := testserver.RefusalOf(t, past)
 	if past.Code != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
 		t.Fatalf("a body past the route's own limit: status=%d body=%.300s, want 413 CAP_EXCEEDED",
 			past.Code, past.Body.String())
 	}
-	if want := fmt.Sprintf("request body exceeds %d bytes", api.MarkdownRoundTripLimitForTest); message != want {
+	if want := fmt.Sprintf("request body exceeds %d bytes", core.MarkdownRoundTripLimitForTest); message != want {
 		t.Fatalf("the refusal reads %q, want %q: a refusal states the bound its own code applies", message, want)
 	}
 }
@@ -257,7 +258,7 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 	for index, test := range testserver.RoundTripRefusals(t) {
 		t.Run(test.Name, func(t *testing.T) {
-			stored := sync.OnceValue(func() string { return api.StoredMarkdownForTest(test.Text) })
+			stored := sync.OnceValue(func() string { return core.StoredMarkdownForTest(test.Text) })
 			for _, kind := range test.Sent {
 				t.Run(kind, func(t *testing.T) {
 					roundTrip := apitest.RoundTripOf(t, handler, kind, test.Text, true)
@@ -275,8 +276,8 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 						t.Fatalf("the round trip of the %s: status=%d body=%.300s, want %d %s naming %q",
 							kind, roundTrip.Code, roundTrip.Body.String(), test.Status, test.Code, test.Words)
 					}
-					if mark := roundTrip.Header().Get(contracts.TextRefusalHeader); mark != api.TextRefusalMarkForTest {
-						t.Fatalf("the round trip's refusal of the %s carries %s %q, want %q", kind, contracts.TextRefusalHeader, mark, api.TextRefusalMarkForTest)
+					if mark := roundTrip.Header().Get(contracts.TextRefusalHeader); mark != core.TextRefusalMarkForTest {
+						t.Fatalf("the round trip's refusal of the %s carries %s %q, want %q", kind, contracts.TextRefusalHeader, mark, core.TextRefusalMarkForTest)
 					}
 					uploadCode, uploadMessage := testserver.RefusalOf(t, uploaded)
 					if uploaded.Code != roundTrip.Code || uploadCode != code || uploadMessage != message {
@@ -293,7 +294,7 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 		for _, pattern := range []string{apitest.MarkdownRoundTripPattern, apitest.FileRoundTripPattern} {
 			for _, body := range []map[string]any{{}, {"new_document": true}} {
 				empty := apitest.DispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
-				if stored := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, empty).Markdown; empty.Code != http.StatusOK || stored != "" ||
+				if stored := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, empty).Markdown; empty.Code != http.StatusOK || stored != "" ||
 					empty.Header().Get(contracts.TextRefusalHeader) != "" {
 					t.Fatalf("%s with %v: status=%d headers=%v body=%.300s, want 200, the empty markdown and no %s",
 						pattern, body, empty.Code, empty.Header(), empty.Body.String(), contracts.TextRefusalHeader)
@@ -306,7 +307,7 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 		for _, space := range []string{"   \n", "\u00a0\n"} {
 			for _, newDocument := range []bool{false, true} {
 				answered := apitest.RoundTripOf(t, handler, "inline", space, newDocument)
-				if stored := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, answered).Markdown; answered.Code != http.StatusOK || stored != "" {
+				if stored := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown; answered.Code != http.StatusOK || stored != "" {
 					t.Fatalf("the round trip of %q, new_document %v: status=%d body=%.300s, want 200 and the empty markdown",
 						space, newDocument, answered.Code, answered.Body.String())
 				}
@@ -324,7 +325,7 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 					t.Fatalf("the round trip of text within both limits, new_document %v: status=%d body=%.300s",
 						newDocument, answered.Code, answered.Body.String())
 				}
-				if stored := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, answered).Markdown; stored != want {
+				if stored := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, answered).Markdown; stored != want {
 					t.Fatalf("the round trip, new_document %v, answers %.40q, want the store's spelling %.40q", newDocument, stored, want)
 				}
 			}
@@ -336,7 +337,7 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 			if uploaded.Code != http.StatusCreated {
 				t.Fatalf("the upload of text within both limits: status=%d body=%.300s", uploaded.Code, uploaded.Body.String())
 			}
-			artifact := apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, uploaded).Artifact
+			artifact := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
 			if markdown := testserver.DocumentMarkdown(t, handler, artifact.ID); markdown != want {
 				t.Fatalf("the upload stored %.40q, want the round trip's answer %.40q", markdown, want)
 			}
@@ -351,23 +352,23 @@ func requireReplacementAnswer(t *testing.T, kind string, test apitest.RoundTripR
 	switch {
 	case test.Scope == apitest.UploadScope:
 		askedCode, askedMessage := testserver.RefusalOf(t, asked)
-		if unasked.Code != asked.Code || code != askedCode || message != askedMessage || mark != api.TextRefusalMarkForTest {
+		if unasked.Code != asked.Code || code != askedCode || message != askedMessage || mark != core.TextRefusalMarkForTest {
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want the refusal with it, %d %s %.200q, marked %q",
-				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String(), asked.Code, askedCode, askedMessage, api.TextRefusalMarkForTest)
+				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String(), asked.Code, askedCode, askedMessage, core.TextRefusalMarkForTest)
 		}
 	case test.Replaced.Status != 0:
 		if unasked.Code != test.Replaced.Status || code != test.Replaced.Code || !strings.Contains(message, test.Replaced.Words) ||
-			mark != api.TextRefusalMarkForTest {
+			mark != core.TextRefusalMarkForTest {
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want %d %s naming %q, marked %q",
 				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String(),
-				test.Replaced.Status, test.Replaced.Code, test.Replaced.Words, api.TextRefusalMarkForTest)
+				test.Replaced.Status, test.Replaced.Code, test.Replaced.Words, core.TextRefusalMarkForTest)
 		}
 	default:
 		if unasked.Code != http.StatusOK || mark != "" {
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want 200 and no mark",
 				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String())
 		}
-		answered, want := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, unasked).Markdown, test.Replaced.Rendering
+		answered, want := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, unasked).Markdown, test.Replaced.Rendering
 		if want != "" {
 			answered = mintedBlockIDs.ReplaceAllString(answered, "minted")
 		} else {
@@ -405,9 +406,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 	asked := apitest.RoundTripOf(t, handler, "inline", replacement, true)
 	code, message := testserver.RefusalOf(t, asked)
 	if asked.Code != http.StatusBadRequest || code != "INVALID_ASK_BLOCK" || !strings.Contains(message, "holds a paragraph after its options") ||
-		asked.Header().Get(contracts.TextRefusalHeader) != api.TextRefusalMarkForTest {
+		asked.Header().Get(contracts.TextRefusalHeader) != core.TextRefusalMarkForTest {
 		t.Fatalf("the round trip of the replacement with new_document: status=%d %s=%q body=%.300s, want 400 INVALID_ASK_BLOCK marked %q",
-			asked.Code, contracts.TextRefusalHeader, asked.Header().Get(contracts.TextRefusalHeader), asked.Body.String(), api.TextRefusalMarkForTest)
+			asked.Code, contracts.TextRefusalHeader, asked.Header().Get(contracts.TextRefusalHeader), asked.Body.String(), core.TextRefusalMarkForTest)
 	}
 	asNew := apitest.PostUpload(t, handler, issue.Key, map[string]any{"name": "other.md", "content": replacement})
 	if newCode, newMessage := testserver.RefusalOf(t, asNew); asNew.Code != asked.Code || newCode != code || newMessage != message {
@@ -420,7 +421,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 		t.Fatalf("the round trip of the replacement without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
 			unasked.Code, unasked.Header(), unasked.Body.String())
 	}
-	if answered := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, unasked).Markdown; answered != replacement {
+	if answered := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, unasked).Markdown; answered != replacement {
 		t.Fatalf("the round trip without new_document answers %q, want its rendering, the text it was given, %q", answered, replacement)
 	}
 
@@ -462,9 +463,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 	unasked := apitest.RoundTripOf(t, handler, "inline", misread, false)
 	code, message := testserver.RefusalOf(t, unasked)
 	if unasked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "cannot be read back") ||
-		unasked.Header().Get(contracts.TextRefusalHeader) != api.TextRefusalMarkForTest {
+		unasked.Header().Get(contracts.TextRefusalHeader) != core.TextRefusalMarkForTest {
 		t.Fatalf("the round trip of the repeat beside a rendering no reader reads back, without new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the read-back, marked %q",
-			unasked.Code, contracts.TextRefusalHeader, unasked.Header().Get(contracts.TextRefusalHeader), unasked.Body.String(), api.TextRefusalMarkForTest)
+			unasked.Code, contracts.TextRefusalHeader, unasked.Header().Get(contracts.TextRefusalHeader), unasked.Body.String(), core.TextRefusalMarkForTest)
 	}
 	refused := replace(misread)
 	if replacedCode, replacedMessage := testserver.RefusalOf(t, refused); refused.Code != unasked.Code || replacedCode != code ||
@@ -478,7 +479,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 		t.Fatalf("the round trip of the repeat without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
 			unasked.Code, unasked.Header(), unasked.Body.String())
 	}
-	answered := apitest.DecodeBody[api.MarkdownRoundTripResponseForTest](t, unasked).Markdown
+	answered := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, unasked).Markdown
 	if answered == repeatedCheckID || mintedBlockIDs.ReplaceAllString(answered, "minted") != mintedCheckID {
 		t.Fatalf("the round trip of the repeat without new_document answers %q, want its rendering, the second block's id minted: %q", answered, mintedCheckID)
 	}

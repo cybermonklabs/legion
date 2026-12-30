@@ -18,9 +18,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -206,7 +206,7 @@ func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) 
 	}
 }
 
-func legionCardDisagreements(card api.LegionBoardCardForTest, answer apitest.WireLegionIssue) []string {
+func legionCardDisagreements(card core.LegionBoardCardForTest, answer apitest.WireLegionIssue) []string {
 	state := answer.State
 	if state == nil {
 		return []string{fmt.Sprintf("%s carries a card in %q, and its answer's state is null", card.Key, card.Phase)}
@@ -687,70 +687,70 @@ var notStringIssues = []issueMemberRow{
 
 func TestALegionIssueViewNamesItsIssueAndNothingElse(t *testing.T) {
 	t.Parallel()
-	window := api.DeliveryLiveWindow{Preset: new(7)}
+	window := core.DeliveryLiveWindow{Preset: new(7)}
 	issue, project, query, at := "INFRA-7", "INFRA", "", "2026-11-23T00:00:00Z"
 	named := apitest.IssueMember(issue)
 	type refusedView struct {
 		what string
-		view api.DeliveryLiveView
+		view core.DeliveryLiveView
 	}
 	refusedViews := []refusedView{
-		{"a legion_issue view with no issue", api.DeliveryLiveView{Kind: issueLegionKind}},
-		{"a legion_issue view with an empty issue", api.DeliveryLiveView{Kind: issueLegionKind, Issue: apitest.IssueMember("")}},
-		{"a legion_issue view with a project", api.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Project: &project}},
-		{"a legion_issue view with a window", api.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Window: &window}},
-		{"a legion_issue view with an at", api.DeliveryLiveView{Kind: issueLegionKind, Issue: named, At: &at}},
-		{"a legion_issue view with a query", api.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Query: &query}},
+		{"a legion_issue view with no issue", core.DeliveryLiveView{Kind: issueLegionKind}},
+		{"a legion_issue view with an empty issue", core.DeliveryLiveView{Kind: issueLegionKind, Issue: apitest.IssueMember("")}},
+		{"a legion_issue view with a project", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Project: &project}},
+		{"a legion_issue view with a window", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Window: &window}},
+		{"a legion_issue view with an at", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, At: &at}},
+		{"a legion_issue view with a query", core.DeliveryLiveView{Kind: issueLegionKind, Issue: named, Query: &query}},
 	}
 	for _, member := range notStringIssues {
 		refusedViews = append(refusedViews, refusedView{
-			"a legion_issue view whose issue is " + member.what, api.DeliveryLiveView{Kind: issueLegionKind, Issue: member.member},
+			"a legion_issue view whose issue is " + member.what, core.DeliveryLiveView{Kind: issueLegionKind, Issue: member.member},
 		})
 	}
 	for _, refused := range refusedViews {
 		t.Run(refused.what, func(t *testing.T) {
-			if _, refusal := api.ParseDeliveryLiveViewForTest(refused.view); refusal == nil || refusal.Code != "INVALID_FRAME" {
+			if _, refusal := core.ParseDeliveryLiveViewForTest(refused.view); refusal == nil || refusal.Code != "INVALID_FRAME" {
 				t.Errorf("%s: refusal = %+v, want INVALID_FRAME", refused.what, refusal)
 			}
 		})
 	}
 	t.Run("a view of no kind Dispatch serves is told the five kinds", func(t *testing.T) {
-		_, refusal := api.ParseDeliveryLiveViewForTest(api.DeliveryLiveView{Kind: "forecast"})
+		_, refusal := core.ParseDeliveryLiveViewForTest(core.DeliveryLiveView{Kind: "forecast"})
 		if refusal == nil || refusal.Code != "INVALID_FRAME" {
 			t.Fatalf("a forecast view: refusal = %+v, want INVALID_FRAME", refusal)
 		}
-		for _, kind := range []string{api.DeliveryLiveTimelineForTest, api.DeliveryLiveMeasuresForTest, api.DeliveryLivePipelineForTest, api.LegionBoardViewForTest, issueLegionKind} {
+		for _, kind := range []string{core.DeliveryLiveTimelineForTest, core.DeliveryLiveMeasuresForTest, core.DeliveryLivePipelineForTest, core.LegionBoardViewForTest, issueLegionKind} {
 			if !strings.Contains(refusal.Message, kind) {
 				t.Errorf("the refusal of a forecast view says %q, which does not name the kind %s", refusal.Message, kind)
 			}
 		}
 	})
 	t.Run("a legion_issue view of INFRA-7 is its issue and its key's project", func(t *testing.T) {
-		spec, refusal := api.ParseDeliveryLiveViewForTest(api.DeliveryLiveView{Kind: issueLegionKind, Issue: named})
+		spec, refusal := core.ParseDeliveryLiveViewForTest(core.DeliveryLiveView{Kind: issueLegionKind, Issue: named})
 		if refusal != nil {
 			t.Fatalf("a legion_issue view of INFRA-7: %+v", refusal)
 		}
-		if api.DeliveryLiveSpecKindForTest(&spec) != issueLegionKind || api.DeliveryLiveSpecIssueForTest(&spec) != "INFRA-7" || api.DeliveryLiveSpecProjectForTest(&spec) != "INFRA" {
+		if core.DeliveryLiveSpecKindForTest(&spec) != issueLegionKind || core.DeliveryLiveSpecIssueForTest(&spec) != "INFRA-7" || core.DeliveryLiveSpecProjectForTest(&spec) != "INFRA" {
 			t.Fatalf("the spec = %+v, want kind legion_issue, issue INFRA-7 and project INFRA", spec)
 		}
 	})
 	t.Run("a timeline, measures, pipeline or legion view with an issue of any type is that view without one", func(t *testing.T) {
 		facets := "search=widgets&status=open"
 		members := append([]issueMemberRow{{"a string", named}}, notStringIssues...)
-		for _, view := range []api.DeliveryLiveView{
-			{Kind: api.DeliveryLiveTimelineForTest, Window: &window, Query: &facets},
-			{Kind: api.DeliveryLiveMeasuresForTest, Window: &window, Query: &facets},
-			{Kind: api.DeliveryLivePipelineForTest, At: &at},
-			{Kind: api.LegionBoardViewForTest, Project: &project},
+		for _, view := range []core.DeliveryLiveView{
+			{Kind: core.DeliveryLiveTimelineForTest, Window: &window, Query: &facets},
+			{Kind: core.DeliveryLiveMeasuresForTest, Window: &window, Query: &facets},
+			{Kind: core.DeliveryLivePipelineForTest, At: &at},
+			{Kind: core.LegionBoardViewForTest, Project: &project},
 		} {
-			want, refusal := api.ParseDeliveryLiveViewForTest(view)
+			want, refusal := core.ParseDeliveryLiveViewForTest(view)
 			if refusal != nil {
 				t.Fatalf("a %s view with no issue: refusal = %+v, want none", view.Kind, refusal)
 			}
 			for _, member := range members {
 				carrying := view
 				carrying.Issue = member.member
-				got, refusal := api.ParseDeliveryLiveViewForTest(carrying)
+				got, refusal := core.ParseDeliveryLiveViewForTest(carrying)
 				if refusal != nil {
 					t.Errorf("a %s view whose issue is %s: refusal = %+v, want it read as the same view without one", view.Kind, member.what, refusal)
 					continue

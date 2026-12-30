@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -34,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func awaitRelayStart(t *testing.T, relay *api.EventStreamRelayForTest) {
+func awaitRelayStart(t *testing.T, relay *core.EventStreamRelayForTest) {
 	t.Helper()
 	testwait.Until(t, "the relay's first start to read the log", func() (int, bool) {
 		started := relayStartsRead(relay)
@@ -48,10 +49,10 @@ type relayReads struct {
 	underWay int
 }
 
-func holdRelayReads(t *testing.T, relay *api.EventStreamRelayForTest) *relayReads {
+func holdRelayReads(t *testing.T, relay *core.EventStreamRelayForTest) *relayReads {
 	t.Helper()
 	reads := &relayReads{}
-	(*api.EventStreamRelayAroundReadForTest(relay)) = func() func() {
+	(*core.EventStreamRelayAroundReadForTest(relay)) = func() func() {
 		reads.mu.Lock()
 		for held := reads.held; held != nil; held = reads.held {
 			reads.mu.Unlock()
@@ -93,7 +94,7 @@ func (reads *relayReads) Release() {
 
 func beatPings(t *testing.T, pings *clocktest.Fake, sockets int, what string) {
 	t.Helper()
-	next := pings.Now().Add(api.DefaultStreamHeartbeatForTest)
+	next := pings.Now().Add(core.DefaultStreamHeartbeatForTest)
 	pings.AwaitArmedCountAt(t, what, next, sockets)
 	pings.Set(next)
 }
@@ -101,7 +102,7 @@ func beatPings(t *testing.T, pings *clocktest.Fake, sockets int, what string) {
 func awaitHeartbeat(t *testing.T, client *testserver.SocketClient, while string) {
 	t.Helper()
 	data := client.Take(t, "a heartbeat "+while)
-	if _, beat := testserver.DecodeSocketFrame(t, data).(api.LiveHeartbeat); !beat {
+	if _, beat := testserver.DecodeSocketFrame(t, data).(core.LiveHeartbeat); !beat {
 		t.Fatalf("the socket sent %.200s %s, want nothing but its heartbeat", data, while)
 	}
 }
@@ -111,9 +112,9 @@ type relayRead struct {
 	gap  events.Gap
 }
 
-func reportRelayReads(relay *api.EventStreamRelayForTest) <-chan relayRead {
+func reportRelayReads(relay *core.EventStreamRelayForTest) <-chan relayRead {
 	reads := make(chan relayRead, 1024)
-	(*api.EventStreamRelayAfterReadForTest(relay)) = func(safe int64, gap events.Gap) {
+	(*core.EventStreamRelayAfterReadForTest(relay)) = func(safe int64, gap events.Gap) {
 		select {
 		case reads <- relayRead{safe: safe, gap: gap}:
 		default:
@@ -128,7 +129,7 @@ func drainRelayReads[T any](reads <-chan T) {
 	}
 }
 
-func awaitRelayReadBelow(t *testing.T, relay *api.EventStreamRelayForTest, reads <-chan relayRead, low int64, least events.Gap) {
+func awaitRelayReadBelow(t *testing.T, relay *core.EventStreamRelayForTest, reads <-chan relayRead, low int64, least events.Gap) {
 	t.Helper()
 	taken := 0
 	var last relayRead
@@ -158,8 +159,8 @@ func expectNoEventAbove(t *testing.T, client *testserver.SocketClient, sub strin
 		select {
 		case data := <-client.Frames:
 			switch frame := testserver.DecodeSocketFrame(t, data).(type) {
-			case api.LiveHeartbeat:
-			case api.LiveEventFrame:
+			case core.LiveHeartbeat:
+			case core.LiveEventFrame:
 				if id := mustEventFrameID(t, frame); frame.Sub != sub || id > floor {
 					t.Fatalf("%s was sent event %d %s, want nothing above %d", sub, id, while, floor)
 				}
@@ -659,7 +660,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	expectEventsInOrder(t, client, "events", open, committed)
 	_ = client.Conn.Close()
 	server.Close()
-	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", api.EventStreamRelayRunningForTest(relay).Wait)
+	testwait.Returns(t, "every goroutine of the second process's relay to return after the socket closed", core.EventStreamRelayRunningForTest(relay).Wait)
 	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start read %d rows of events on a log of %d events while an event insert from before boot was open, want at most %d: it read the whole log, not above the persisted horizon", read, logSize, logSize/10)
 	}

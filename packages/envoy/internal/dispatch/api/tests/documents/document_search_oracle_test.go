@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -125,19 +126,19 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 	return fixture
 }
 
-func fullMeaningArmStatement(scope api.MeaningProjectScopeForTest, kinds api.SearchKindsForTest) string {
-	arms := api.SearchKindsCandidateKindsForTest(kinds)
-	return api.SearchQOpenerForTest(12, true) + api.SearchMeaningArmsForTest(api.SearchMeaningSeenParamForTest, scope, api.SearchSinceForTest, arms) +
-		api.SearchMeaningRankedPageForTest(testserver.SearchKeywordLegsSQL, api.SearchFusedSQLForTest, api.SearchKindsExclusionForTest(kinds), api.SearchPresentTextsForTest, "", api.SearchMeaningSeenParamForTest, arms)
+func fullMeaningArmStatement(scope core.MeaningProjectScopeForTest, kinds core.SearchKindsForTest) string {
+	arms := core.SearchKindsCandidateKindsForTest(kinds)
+	return core.SearchQOpenerForTest(12, true) + core.SearchMeaningArmsForTest(core.SearchMeaningSeenParamForTest, scope, core.SearchSinceForTest, arms) +
+		core.SearchMeaningRankedPageForTest(testserver.SearchKeywordLegsSQL, core.SearchFusedSQLForTest, core.SearchKindsExclusionForTest(kinds), core.SearchPresentTextsForTest, "", core.SearchMeaningSeenParamForTest, arms)
 }
 
-func fullRelatedMeaningArmStatement(scope api.MeaningProjectScopeForTest, excluding bool) string {
-	seen, excluded := api.RelatedMeaningSeenForTest, ""
+func fullRelatedMeaningArmStatement(scope core.MeaningProjectScopeForTest, excluding bool) string {
+	seen, excluded := core.RelatedMeaningSeenForTest, ""
 	if excluding {
-		seen, excluded = api.RelatedMeaningExcludingSeenForTest, api.RelatedExcludedOwnersForTest(16)
+		seen, excluded = core.RelatedMeaningExcludingSeenForTest, core.RelatedExcludedOwnersForTest(16)
 	}
-	return api.RelatedOpenerForTest(12, seen) + api.SearchMeaningArmsForTest(seen, scope, api.SearchSinceForTest, 0) +
-		api.SearchMeaningRankedPageForTest(api.RelatedKeywordLegsForTest, api.RelatedFusedSQLForTest, excluded, api.SearchPresentTextsForTest, "", seen, 0)
+	return core.RelatedOpenerForTest(12, seen) + core.SearchMeaningArmsForTest(seen, scope, core.SearchSinceForTest, 0) +
+		core.SearchMeaningRankedPageForTest(core.RelatedKeywordLegsForTest, core.RelatedFusedSQLForTest, excluded, core.SearchPresentTextsForTest, "", seen, 0)
 }
 
 type meaningDocumentArmStatement struct {
@@ -152,11 +153,11 @@ func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentAr
 	t.Helper()
 	word := meaningDocumentDateWord
 	related := func(project string, excluding bool) (live, main []any) {
-		terms := api.RelatedTermsForTest{Terms: []api.RelatedTermForTest{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
+		terms := core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: word, IDF: 2.5}}, TSQuery: "'" + word + "'"}
 		search := slices.Concat(
-			[]any{terms.TSQuery, project, api.SuggestionSearchDepthForTest, word, api.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, api.SearchFusionKForTest},
-			[]any{embed.Literal(apitest.QueryVector()), api.SearchMeaningFloorForTest, f.embedder.Identity()})
-		live = slices.Concat(search, api.RelatedMatchesArgumentsForTest(testserver.RelatedMatchesOver(t, f.database, project, apitest.EveryProjectViewer, terms)))
+			[]any{terms.TSQuery, project, core.SuggestionSearchDepthForTest, word, core.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, core.SearchFusionKForTest},
+			[]any{embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, f.embedder.Identity()})
+		live = slices.Concat(search, core.RelatedMatchesArgumentsForTest(testserver.RelatedMatchesOver(t, f.database, project, apitest.EveryProjectViewer, terms)))
 		main = slices.Concat(search, []any{[]string{word}, []float64{2.5}})
 		if excluding {
 			owners := []string{"issue:" + f.issueKey}
@@ -167,12 +168,12 @@ func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentAr
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
 		name, main, mainArm string
-		scope               api.MeaningProjectScopeForTest
+		scope               core.MeaningProjectScopeForTest
 		projects            []string
 	}{
-		{"meaningEvery", apitest.MainAt4975SearchQueryMeaning, apitest.MainAt4975MeaningDocumentCandidates, api.MeaningEveryProjectForTest, []string{""}},
-		{"meaningScoped", apitest.MainAt4975SearchQueryMeaningScoped, apitest.MainAt4975MeaningDocumentCandidatesScoped, api.MeaningOneProjectForTest, []string{f.project}},
-		{"meaningJoined", apitest.MainAt4975SearchQueryMeaningJoined, apitest.MainAt4975MeaningDocumentCandidatesJoined, api.MeaningOneProjectJoinedForTest, []string{"", f.project}},
+		{"meaningEvery", apitest.MainAt4975SearchQueryMeaning, apitest.MainAt4975MeaningDocumentCandidates, core.MeaningEveryProjectForTest, []string{""}},
+		{"meaningScoped", apitest.MainAt4975SearchQueryMeaningScoped, apitest.MainAt4975MeaningDocumentCandidatesScoped, core.MeaningOneProjectForTest, []string{f.project}},
+		{"meaningJoined", apitest.MainAt4975SearchQueryMeaningJoined, apitest.MainAt4975MeaningDocumentCandidatesJoined, core.MeaningOneProjectJoinedForTest, []string{"", f.project}},
 	} {
 		for _, project := range search.projects {
 			for _, since := range []*time.Time{nil, &f.since} {
@@ -183,8 +184,8 @@ func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentAr
 				if since != nil {
 					name += ", updated since"
 				}
-				parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: word, Project: project, Limit: api.SearchDefaultLimitForTest, Since: since, Viewer: apitest.EveryProjectViewer})
-				arguments := api.SearchMeaningQueryArgumentsForTest(t.Context(), parameters, apitest.QueryVector(), f.embedder.Identity())
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Project: project, Limit: core.SearchDefaultLimitForTest, Since: since, Viewer: apitest.EveryProjectViewer})
+				arguments := core.SearchMeaningQueryArgumentsForTest(t.Context(), parameters, apitest.QueryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
 					arguments:     arguments,
@@ -197,8 +198,8 @@ func (f meaningDocumentDateFixture) Statements(t *testing.T) []meaningDocumentAr
 		name, live, main, project string
 		excluding                 bool
 	}{
-		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(api.MeaningOneProjectForTest, false), apitest.MainAt4975RelatedMeaningScopedQuery, f.project, false},
-		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(api.MeaningOneProjectForTest, true),
+		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(core.MeaningOneProjectForTest, false), apitest.MainAt4975RelatedMeaningScopedQuery, f.project, false},
+		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(core.MeaningOneProjectForTest, true),
 			mainAt4975RelatedMeaningScopedExcludingQuery, f.project, true},
 	} {
 		arguments, mainArguments := related(check.project, check.excluding)
@@ -323,13 +324,13 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 				}
 			}
 			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.mainArguments)
-			got := meaningDocumentArmRows(t, connection, statement.live, api.SearchMeaningSimilarityForTest, statement.arguments)
+			got := meaningDocumentArmRows(t, connection, statement.live, core.SearchMeaningSimilarityForTest, statement.arguments)
 			if !slices.Equal(got, want) {
 				t.Errorf("this build's meaning document arm answered\n%v\nwant main's\n%v", got, want)
 			}
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
-			settings := api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest)
+			settings := core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest)
 			wantAnswer := apitest.ReadStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
 			gotAnswer := apitest.ReadStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer.Uncapped, wantAnswer.Rows) {

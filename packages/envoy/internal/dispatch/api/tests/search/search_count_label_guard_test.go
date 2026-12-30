@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,9 +22,9 @@ func countedCTE(t testing.TB, statement string) string {
 
 func countIndexMissing(t testing.TB) store.SearchIndexSet {
 	t.Helper()
-	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == api.SearchBM25CountIndexForTest })
+	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == core.SearchBM25CountIndexForTest })
 	if at < 0 {
-		t.Fatalf("store.SearchIndexes holds no %s", api.SearchBM25CountIndexForTest)
+		t.Fatalf("store.SearchIndexes holds no %s", core.SearchBM25CountIndexForTest)
 	}
 	return store.SearchIndexSet(1) << at
 }

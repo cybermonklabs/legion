@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,7 +46,7 @@ func newCheckedAdmissionRig(t *testing.T) checkedAdmissionRig {
 func (rig checkedAdmissionRig) Check(t *testing.T) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
 	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
-	request := rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.key}}),
+	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.key}}),
 		testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": rig.sequence, "check_admission": true}}, "")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -126,7 +127,7 @@ func TestACheckedAdmissionRunsAgainAfterADeadlock(t *testing.T) {
 		}
 		locked := make(chan error, 1)
 		go func() {
-			locked <- api.LockProjectIssueDependenciesForTest(ctx, gate, api.LegionProjectOfForTest(rig.key))
+			locked <- core.LockProjectIssueDependenciesForTest(ctx, gate, core.LegionProjectOfForTest(rig.key))
 		}()
 		err = testwait.Receive(t, "the test's transaction to take the dependency lock", locked)
 		if err != nil {

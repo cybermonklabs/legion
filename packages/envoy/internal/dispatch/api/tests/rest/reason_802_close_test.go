@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -201,7 +201,7 @@ func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) 
 		rig := newAnchoredRig(t, "current-head")
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
-		testserver.WantClosed(t, rig.Close(t), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("a truly unmerged earlier head stays refused", func(t *testing.T) {
 		rig := newAnchoredRig(t, "unmerged")
@@ -220,7 +220,7 @@ func TestTheEarlierProvenResultStandsOnlyWhenTheNoWorkPlannerEnds(t *testing.T) 
 		}
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task)
 		rig.endPlanner(t)
-		testserver.WantClosed(t, rig.Close(t), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("an ambiguous history is refused at the import", func(t *testing.T) {
 		rig := testserver.NewTaskWorkflowRig(t)

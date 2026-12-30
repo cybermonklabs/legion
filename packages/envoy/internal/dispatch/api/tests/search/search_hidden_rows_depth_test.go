@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,14 +38,14 @@ type depthWorld struct {
 	handler  http.Handler
 	database *store.Store
 	served   *api.ServerForTest
-	deps     api.Deps
+	deps     core.Deps
 	readable []string
 	hidden   map[string]bool
 	crowd    map[string][]string
 	paths    map[string]int
 }
 
-func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http.Handler, database *store.Store, deps api.Deps)) storetest.Filled {
+func depthFilled(t *testing.T, key string, extra func(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps)) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{Key: key, Fill: func(_ context.Context, database *store.Store) error {
 		handler, deps, served, stop := testserver.NewStoppableTestServer(t, hiddenRowsServerOptions(t, database))
@@ -276,7 +277,7 @@ func runDepthWalk(t *testing.T, filled storetest.Filled, steps []depthStep) {
 func TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth(t *testing.T) {
 	t.Parallel()
 	filled := depthFilled(t, "the depth fixture with REVK's readable crowd (TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth)",
-		func(t *testing.T, handler http.Handler, _ *store.Store, _ api.Deps) {
+		func(t *testing.T, handler http.Handler, _ *store.Store, _ core.Deps) {
 			relay := apitest.CreateInteractionIssue(t, handler, "REVK", hiddenRowsRelayTitle, "").Key
 			for index := range depthCrowd {
 				apitest.CreateThreadComment(t, handler, relay, map[string]any{"body": fmt.Sprintf(depthHidden, "relay", index+1)}, "alice")
@@ -372,7 +373,7 @@ const pastDepthReadable = contracts.SearchKindDepth + 10
 func pastDepthFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return depthFilled(t, "the past-depth fixture (TestHiddenRowsChangeNoCountPastAKindsKeywordDepth)",
-		func(t *testing.T, _ http.Handler, database *store.Store, _ api.Deps) {
+		func(t *testing.T, _ http.Handler, database *store.Store, _ core.Deps) {
 			apitest.SeedExec(t, database, "HOME's issues whose titles hold the word", `
 				insert into issues (key, project_key, number, title, created_by, rank)
 				select 'HOME-' || (1000 + n), 'HOME', 1000 + n, 'Lighthouse lantern ' || n, '{"kind":"user","id":"alice"}', 'L' || lpad(n::text, 4, '0')

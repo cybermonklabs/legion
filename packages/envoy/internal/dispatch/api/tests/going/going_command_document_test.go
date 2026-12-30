@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,7 +34,7 @@ func newCommandDocument(t *testing.T) testserver.CommandDocumentFixture {
 	return testserver.SeedCommandDocument(t, newHeaderCommandWitness(t))
 }
 
-func requireCommandDocumentEditResult(t *testing.T, result api.EditArtifactResponseForTest) {
+func requireCommandDocumentEditResult(t *testing.T, result core.EditArtifactResponseForTest) {
 	t.Helper()
 	if result.Applied != 3 || !result.Changed || len(result.LostOps) != 0 || result.Version == nil || result.Version.Number != 2 ||
 		!result.Version.Named || result.Version.Summary == nil || *result.Version.Summary != apitest.CommandDocumentSummary {
@@ -70,7 +71,7 @@ func TestCommandDocumentRegisteredRouteControls(t *testing.T) {
 		path := strings.ReplaceAll(route.Pattern, "{id}", f.Artifact)
 		res := apitest.DispatchRequest(t, f.Alice, route.Method, path, f.DirectEdit(), "")
 		apitest.RequireCommandStatus(t, "apply direct versioned edit", res, http.StatusOK)
-		requireCommandDocumentEditResult(t, apitest.DecodeBody[api.EditArtifactResponseForTest](t, res))
+		requireCommandDocumentEditResult(t, apitest.DecodeBody[core.EditArtifactResponseForTest](t, res))
 		if got := f.Document(t); got == before {
 			t.Fatal("direct-edit control failed to break before-Accept equality")
 		}
@@ -105,7 +106,7 @@ func TestCommandDocumentExplicitDirectEditCreatesVersion(t *testing.T) {
 	if err != nil || len(landings) != 1 || landings[0].Row != 0 || landings[0].Answer.Status != http.StatusOK {
 		t.Fatalf("want one successful direct-edit landing: %+v (%v)", landings, err)
 	}
-	var result api.EditArtifactResponseForTest
+	var result core.EditArtifactResponseForTest
 	if err := json.Unmarshal(landings[0].Answer.Body, &result); err != nil {
 		t.Fatalf("decode the versioned edit response: %v", err)
 	}
@@ -268,7 +269,7 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": bobText}},
 	}, "")
 	apitest.RequireCommandStatus(t, "Bob edits outside the quote while the worker is held", edited, http.StatusOK)
-	bobEdit := apitest.DecodeBody[api.EditArtifactResponseForTest](t, edited)
+	bobEdit := apitest.DecodeBody[core.EditArtifactResponseForTest](t, edited)
 	if bobEdit.Version == nil || bobEdit.Version.Number != 2 || len(bobEdit.Version.Authors) != 1 ||
 		bobEdit.Version.Authors[0].ID != apitest.CommandWitnessBob {
 		t.Fatalf("want version 2 authored by Bob: %s", edited.Body)
@@ -294,7 +295,7 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 		fresh.Version == plan.Version || len(fresh.Rows) != 1 || fresh.Rows[0].State != agentwire.StateWaiting {
 		t.Fatalf("want a refreshed waiting version of the same plan: %+v", fresh)
 	}
-	var base api.GoingDocumentBaseForTest
+	var base core.GoingDocumentBaseForTest
 	if err := json.Unmarshal(fresh.Rows[0].Before, &base); err != nil ||
 		base.Version != 2 || base.Token == "" || base.Token != bobEdit.Token {
 		t.Fatalf("refreshed row did not show Bob's document version and token: %s (%v)", fresh.Rows[0].Before, err)
@@ -349,7 +350,7 @@ func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {
 			}
 			path, client := f.Propose(t, commandDocumentWords, change)
 			plan := f.ReadPlan(t, path)
-			var reviewed api.GoingDocumentBaseForTest
+			var reviewed core.GoingDocumentBaseForTest
 			if len(plan.Rows) != 1 || json.Unmarshal(plan.Rows[0].Before, &reviewed) != nil || reviewed.Version != 1 || reviewed.Token == "" {
 				t.Fatalf("want a review of live text while version 1 is still latest: %+v", plan)
 			}

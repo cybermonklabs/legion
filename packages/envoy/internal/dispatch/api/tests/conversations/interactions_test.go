@@ -17,7 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -180,14 +181,14 @@ func TestIssueAskDocumentReadKeepsOnlyAsksOnTheDocument(t *testing.T) {
 		t.Fatalf("answer unrelated ask: %d %s", response.Code, response.Body)
 	}
 	full := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	if full.Code != http.StatusOK || len(apitest.DecodeBody[[]api.IssueAskRowForTest](t, full)) != 3 {
+	if full.Code != http.StatusOK || len(apitest.DecodeBody[[]core.IssueAskRowForTest](t, full)) != 3 {
 		t.Fatalf("control: both the anchored ask %s and unrelated ask %s must exist: %s", anchored.ID, unrelated.ID, full.Body)
 	}
 	scoped := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?document="+issue.PrimaryArtifactID, nil, "alice")
 	if scoped.Code != http.StatusOK {
 		t.Fatalf("read document asks: %d %s", scoped.Code, scoped.Body)
 	}
-	rows := apitest.DecodeBody[[]api.IssueAskRowForTest](t, scoped)
+	rows := apitest.DecodeBody[[]core.IssueAskRowForTest](t, scoped)
 	if len(rows) != 1 || rows[0].ID != anchored.ID || scoped.Body.Len() >= full.Body.Len() {
 		t.Fatalf("document ask read must keep only %s and fewer than %d bytes: %s", anchored.ID, full.Body.Len(), scoped.Body)
 	}
@@ -195,7 +196,7 @@ func TestIssueAskDocumentReadKeepsOnlyAsksOnTheDocument(t *testing.T) {
 	if withOpen.Code != http.StatusOK {
 		t.Fatalf("read document and open asks: %d %s", withOpen.Code, withOpen.Body)
 	}
-	kept := apitest.DecodeBody[[]api.IssueAskRowForTest](t, withOpen)
+	kept := apitest.DecodeBody[[]core.IssueAskRowForTest](t, withOpen)
 	if len(kept) != 2 || kept[0].ID != anchored.ID || kept[1].ID != unrelated.ID {
 		t.Fatalf("Spec must also keep %s for Needs you without the unrelated answered ask: %s", unrelated.ID, withOpen.Body)
 	}

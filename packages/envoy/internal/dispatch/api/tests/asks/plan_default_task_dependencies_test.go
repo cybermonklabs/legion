@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -106,7 +107,7 @@ func TestPlanDependencyRefusesUnavailableDocumentlessTasks(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	project := api.LegionProjectOfForTest(source.Issue.Key)
+	project := core.LegionProjectOfForTest(source.Issue.Key)
 	if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
 		t.Fatal(err)
 	}

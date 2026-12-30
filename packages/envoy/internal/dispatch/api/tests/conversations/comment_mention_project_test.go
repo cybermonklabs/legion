@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -118,9 +118,9 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			}
 			attempts = append(attempts, frame.Delivery.Attempt)
 			event := frame.Event
-			if event.Type != "comment.created" || api.DerefForTest(event.IssueKey) != row.issue || api.DerefForTest(event.ArtifactID) != row.document {
+			if event.Type != "comment.created" || core.DerefForTest(event.IssueKey) != row.issue || core.DerefForTest(event.ArtifactID) != row.document {
 				t.Errorf("%s's frame (attempt %d) carries a %s event of issue %q, document %q; want the comment.created of issue %q, document %q",
-					road, frame.Delivery.Attempt, event.Type, api.DerefForTest(event.IssueKey), api.DerefForTest(event.ArtifactID), row.issue, row.document)
+					road, frame.Delivery.Attempt, event.Type, core.DerefForTest(event.IssueKey), core.DerefForTest(event.ArtifactID), row.issue, row.document)
 			}
 			if event.Project != row.project {
 				t.Errorf("%s's frame (attempt %d) names project %q, want its owner's project %q",

@@ -4,14 +4,15 @@ package testserver
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type projectsTestOptions struct {
 	Admins                   []string
-	AccessAccounts           []api.ServiceSubject
-	PrivacyStores            api.PrivacyStores
-	ProjectRepositoryReaders []api.ServiceSubject
-	SessionMoveConsumers     []api.ServiceSubject
+	AccessAccounts           []core.ServiceSubject
+	PrivacyStores            core.PrivacyStores
+	ProjectRepositoryReaders []core.ServiceSubject
+	SessionMoveConsumers     []core.ServiceSubject
 	ExclusionRosterReaders   map[string]string
 }
 

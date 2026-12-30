@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -289,7 +290,7 @@ func TaskReportReadRig(t *testing.T, broker *BrokerTokenRig, issue string) TaskW
 	t.Helper()
 	tour := &RouteTour{Handler: broker.Handler, BrokerTokens: broker.Broker}
 	return TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: issue},
-		Daemon: OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue), nil).As}
+		Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue), nil).As}
 }
 
 func SeedTaskLaunchRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) (run, binding string) {
@@ -340,7 +341,7 @@ func (w *DriveWorld) SeedWorkflowReads(t *testing.T) {
 func (w *DriveWorld) SeedOutsideGrantRead(t *testing.T) {
 	t.Helper()
 	grant, daemon := SeedOutsideTaskGrantRead(t, w.Rig)
-	project := api.LegionProjectOfForTest(grant.TeamIssue)
+	project := core.LegionProjectOfForTest(grant.TeamIssue)
 	const readToken = "the-drive-outside-grant-read-only-token"
 	narrowed := LiveDaemonTokenOf(daemon.Broker.Jkt, project)
 	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead

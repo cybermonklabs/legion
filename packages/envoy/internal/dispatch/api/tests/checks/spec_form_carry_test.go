@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -91,7 +92,7 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 				if refused.Code != http.StatusConflict {
 					t.Fatalf("control: the person's own Approve of the request: status=%d body=%s, want 409", refused.Code, refused.Body.String())
 				}
-				body := apitest.DecodeBody[api.SpecFormErrorForTest](t, refused)
+				body := apitest.DecodeBody[core.SpecFormErrorForTest](t, refused)
 				if body.Code != "SPEC_FORM" || len(body.Findings) != 1 || body.Findings[0].Document != "verification.md" || body.Findings[0].Version != 1 {
 					t.Fatalf("control: the person's own Approve of the request is refused with %+v, want SPEC_FORM for verification.md version 1", body)
 				}
@@ -120,7 +121,7 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 func requireNoCarryOver(t *testing.T, tree testserver.SpecFormTree, artifactID string, fault testserver.FormFault, approved int) {
 	t.Helper()
 	findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings
-	if !slices.ContainsFunc(findings, func(finding api.SpecFormFindingForTest) bool { return string(finding.Rule) == fault.Rule }) {
+	if !slices.ContainsFunc(findings, func(finding core.SpecFormFindingForTest) bool { return string(finding.Rule) == fault.Rule }) {
 		t.Errorf("the read of version 3 has findings %+v; want one of rule %q", findings, fault.Rule)
 	}
 	if got := approvedVersions(t, tree, artifactID); !slices.Equal(got, []int{approved}) {

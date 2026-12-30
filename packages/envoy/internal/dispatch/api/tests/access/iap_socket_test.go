@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -61,9 +62,9 @@ func TestALiveSocketBehindIAPRotatesWhenItsUpgradesAssertionExpires(t *testing.T
 	apitest.AwaitArmedCountAt(t, fake, "both sockets' first check", first, 2)
 	next := apitest.DriveHeartbeats(t, fake, first, 1, check, 1)
 	closed := short.CloseError(t)
-	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != api.LiveSocketCredentialExpiredReasonForTest {
+	if closed.Code != contracts.LiveSocketMaxAgeClose || closed.Text != core.LiveSocketCredentialExpiredReasonForTest {
 		t.Fatalf("the socket whose upgrade's assertion expired closed with %d %q, want %d %q, which a page answers by reopening at once",
-			closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose, api.LiveSocketCredentialExpiredReasonForTest)
+			closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose, core.LiveSocketCredentialExpiredReasonForTest)
 	}
 	apitest.DriveHeartbeats(t, fake, next, 3, check, 1)
 	select {
@@ -315,7 +316,7 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 		err  error
 		want error
 	}{
-		{"an expired IAP assertion", identity.ErrCredentialExpired, api.ErrCredentialExpiredForTest},
+		{"an expired IAP assertion", identity.ErrCredentialExpired, core.ErrCredentialExpiredForTest},
 		{"no identity", identity.ErrNoIdentity, context.Canceled},
 		{"the sign-in issuer down", identity.ErrSignInUnavailable, context.Canceled},
 	} {
@@ -393,8 +394,8 @@ func iapDocumentEnd(t *testing.T) iapDocumentEnded {
 	apitest.AwaitArmedCountAt(t, fake, "both document sockets' first check", first, 2)
 	next := apitest.DriveHeartbeats(t, fake, first, 1, rig.check, 1)
 	testwait.Receive(t, "the API's end of the request of the document socket whose upgrade's assertion expired", ended.Done())
-	if cause := context.Cause(ended); !errors.Is(cause, api.ErrCredentialExpiredForTest) {
-		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, api.ErrCredentialExpiredForTest)
+	if cause := context.Cause(ended); !errors.Is(cause, core.ErrCredentialExpiredForTest) {
+		t.Fatalf("the request of the document socket whose upgrade's assertion expired ended with %v, want the API's %v", cause, core.ErrCredentialExpiredForTest)
 	}
 	return iapDocumentEnded{short: short, long: long, rig: rig, fake: fake, next: next}
 }

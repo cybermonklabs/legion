@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -27,7 +28,7 @@ func SignedRunReport(t *testing.T, caller *BrokerCaller, token, path string, bod
 	if key != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	request.Header.Set("Prefer", api.RecipientPreference)
+	request.Header.Set("Prefer", core.RecipientPreference)
 	return request
 }
 
@@ -43,13 +44,13 @@ func NewReportReadWorker(t *testing.T, rig *BrokerTokenRig, project, person stri
 
 func SeedStepReportRead(t *testing.T, rig *BrokerTokenRig, issue, person, body string) stepReportRead {
 	t.Helper()
-	worker := NewReportReadWorker(t, rig, api.LegionProjectOfForTest(issue), person)
+	worker := NewReportReadWorker(t, rig, core.LegionProjectOfForTest(issue), person)
 	return seedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
 }
 
 func seedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, session string, worker TourCaller) stepReportRead {
 	t.Helper()
-	project := api.LegionProjectOfForTest(issue)
+	project := core.LegionProjectOfForTest(issue)
 	daemon := NewBrokerCaller(t)
 	daemonToken := "report-read-daemon-" + daemon.Jkt
 	rig.Broker.Says(daemonToken, LiveDaemonTokenOf(daemon.Jkt, project))

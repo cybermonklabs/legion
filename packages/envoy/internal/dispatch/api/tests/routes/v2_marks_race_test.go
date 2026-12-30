@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -298,7 +299,7 @@ func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan 
 			  and database = (select oid from pg_database where datname = current_database())
 			  and classid = ($1::bigint & 4294967295)::oid
 			  and objid = (hashtext($2)::bigint & 4294967295)::oid
-		`, int64(api.PersonMarksLockNamespaceForTest), login).Scan(&pid)
+		`, int64(core.PersonMarksLockNamespaceForTest), login).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false
 		}

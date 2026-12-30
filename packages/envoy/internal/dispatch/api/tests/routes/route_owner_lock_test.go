@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -331,7 +331,7 @@ func readyDesignGates(t *testing.T, base testserver.RouteFixture) apitest.Locked
 	return fixture.RouteWrite(t, "the issue's design gates",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.PublishDesignGatesResponse(t, handler, fixture.IssueKey, map[string]any{
-				"gates": []api.IssueDesignGateForTest{{Step: "spec", ArtifactID: fixture.ArtifactID}}, "actor": apitest.SessionActor(),
+				"gates": []core.IssueDesignGateForTest{{Step: "spec", ArtifactID: fixture.ArtifactID}}, "actor": apitest.SessionActor(),
 			})
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -348,7 +348,7 @@ func readyDesignGates(t *testing.T, base testserver.RouteFixture) apitest.Locked
 func roleHolderRouteWrite(t *testing.T, base testserver.RouteFixture, path string, holder func(session string) any) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Role holder "+path)
-	project := api.LegionProjectOfForTest(fixture.IssueKey)
+	project := core.LegionProjectOfForTest(fixture.IssueKey)
 	url := strings.ReplaceAll(path, "{key}", fixture.IssueKey)
 	publish := func(handler http.Handler, session string) *httptest.ResponseRecorder {
 		return apitest.BearerRequest(t, handler, http.MethodPut, url,

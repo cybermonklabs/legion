@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -83,7 +84,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 					continue
 				}
 				if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(refusal.Error, token.scope) ||
-					challenge != api.InsufficientScopeChallengeForTest(token.scope) {
+					challenge != core.InsufficientScopeChallengeForTest(token.scope) {
 					t.Fatalf("%s %s under %s refused %q with challenge %q, want the %s scope named in both",
 						route.Method, route.Pattern, token.name, refusal.Error, challenge, token.scope)
 				}
@@ -175,7 +176,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 					t.Fatalf("%s under %s = %d %s, want 403 %s", name, token.name, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 				}
 				if challenge := response.Header().Get("WWW-Authenticate"); !strings.Contains(refusal.Error, model.ScopePerson) ||
-					challenge != api.InsufficientScopeChallengeForTest(model.ScopePerson) {
+					challenge != core.InsufficientScopeChallengeForTest(model.ScopePerson) {
 					t.Fatalf("%s under %s refused %q with challenge %q, want the %s scope named in both",
 						name, token.name, refusal.Error, challenge, model.ScopePerson)
 				}

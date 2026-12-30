@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -128,10 +129,10 @@ func (rig *answersRig) checkSendCapability(t *testing.T) {
 				}
 				return
 			}
-			committed := make(chan api.DeliveryWriteForTest, 1)
-			(*api.ServerAfterDeliveryCommitForTest(rig.served)) = func(_ context.Context, write api.DeliveryWriteForTest) { committed <- write }
+			committed := make(chan core.DeliveryWriteForTest, 1)
+			(*api.ServerAfterDeliveryCommitForTest(rig.served)) = func(_ context.Context, write core.DeliveryWriteForTest) { committed <- write }
 			defer func() { (*api.ServerAfterDeliveryCommitForTest(rig.served)) = nil }()
-			bound := rig.fake.Now().Add(api.RelayOutcomeBoundForTest)
+			bound := rig.fake.Now().Add(core.RelayOutcomeBoundForTest)
 			rig.Send(t, ctx, request)
 			rig.awaitIntentOf(t, request)
 			answer := testwait.Until(t, "Send to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {
@@ -391,10 +392,10 @@ func answersRows() []answersRow {
 		}},
 		{name: "the relay settled it before the wait began", run: func(t *testing.T, rig *answersRig, write answersWrite, golden map[string][]byte) {
 			request := write.prepare(t, rig, "s-connected", answersBody(t, write))
-			committed := make(chan api.DeliveryWriteForTest, 1)
+			committed := make(chan core.DeliveryWriteForTest, 1)
 			resume := make(chan struct{})
 			defer close(resume)
-			(*api.ServerAfterDeliveryCommitForTest(rig.served)) = func(ctx context.Context, write api.DeliveryWriteForTest) {
+			(*api.ServerAfterDeliveryCommitForTest(rig.served)) = func(ctx context.Context, write core.DeliveryWriteForTest) {
 				committed <- write
 				select {
 				case <-resume:

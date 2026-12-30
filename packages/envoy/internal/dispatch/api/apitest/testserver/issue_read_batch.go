@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -159,7 +159,7 @@ func (r *RoundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.batched = append(r.batched, data.SQL)
 	switch {
 	case data.Err != nil:
-	case data.SQL == api.LocalSettingSQLForTest:
+	case data.SQL == core.LocalSettingSQLForTest:
 		r.localSettings++
 	case data.CommandTag.String() == "SET":
 		r.setTags++

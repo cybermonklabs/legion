@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -214,7 +214,7 @@ func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDe
 	query := history.Window(-3*time.Hour, 6*time.Hour)
 	body := testserver.DecodeDeliveryBody[struct {
 		PRs []map[string]any `json:"prs"`
-	}](t, database, api.DeliveryLiveTimelineForTest, query)
+	}](t, database, core.DeliveryLiveTimelineForTest, query)
 	byID := map[string]map[string]any{}
 	for _, pr := range body.PRs {
 		id, _ := pr["id"].(string)

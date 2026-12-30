@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -20,13 +20,13 @@ import (
 func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 	t.Parallel()
 	repo := "o/" + strings.Repeat("r", 36)
-	own := api.RepoLabelPrefixForTest + repo
+	own := core.RepoLabelPrefixForTest + repo
 	others := make([]string, 0, 20)
 	for index := 1; index <= 20; index++ {
 		others = append(others, fmt.Sprintf("label-%02d", index))
 	}
 	tooLong := strings.Repeat("x", 41)
-	longestRepoFilter := api.RepoLabelPrefixForTest + strings.Repeat("o", 39) + "/" + strings.Repeat("r", 101)
+	longestRepoFilter := core.RepoLabelPrefixForTest + strings.Repeat("o", 39) + "/" + strings.Repeat("r", 101)
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 			if version == "v1" {
 				summaries = apitest.DecodeBody[[]displaymodel.IssueSummary](t, found)
 			} else {
-				summaries = apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, found).Items
+				summaries = apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, found).Items
 			}
 			if len(summaries) != 1 || summaries[0].Key != key {
 				t.Fatalf("GET %s?label=%s answered %s, want %s alone", list, own, found.Body.String(), key)

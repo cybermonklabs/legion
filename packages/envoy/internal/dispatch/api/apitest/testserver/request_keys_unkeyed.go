@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
@@ -18,7 +18,7 @@ type FlakyIdentity struct {
 
 func (f *FlakyIdentity) Login(r *http.Request) (string, error) {
 	if f.Failures.Add(-1) >= 0 {
-		return "", api.ErrorfForTest(apicode.SigninUnavailable, "the identity lookup failed for a moment")
+		return "", core.ErrorfForTest(apicode.SigninUnavailable, "the identity lookup failed for a moment")
 	}
 	return f.Inner.Login(r)
 }

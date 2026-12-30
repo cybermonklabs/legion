@@ -16,6 +16,7 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -49,7 +50,7 @@ func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change store.Gi
 
 func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, served *api.ServerForTest) (disconnect func(), reconnect func()) {
 	compared := make(chan struct{}, 16)
-	(*api.GitHubSnippetFilesComparedForTest(api.ServerGithubSnippetsForTest(served))) = func() {
+	(*core.GitHubSnippetFilesComparedForTest(api.ServerGithubSnippetsForTest(served))) = func() {
 		select {
 		case compared <- struct{}{}:
 		default:
@@ -111,11 +112,11 @@ func warmSnippetAuthority(t *testing.T, rig *snippetAuthorityRig) {
 		answer, _ := snippetAnswer(t, rig.response(t, process, "alice", "main", "main.go"))
 		requireLines(t, answer, snippetBranchHead, 10, 12)
 		cache := &(*api.ServerGithubSnippetsForTest(served))
-		api.GitHubSnippetFilesMuForTest(cache).Lock()
-		api.GitHubSnippetFilesFilesForTest(cache).Put("acme/untouched@commit:main.go", "unrelated bytes")
-		api.GitHubSnippetFilesUndrawableForTest(cache).Put(snippetRepository+"@commit:missing.go", "")
-		api.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] = 9
-		api.GitHubSnippetFilesMuForTest(cache).Unlock()
+		core.GitHubSnippetFilesMuForTest(cache).Lock()
+		core.GitHubSnippetFilesFilesForTest(cache).Put("acme/untouched@commit:main.go", "unrelated bytes")
+		core.GitHubSnippetFilesUndrawableForTest(cache).Put(snippetRepository+"@commit:missing.go", "")
+		core.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] = 9
+		core.GitHubSnippetFilesMuForTest(cache).Unlock()
 	}
 }
 
@@ -123,14 +124,14 @@ func awaitSnippetEviction(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	testwait.Until(t, "targeted hot snippet eviction", func() (string, bool) {
 		cache := &(*api.ServerGithubSnippetsForTest(served))
-		api.GitHubSnippetFilesMuForTest(cache).Lock()
-		defer api.GitHubSnippetFilesMuForTest(cache).Unlock()
-		_, file := api.GitHubSnippetFilesFilesForTest(cache).Get(snippetRepository + "@" + snippetBranchHead + ":main.go")
-		_, negative := api.GitHubSnippetFilesUndrawableForTest(cache).Get(snippetRepository + "@commit:missing.go")
-		_, branch := api.GitHubSnippetFilesBranchesForTest(cache)[snippetRepository+"@main/main.go"]
-		_, generation := api.GitHubSnippetFilesGenerationsForTest(cache)[snippetRepository]
-		_, untouched := api.GitHubSnippetFilesFilesForTest(cache).Get("acme/untouched@commit:main.go")
-		if !untouched || api.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] != 9 {
+		core.GitHubSnippetFilesMuForTest(cache).Lock()
+		defer core.GitHubSnippetFilesMuForTest(cache).Unlock()
+		_, file := core.GitHubSnippetFilesFilesForTest(cache).Get(snippetRepository + "@" + snippetBranchHead + ":main.go")
+		_, negative := core.GitHubSnippetFilesUndrawableForTest(cache).Get(snippetRepository + "@commit:missing.go")
+		_, branch := core.GitHubSnippetFilesBranchesForTest(cache)[snippetRepository+"@main/main.go"]
+		_, generation := core.GitHubSnippetFilesGenerationsForTest(cache)[snippetRepository]
+		_, untouched := core.GitHubSnippetFilesFilesForTest(cache).Get("acme/untouched@commit:main.go")
+		if !untouched || core.GitHubSnippetFilesGenerationsForTest(cache)["acme/untouched"] != 9 {
 			t.Fatal("targeted invalidation removed an unrelated repository")
 		}
 		return fmt.Sprintf("file=%t negative=%t branch=%t generation=%t", file, negative, branch, generation), !file && !negative && !branch && !generation
@@ -144,17 +145,17 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	for _, served := range rig.servers {
 		startSnippetAuthorityListener(t, rig, served)
 	}
-	subscription, err := api.EventStreamRelaySubscribeForTest((*api.ServerEventRelayForTest(rig.servers[1])), testwait.Context(t), 16)
+	subscription, err := core.EventStreamRelaySubscribeForTest((*api.ServerEventRelayForTest(rig.servers[1])), testwait.Context(t), 16)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer api.RelaySubscriptionCancelForTest(&subscription)()
+	defer core.RelaySubscriptionCancelForTest(&subscription)()
 	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, true)
 	for _, served := range rig.servers {
 		awaitSnippetEviction(t, served)
 	}
 	for {
-		notice := testwait.Receive(t, "browser relay repository invalidation", api.RelaySubscriptionEventsForTest(&subscription))
+		notice := testwait.Receive(t, "browser relay repository invalidation", core.RelaySubscriptionEventsForTest(&subscription))
 		if notice.Event.Type != wireevents.GitHubRepositoryInvalidatedEvent {
 			continue
 		}

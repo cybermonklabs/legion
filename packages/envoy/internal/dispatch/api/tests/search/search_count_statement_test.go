@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,60 +25,60 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func presentPageParams(parameters api.SearchParametersForTest, meaning bool) api.SearchBM25ParamsForTest {
-	window := api.SearchSinceForTest
-	if (*api.SearchParametersUntilForTest(&parameters)) != nil {
-		window = api.SearchUntilForTest
+func presentPageParams(parameters core.SearchParametersForTest, meaning bool) core.SearchBM25ParamsForTest {
+	window := core.SearchSinceForTest
+	if (*core.SearchParametersUntilForTest(&parameters)) != nil {
+		window = core.SearchUntilForTest
 	}
-	base, seen := 9, api.SearchSeenParamForTest
+	base, seen := 9, core.SearchSeenParamForTest
 	if meaning {
-		base, seen = 12, api.SearchMeaningSeenParamForTest
+		base, seen = 12, core.SearchMeaningSeenParamForTest
 	}
-	if window == api.SearchUntilForTest {
+	if window == core.SearchUntilForTest {
 		seen++
 	}
-	return api.SearchBM25ParamsForForTest(base, seen, window)
+	return core.SearchBM25ParamsForForTest(base, seen, window)
 }
 
-func presentPageStatement(parameters api.SearchParametersForTest, meaning bool) string {
-	statements := api.SearchParametersStatementsForTest(parameters)
-	several, until := api.SearchParametersProjectScopeForTest(parameters) == api.SearchSeveralProjectsForTest, (*api.SearchParametersUntilForTest(&parameters)) != nil
+func presentPageStatement(parameters core.SearchParametersForTest, meaning bool) string {
+	statements := core.SearchParametersStatementsForTest(parameters)
+	several, until := core.SearchParametersProjectScopeForTest(parameters) == core.SearchSeveralProjectsForTest, (*core.SearchParametersUntilForTest(&parameters)) != nil
 	if !meaning {
 		switch {
 		case several && until:
-			return api.SearchStatementsKeywordSeveralUntilForTest(statements)
+			return core.SearchStatementsKeywordSeveralUntilForTest(statements)
 		case several:
-			return api.SearchStatementsKeywordSeveralForTest(statements)
+			return core.SearchStatementsKeywordSeveralForTest(statements)
 		case until:
-			return api.SearchStatementsKeywordUntilForTest(statements)
+			return core.SearchStatementsKeywordUntilForTest(statements)
 		}
-		return api.SearchStatementsKeywordForTest(statements)
+		return core.SearchStatementsKeywordForTest(statements)
 	}
 	switch {
 	case several && until:
-		return api.SearchStatementsMeaningSeveralJoinedUntilForTest(statements)
+		return core.SearchStatementsMeaningSeveralJoinedUntilForTest(statements)
 	case until:
-		return api.SearchStatementsMeaningJoinedUntilForTest(statements)
+		return core.SearchStatementsMeaningJoinedUntilForTest(statements)
 	case several:
-		statement, _ := api.MeaningStatementForSeveralForTest(statements, api.SearchParametersFilteredForTest(parameters))
+		statement, _ := core.MeaningStatementForSeveralForTest(statements, core.SearchParametersFilteredForTest(parameters))
 		return statement
 	}
-	statement, _ := api.MeaningStatementForForTest(statements, (*api.SearchParametersProjectForTest(&parameters)), api.SearchParametersFilteredForTest(parameters))
+	statement, _ := core.MeaningStatementForForTest(statements, (*core.SearchParametersProjectForTest(&parameters)), core.SearchParametersFilteredForTest(parameters))
 	return statement
 }
 
-func presentPageArguments(ctx context.Context, parameters api.SearchParametersForTest, meaning bool) []any {
+func presentPageArguments(ctx context.Context, parameters core.SearchParametersForTest, meaning bool) []any {
 	if meaning {
-		return api.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "count-statement-test")
+		return core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "count-statement-test")
 	}
-	return api.SearchQueryArgumentsForTest(ctx, parameters)
+	return core.SearchQueryArgumentsForTest(ctx, parameters)
 }
 
-func inStatementCount(t testing.TB, page string, parameters api.SearchParametersForTest, meaning bool) string {
+func inStatementCount(t testing.TB, page string, parameters core.SearchParametersForTest, meaning bool) string {
 	t.Helper()
 	p := presentPageParams(parameters, meaning)
-	bound := "counted as (select " + api.SearchParamForTest(api.SearchBM25ParamsCountForTest(&p)) + "::bigint as matched)"
-	if (*api.SearchParametersMissingIndexesForTest(&parameters)).Has(api.SearchBM25CountIndexForTest) {
+	bound := "counted as (select " + core.SearchParamForTest(core.SearchBM25ParamsCountForTest(&p)) + "::bigint as matched)"
+	if (*core.SearchParametersMissingIndexesForTest(&parameters)).Has(core.SearchBM25CountIndexForTest) {
 		if strings.Contains(page, bound) {
 			t.Fatalf("the page statement read around the count's missing index binds a count it cannot have:\n%s", page)
 		}
@@ -86,12 +87,12 @@ func inStatementCount(t testing.TB, page string, parameters api.SearchParameters
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	counted := "counted as (select (" + api.SearchBM25CountSQLForTest(api.SearchParametersProjectScopeForTest(parameters), api.SearchKindsCandidateKindsForTest((*api.SearchParametersKindsForTest(&parameters))), p) + ") as matched, " +
-		api.SearchParamForTest(api.SearchBM25ParamsCountForTest(&p)) + "::bigint as bound)"
+	counted := "counted as (select (" + core.SearchBM25CountSQLForTest(core.SearchParametersProjectScopeForTest(parameters), core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters))), p) + ") as matched, " +
+		core.SearchParamForTest(core.SearchBM25ParamsCountForTest(&p)) + "::bigint as bound)"
 	return strings.Replace(page, bound, counted, 1)
 }
 
-func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters api.SearchParametersForTest) api.SearchBM25ReadForTest {
+func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest) core.SearchBM25ReadForTest {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -99,17 +100,17 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, api.SearchStatementBound)
+	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, core.SearchStatementBound)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", (*api.SearchParametersTextForTest(&parameters)), err)
+		t.Fatalf("run the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	if read, err = api.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
-		t.Fatalf("run the capped count for %q: %v", (*api.SearchParametersTextForTest(&parameters)), err)
+	if read, err = core.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+		t.Fatalf("run the capped count for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
 	return read
 }
 
-const countCrowd = api.SearchTotalCapForTest + 5
+const countCrowd = core.SearchTotalCapForTest + 5
 
 func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
@@ -149,15 +150,15 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	database := newCountWorld(t)
 	ctx := context.Background()
 	since, until := time.Now().Add(-24*time.Hour), time.Now().Add(24*time.Hour)
-	narrowed := func(p *api.SearchParametersForTest) {
-		(*api.SearchParametersAuthorForTest(p)), (*api.SearchParametersSinceForTest(p)), (*api.SearchParametersUntilForTest(p)) = "alice", &since, &until
+	narrowed := func(p *core.SearchParametersForTest) {
+		(*core.SearchParametersAuthorForTest(p)), (*core.SearchParametersSinceForTest(p)), (*core.SearchParametersUntilForTest(p)) = "alice", &since, &until
 	}
 	rows := []struct {
 		name     string
 		text     string
 		project  string
 		projects []string
-		narrow   func(*api.SearchParametersForTest)
+		narrow   func(*core.SearchParametersForTest)
 		meaning  bool
 		capped   bool
 	}{
@@ -177,25 +178,25 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	for _, form := range countForms(t) {
 		for _, row := range rows {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: api.SearchDefaultLimitForTest,
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
 					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
 				if row.narrow != nil {
 					row.narrow(&parameters)
 				}
 				read := presentCountedRead(t, ctx, database, parameters)
-				if counts := form.missing == 0; counts != ((*api.SearchBM25ReadMatchedForTest(&read)) != nil) {
-					t.Fatalf("countBM25 counted in a statement of its own: %t, want %t", (*api.SearchBM25ReadMatchedForTest(&read)) != nil, counts)
+				if counts := form.missing == 0; counts != ((*core.SearchBM25ReadMatchedForTest(&read)) != nil) {
+					t.Fatalf("countBM25 counted in a statement of its own: %t, want %t", (*core.SearchBM25ReadMatchedForTest(&read)) != nil, counts)
 				}
 				page := presentPageStatement(parameters, row.meaning)
-				arguments := api.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, row.meaning), read, true)
+				arguments := core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, row.meaning), read, true)
 				got := apitest.ReadStatementAnswer(t, ctx, database, page, arguments, nil)
 				want := apitest.ReadStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning), arguments, nil)
 				if want.Total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}
-				if row.capped && form.missing == 0 && want.Total < api.SearchTotalCapForTest {
+				if row.capped && form.missing == 0 && want.Total < core.SearchTotalCapForTest {
 					t.Fatalf("the page statement with its count inside answers total %d, want the cap of %d: the fixture reaches no cap",
-						want.Total, api.SearchTotalCapForTest)
+						want.Total, core.SearchTotalCapForTest)
 				}
 				if !slices.Equal(got.Rows, want.Rows) {
 					t.Errorf("with the count statement's answer the page answers total %d, reach %d, %v; with its count inside total %d, reach %d, %v",
@@ -205,18 +206,18 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 		}
 	}
 	t.Run("control: a count one more than the count statement's", func(t *testing.T) {
-		parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: api.SearchDefaultLimitForTest,
+		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 		read := presentCountedRead(t, ctx, database, parameters)
-		if (*api.SearchBM25ReadMatchedForTest(&read)) == nil {
+		if (*core.SearchBM25ReadMatchedForTest(&read)) == nil {
 			t.Fatal("countBM25 ran no count statement, which the control needs")
 		}
-		wrong := *(*api.SearchBM25ReadMatchedForTest(&read)) + 1
-		(*api.SearchBM25ReadMatchedForTest(&read)) = &wrong
+		wrong := *(*core.SearchBM25ReadMatchedForTest(&read)) + 1
+		(*core.SearchBM25ReadMatchedForTest(&read)) = &wrong
 		page := presentPageStatement(parameters, false)
-		got := apitest.ReadStatementAnswer(t, ctx, database, page, api.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, false), read, true), nil)
+		got := apitest.ReadStatementAnswer(t, ctx, database, page, core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, false), read, true), nil)
 		want := apitest.ReadStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, false),
-			api.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, false), read, true), nil)
+			core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, false), read, true), nil)
 		if slices.Equal(got.Rows, want.Rows) || got.Total != want.Total+1 {
 			t.Errorf("with a count one more the page answers total %d, with its count inside %d: want one more, and the comparison to see it",
 				got.Total, want.Total)
@@ -289,12 +290,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	ctx := context.Background()
 	apitest.DrainSearchItems(t, ctx, database)
 	runner := testserver.DirectServer(deps)
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: api.SearchDefaultLimitForTest,
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	page := presentPageStatement(parameters, false)
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		response, err := api.ServerRunKeywordSearchForTest(runner, api.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, api.SearchStatementBoundForTest)
+		response, err := api.ServerRunKeywordSearchForTest(runner, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), parameters, core.SearchStatementBoundForTest)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}
@@ -308,21 +309,21 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 				t.Fatalf("begin the transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := tx.Exec(ctx, strings.Join(api.SearchScanSettingsForTest(api.SearchParametersReadScanForTest(parameters, (*api.SearchKeywordScanForTest)), api.SearchStatementBoundForTest), "; ")); err != nil {
+			if _, err := tx.Exec(ctx, strings.Join(core.SearchScanSettingsForTest(core.SearchParametersReadScanForTest(parameters, (*core.SearchKeywordScanForTest)), core.SearchStatementBoundForTest), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
-			read, err := api.ReadBM25ForTest(ctx, tx, parameters, api.SearchStatementBoundForTest)
+			read, err := core.ReadBM25ForTest(ctx, tx, parameters, core.SearchStatementBoundForTest)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
-			if read, err = api.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+			if read, err = core.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
-			rows, err := tx.Query(ctx, page, api.SearchBM25StatementArgumentsForTest(api.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
+			rows, err := tx.Query(ctx, page, core.SearchBM25StatementArgumentsForTest(core.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}
-			response, err := api.ScanSearchRowsForTest(rows, (*api.SearchParametersTextForTest(&parameters)), (*api.SearchParametersLimitForTest(&parameters)), (*api.SearchParametersOffsetForTest(&parameters)), false)
+			response, err := core.ScanSearchRowsForTest(rows, (*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersLimitForTest(&parameters)), (*core.SearchParametersOffsetForTest(&parameters)), false)
 			if err != nil {
 				t.Fatalf("read the page statement: %v", err)
 			}
@@ -384,10 +385,10 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	served := testserver.DirectServer(deps)
-	oneProject := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "orrery", Project: "ORRERY", Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	oneProject := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "ORRERY", Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	cut := apitest.DatabaseCut(t, database)
 	atCut := oneProject
-	(*api.SearchParametersVersionsForTest(&atCut)) = &store.TextVersions{Cut: cut.Time()}
+	(*core.SearchParametersVersionsForTest(&atCut)) = &store.TextVersions{Cut: cut.Time()}
 	for _, scan := range []struct {
 		name      string
 		begin     func() (pgx.Tx, error)
@@ -395,17 +396,17 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		readOnly  string
 	}{
 		{"keyword search of the present", func() (pgx.Tx, error) {
-			return api.ServerBeginKeywordReadForTest(served, ctx, oneProject, api.SearchStatementBoundForTest)
+			return api.ServerBeginKeywordReadForTest(served, ctx, oneProject, core.SearchStatementBoundForTest)
 		}, "repeatable read", "on"},
 		{"meaning search of the present", func() (pgx.Tx, error) {
-			return api.ServerBeginMeaningReadForTest(served, ctx, oneProject, api.SearchStatementBoundForTest)
+			return api.ServerBeginMeaningReadForTest(served, ctx, oneProject, core.SearchStatementBoundForTest)
 		}, "repeatable read", "on"},
 		{"related-item check", func() (pgx.Tx, error) { return api.ServerBeginMeaningScanForTest(served, ctx) }, "repeatable read", "on"},
 		{"keyword search at a cut", func() (pgx.Tx, error) {
-			return api.ServerBeginKeywordReadForTest(served, asof.WithCut(ctx, cut), atCut, api.SearchStatementBoundForTest)
+			return api.ServerBeginKeywordReadForTest(served, asof.WithCut(ctx, cut), atCut, core.SearchStatementBoundForTest)
 		}, "repeatable read", "on"},
 		{"meaning search at a cut", func() (pgx.Tx, error) {
-			return api.ServerBeginMeaningReadForTest(served, asof.WithCut(ctx, cut), atCut, api.SearchStatementBoundForTest)
+			return api.ServerBeginMeaningReadForTest(served, asof.WithCut(ctx, cut), atCut, core.SearchStatementBoundForTest)
 		}, "repeatable read", "on"},
 		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
 	} {

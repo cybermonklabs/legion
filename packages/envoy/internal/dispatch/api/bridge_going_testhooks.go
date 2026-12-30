@@ -4,36 +4,27 @@ package api
 
 import (
 	"net/http"
-	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AgentListenerClaimOneForTest = (*AgentListener).claimOne
-
-func AgentListenerSForTest(v *AgentListener) *server { return v.s }
-
-type AgentResponseForTest = agentResponse
-
-var CheckGoingArgumentsForTest = checkGoingArguments
+func AgentListenerSForTest(v *core.AgentListener) *server {
+	return func(state *core.Server) *server {
+		if state == nil {
+			return nil
+		}
+		return &server{Server: state}
+	}(v.S)
+}
 
 type CreateGoingRequestInputForTest = createGoingRequestInput
-
-type DeciderFieldsForTest struct {
-	Model   agentloop.Model
-	Timeout time.Duration
-}
 
 var EdgeFamiliesForTest = edgeFamilies
 
 var ErrGoingRunGoneForTest = errGoingRunGone
-
-var GoingBarCallerForTest = goingBarCaller
-
-const GoingCallTimeForTest = goingCallTime
 
 type GoingCancellationForTest = goingCancellation
 
@@ -41,25 +32,11 @@ type GoingCatalogueBodyForTest = goingCatalogueBody
 
 type GoingContextInputForTest = goingContextInput
 
-type GoingDocumentBaseForTest = goingDocumentBase
-
 const GoingEventsAfterForTest = goingEventsAfter
-
-type GoingGrantEndedForTest = goingGrantEnded
-
-const GoingGrantSessionEndedForTest = goingGrantSessionEnded
-
-const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 var GoingHitOfForTest = goingHitOf
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
-
 var GoingNamedIssuesForTest = goingNamedIssues
-
-const GoingReplyFrameForTest = goingReplyFrame
-
-type GoingRosterForTest = goingRoster
 
 var GoingRowlessRunsForTest = goingRowlessRuns
 
@@ -86,37 +63,31 @@ var GoingToolRoutesForTest = goingToolRoutes
 
 var GoingToolsLeftOutForTest = goingToolsLeftOut
 
-var GoingVisibilityActorForTest = goingVisibilityActor
-
-func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
-	return &Decider{model: f.Model, timeout: f.Timeout}
-}
-
 func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused {
 	return &goingRunRefused{key: f.Key, login: f.Login}
 }
 
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
-func ServerAgentReadsForTest(v *server) *http.Handler { return &v.agentReads }
+func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
 
-var ServerConfirmGoingSignInOnForTest = (*server).confirmGoingSignInOn
+var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
 
 var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
 
 var ServerGoingCandidateReadForTest = (*server).goingCandidateRead
 
-func ServerGoingForTest(v *server) GoingCatalogue { return v.going }
+func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
 
-var ServerGoingGrantCallerOnForTest = (*server).goingGrantCallerOn
+var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
-func ServerGoingV2ForTest(v *server) GoingCatalogue { return v.goingV2 }
+func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
 
-func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.goingWrites }
+func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
 
 var ServerReadGoingRequestForTest = (*server).readGoingRequest
 

@@ -13,14 +13,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var searchEngineReadingStatement = apitest.StatementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*r\.text\)\s+as\s+full,\s*r\.text\s+` +
-	`from\s+\(select\s+` + regexp.QuoteMeta(api.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
+	`from\s+\(select\s+` + regexp.QuoteMeta(core.SearchWebsearchTextForTest) + `\s+as\s+text\)\s+r\)`)
 
 var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1":               {Target: "/api/v1", FromMemory: "the route index is built in memory when the table is registered"},
@@ -223,7 +224,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
 		}},
-	"GET " + api.GoingCataloguePathForTest:     {Target: api.GoingCataloguePathForTest, FromMemory: "the catalogue is built from the table when it is registered"},
+	"GET " + core.GoingCataloguePathForTest:    {Target: core.GoingCataloguePathForTest, FromMemory: "the catalogue is built from the table when it is registered"},
 	"GET /api/v1/related-checks":               {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
 	"GET /api/v1/near-copy-checks":             {Target: "/api/v1/near-copy-checks?project=$project", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
 	"GET /api/v1/near-copy-checks/{id}":        {Target: "/api/v1/near-copy-checks/$nearCopy", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
@@ -336,7 +337,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 
 var GetRows = sync.OnceValue(func() *http.ServeMux { return GetRowsOf(ReadOnlyTable()) })
 
-func GetRowsOf(table []api.ApiRouteForTest) *http.ServeMux {
+func GetRowsOf(table []core.ApiRouteForTest) *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, route := range table {
 		if route.Method == http.MethodGet {
@@ -348,7 +349,7 @@ func GetRowsOf(table []api.ApiRouteForTest) *http.ServeMux {
 
 func drivenRequest(request *http.Request) *http.Request {
 	request = request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))
-	request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+	request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	return request
 }
 

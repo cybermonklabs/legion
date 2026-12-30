@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -29,7 +30,7 @@ type auditedRead struct {
 var auditedReads = []auditedRead{
 	{
 		name:       "an issue's asks, every state",
-		query:      api.ReaderIssueAsksQueryAllForTest,
+		query:      core.ReaderIssueAsksQueryAllForTest,
 		relation:   "asks",
 		index:      "asks_issue_key",
 		parameters: []string{"text", "jsonb"},
@@ -45,7 +46,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "a document's open asks",
-		query:      api.ReaderArtifactAsksQueryOpenForTest,
+		query:      core.ReaderArtifactAsksQueryOpenForTest,
 		relation:   "asks",
 		index:      "asks_artifact_id",
 		parameters: []string{"uuid", "jsonb"},
@@ -53,7 +54,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's comment thread page",
-		query:      api.CommentThreadPageQueryForTest,
+		query:      core.CommentThreadPageQueryForTest,
 		relation:   "comments",
 		index:      "comments_issue_created",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},

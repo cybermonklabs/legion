@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -103,7 +104,7 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 			if tc.late {
 				window = 150 * time.Millisecond
 			}
-			s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(url, envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, url)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(url, envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, url)))}})
 			ctx, cancel := context.WithCancel(context.Background())
 			answered, returned := make(chan api.SendOutcomeForTest, 1), make(chan struct{})
 			testcleanup.Add(t, func() {
@@ -181,7 +182,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			testcleanup.Add(t, listener.Close)
-			s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
 			delivery := testDelivery(keptForPlanner(), "role:planner")
 			if tc.limitPassed {
 				limit := time.Now().Add(-time.Second)
@@ -245,7 +246,7 @@ func TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre(t *testing.T) {
 			if tc.late {
 				window = 150 * time.Millisecond
 			}
-			s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(window), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), testDelivery(keptForPlanner(), "role:planner"))
 			if api.SendOutcomeFailureForTest(&outcome) != tc.failure || api.SendOutcomeEnvelopeIDForTest(&outcome) != nil || api.SendOutcomeQueuedForTest(&outcome) {
 				t.Fatalf("sendResolvedDelivery = %+v, want failure %q with no envelope", outcome, tc.failure)
@@ -261,7 +262,7 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	testcleanup.Add(t, listener.Close)
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL)}})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL)}})
 	kept := keptForPlanner()
 	delivery := testDelivery(kept, "role:planner")
 	(*api.PreparedDeliveryConnectedOnlyForTest(&delivery)) = true
@@ -318,7 +319,7 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 				_, _ = w.Write([]byte(tc.answer))
 			}))
 			testcleanup.Add(t, listener.Close)
-			s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), testDelivery(handedOff, tc.route))
 			observations := 0
 			api.SendOutcomeObserveDeliveredForTest(outcome, model.Fence{OnDelivered: func(destination string) {
@@ -364,7 +365,7 @@ func TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered(t *t
 			_, _ = w.Write([]byte(body))
 		}))
 		testcleanup.Add(t, listener.Close)
-		s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+		s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
 		return api.ServerSendResolvedDeliveryForTest(s, context.Background(), testDelivery(live, "session:s1"))
 	}
 	maybe := send(`{"code":"maybe_stored","error":"envoy: the message bus did not answer: publish unacknowledged"}`)
@@ -403,7 +404,7 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer listener.Close()
-			s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), testDelivery(live, "session:s1"))
 			if api.SendOutcomeFailureForTest(&outcome) == "" || api.SendOutcomeEnvelopeIDForTest(&outcome) != nil {
 				t.Fatalf("a send the listener answered %d = %+v, want a failure and no envelope", tc.status, outcome)

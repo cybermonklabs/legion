@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -391,7 +392,7 @@ func TestCreateIssueDuplicateKeepsACopyThatTemplateIssuesWouldCrowdOut(t *testin
 	original := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": title,
 	}))
-	titles := make([]string, api.DuplicateCandidateLimitForTest)
+	titles := make([]string, core.DuplicateCandidateLimitForTest)
 	for i := range titles {
 		titles[i] = fmt.Sprintf("Review TEST-%d against its verification.md before deployment", 13+i)
 	}
@@ -488,13 +489,13 @@ var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obs
 func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
-	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(api.DuplicateRefuseScoreForTest, 'f', -1, 64))
+	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(core.DuplicateRefuseScoreForTest, 'f', -1, 64))
 	if !ok || !bar.Num().IsInt64() || !bar.Denom().IsInt64() {
-		t.Fatalf("read the refusal bar %v as a fraction", api.DuplicateRefuseScoreForTest)
+		t.Fatalf("read the refusal bar %v as a fraction", core.DuplicateRefuseScoreForTest)
 	}
 	shared, words := int(bar.Num().Int64()), int(bar.Denom().Int64())
-	if words <= api.DuplicateMinTermsForTest || words > len(barWords) || words > api.RelatedTermLimitForTest {
-		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", api.DuplicateRefuseScoreForTest, shared, words)
+	if words <= core.DuplicateMinTermsForTest || words > len(barWords) || words > core.RelatedTermLimitForTest {
+		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", core.DuplicateRefuseScoreForTest, shared, words)
 	}
 	for _, c := range []struct {
 		name, project string
@@ -614,7 +615,7 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	standIn := apitest.GateBoundStandIn{Began: make(chan context.Context, 1)}
 	(*api.ServerBeforeDuplicateReadForTest(served)) = standIn.Read
 
-	bound := fake.Now().Add(api.DuplicateGateTimeoutForTest)
+	bound := fake.Now().Add(core.DuplicateGateTimeoutForTest)
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "BOUND", "title": title, "spec": apitest.DuplicateSpecAstrolabe,
 	})
@@ -629,7 +630,7 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	if ended := gateCtx.Err(); !errors.Is(ended, context.DeadlineExceeded) {
 		t.Fatalf("the gate's read ended with %v, want its bound's %v", ended, context.DeadlineExceeded)
 	}
-	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, api.NearCopyCheckNotMadeForTest(api.DuplicateGateTimeoutForTest); check != want {
+	if check, want := testserver.CreatedSuggestions(t, response).NearCopyCheck, core.NearCopyCheckNotMadeForTest(core.DuplicateGateTimeoutForTest); check != want {
 		t.Fatalf("near_copy_check = %q, want %q", check, want)
 	}
 	if _, ok := apitest.RawCreatedPayload(t, handler, created.Key)["forced"]; ok {
@@ -893,7 +894,7 @@ func TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere(t *
 			apitest.OutageJoin(1, 1, apitest.PrivateTestProject+"-1/task", "launch refused"))
 	})
 	apitest.RequireTaken(t, "the daemon's join of the private project's outage", joined, http.StatusOK)
-	opened := apitest.DecodeBody[api.LegionOutageRecordForTest](t, joined).Issue
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, joined).Issue
 	if apitest.CountRows(t, rig.Database, "select count(*) from issues where key = $1 and project_key = $2", opened, apitest.PrivateTestProject) != 1 {
 		t.Fatalf("the daemon's join answered %s, want the issue it opened in %s", joined.Body.String(), apitest.PrivateTestProject)
 	}

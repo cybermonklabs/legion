@@ -15,10 +15,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk) {
@@ -73,7 +73,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk
 	const opening, cut = `{"body":"`, `{"body":"x"`
 	for _, step := range walk.steps {
 		name := step.route.Method + " " + step.route.Pattern
-		if step.route.Method == http.MethodGet || api.ApiRouteColumnsForTest(&step.route) {
+		if step.route.Method == http.MethodGet || core.ApiRouteColumnsForTest(&step.route) {
 			continue
 		}
 		request := step.setup(t, tour)
@@ -106,7 +106,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk *ownerlessWalk
 						of, response.StatusCode, body, apicode.InvalidJSON.V1Name())
 				}
 			}
-			if !api.KeyedMethodForTest(step.route) {
+			if !core.KeyedMethodForTest(step.route) {
 				continue
 			}
 			keyed := owner.request

@@ -12,7 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -63,17 +64,17 @@ func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (s
 	return "", false
 }
 
-func (f *SightFixture) Calls(route api.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
+func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
 	sent := func(path string) []string {
 		var values []string
-		for _, name := range api.PatternWildcards(route.Pattern) {
+		for _, name := range core.PatternWildcards(route.Pattern) {
 			values = append(values, f.Value(route, name, of))
 		}
 		return values
 	}
 	path := f.Path(route, of, false)
 	calls := []apitest.SightCall{{Target: path, Sent: sent(path)}}
-	if row, held := api.SightStatementsForTest[route.ProjectOf]; held && api.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == api.SightRowKindForTest(&row) {
+	if row, held := core.SightStatementsForTest[route.ProjectOf]; held && core.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == core.SightRowKindForTest(&row) {
 		short := f.Path(route, of, true)
 		calls = append(calls, apitest.SightCall{Target: short, Sent: append(sent(short), apitest.SightPrefix(f.Value(route, "id", of))), Short: true})
 	}
@@ -95,7 +96,7 @@ func (f *SightFixture) Calls(route api.ApiRouteForTest, of apitest.ProjectFixtur
 		}
 		calls = append(calls, apitest.SightCall{Target: path + "?" + query, Sent: values})
 	}
-	if route.ProjectOf == api.ProjectPathArtifactForTest && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
+	if route.ProjectOf == core.ProjectPathArtifactForTest && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
 		file := strings.Replace(path, of.Document, f.HiddenFile, 1)
 		values := sent(path)
 		for i, value := range values {
@@ -108,16 +109,16 @@ func (f *SightFixture) Calls(route api.ApiRouteForTest, of apitest.ProjectFixtur
 	return calls
 }
 
-func (f *SightFixture) MissingCall(route api.ApiRouteForTest, call apitest.SightCall) apitest.SightCall {
-	held := f.Value(route, api.SightRowValueOfForTest(api.SightStatementsForTest[route.ProjectOf]), f.Hidden)
+func (f *SightFixture) MissingCall(route core.ApiRouteForTest, call apitest.SightCall) apitest.SightCall {
+	held := f.Value(route, core.SightRowValueOfForTest(core.SightStatementsForTest[route.ProjectOf]), f.Hidden)
 	if call.File {
 		held = f.HiddenFile
 	}
 	absent := "00000000-0000-4000-8000-0000000000ff"
 	switch route.ProjectOf {
-	case api.ProjectPathIssueForTest:
+	case core.ProjectPathIssueForTest:
 		absent = apitest.SightHidden + "-1999999999"
-	case api.ProjectPathProjectForTest:
+	case core.ProjectPathProjectForTest:
 		absent = "ZNOPE"
 	}
 	missing := apitest.SightCall{Target: strings.Replace(call.Target, held, absent, 1)}
@@ -131,7 +132,7 @@ func (f *SightFixture) MissingCall(route api.ApiRouteForTest, call apitest.Sight
 	return missing
 }
 
-func (f *SightFixture) rowQueries(route api.ApiRouteForTest, of apitest.ProjectFixture) []string {
+func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.ProjectFixture) []string {
 	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]; held {
 		return []string{set}
 	}
@@ -139,7 +140,7 @@ func (f *SightFixture) rowQueries(route api.ApiRouteForTest, of apitest.ProjectF
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
 	case strings.HasSuffix(pattern, "/changes"):
-		if api.ApiRouteColumnsForTest(&route) {
+		if core.ApiRouteColumnsForTest(&route) {
 			return []string{"version_from=1&version_to=2"}
 		}
 		return []string{"version_from=1&version_to=2", "from=1&to=2"}
@@ -169,7 +170,7 @@ func (f *SightFixture) rowQueries(route api.ApiRouteForTest, of apitest.ProjectF
 	return nil
 }
 
-func (f *SightFixture) Serve(route api.ApiRouteForTest, call apitest.SightCall, login string) *httptest.ResponseRecorder {
+func (f *SightFixture) Serve(route core.ApiRouteForTest, call apitest.SightCall, login string) *httptest.ResponseRecorder {
 	var request *http.Request
 	key := ""
 	if route.Method == http.MethodGet {

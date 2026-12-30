@@ -11,14 +11,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
-var OpenAPIVersions = []api.ApiVersionForTest{api.ApiV1ForTest, api.ApiV2ForTest}
+var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
 
 var renderedOpenAPI = sync.OnceValues(api.RenderOpenAPI)
 
-func RenderOpenAPI(t testing.TB, version api.ApiVersionForTest) []byte {
+func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
 	t.Helper()
 	files, err := renderedOpenAPI()
 	if err != nil {
@@ -33,7 +34,7 @@ func RenderOpenAPI(t testing.TB, version api.ApiVersionForTest) []byte {
 	return nil
 }
 
-func ReadOpenAPI(t testing.TB, version api.ApiVersionForTest) ([]byte, apitest.OpenAPIDocumentForTest) {
+func ReadOpenAPI(t testing.TB, version core.ApiVersionForTest) ([]byte, apitest.OpenAPIDocumentForTest) {
 	t.Helper()
 	raw := RenderOpenAPI(t, version)
 	var document apitest.OpenAPIDocumentForTest
@@ -43,7 +44,7 @@ func ReadOpenAPI(t testing.TB, version api.ApiVersionForTest) ([]byte, apitest.O
 	return raw, document
 }
 
-func EachOpenAPIVersion(t *testing.T, check func(t *testing.T, version api.ApiVersionForTest)) {
+func EachOpenAPIVersion(t *testing.T, check func(t *testing.T, version core.ApiVersionForTest)) {
 	for _, version := range OpenAPIVersions {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { check(t, version) })
 	}
@@ -51,10 +52,10 @@ func EachOpenAPIVersion(t *testing.T, check func(t *testing.T, version api.ApiVe
 
 func ReadOpenAPITree(t testing.TB) (any, apitest.OpenAPIDocumentForTest) {
 	t.Helper()
-	return ReadOpenAPITreeOf(t, api.ApiV1ForTest)
+	return ReadOpenAPITreeOf(t, core.ApiV1ForTest)
 }
 
-func ReadOpenAPITreeOf(t testing.TB, version api.ApiVersionForTest) (any, apitest.OpenAPIDocumentForTest) {
+func ReadOpenAPITreeOf(t testing.TB, version core.ApiVersionForTest) (any, apitest.OpenAPIDocumentForTest) {
 	t.Helper()
 	raw, document := ReadOpenAPI(t, version)
 	var tree any
@@ -64,8 +65,8 @@ func ReadOpenAPITreeOf(t testing.TB, version api.ApiVersionForTest) (any, apites
 	return tree, document
 }
 
-var committedOpenAPIEntries = sync.OnceValues(func() (map[api.ApiVersionForTest][]byte, error) {
-	documents := make(map[api.ApiVersionForTest][]byte, len(OpenAPIVersions))
+var committedOpenAPIEntries = sync.OnceValues(func() (map[core.ApiVersionForTest][]byte, error) {
+	documents := make(map[core.ApiVersionForTest][]byte, len(OpenAPIVersions))
 	for _, version := range OpenAPIVersions {
 		path := filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIDocumentPathOfForTest(version)))
 		data, err := openapifiles.Read(path)
@@ -77,7 +78,7 @@ var committedOpenAPIEntries = sync.OnceValues(func() (map[api.ApiVersionForTest]
 	return documents, nil
 })
 
-func CommittedOpenAPIOf(t testing.TB, version api.ApiVersionForTest) []byte {
+func CommittedOpenAPIOf(t testing.TB, version core.ApiVersionForTest) []byte {
 	t.Helper()
 	documents, err := committedOpenAPIEntries()
 	if err != nil {

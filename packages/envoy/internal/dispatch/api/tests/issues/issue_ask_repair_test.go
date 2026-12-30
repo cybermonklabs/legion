@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -256,7 +257,7 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 
 	start := make(chan struct{})
 	var wait sync.WaitGroup
-	repairs := make([]api.IssueAskRepair, 2)
+	repairs := make([]core.IssueAskRepair, 2)
 	failures := make([]error, 2)
 	for index := range repairs {
 		wait.Add(1)
@@ -358,7 +359,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
 		}
-		if repair != (api.IssueAskRepair{}) {
+		if repair != (core.IssueAskRepair{}) {
 			t.Fatalf("%s = %+v, want nothing changed", pass.name, repair)
 		}
 		if got := documentWrites(t, f.Database, documents...); !reflect.DeepEqual(got, writes) {
@@ -425,7 +426,7 @@ func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 	logtest.SetDefault(t, &expireRepairOnFailure{Recorder: recorded, clock: fake, issue: unreadable})
 	deps := f.Deps
 	deps.Clock = fake
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: deps})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
 	since, retry := api.ServerRepairIssueAsksOnTickForTest(served, context.Background(), nil, nil)
 	if since == nil || !slices.Equal(retry, []string{unreadable, next.Key}) {
 		t.Fatalf("the expired pass returned since=%v retry=%v, want the refused and unvisited issues", since, retry)
@@ -518,7 +519,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 		<-loopDone
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block-index loop to index the closed issue's document, with no document owed (its indexed version and the count owed)", func() (string, bool) {
-		api.SignalForTest(wake)
+		core.SignalForTest(wake)
 		var indexed *int
 		var owed int
 		if err := f.Database.Pool.QueryRow(ctx, `

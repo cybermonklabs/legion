@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -100,7 +101,7 @@ type v1ConditionalReadRow struct {
 	otherReader string
 }
 
-func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []api.ApiRouteForTest) {
+func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRouteForTest) {
 	openAnAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way first?") }
 	openAnotherAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way next?") }
 	registerSecond := func(_ *testing.T, rig *v1ConditionalRig) {
@@ -168,11 +169,11 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []api.ApiRout
 			if row.seed != nil {
 				row.seed(t, rig)
 			}
-			index := slices.IndexFunc(routes, func(route api.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == row.route })
+			index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == row.route })
 			if index < 0 {
 				t.Fatalf("the server mounts no %s", row.route)
 			}
-			if route := routes[index]; route.Version != api.ApiV1ForTest || !api.ApiRouteTagsItsAnswersForTest(route) {
+			if route := routes[index]; route.Version != core.ApiV1ForTest || !core.ApiRouteTagsItsAnswersForTest(route) {
 				t.Fatalf("%s is no /api/v1 read the conditional-read layer serves, so the row reads no layer", row.route)
 			}
 			read := func(login string, gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {

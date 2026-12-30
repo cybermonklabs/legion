@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -56,7 +57,7 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 		answered <- response
 	}()
 	firstWrite := awaitNearCopyInsert(t, database)
-	end := fake.Now().Add(api.NearCopyRecordTimeoutForTest)
+	end := fake.Now().Add(core.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the refusal record's bound", end)
 	fake.Set(end)
 	awaitNearCopyInsertCancelled(t, database, firstWrite)
@@ -70,7 +71,7 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 	}
 	response := testwait.Receive(t, "the keyed create's answer once near_copy_checks is released", answered)
 	created := apitest.RequireCreatedIssue(t, response)
-	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != api.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: first.Key, Title: title}) {
+	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != core.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: first.Key, Title: title}) {
 		t.Fatalf("create %s's near_copy_check = %q, want the unrecorded refusal naming %s", created.Key, note, first.Key)
 	}
 	kept := response.Body.Bytes()

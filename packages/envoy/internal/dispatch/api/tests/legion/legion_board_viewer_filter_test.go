@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -86,8 +87,8 @@ func boardIssueNumbers(t *testing.T, handler http.Handler, login string) map[str
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s's GET of INFRA's board: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	board := apitest.DecodeBody[api.LegionBoardResponseForTest](t, response)
-	if board.Telemetry.State != api.TelemetryConfiguredForTest {
+	board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
+	if board.Telemetry.State != core.TelemetryConfiguredForTest {
 		t.Fatalf("%s's read of INFRA's board: telemetry state %q note %v, want configured", login, board.Telemetry.State, board.Telemetry.Note)
 	}
 	testserver.LegionCard(t, board, "INFRA-1")

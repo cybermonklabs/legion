@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,7 +38,7 @@ var callerIssuePlanMounts = []string{
 
 type callerMount struct {
 	method, pattern string
-	route           api.ApiRouteForTest
+	route           core.ApiRouteForTest
 	socket          bool
 	hook            bool
 }
@@ -59,7 +60,7 @@ func callerMounts(t *testing.T) []callerMount {
 	lifetime, end := context.WithCancel(context.Background())
 	defer end()
 	mux := &routing.RecordingMux{}
-	served := api.RegisterForTest(mux, lifetime, api.Deps{Docs: callerDocumentService{}})
+	served := api.RegisterForTest(mux, lifetime, core.Deps{Docs: callerDocumentService{}})
 	deployed := map[string]bool{}
 	for _, route := range api.ServerRoutesForTest(served) {
 		deployed[route.Method+" "+route.Pattern] = true
@@ -83,15 +84,15 @@ func callerMounts(t *testing.T) []callerMount {
 	return mounts
 }
 
-func (mount callerMount) rule() api.CallerRuleForTest {
+func (mount callerMount) rule() core.CallerRuleForTest {
 	if mount.socket {
-		return api.DeclaredSocketForTest(mount.pattern).Caller
+		return core.DeclaredSocketForTest(mount.pattern).Caller
 	}
 	return mount.route.Caller
 }
 
-func daemonRule(kind api.CallerKindForTest) bool {
-	return kind == api.CallerLegionDaemonForTest || kind == api.CallerRoleHolderDaemonForTest
+func daemonRule(kind core.CallerKindForTest) bool {
+	return kind == core.CallerLegionDaemonForTest || kind == core.CallerRoleHolderDaemonForTest
 }
 
 func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
@@ -102,7 +103,7 @@ func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
 		switch {
 		case daemonRule(kind):
 			daemon = append(daemon, mount.Name())
-		case kind == api.CallerIssuePlanForTest:
+		case kind == core.CallerIssuePlanForTest:
 			plans = append(plans, mount.Name())
 		}
 	}

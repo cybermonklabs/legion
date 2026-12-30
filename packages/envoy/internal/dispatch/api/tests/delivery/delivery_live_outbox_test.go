@@ -9,9 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -43,7 +43,7 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	`); err != nil {
 		t.Fatalf("leave a pending change as a crash between commit and drain leaves it: %v", err)
 	}
-	time.Sleep(4 * api.ViewQuietForTest)
+	time.Sleep(4 * core.ViewQuietForTest)
 	if woken := rig.Count(mark, recomputeOfView(t, frame)); woken != 0 {
 		t.Fatalf("the Legion board was recomputed %d times before any drain, so this test cannot tell what woke it", woken)
 	}
@@ -63,7 +63,7 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 		t.Errorf("%d changes are still pending after the boot's drain", left)
 	}
 	t.Logf("the pending change woke nothing until the boot's drain moved it; the board's recompute began %s after the drain (the hub waits %s of quiet before a recompute)",
-		woke.Round(time.Millisecond), api.ViewQuietForTest)
+		woke.Round(time.Millisecond), core.ViewQuietForTest)
 }
 
 // TestTheHubDrainsBeforeItReadsTheLog: a Legion facts write leaves its change row in
@@ -79,8 +79,8 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 // leaves the row in delivery_changes_pending and recomputes nothing.
 func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewHubRig(t, func(hub *api.DeliveryHubForTest) {
-		(*api.DeliveryHubDialForTest(hub)) = func(context.Context) (*pgx.Conn, error) { return nil, context.DeadlineExceeded }
+	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) {
+		(*core.DeliveryHubDialForTest(hub)) = func(context.Context) (*pgx.Conn, error) { return nil, context.DeadlineExceeded }
 	})
 	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
 	apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
@@ -107,7 +107,7 @@ func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 	}
 
 	mark := rig.Mark()
-	api.DeliveryHubCatchUpNowForTest(rig.Hub)
+	core.DeliveryHubCatchUpNowForTest(rig.Hub)
 
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from delivery_changes_pending`).Scan(&pending); err != nil {
 		t.Fatalf("count pending changes after the hub woke: %v", err)

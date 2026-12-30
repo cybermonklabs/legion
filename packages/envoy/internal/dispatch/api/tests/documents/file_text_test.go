@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
@@ -59,7 +60,7 @@ func requireFileTextState(t *testing.T, database *store.Store, what, artifactID 
 	case row.number != number || row.state != state:
 		t.Fatalf("%s's file_text row is version %d in state %s, want version %d in state %s", what, row.number, row.state, number, state)
 	case state == "text" && (row.text == nil || *row.text != text):
-		t.Fatalf("%s's file_text row holds %d bytes of text, want the %d bytes of its file text", what, len(api.DerefForTest(row.text)), len(text))
+		t.Fatalf("%s's file_text row holds %d bytes of text, want the %d bytes of its file text", what, len(core.DerefForTest(row.text)), len(text))
 	case state != "text" && row.text != nil:
 		t.Fatalf("%s's file_text row in state %s holds %d bytes of text, want none", what, state, len(*row.text))
 	}

@@ -14,7 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -47,7 +48,7 @@ func TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
-			testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), otherRepo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), otherRepo)
 			const gate = ":::plan_task{#gate}\nReview the remaining work.\n:::\n"
 			const mayCancel = ":::plan_task{#obsolete}\nOriginal implementation.\n:::\n\n" + gate
 			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", mayCancel, gate)

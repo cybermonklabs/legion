@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -68,15 +69,15 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := testserver.ReadBM25ForTest(ctx, tx, *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: c.q, Limit: api.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
+		read, err := testserver.ReadBM25ForTest(ctx, tx, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: c.q, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
 		_ = tx.Rollback(ctx)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
 		var titled []string
-		for i := range api.SearchBM25ReadIdsForTest(&read) {
-			if api.SearchBM25ReadListsForTest(&read)[i] == api.SearchListTitleForTest {
-				titled = append(titled, api.SearchBM25ReadKindsForTest(&read)[i]+"/"+api.SearchBM25ReadIdsForTest(&read)[i])
+		for i := range core.SearchBM25ReadIdsForTest(&read) {
+			if core.SearchBM25ReadListsForTest(&read)[i] == core.SearchListTitleForTest {
+				titled = append(titled, core.SearchBM25ReadKindsForTest(&read)[i]+"/"+core.SearchBM25ReadIdsForTest(&read)[i])
 			}
 		}
 		if !slices.Contains(titled, "issue/"+c.key) {
@@ -103,12 +104,12 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		q      string
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
-		parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: c.q, Kinds: issues, Limit: api.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: c.q, Kinds: issues, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 		text, path := bm25ReadOf(t, database, parameters)
 		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
-		for _, list := range api.SearchBM25ReadListsForTest(&read) {
-			if list == api.SearchListTitleForTest {
+		for _, list := range core.SearchBM25ReadListsForTest(&read) {
+			if list == core.SearchListTitleForTest {
 				titled++
 			}
 		}
@@ -133,7 +134,7 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	tb.Helper()
 	var read, heldBack float64
 	for _, scan := range explaintest.ScanReads(tb, plan) {
-		if scan.Relation != "search_items" || (scan.Node.Type != "Tid Scan" && !strings.HasPrefix(scan.Node.Index, api.SearchBM25NameIndexForTest)) {
+		if scan.Relation != "search_items" || (scan.Node.Type != "Tid Scan" && !strings.HasPrefix(scan.Node.Index, core.SearchBM25NameIndexForTest)) {
 			continue
 		}
 		read += scan.RowsRead
@@ -150,20 +151,20 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-func rankedTitleScansAlone(t testing.TB, read string, parameters api.SearchParametersForTest) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters core.SearchParametersForTest) string {
 	t.Helper()
-	window := api.SearchSinceForTest
-	if (*api.SearchParametersUntilForTest(&parameters)) != nil {
-		window = api.SearchUntilForTest
+	window := core.SearchSinceForTest
+	if (*core.SearchParametersUntilForTest(&parameters)) != nil {
+		window = core.SearchUntilForTest
 	}
-	few, ranked := api.SearchBM25TitleTestsForTest(api.SearchBM25NameQueryForTest(api.SearchBM25ReadParamsForTest(window)))
+	few, ranked := core.SearchBM25TitleTestsForTest(core.SearchBM25NameQueryForTest(core.SearchBM25ReadParamsForTest(window)))
 	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
 		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
 	}
 	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
 }
 
-func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path api.SearchBM25PathForTest, parameters api.SearchParametersForTest) api.SearchBM25ReadForTest {
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path core.SearchBM25PathForTest, parameters core.SearchParametersForTest) core.SearchBM25ReadForTest {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -171,28 +172,28 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := api.ReadSearchEngineForTest(ctx, tx, (*api.SearchParametersTextForTest(&parameters)))
+	engine, err := core.ReadSearchEngineForTest(ctx, tx, (*core.SearchParametersTextForTest(&parameters)))
 	if err != nil {
-		t.Fatalf("read %q: %v", (*api.SearchParametersTextForTest(&parameters)), err)
+		t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	if _, err := tx.Exec(ctx, api.SearchBM25ReadPlanSettingsForTest); err != nil {
-		t.Fatalf("%s: %v", api.SearchBM25ReadPlanSettingsForTest, err)
+	if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
+		t.Fatalf("%s: %v", core.SearchBM25ReadPlanSettingsForTest, err)
 	}
-	_, names := api.SearchParametersBm25ReadForTest(parameters, path)
-	rows, err := tx.Query(ctx, read, api.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
+	_, names := core.SearchParametersBm25ReadForTest(parameters, path)
+	rows, err := tx.Query(ctx, read, core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", (*api.SearchParametersTextForTest(&parameters)), err)
+		t.Fatalf("run the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	answer, err := api.ScanBM25ReadForTest(rows, engine)
+	answer, err := core.ScanBM25ReadForTest(rows, engine)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", (*api.SearchParametersTextForTest(&parameters)), err)
+		t.Fatalf("run the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
 	return answer
 }
 
 func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filter string) string) string {
 	tb.Helper()
-	filter := api.SearchBM25OwnerFilterForTest(api.SearchOneProjectForTest, api.SearchParamForTest(api.SearchBM25ParamsViewerOfForTest(api.SearchBM25ReadParamsForTest(api.SearchSinceForTest))))
+	filter := core.SearchBM25OwnerFilterForTest(core.SearchOneProjectForTest, core.SearchParamForTest(core.SearchBM25ParamsViewerOfForTest(core.SearchBM25ReadParamsForTest(core.SearchSinceForTest))))
 	if !strings.Contains(read, filter) {
 		tb.Fatal("the BM25 read holds no owner filter to replace")
 	}
@@ -206,6 +207,6 @@ func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filte
 func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {
 	tb.Helper()
 	return bm25ReadReplacingOwnerFilter(tb, read, func(string) string {
-		return "($2::text is not null and " + api.SearchParamForTest(api.SearchBM25ParamsViewerOfForTest(api.SearchBM25ReadParamsForTest(api.SearchSinceForTest))) + "::text is not null)"
+		return "($2::text is not null and " + core.SearchParamForTest(core.SearchBM25ParamsViewerOfForTest(core.SearchBM25ReadParamsForTest(core.SearchSinceForTest))) + "::text is not null)"
 	})
 }

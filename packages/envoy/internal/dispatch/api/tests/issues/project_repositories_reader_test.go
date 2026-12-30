@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // A verified service-account token is held to the routes of the list that names it whenever any
@@ -27,33 +28,33 @@ func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 	const (
 		reader  = "system:serviceaccount:cipher:cipherd"
 		account = "system:serviceaccount:dispatch:envoy-broker"
-		readers = api.ServiceListProjectRepositoryReadersForTest
-		access  = api.ServiceListAccessAccountsForTest
-		other   = api.ServiceListNoneForTest
+		readers = core.ServiceListProjectRepositoryReadersForTest
+		access  = core.ServiceListAccessAccountsForTest
+		other   = core.ServiceListNoneForTest
 	)
-	lists := func(readerEntries, accountEntries []api.ServiceSubject) api.ServiceSubjectListsForTest {
-		return api.ServiceSubjectListsForTest{readers: *api.NewServiceSubjectListForTest(api.ServiceSubjectListFieldsForTest{Entries: readerEntries}), access: *api.NewServiceSubjectListForTest(api.ServiceSubjectListFieldsForTest{Entries: accountEntries})}
+	lists := func(readerEntries, accountEntries []core.ServiceSubject) core.ServiceSubjectListsForTest {
+		return core.ServiceSubjectListsForTest{readers: *core.NewServiceSubjectListForTest(core.ServiceSubjectListFieldsForTest{Entries: readerEntries}), access: *core.NewServiceSubjectListForTest(core.ServiceSubjectListFieldsForTest{Entries: accountEntries})}
 	}
 	for _, c := range []struct {
 		name              string
-		readers, accounts []api.ServiceSubject
+		readers, accounts []core.ServiceSubject
 		issuer, subject   string
-		route             api.ServiceListForTest
+		route             core.ServiceListForTest
 		served            bool
 	}{
 		{"no list, one bare issuer: every route", nil, nil, "", account, other, true},
 		{"no list, a named issuer: no route", nil, nil, "dispatch", account, other, false},
-		{"a listed reader at its route", []api.ServiceSubject{{Subject: reader}}, nil, "", reader, readers, true},
-		{"a listed reader at another route", []api.ServiceSubject{{Subject: reader}}, nil, "", reader, other, false},
-		{"an access account with no reader listed, at its route", nil, []api.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, access, true},
-		{"an access account with no reader listed, at another route", nil, []api.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, other, false},
-		{"an access account with no reader listed, at the readers' route", nil, []api.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, readers, false},
-		{"an unlisted subject of the one bare issuer while only accounts are listed", nil, []api.ServiceSubject{{Subject: account}}, "", reader, other, false},
-		{"the access account from another issuer, at its route", nil, []api.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "cipher", account, access, false},
+		{"a listed reader at its route", []core.ServiceSubject{{Subject: reader}}, nil, "", reader, readers, true},
+		{"a listed reader at another route", []core.ServiceSubject{{Subject: reader}}, nil, "", reader, other, false},
+		{"an access account with no reader listed, at its route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, access, true},
+		{"an access account with no reader listed, at another route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, other, false},
+		{"an access account with no reader listed, at the readers' route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, readers, false},
+		{"an unlisted subject of the one bare issuer while only accounts are listed", nil, []core.ServiceSubject{{Subject: account}}, "", reader, other, false},
+		{"the access account from another issuer, at its route", nil, []core.ServiceSubject{{Issuer: "dispatch", Subject: account}}, "cipher", account, access, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if got := api.ServesServiceTokenForTest(c.route, lists(c.readers, c.accounts), c.issuer, c.subject); got != c.served {
+			if got := core.ServesServiceTokenForTest(c.route, lists(c.readers, c.accounts), c.issuer, c.subject); got != c.served {
 				t.Errorf("servesServiceToken(%d, %s/%s) = %t, want %t", c.route, c.issuer, c.subject, got, c.served)
 			}
 		})
@@ -104,8 +105,8 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		TestHooks: true, Oidc: issuer.Verifier(t),
-		ProjectRepositoryReaders: []api.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}},
-		AccessAccounts:           []api.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
+		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}},
+		AccessAccounts:           []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
 	})
 	apitest.CreateTestProject(t, handler, "SEEN")
 	testserver.SeedMember(t, database, deps, apitest.AccessFull, "full", "")
@@ -152,7 +153,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					continue
 				}
 				refused++
-				if want, _, _ := api.CodePairForTest(route.Version, apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
+				if want, _, _ := core.CodePairForTest(route.Version, apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, apitest.FirstLine(response.Body.String()), want)
 				}
 			}

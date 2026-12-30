@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -206,7 +206,7 @@ func TestALegionBoardProjectsHiddenIssueReferencesInItsOwnSnapshot(t *testing.T)
 			if strings.Contains(response.Body.String(), hidden) || !strings.Contains(response.Body.String(), visible) {
 				t.Errorf("board must retain %s and omit %s: %s", visible, hidden, response.Body)
 			}
-			board := apitest.DecodeBody[api.LegionBoardResponseForTest](t, response)
+			board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
 			if board.Header.SlotsInUse != 0 || board.Header.Trees != 0 || board.Header.QueueLength != 1 {
 				t.Errorf("visible board header = %+v, want no hidden slots or trees and one queued card", board.Header)
 			}

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -138,13 +139,13 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 							} else if response.Code != http.StatusOK {
 								t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 							}
-							var rows []api.SubscriberForTest
+							var rows []core.SubscriberForTest
 							switch {
 							case !listener.filters:
 							case version == "v2":
-								rows = apitest.DecodeBody[api.PageForTest[api.SubscriberForTest]](t, response).Items
+								rows = apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response).Items
 							default:
-								rows = apitest.DecodeBody[[]api.SubscriberForTest](t, response)
+								rows = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
 							}
 							counts := map[string]int{}
 							for _, row := range rows {
@@ -205,14 +206,14 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
 	})
 	listener.LastSeen = map[string]int64{"live": 1700000100000, "known_dead": 1700000200000}
-	s := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(envoyURL)}})
+	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(envoyURL)}})
 
 	response := httptest.NewRecorder()
 	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), api.IssueSubscriberBaseForTest("TEST-1"))
 	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	got := make(map[string]api.SubscriberForTest, len(rows))
+	got := make(map[string]core.SubscriberForTest, len(rows))
 	for _, row := range rows {
 		got[row.SessionID] = row
 	}
@@ -251,11 +252,11 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
 	sessionsOf := func(t *testing.T, response *httptest.ResponseRecorder, v2 bool) []string {
 		t.Helper()
-		rows := []api.SubscriberForTest(nil)
+		rows := []core.SubscriberForTest(nil)
 		if v2 {
-			rows = apitest.DecodeBody[api.PageForTest[api.SubscriberForTest]](t, response).Items
+			rows = apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response).Items
 		} else {
-			rows = apitest.DecodeBody[[]api.SubscriberForTest](t, response)
+			rows = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
 		}
 		sessions := make([]string, 0, len(rows))
 		for _, row := range rows {
@@ -465,14 +466,14 @@ func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
 
 type unsubscribePlace struct {
 	name, path             string
-	own                    api.OwnerForTest
+	own                    core.OwnerForTest
 	topic, second, broader string
 }
 
 type unsubscribeRig struct {
 	handler  http.Handler
 	database *store.Store
-	deps     api.Deps
+	deps     core.Deps
 	listener *apitest.FakeListener
 	places   []unsubscribePlace
 }
@@ -492,12 +493,12 @@ func unsubscribePlaces(key string, document model.Artifact) []unsubscribePlace {
 	var places []unsubscribePlace
 	for _, version := range []string{"v1", "v2"} {
 		places = append(places, unsubscribePlace{
-			name: version + " issue", path: "/api/" + version + "/issues/" + key + "/subscribers", own: api.IssueOwnerForTest(key),
+			name: version + " issue", path: "/api/" + version + "/issues/" + key + "/subscribers", own: core.IssueOwnerForTest(key),
 			topic: api.IssueSubscriberBaseForTest(key) + ".>", second: "notifications.dispatch.issue." + document.Project + "." + key + ".>",
 			broader: "notifications.dispatch.issue." + document.Project + ".>",
 		}, unsubscribePlace{
 			name: version + " document", path: "/api/" + version + "/artifacts/" + document.ID + "/subscribers",
-			own: api.DocumentOwnerForTest(document.ID), topic: documentBase + ".>", second: documentBase,
+			own: core.DocumentOwnerForTest(document.ID), topic: documentBase + ".>", second: documentBase,
 			broader: "notifications.dispatch.document." + document.Project + ".>",
 		})
 	}
@@ -539,26 +540,26 @@ func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session st
 	return apitest.DispatchRequest(t, rig.handler, http.MethodDelete, place.path+"/"+session, nil, "alice")
 }
 
-func (rig unsubscribeRig) Rows(t *testing.T, place unsubscribePlace) []api.SubscriberForTest {
+func (rig unsubscribeRig) Rows(t *testing.T, place unsubscribePlace) []core.SubscriberForTest {
 	t.Helper()
 	return rig.rowsAs(t, place, "alice")
 }
 
-func (rig unsubscribeRig) rowsAs(t *testing.T, place unsubscribePlace, reader string) []api.SubscriberForTest {
+func (rig unsubscribeRig) rowsAs(t *testing.T, place unsubscribePlace, reader string) []core.SubscriberForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, reader)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the subscribers of the %s: status=%d body=%s", place.name, response.Code, response.Body.String())
 	}
 	if strings.HasPrefix(place.path, "/api/v2/") {
-		return apitest.DecodeBody[api.PageForTest[api.SubscriberForTest]](t, response).Items
+		return apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response).Items
 	}
-	return apitest.DecodeBody[[]api.SubscriberForTest](t, response)
+	return apitest.DecodeBody[[]core.SubscriberForTest](t, response)
 }
 
-func (rig unsubscribeRig) rowsOf(t *testing.T, place unsubscribePlace, session string) []api.SubscriberForTest {
+func (rig unsubscribeRig) rowsOf(t *testing.T, place unsubscribePlace, session string) []core.SubscriberForTest {
 	t.Helper()
-	return slices.DeleteFunc(rig.Rows(t, place), func(row api.SubscriberForTest) bool { return row.SessionID != session })
+	return slices.DeleteFunc(rig.Rows(t, place), func(row core.SubscriberForTest) bool { return row.SessionID != session })
 }
 
 type subscriptionEvent struct {
@@ -569,7 +570,7 @@ type subscriptionEvent struct {
 
 func (rig unsubscribeRig) Stored(t *testing.T, place unsubscribePlace, session string) []subscriptionEvent {
 	t.Helper()
-	column, value, err := api.SubscriptionOwnerColumnForTest(place.own)
+	column, value, err := core.SubscriptionOwnerColumnForTest(place.own)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +660,7 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 			if left := rig.follows(session); !slices.Equal(left, []string{"notifications.agent." + session}) {
 				t.Fatalf("the listener's record holds %v, want only the session's own subject", left)
 			}
-			want := []api.SubscriberForTest{{
+			want := []core.SubscriberForTest{{
 				SessionID: session, Title: "planner", Live: true, State: envoy.StateLive, LastSeen: 200,
 				Topics: []string{place.topic}, Removable: true, UnsubscribeRequested: true,
 			}}
@@ -715,14 +716,14 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 	rig.Follow("ses_leaving", topics...)
 	for _, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
-			row := func(session string, lastSeen int64) api.SubscriberForTest {
-				return api.SubscriberForTest{
+			row := func(session string, lastSeen int64) core.SubscriberForTest {
+				return core.SubscriberForTest{
 					SessionID: session, Topics: []string{place.topic, place.second}, LastSeen: lastSeen,
 					Removable: true, UnsubscribeRequested: true,
 				}
 			}
-			listed := func(session string, lastSeen int64, requested bool) api.SubscriberForTest {
-				return api.SubscriberForTest{
+			listed := func(session string, lastSeen int64, requested bool) core.SubscriberForTest {
+				return core.SubscriberForTest{
 					SessionID: session, Topics: []string{place.topic}, LastSeen: lastSeen, Removable: true, UnsubscribeRequested: requested,
 				}
 			}
@@ -733,11 +734,11 @@ func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
 			registered.Title, registered.State, registered.Live = "Private plan", envoy.StateLive, true
 			stopped.Title, stopped.State = "Private report", envoy.StateStopped
 			seen.Title, seen.State, seen.Live = "Public plan", envoy.StateLive, true
-			if rows, want := rig.rowsAs(t, place, "alice"), []api.SubscriberForTest{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
+			if rows, want := rig.rowsAs(t, place, "alice"), []core.SubscriberForTest{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
 				t.Errorf("a member of the private project reads %+v, want %+v", rows, want)
 			}
 			asked := newest.UnixMilli()
-			hidden := []api.SubscriberForTest{
+			hidden := []core.SubscriberForTest{
 				listed("ses_leaving", asked, true), row("ses_registered", asked), row("ses_stopped", asked), seen, listed("ses_following", 0, false),
 			}
 			if rows := rig.rowsAs(t, place, "bob"); !reflect.DeepEqual(rows, hidden) {
@@ -932,7 +933,7 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 							return
 						}
 						answer := row.answers[answered-1]
-						api.WriteJSON(w, answer.status, map[string]any{"session_id": session, "topics": answer.topics})
+						core.WriteJSON(w, answer.status, map[string]any{"session_id": session, "topics": answer.topics})
 					})
 					pressed := rig.press(t, place, session)
 					rig.answerInterest(nil)
@@ -1113,7 +1114,7 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 func (rig unsubscribeRig) appendReport(t *testing.T, tx pgx.Tx, place unsubscribePlace, session string, requestID int64) {
 	t.Helper()
 	program := model.Actor{Kind: "session", ID: session}
-	if _, err := rig.deps.Events.Append(context.Background(), tx, api.OwnerEventForTest(place.own, "subscription.removed", program, api.SubscriptionRemovedPayloadForTest{
+	if _, err := rig.deps.Events.Append(context.Background(), tx, core.OwnerEventForTest(place.own, "subscription.removed", program, core.SubscriptionRemovedPayloadForTest{
 		SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: requestID, Reported: true,
 	})); err != nil {
 		t.Fatalf("append the report: %v", err)
@@ -1188,7 +1189,7 @@ func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 			capabilities: contracts.WebCapabilityDocumentDelete + ", " + webcaps.UnsubscribeRequest,
 		},
 		{name: "a caller that names no page"},
-		{name: "a caller that names no page and prefers the recipients", prefer: api.RecipientPreference},
+		{name: "a caller that names no page and prefers the recipients", prefer: core.RecipientPreference},
 	} {
 		for index, place := range rig.places {
 			t.Run(sender.name+"/"+place.name, func(t *testing.T) {
@@ -1303,7 +1304,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	rig.Follow("ses_listed", topics...)
 	rig.Follow("ses_wide", broader...)
 	rig.Follow("ses_both", slices.Concat(topics, broader)...)
-	readsOf := func(t *testing.T, place unsubscribePlace) ([]api.SubscriberForTest, []string, [][]string) {
+	readsOf := func(t *testing.T, place unsubscribePlace) ([]core.SubscriberForTest, []string, [][]string) {
 		t.Helper()
 		rig.listener.Mu.Lock()
 		rig.listener.Requests = nil
@@ -1347,8 +1348,8 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	}
 	for _, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
-			live := func(id, title string, lastSeen int64, topics ...string) api.SubscriberForTest {
-				return api.SubscriberForTest{
+			live := func(id, title string, lastSeen int64, topics ...string) core.SubscriberForTest {
+				return core.SubscriberForTest{
 					SessionID: id, Title: title, Live: true, State: envoy.StateLive, LastSeen: lastSeen, Topics: topics,
 					Removable: true, UnsubscribeRequested: true,
 				}
@@ -1359,7 +1360,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 			wide.Via = place.broader
 			both := live("ses_both", "Both", 100, place.topic, place.broader)
 			both.Via = place.broader
-			want := []api.SubscriberForTest{
+			want := []core.SubscriberForTest{
 				follower,
 				live("ses_working", "Working", 500, place.topic, place.second),
 				live("ses_listed", "Listed", 400, place.topic),
@@ -1612,7 +1613,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 				t.Fatalf("begin the holder of the owner's lock: %v", err)
 			}
 			defer func() { _ = holder.Rollback(ctx) }()
-			if err := rig.deps.Events.LockOwners(ctx, holder, api.OwnerEventForTest(place.own, "", model.Actor{}, nil)); err != nil {
+			if err := rig.deps.Events.LockOwners(ctx, holder, core.OwnerEventForTest(place.own, "", model.Actor{}, nil)); err != nil {
 				t.Fatalf("take the owner's lock: %v", err)
 			}
 			answered := make(chan *httptest.ResponseRecorder, 2)
@@ -1673,7 +1674,7 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 			t.Fatalf("begin the read by %s: %v", read.column, err)
 		}
 		recorded := &explaintest.RecordedTx{Tx: tx}
-		if _, err := api.UnsubscribeRequestsForTest(ctx, recorded, read.column, read.value); err != nil {
+		if _, err := core.UnsubscribeRequestsForTest(ctx, recorded, read.column, read.value); err != nil {
 			t.Fatalf("read the requests by %s: %v", read.column, err)
 		}
 		if err := tx.Rollback(ctx); err != nil {
@@ -1801,7 +1802,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 				response := refusal.send(t, http.MethodDelete, place.path+"/"+session)
 				challenge := ""
 				if refusal.code == apicode.OAuthScopeRequired {
-					challenge = api.InsufficientScopeChallengeForTest(model.ScopePerson)
+					challenge = core.InsufficientScopeChallengeForTest(model.ScopePerson)
 				}
 				code, words := testserver.RefusalOf(t, response)
 				if response.Code != refusal.code.Status() || code != refusal.code.Name() || words != refusal.words ||
@@ -2072,7 +2073,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		base := "/api/" + own.version + "/issues/" + key + "/subscribers/"
 		refused := removeAs(own.session, base+own.other)
 		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
-			refused.Header().Get("WWW-Authenticate") != api.InsufficientScopeChallengeForTest(model.ScopePerson) {
+			refused.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopePerson) {
 			t.Fatalf("%s removing %s's subscription on %s: status=%d challenge=%q body=%s, want 403 OAUTH_SCOPE_REQUIRED naming the person scope",
 				own.session, own.other, own.version, refused.Code, refused.Header().Get("WWW-Authenticate"), refused.Body.String())
 		}
@@ -2391,11 +2392,11 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 
 	user := model.Actor{Kind: "user", ID: "alice"}
 	for _, item := range []struct {
-		own   api.OwnerForTest
+		own   core.OwnerForTest
 		topic string
 	}{
-		{api.IssueOwnerForTest(key), issueTopic},
-		{api.DocumentOwnerForTest(document.ID), docTopic},
+		{core.IssueOwnerForTest(key), issueTopic},
+		{core.DocumentOwnerForTest(document.ID), docTopic},
 	} {
 		_ = testserver.SeedUnsubscribeEvent(t, database, item.own, "subscription.removed", user, map[string]any{
 			"session_id": "open-session", "by": user, "topics": []string{item.topic},
@@ -2699,10 +2700,10 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 			}
-			var answered []api.SubscriberForTest
+			var answered []core.SubscriberForTest
 			if target == crowded {
-				answered = apitest.DecodeBody[[]api.SubscriberForTest](t, response)
-			} else if onePage := apitest.DecodeBody[api.PageForTest[api.SubscriberForTest]](t, response); onePage.Total != crowd {
+				answered = apitest.DecodeBody[[]core.SubscriberForTest](t, response)
+			} else if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); onePage.Total != crowd {
 				t.Errorf("GET %s answers a total of %d, want %d", target, onePage.Total, crowd)
 			} else {
 				answered = onePage.Items
@@ -2731,7 +2732,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 				t.Errorf("GET %s answers %q, want []", target, response.Body.String())
 			}
 		default:
-			if onePage := apitest.DecodeBody[api.PageForTest[api.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
+			if onePage := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response); len(onePage.Items) != 0 || onePage.Total != 0 {
 				t.Errorf("GET %s answers %+v, want no item", target, onePage)
 			}
 		}

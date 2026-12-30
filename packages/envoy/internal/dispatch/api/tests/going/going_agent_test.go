@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -102,7 +103,7 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"answer":{"type":"noul","noul":0.9}},"usage":{"input_tokens":12,"output_tokens":1}}`))
 	}))
 	testcleanup.Add(t, provider.Close)
-	api.ServerDepsForTest(served).Decider = api.NewDeciderForTest(api.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+	api.ServerDepsForTest(served).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
@@ -174,7 +175,7 @@ func TestAgentDecisionStopsInFlight(t *testing.T) {
 		close(canceled)
 	}))
 	testcleanup.Add(t, provider.Close)
-	api.ServerDepsForTest(served).Decider = api.NewDeciderForTest(api.DeciderFieldsForTest{Timeout: 30 * time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+	api.ServerDepsForTest(served).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: 30 * time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
@@ -357,7 +358,7 @@ func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
 		_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"a":{"type":"noul","noul":0.9},"b":{"type":"noul","noul":0.8}},"usage":{"input_tokens":12,"output_tokens":2}}`))
 	}))
 	testcleanup.Add(t, provider.Close)
-	api.ServerDepsForTest(served).Decider = api.NewDeciderForTest(api.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+	api.ServerDepsForTest(served).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
@@ -505,7 +506,7 @@ func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
 				_, _ = w.Write([]byte(`{"model":"jev-test","answers":{"fixture":{"type":"noul","noul":0.9}},"usage":{"input_tokens":1,"output_tokens":1}}`))
 			}))
 			testcleanup.Add(t, provider.Close)
-			api.ServerDepsForTest(served).Decider = api.NewDeciderForTest(api.DeciderFieldsForTest{Timeout: 5 * time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+			api.ServerDepsForTest(served).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: 5 * time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 				Kind: agentloop.SystemOne, BaseURL: provider.URL, Token: func(ctx context.Context) (string, error) {
 					if revokeAt == "credential-read" {
 						return "fixture", revoke(ctx)
@@ -752,7 +753,7 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 	}
 }
 
-func assertAgentClaimEnded(t *testing.T, listener *api.AgentListener, run, instance, state string) {
+func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, instance, state string) {
 	t.Helper()
 	ctx := t.Context()
 	var persisted string
@@ -768,7 +769,7 @@ func assertAgentClaimEnded(t *testing.T, listener *api.AgentListener, run, insta
 		t.Fatalf("refused claim persisted state=%q finished=%t released=%t end_frames=%d; want %q, finished, released, and one end frame",
 			persisted, finished, released, frames, state)
 	}
-	if got, err := api.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
+	if got, err := core.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
 		t.Fatalf("terminal run was reclaimable: %+v %v", got, err)
 	}
 }
@@ -920,7 +921,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
 		snapshot := read(t)
-		var initial api.GoingRosterForTest
+		var initial core.GoingRosterForTest
 		if err := json.Unmarshal([]byte(snapshot), &initial); err != nil || initial.Total != 51 || len(initial.Sessions) != 50 || !strings.Contains(snapshot, issue) {
 			t.Fatalf("initial capped roster: total=%d returned=%d contains claim=%t error=%v",
 				initial.Total, len(initial.Sessions), strings.Contains(snapshot, issue), err)
@@ -940,7 +941,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
 		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/agents", nil, "alice")
-		var public []api.AgentResponseForTest
+		var public []core.AgentResponseForTest
 		if err := json.Unmarshal(live.Body.Bytes(), &public); live.Code != http.StatusOK || err != nil ||
 			len(public) != 51 || public[49].SessionID != "ses-second" || public[50].SessionID != "ses-first" {
 			t.Fatalf("heartbeat did not cross the public roster's command-bar cap: status=%d rows=%d err=%v", live.Code, len(public), err)

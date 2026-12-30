@@ -14,7 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,7 +161,7 @@ func TestAPersonsPodLoginNamesItsPersonOnV2(t *testing.T) {
 		t.Fatalf("GET /api/v2/machine-logins answered %d %s, want 200", response.Code, response.Body.String())
 	}
 	persons := map[any]any{}
-	for _, login := range apitest.DecodeBody[api.PageForTest[map[string]any]](t, response).Items {
+	for _, login := range apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items {
 		person, named := login["person"]
 		if !named {
 			t.Errorf("GET /api/v2/machine-logins answered a login with no person: %v", login)
@@ -242,7 +243,7 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 				t.Helper()
 				sending := tour.Request(t, route, read.request, "")
 				if trees {
-					sending.Header.Set(api.DisplayTreesHeaderForTest, "1")
+					sending.Header.Set(core.DisplayTreesHeaderForTest, "1")
 				}
 				response := tour.Serve(sending)
 				if response.Code != http.StatusOK {
@@ -295,13 +296,13 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 		list := func(query url.Values) []listedHandoff {
 			t.Helper()
 			sending := tour.Request(t, route, testserver.TourRequest{Path: map[string]string{"key": issue.Key}, Query: query, As: alice}, "")
-			sending.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			sending.Header.Set(core.DisplayTreesHeaderForTest, "1")
 			response := tour.Serve(sending)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s?%s answered %d %s, want 200", route.Pattern, query.Encode(), response.Code, response.Body.String())
 			}
 			contract.Hold(t, route, response)
-			return apitest.DecodeBody[api.PageForTest[listedHandoff]](t, response).Items
+			return apitest.DecodeBody[core.PageForTest[listedHandoff]](t, response).Items
 		}
 
 		listed := map[string]bool{}

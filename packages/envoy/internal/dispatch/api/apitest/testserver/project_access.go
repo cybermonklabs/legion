@@ -11,7 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,7 +21,7 @@ import (
 type AccessFixture struct {
 	Handler  http.Handler
 	Database *store.Store
-	Deps     api.Deps
+	Deps     core.Deps
 }
 
 func NewAccessFixture(t *testing.T, options TestServerOptions) AccessFixture {

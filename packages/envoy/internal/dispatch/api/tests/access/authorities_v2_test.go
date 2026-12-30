@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -47,28 +48,28 @@ type widgetIssueMark struct {
 func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	person, approve := api.RouteScopeSetForTest{model.ScopePerson}, api.RouteScopeSetForTest{model.ScopePerson, model.ScopeApprove}
+	person, approve := core.RouteScopeSetForTest{model.ScopePerson}, core.RouteScopeSetForTest{model.ScopePerson, model.ScopeApprove}
 
 	transition := testserver.MadeUpRow()
-	transition.Versions, transition.Method, transition.Pattern, transition.Kind = api.OnlyV2ForTest, http.MethodPut, "/widgets/{id}/state", api.KindStateForTest
-	transition.Scope = api.ScopeDeploymentForTest
-	transition.Body = api.RequestBodyForTest{Kind: api.BodyStateUnionForTest, Arms: map[string]any{
+	transition.Versions, transition.Method, transition.Pattern, transition.Kind = core.OnlyV2ForTest, http.MethodPut, "/widgets/{id}/state", core.KindStateForTest
+	transition.Scope = core.ScopeDeploymentForTest
+	transition.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{
 		"resolved": apitest.WidgetResolved{}, "accepted": widgetAccepted{}, "approved": widgetApproved{},
 	}}
-	transition.Authorities = []api.AuthorityRuleForTest{
-		{Where: api.AuthorityWhereForTest{In: api.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person},
-		{Where: api.AuthorityWhereForTest{In: api.PartBodyForTest, Name: "state"}, Value: "approved", Scopes: approve},
+	transition.Authorities = []core.AuthorityRuleForTest{
+		{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person},
+		{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "approved", Scopes: approve},
 	}
 	change := testserver.MadeUpRow()
-	change.Versions, change.Method, change.Pattern, change.Kind = api.OnlyV2ForTest, http.MethodPatch, "/widgets/{id}", api.KindItemForTest
-	change.Scope = api.ScopeDeploymentForTest
-	change.Body = api.RequestBodyForTest{Kind: api.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	change.Authorities = []api.AuthorityRuleForTest{{Where: api.AuthorityWhereForTest{In: api.PartBodyForTest, Name: "owner"}, Scopes: person}}
+	change.Versions, change.Method, change.Pattern, change.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widgets/{id}", core.KindItemForTest
+	change.Scope = core.ScopeDeploymentForTest
+	change.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
+	change.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "owner"}, Scopes: person}}
 	inbox := testserver.MadeUpRow()
-	inbox.Versions, inbox.Query, inbox.List = api.OnlyV2ForTest, widgetInboxQuery{}, api.ListBoundsForTest{}
-	inbox.Authorities = []api.AuthorityRuleForTest{
-		{Where: api.AuthorityWhereForTest{In: api.PartQueryForTest, Name: "waiting_on"}, Value: "me", Scopes: person},
-		{Where: api.AuthorityWhereForTest{In: api.PartQueryForTest, Name: "include"}, Value: "mark", Scopes: person},
+	inbox.Versions, inbox.Query, inbox.List = core.OnlyV2ForTest, widgetInboxQuery{}, core.ListBoundsForTest{}
+	inbox.Authorities = []core.AuthorityRuleForTest{
+		{Where: core.AuthorityWhereForTest{In: core.PartQueryForTest, Name: "waiting_on"}, Value: "me", Scopes: person},
+		{Where: core.AuthorityWhereForTest{In: core.PartQueryForTest, Name: "include"}, Value: "mark", Scopes: person},
 	}
 	var runs atomic.Int32
 	handler := testserver.MountMadeUpRows(served, &runs, transition, change, inbox)
@@ -147,9 +148,9 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 
 	mark := testserver.MadeUpRow()
-	mark.Versions, mark.Method, mark.Pattern, mark.Kind = api.OnlyV2ForTest, http.MethodPatch, "/widget-marks/{kind}/{id}", api.KindItemForTest
-	mark.Scope = api.ScopeSessionForTest
-	mark.Body = api.RequestBodyForTest{Kind: api.BodyKindUnionForTest, Arms: map[string]any{"agent": widgetAgentMark{}, "issue": widgetIssueMark{}}}
+	mark.Versions, mark.Method, mark.Pattern, mark.Kind = core.OnlyV2ForTest, http.MethodPatch, "/widget-marks/{kind}/{id}", core.KindItemForTest
+	mark.Scope = core.ScopeSessionForTest
+	mark.Body = core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]any{"agent": widgetAgentMark{}, "issue": widgetIssueMark{}}}
 	var runs atomic.Int32
 	handler := testserver.MountMadeUpRows(rig.Served, &runs, mark)
 	pin := map[string]any{"pinned": true}

@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -29,7 +30,7 @@ func TestRunReportReplaysFinalProviderRefusalAfterLostReply(t *testing.T) {
 	first := loseReportAnswer(t, f.Handler, f.Request(t, key), func() {})
 	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[api.ErrorBodyForTest](t, first).Error, "GitHub answers that the pull request does not exist") {
+		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub answers that the pull request does not exist") {
 		t.Fatalf("first answer to the missing pull was %d %s with headers %v", first.Code, first.Body, first.Header())
 	}
 	f.checkProviderReads(t, "first submission", http.StatusNotFound)
@@ -59,7 +60,7 @@ func TestRunReportRetriesProviderOutageUnderSameKey(t *testing.T) {
 	first := f.Serve(f.Request(t, key))
 	apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[api.ErrorBodyForTest](t, first).Error, "GitHub did not answer with both IDs") {
+		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub did not answer with both IDs") {
 		t.Fatalf("first answer during the GitHub outage was %d %s with headers %v", first.Code, first.Body, first.Header())
 	}
 	f.checkProviderReads(t, "submission during outage", http.StatusServiceUnavailable)
@@ -86,11 +87,11 @@ func newReportProviderReplayFixture(t *testing.T, number, providerStatus int) *r
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	route := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
-	if !api.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
+	if !core.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
 		t.Fatal("the mounted report PUT must require a key, authorize its submitter, and keep its answer out of the ordinary key cache")
 	}
 	rig.ServeRepositoryRead(apitest.SettlementRepo)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
 	apitest.SeedExec(t, rig.Database, "record the protected default branch", `insert into merge_window_repositories
 		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, apitest.TaskWorkflowHead)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
@@ -131,10 +132,10 @@ func (f *reportProviderReplayFixture) answerPull(status int) {
 		f.reads = append(f.reads, status)
 		f.providerMu.Unlock()
 		if status != http.StatusOK {
-			api.WriteJSON(w, status, map[string]string{"message": http.StatusText(status)})
+			core.WriteJSON(w, status, map[string]string{"message": http.StatusText(status)})
 			return
 		}
-		api.WriteJSON(w, http.StatusOK, map[string]any{
+		core.WriteJSON(w, http.StatusOK, map[string]any{
 			"id": pull.PullID, "number": pull.Number, "state": "open",
 			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": pull.RepositoryID, "full_name": pull.Repository}},
 			"head": map[string]any{"ref": "legion/work", "sha": f.facts.Commit},

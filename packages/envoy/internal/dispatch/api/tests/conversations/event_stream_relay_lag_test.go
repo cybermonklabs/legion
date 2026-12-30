@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +29,7 @@ func TestEventStreamRelayLogsItsLagBehindTheHead(t *testing.T) {
 	awaitNoSettlementPending(t, database)
 
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	(*api.EventStreamRelayLagEveryForTest(relay)) = time.Nanosecond
+	(*core.EventStreamRelayLagEveryForTest(relay)) = time.Nanosecond
 	testserver.SubscribeRelay(t, relay)
 
 	before := len(relayLagLines(logs))
@@ -56,10 +57,10 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	logs, logger := apitest.ServerLog()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	(*api.EventStreamRelayLagEveryForTest(relay)) = time.Nanosecond
+	(*core.EventStreamRelayLagEveryForTest(relay)) = time.Nanosecond
 	var armed atomic.Bool
 	entered, release := make(chan time.Time, 1), make(chan struct{})
-	(*api.EventStreamRelayAroundPageForTest(relay)) = func() func() {
+	(*core.EventStreamRelayAroundPageForTest(relay)) = func() func() {
 		if armed.CompareAndSwap(true, false) {
 			entered <- time.Now()
 			<-release
@@ -91,13 +92,13 @@ func TestEventStreamRelayLagIsLoggedAtMostOnceASecond(t *testing.T) {
 	logs, logger := apitest.ServerLog()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	g := &api.RelayGenerationForTest{}
+	g := &core.RelayGenerationForTest{}
 	now := time.Now()
 	for _, move := range []time.Duration{0, 0, 999 * time.Millisecond, time.Millisecond} {
 		now = now.Add(move)
-		api.EventStreamRelayMeasureLagForTest(relay, g, now, 0)
+		core.EventStreamRelayMeasureLagForTest(relay, g, now, 0)
 	}
-	if got := strings.Count(logs.String(), api.RelayLagMeasurement); got != 2 {
+	if got := strings.Count(logs.String(), core.RelayLagMeasurement); got != 2 {
 		t.Fatalf("four measurements at +0, +0, +999 ms and +1 s logged %d lag lines, want 2:\n%s", got, logs.String())
 	}
 }
@@ -109,7 +110,7 @@ var relayLagField = regexp.MustCompile(`\b(lag_ms|lag_ids|read_ms|cursor|newest)
 func relayLagLines(logged *apitest.LogBuffer) []relayLagLine {
 	var lines []relayLagLine
 	for _, text := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if !strings.Contains(text, api.RelayLagMeasurement) {
+		if !strings.Contains(text, core.RelayLagMeasurement) {
 			continue
 		}
 		var line relayLagLine

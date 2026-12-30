@@ -8,36 +8,36 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func withoutCountLabel(t *testing.T, count string, scope api.SearchProjectScopeForTest) string {
+func withoutCountLabel(t *testing.T, count string, scope core.SearchProjectScopeForTest) string {
 	t.Helper()
-	label := api.SearchBM25LabelForTest(scope) + " and "
+	label := core.SearchBM25LabelForTest(scope) + " and "
 	if labels := strings.Count(count, label); labels != 1 {
 		t.Fatalf("the count tests the project label %d times, want once:\n%s", labels, count)
 	}
 	return strings.Replace(count, label, "", 1)
 }
 
-func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters api.SearchParametersForTest, meaning bool,
-	read api.SearchBM25ReadForTest, unlabel bool) apitest.StatementAnswer {
+func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, meaning bool,
+	read core.SearchBM25ReadForTest, unlabel bool) apitest.StatementAnswer {
 	t.Helper()
-	scope := api.SearchParametersProjectScopeForTest(parameters)
+	scope := core.SearchParametersProjectScopeForTest(parameters)
 	page := presentPageStatement(parameters, meaning)
-	count := api.SearchParametersBm25CountForTest(parameters)
-	labels := strings.Count(page, api.SearchBM25LabelForTest(scope)+" and ")
+	count := core.SearchParametersBm25CountForTest(parameters)
+	labels := strings.Count(page, core.SearchBM25LabelForTest(scope)+" and ")
 	if count == "" {
-		if labels != 1 || !strings.Contains(countedCTE(t, page), api.SearchBM25LabelForTest(scope)) {
+		if labels != 1 || !strings.Contains(countedCTE(t, page), core.SearchBM25LabelForTest(scope)) {
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
 		}
 		if unlabel {
 			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), scope), 1)
 		}
-		return apitest.ReadStatementAnswer(t, ctx, database, page, api.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+		return apitest.ReadStatementAnswer(t, ctx, database, page, core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 	}
 	if labels != 0 {
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
@@ -46,11 +46,11 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		count = withoutCountLabel(t, count, scope)
 	}
 	var matched int64
-	if err := database.Pool.QueryRow(ctx, count, api.SearchBM25CountArgumentsForTest(parameters, api.SearchBM25ReadEngineForTest(&read))...).Scan(&matched); err != nil {
+	if err := database.Pool.QueryRow(ctx, count, core.SearchBM25CountArgumentsForTest(parameters, core.SearchBM25ReadEngineForTest(&read))...).Scan(&matched); err != nil {
 		t.Fatalf("run the count statement: %v", err)
 	}
-	(*api.SearchBM25ReadMatchedForTest(&read)) = &matched
-	return apitest.ReadStatementAnswer(t, ctx, database, page, api.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+	(*core.SearchBM25ReadMatchedForTest(&read)) = &matched
+	return apitest.ReadStatementAnswer(t, ctx, database, page, core.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -76,7 +76,7 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 			{"meaning, every project", "orrery", "", nil, true},
 		} {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: api.SearchDefaultLimitForTest,
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
 					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
 				text, path := bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
@@ -107,12 +107,12 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	}
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: api.SearchDefaultLimitForTest,
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
 				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing})
 			text, path := bm25ReadOf(t, database, parameters)
 			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
-			if !slices.Contains(api.SearchBM25ReadIdsForTest(&read), stale) {
-				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", api.SearchBM25ReadIdsForTest(&read), stale)
+			if !slices.Contains(core.SearchBM25ReadIdsForTest(&read), stale) {
+				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", core.SearchBM25ReadIdsForTest(&read), stale)
 			}
 			got := countLabelAnswer(t, ctx, database, parameters, false, read, false)
 			want := countLabelAnswer(t, ctx, database, parameters, false, read, true)

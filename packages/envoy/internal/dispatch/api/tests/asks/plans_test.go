@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -597,7 +598,7 @@ func TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/projects/LEG/plans%s: status=%d body=%s", read.query, response.Code, response.Body.String())
 		}
-		listed := apitest.DecodeBody[api.PageForTest[model.FinishedIssue]](t, response)
+		listed := apitest.DecodeBody[core.PageForTest[model.FinishedIssue]](t, response)
 		keys := []string{}
 		for _, issue := range listed.Items {
 			keys = append(keys, issue.Issue)

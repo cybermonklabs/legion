@@ -17,9 +17,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,15 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func legionIssueSubscription(key string) api.DeliveryLiveView {
-	return api.DeliveryLiveView{Kind: issueLegionKind, Issue: apitest.IssueMember(key)}
+func legionIssueSubscription(key string) core.DeliveryLiveView {
+	return core.DeliveryLiveView{Kind: issueLegionKind, Issue: apitest.IssueMember(key)}
 }
 
 const legionIssueSub = "i"
 
-func notified(channel, payload string) func(api.DeliveryHubNoteForTest) bool {
-	return func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "notified" && api.DeliveryHubNoteChannelForTest(&note) == channel && api.DeliveryHubNotePayloadForTest(&note) == payload
+func notified(channel, payload string) func(core.DeliveryHubNoteForTest) bool {
+	return func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "notified" && core.DeliveryHubNoteChannelForTest(&note) == channel && core.DeliveryHubNotePayloadForTest(&note) == payload
 	}
 }
 
@@ -52,11 +52,11 @@ type legionIssuePage struct {
 func openLegionIssuePage(t *testing.T, hub string, rig *testserver.HubRig, key string) *legionIssuePage {
 	t.Helper()
 	view := legionIssueSubscription(key)
-	spec, refusal := api.ParseDeliveryLiveViewForTest(view)
+	spec, refusal := core.ParseDeliveryLiveViewForTest(view)
 	if refusal != nil {
 		t.Fatalf("the legion_issue view of %s: refusal = %+v, want none", key, refusal)
 	}
-	page := &legionIssuePage{hub: hub, rig: rig, conn: testserver.NewFakeLiveConn(), key: key, view: api.DeliveryLiveSpecKeyForTest(&spec)}
+	page := &legionIssuePage{hub: hub, rig: rig, conn: testserver.NewFakeLiveConn(), key: key, view: core.DeliveryLiveSpecKeyForTest(&spec)}
 	rig.Hub.Subscribe(page.conn, testserver.SubscribeFrame(legionIssueSub, view))
 	snapshot := page.conn.Snapshot(t, legionIssueSub)
 	requireLegionNames(t, key, apitest.DecodeLegionIssue(t, snapshot.Body))
@@ -144,8 +144,8 @@ func (p *legionIssuePage) unread(t *testing.T, start int, row, channel, payload 
 
 func (p *legionIssuePage) requireNoRecomputeSince(t *testing.T, start int, row string) {
 	t.Helper()
-	if n := p.rig.Count(start, func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && api.DeliveryHubNoteViewForTest(&note) == p.view
+	if n := p.rig.Count(start, func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == p.view
 	}); n != 0 {
 		t.Fatalf("%s: hub %s began %d recomputes of %s's view (%s) since its mark, want 0", row, p.hub, n, p.key, p.view)
 	}
@@ -166,15 +166,15 @@ func legionLiveViewRows(t *testing.T) {
 	var blind atomic.Bool
 	var dials apitest.ListenerDials
 	handlerA, databaseA, depsA := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	rig := testserver.HubOn(t, handlerA, databaseA, depsA, testserver.NewStillHubClock(), func(hub *api.DeliveryHubForTest) {
-		dial := (*api.DeliveryHubDialForTest(hub))
-		(*api.DeliveryHubDialForTest(hub)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
+	rig := testserver.HubOn(t, handlerA, databaseA, depsA, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
+		dial := (*core.DeliveryHubDialForTest(hub))
+		(*core.DeliveryHubDialForTest(hub)) = dials.Wrap(func(ctx context.Context) (*pgx.Conn, error) {
 			if blind.Load() {
 				return nil, context.DeadlineExceeded
 			}
 			return dial(ctx)
 		})
-		(*api.DeliveryHubBackoffForTest(hub)) = func(int) time.Duration { return 50 * time.Millisecond }
+		(*core.DeliveryHubBackoffForTest(hub)) = func(int) time.Duration { return 50 * time.Millisecond }
 	})
 	handlerB, databaseB, depsB := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.SecondProcess(t, rig.Database)})
 	rigB := testserver.HubOn(t, handlerB, databaseB, depsB, testserver.NewStillHubClock(), nil)
@@ -366,7 +366,7 @@ func legionLiveViewRows(t *testing.T) {
 		ID: uuid.NewString(), Issue: "LIVE-1", Project: new("LIVE"), Task: new("default"), Place: new(3),
 		Kind: new(workflowstore.StepKindStep), Role: new("tester"), Type: new("testing"),
 		Agent: new("legion-live-live-1-tester"), Generation: new(int64(1)), StartedAt: new(apitest.StepStart),
-	}, model.Actor{Kind: "session", ID: api.LegionDaemonSessionPrefixForTest + "LIVE"}, time.Now()); err != nil {
+	}, model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefixForTest + "LIVE"}, time.Now()); err != nil {
 		t.Fatalf("L-12: write run A: %v", err)
 	}
 	from = notesAt()
@@ -445,7 +445,7 @@ func legionLiveViewRows(t *testing.T) {
 	apitest.TerminateListener(t, rig.Database, &dials)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
-	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.Frames, api.ViewMaxWaitForTest,
+	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.Frames, core.ViewMaxWaitForTest,
 		"L-13: no state of the hub tells a phase it cannot hear from one it hears some other way, and the only later "+
 			"action whose effect would, the listener's reconnection, is what makes it hear the phase; the span is "+
 			"viewMaxWait from the store, the latest a hub that marked the view by then would begin its recompute")
@@ -514,14 +514,14 @@ func passLegionDue(t *testing.T, rig *testserver.HubRig) {
 	testwait.Until(t, "the dirty Legion views to finish their scheduled recomputes (view keys and due moments)", func() ([]string, bool) {
 		rig.Settle(t)
 		now := rig.Clock.Now()
-		api.DeliveryHubMuForTest(rig.Hub).Lock()
+		core.DeliveryHubMuForTest(rig.Hub).Lock()
 		var at time.Time
 		var dirty []string
-		for key, view := range api.HubGenerationViewsForTest(api.DeliveryHubGenerationForTest(rig.Hub)) {
-			if !api.DeliveryViewDirtyForTest(view) || api.DeliveryLiveClassesReadsOfForTest(api.DeliveryLiveSpecClassesForTest(api.DeliveryViewSpecForTest(view))) != api.ViewReadsLegionForTest {
+		for key, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(rig.Hub)) {
+			if !core.DeliveryViewDirtyForTest(view) || core.DeliveryLiveClassesReadsOfForTest(core.DeliveryLiveSpecClassesForTest(core.DeliveryViewSpecForTest(view))) != core.ViewReadsLegionForTest {
 				continue
 			}
-			due, _, scheduled := api.DeliveryViewDueAtForTest(view)
+			due, _, scheduled := core.DeliveryViewDueAtForTest(view)
 			if !scheduled {
 				dirty = append(dirty, key+"(computing)")
 				continue
@@ -531,7 +531,7 @@ func passLegionDue(t *testing.T, rig *testserver.HubRig) {
 				at = due
 			}
 		}
-		api.DeliveryHubMuForTest(rig.Hub).Unlock()
+		core.DeliveryHubMuForTest(rig.Hub).Unlock()
 		slices.Sort(dirty)
 		if !at.IsZero() {
 			rig.Clock.Advance(max(0, at.Sub(now)))

@@ -15,9 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -199,8 +199,8 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	}
 	rig.AgeHeartbeat(id, 6*time.Second)
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
-		rewrite.State != model.RewriteFailed || rewrite.Reason != api.AskRewriteStoppedForTest {
-		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, api.AskRewriteStoppedForTest)
+		rewrite.State != model.RewriteFailed || rewrite.Reason != core.AskRewriteStoppedForTest {
+		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, core.AskRewriteStoppedForTest)
 	}
 	if calls := len(rig.RewriteRequests()); calls != 0 {
 		t.Fatalf("the stopped run made %d model calls, want none", calls)
@@ -283,7 +283,7 @@ func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 	if first := frame(); first != `draft {"body":"Ship the rev"}` {
 		t.Fatalf("the stream's first frame = %q, want the run's draft", first)
 	}
-	rig.AgeHeartbeat(id, api.RunHeartbeatLapseForTest+time.Second)
+	rig.AgeHeartbeat(id, core.RunHeartbeatLapseForTest+time.Second)
 	if last := frame(); last != "end {}" {
 		t.Fatalf("the frame after the heartbeat lapsed = %q, want the end frame", last)
 	}
@@ -309,12 +309,12 @@ func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 	}
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid`,
-		id, api.IntervalOfForTest(api.AskRewriteBoundForTest()+time.Minute)); err != nil {
+		id, core.IntervalOfForTest(core.AskRewriteBoundForTest()+time.Minute)); err != nil {
 		t.Fatalf("date the run back: %v", err)
 	}
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
-		rewrite.State != model.RewriteFailed || rewrite.Reason != api.AskRewriteStoppedForTest {
-		t.Fatalf("the read of a run past its bound carries %+v, want failed with %q", rewrite, api.AskRewriteStoppedForTest)
+		rewrite.State != model.RewriteFailed || rewrite.Reason != core.AskRewriteStoppedForTest {
+		t.Fatalf("the read of a run past its bound carries %+v, want failed with %q", rewrite, core.AskRewriteStoppedForTest)
 	}
 	if again := rig.Rewrite(id); !again.Started {
 		t.Fatalf("the press after the run's bound answered %+v, want a new run started", again)
@@ -357,7 +357,7 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval`,
-		id, uuid.NewString(), person, original, api.IntervalOfForTest(api.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {
+		id, uuid.NewString(), person, original, core.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("start a run as the build before starts one: %d rows, %v", tag.RowsAffected(), err)
 	}
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
@@ -366,17 +366,17 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 	if again := rig.Rewrite(id); again.Started {
 		t.Fatalf("a press on this build answered %+v, want the build before's run's state", again)
 	}
-	back := api.AskRewriteBoundForTest() + time.Minute
+	back := core.AskRewriteBoundForTest() + time.Minute
 	var (
 		startedAt   time.Time
 		heartbeatAt *time.Time
 	)
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval, heartbeat_at = heartbeat_at - $2::interval
-		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, api.IntervalOfForTest(back)).Scan(&startedAt, &heartbeatAt); err != nil {
+		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, core.IntervalOfForTest(back)).Scan(&startedAt, &heartbeatAt); err != nil {
 		t.Fatalf("date the run back past its bound: %v", err)
 	}
-	if got, want := api.StoppedAtForTest(startedAt, heartbeatAt, api.AskRewriteBoundForTest()), startedAt.Add(api.AskRewriteBoundForTest()); !got.Equal(want) {
+	if got, want := core.StoppedAtForTest(startedAt, heartbeatAt, core.AskRewriteBoundForTest()), startedAt.Add(core.AskRewriteBoundForTest()); !got.Equal(want) {
 		t.Fatalf("the run that started at %v, with the heartbeat %v the run before left, stopped at %v, want its bound's end %v",
 			startedAt, heartbeatAt, got, want)
 	}

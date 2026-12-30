@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -40,7 +41,7 @@ var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
 		select distinct key, priority from members_spread
 	)`
 
-var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildrenTerm, api.ParentDepthCapForTest)
+var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildrenTerm, core.ParentDepthCapForTest)
 
 const (
 	priorityMemberChildrenTerm = "member_children"
@@ -55,7 +56,7 @@ func priorityBacklogTerms(stated string) string {
 		select distinct s.key
 		from ` + stated + `
 		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(api.PriorityBacklogStatusesForTest) + `)
+			and i.status in (` + store.QuoteLiterals(core.PriorityBacklogStatusesForTest) + `)
 	), backlog_stated as materialized (
 		select s.key, s.priority
 		from members_seed s
@@ -67,7 +68,7 @@ func priorityBacklogTerms(stated string) string {
 		union all
 		select a.key, p.parent_key, a.depth + 1
 		from backlog_above a join issues p on p.key = a.above
-		where p.parent_key is not null and a.depth < ` + api.ParentDepthCapSQLForTest + `
+		where p.parent_key is not null and a.depth < ` + core.ParentDepthCapSQLForTest + `
 	), backlog_carried as (
 		select distinct a.key, up.priority
 		from backlog_above a
@@ -113,12 +114,12 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 	), ` + api.PriorityBacklogListTermForTest + ` as (
 		select p.*, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
-		` + api.BacklogMoveLateralForTest("p", "") + `
+		` + core.BacklogMoveLateralForTest("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
 		limit ` + strconv.Itoa(api.PriorityFaultRowsForTest) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + api.IssueAdvancesTermsForTest + api.PriorityReadSelectForTest(
+	), ` + core.IssueAdvancesTermsForTest + api.PriorityReadSelectForTest(
 	`(
 			select m.priority, i.status,
 			       count(*) filter (where i.closed_at is null) as open,
@@ -525,7 +526,7 @@ func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []strin
 		api.PriorityReadAnswerFillForTest(answer, &body, at)
 	}
 	response := httptest.NewRecorder()
-	api.WriteJSON(response, http.StatusOK, body)
+	core.WriteJSON(response, http.StatusOK, body)
 	return response.Body.Bytes()
 }
 

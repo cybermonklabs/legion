@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type hiddenDocumentCase struct {
@@ -49,15 +50,15 @@ func shortDocumentID(id string) string {
 	return id[:32]
 }
 
-func tableRoute(t *testing.T, name string) api.ApiRouteForTest {
+func tableRoute(t *testing.T, name string) core.ApiRouteForTest {
 	t.Helper()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		if route.Method+" "+route.Pattern == name {
 			return route
 		}
 	}
 	t.Fatalf("the table holds no route %s", name)
-	return api.ApiRouteForTest{}
+	return core.ApiRouteForTest{}
 }
 
 func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
@@ -108,8 +109,8 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 
 	callers := append(rig.DeniedCallers(t), rig.CredentialCallers(t)...)
 	owner := apitest.DocumentCaller{Name: "the project's owner", Present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", apitest.BrokerTestPerson) }}
-	keyOf := func(caller apitest.DocumentCaller, route api.ApiRouteForTest, key string) string {
-		if caller.Anonymous || !api.KeyedMethodForTest(route) {
+	keyOf := func(caller apitest.DocumentCaller, route core.ApiRouteForTest, key string) string {
+		if caller.Anonymous || !core.KeyedMethodForTest(route) {
 			return ""
 		}
 		return key
@@ -176,7 +177,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			if differences := apitest.AnswerDifferences(hidden, missing, as); len(differences) > 0 {
 				t.Errorf("%s, %s: the private project's document %s", c.Name(), caller.Name, strings.Join(differences, "; "))
 			}
-			if code, refused := caller.Refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != api.SightPathForTest || beforeTheGate(code)) {
+			if code, refused := caller.Refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != core.SightPathForTest || beforeTheGate(code)) {
 				if fault := refusalFault(t, route, hidden, code); fault != "" {
 					t.Errorf("%s, %s: %s", c.Name(), caller.Name, fault)
 				}
@@ -246,10 +247,10 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	t.Logf("compared %d requests of %d cases, each with an id no document has", compared, len(cases))
 }
 
-func refusalFault(t *testing.T, route api.ApiRouteForTest, answer *httptest.ResponseRecorder, code apicode.Code) string {
+func refusalFault(t *testing.T, route core.ApiRouteForTest, answer *httptest.ResponseRecorder, code apicode.Code) string {
 	t.Helper()
 	name, status := code.V1Name(), code.V1Status()
-	if route.Version == api.ApiV2ForTest {
+	if route.Version == core.ApiV2ForTest {
 		name, status = code.Name(), code.Status()
 	}
 	if got, _ := testserver.RefusalOf(t, answer); answer.Code != status || got != name {

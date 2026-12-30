@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -66,7 +67,7 @@ func servePreparedRepositoryRead(rig testserver.TaskWorkflowRig) {
 func TestPreparedPullCheckRoute(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
-	project := api.LegionProjectOfForTest(rig.Issue.Key)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
 	branch := "legion/" + rig.Issue.Key + ".d"
 	servePreparedRepositoryRead(rig)
 	testserver.SetDefaultRepository(t, rig.Handler, project, apitest.PreparedFixtureRepo)
@@ -164,7 +165,7 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 			}
 			if tc.linkedAway {
 				other := rig.RouteTour.Issue(t)
-				testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(other.Key), apitest.PreparedFixtureRepo)
+				testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(other.Key), apitest.PreparedFixtureRepo)
 				link := func(links []map[string]string) {
 					t.Helper()
 					response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+other.Key,
@@ -179,7 +180,7 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 			if tc.linkDuringCompare {
 				other := rig.RouteTour.Issue(t)
 				otherIssue = other.Key
-				testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(otherIssue), apitest.PreparedFixtureRepo)
+				testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(otherIssue), apitest.PreparedFixtureRepo)
 				var checked bool
 				if err := rig.Database.Pool.QueryRow(t.Context(), `
 					select exists (select from pull_request_heads where repo = $1 and number = 47
@@ -278,7 +279,7 @@ func TestPreparedPullCheckRequiresOwnProvedDaemon(t *testing.T) {
 			}
 		})
 	}
-	if _, err := rig.Database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = $1`, api.LegionProjectOfForTest(rig.Issue.Key)); err != nil {
+	if _, err := rig.Database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = $1`, core.LegionProjectOfForTest(rig.Issue.Key)); err != nil {
 		t.Fatal(err)
 	}
 	apitest.WantStatus(t, "hide a private issue from a foreign daemon", rig.Call(t, http.MethodPost, apitest.PreparedPullRoute, foreign, apitest.PreparedPullBody(rig.Issue.Key)), http.StatusNotFound)

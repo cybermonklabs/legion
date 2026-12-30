@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -358,7 +358,7 @@ func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string)
 			Schemas map[string]any `json:"schemas"`
 		} `json:"components"`
 	}
-	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, api.ApiV1ForTest), &document); err != nil {
+	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV1ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
 	covered := map[string]bool{}

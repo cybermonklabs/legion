@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -375,7 +376,7 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 		t.Fatalf("list v2 projects: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireNoRankOrder(t, "GET /api/v2/projects", response.Body.Bytes())
-	if !slices.ContainsFunc(apitest.DecodeBody[api.PageForTest[map[string]json.RawMessage]](t, response).Items, func(project map[string]json.RawMessage) bool {
+	if !slices.ContainsFunc(apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, response).Items, func(project map[string]json.RawMessage) bool {
 		return string(project["key"]) == `"RANK"`
 	}) {
 		t.Fatalf("GET /api/v2/projects did not list RANK: %s", response.Body.String())

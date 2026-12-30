@@ -8,14 +8,14 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func WindowOwedOwners(t testing.TB, deps api.Deps) {
+func WindowOwedOwners(t testing.TB, deps core.Deps) {
 	t.Helper()
 	service, ok := DocumentServiceOf(deps.Docs)
 	if !ok {

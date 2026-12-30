@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func coveredRepos(answer api.PageForTest[api.CoveredRepositoryForTest]) []string {
+func coveredRepos(answer core.PageForTest[api.CoveredRepositoryForTest]) []string {
 	repos := make([]string, 0, len(answer.Items))
 	for _, item := range answer.Items {
 		repos = append(repos, item.Repo)
@@ -26,13 +27,13 @@ func coveredRepos(answer api.PageForTest[api.CoveredRepositoryForTest]) []string
 	return repos
 }
 
-func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) api.PageForTest[api.CoveredRepositoryForTest] {
+func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) core.PageForTest[api.CoveredRepositoryForTest] {
 	t.Helper()
 	response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as a service: %d %s", target, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.PageForTest[api.CoveredRepositoryForTest]](t, response)
+	return apitest.DecodeBody[core.PageForTest[api.CoveredRepositoryForTest]](t, response)
 }
 
 func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *testing.T) {
@@ -130,7 +131,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		target := version + "/covered-repositories?repo=acme/widgets"
 		response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
-		refusal := apitest.DecodeBody[api.QueryKeyUnknownBody](t, response)
+		refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
 			refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
 			t.Errorf("GET %s answered %d %s, want 400 QUERY_KEY_UNKNOWN naming repo and [limit offset session]",
@@ -251,7 +252,7 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			}
 			body := response.Body.String()
 			if test.status == http.StatusOK {
-				answer := apitest.DecodeBody[api.PageForTest[api.CoveredRepositoryForTest]](t, response)
+				answer := apitest.DecodeBody[core.PageForTest[api.CoveredRepositoryForTest]](t, response)
 				if got, want := coveredRepos(answer), []string{privateRepo, "acme/widgets"}; !slices.Equal(got, want) {
 					t.Fatalf("answered %q, want %q", got, want)
 				}
@@ -269,14 +270,14 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 	}
 	t.Run("provesServiceAlone checks ServiceAccount by value, not pointer identity", func(t *testing.T) {
 		service := apitest.ServiceTokenSubject
-		copied := *api.ServiceAccountCredentialForTest
-		if !api.ProvesServiceAloneForTest(model.Actor{Service: &service, Credential: &copied}) {
+		copied := *core.ServiceAccountCredentialForTest
+		if !core.ProvesServiceAloneForTest(model.Actor{Service: &service, Credential: &copied}) {
 			t.Error("provesServiceAlone refused a value-copied Credential{ServiceAccount: true}")
 		}
-		if api.ProvesServiceAloneForTest(model.Actor{Service: &service, Credential: &model.Credential{}}) {
+		if core.ProvesServiceAloneForTest(model.Actor{Service: &service, Credential: &model.Credential{}}) {
 			t.Error("provesServiceAlone admitted a zero Credential{} paired with a Service")
 		}
-		if api.ProvesServiceAloneForTest(model.Actor{Service: &service, Credential: api.ScopelessCredentialForTest}) {
+		if core.ProvesServiceAloneForTest(model.Actor{Service: &service, Credential: core.ScopelessCredentialForTest}) {
 			t.Error("provesServiceAlone admitted scopelessCredential paired with a Service")
 		}
 	})

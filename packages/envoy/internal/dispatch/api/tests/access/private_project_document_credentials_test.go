@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -265,11 +266,11 @@ func TestARequestCarriesTheProjectsOfOneCaller(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	alice := model.BrowserActor(apitest.BrokerTestPerson)
-	carried := api.WithRequestViewerForTest(context.Background(), alice)
+	carried := core.WithRequestViewerForTest(context.Background(), alice)
 	if viewer, err := api.ServerRequestViewerForTest(served, carried); err != nil || viewer.Person != apitest.BrokerTestPerson {
 		t.Fatalf("the projects the context carries read %+v, %v, want %s's", viewer, err, apitest.BrokerTestPerson)
 	}
-	other := api.WithRequestViewerForTest(carried, model.BrowserActor(apitest.UnlistedPerson))
+	other := core.WithRequestViewerForTest(carried, model.BrowserActor(apitest.UnlistedPerson))
 	viewer, err := api.ServerRequestViewerForTest(served, other)
 	if err == nil {
 		t.Fatalf("a context that carries %s's projects answered %s's call with %+v, want a refusal", apitest.BrokerTestPerson, apitest.UnlistedPerson, viewer)

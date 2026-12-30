@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -70,14 +71,14 @@ func liveRun(id int64, n int, prs ...delivery.DeliveryPRView) delivery.DeliveryR
 	}
 }
 
-func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []delivery.DeliveryWaitingPRView, runs []delivery.DeliveryRunView) api.DeliveryTimelineWithMeasuresForTest {
-	rows := make([]api.DeliveryRowForTest, len(prs))
+func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []delivery.DeliveryWaitingPRView, runs []delivery.DeliveryRunView) core.DeliveryTimelineWithMeasuresForTest {
+	rows := make([]core.DeliveryRowForTest, len(prs))
 	issueTitles := map[string]string{}
 	components := map[string]delivery.DeliveryComponentView{}
 	sessionTitles := map[string]string{}
 	sessionPRCounts := map[string]int{}
 	for i, pr := range prs {
-		rows[i] = api.NewDeliveryRowForTest(pr)
+		rows[i] = core.NewDeliveryRowForTest(pr)
 		if pr.Issue != nil {
 			issueTitles[*pr.Issue] = *pr.IssueTitle
 		}
@@ -91,10 +92,10 @@ func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []deliv
 	}
 	window := delivery.DeliveryWindowView{From: liveFrom, To: to}
 	freshness := delivery.DeliveryFreshnessView{LastEventAt: &to, LastReconcileAt: &to}
-	return api.DeliveryTimelineWithMeasuresForTest{
+	return core.DeliveryTimelineWithMeasuresForTest{
 		DeliveryTimelineResponse: delivery.DeliveryTimelineResponse{
 			Window: window, PRs: prs, Waiting: waiting, Runs: runs,
-			FacetCounts: api.DeliveryFacetCountsForTest(rows, api.DeliverySelectionForTest{}), ColorCounts: api.DeliveryColorCountsForTest(rows),
+			FacetCounts: core.DeliveryFacetCountsForTest(rows, core.DeliverySelectionForTest{}), ColorCounts: core.DeliveryColorCountsForTest(rows),
 			Components: components, IssueTitles: issueTitles, Freshness: freshness,
 			SessionGroups: []delivery.SessionGroup{}, SessionTitles: sessionTitles, SessionPRCounts: sessionPRCounts,
 		},
@@ -102,22 +103,22 @@ func liveTimelineOf(to time.Time, prs []delivery.DeliveryPRView, waiting []deliv
 	}
 }
 
-func liveMeasuresOf(window delivery.DeliveryWindowView, computedAt time.Time, deploys int) api.DeliveryMeasuresResponseForTest {
-	return api.DeliveryMeasuresResponseForTest{
+func liveMeasuresOf(window delivery.DeliveryWindowView, computedAt time.Time, deploys int) core.DeliveryMeasuresResponseForTest {
+	return core.DeliveryMeasuresResponseForTest{
 		Window: window, ComputedAt: computedAt,
 		Measures:    measures.Result{DeployFrequency: measures.DeployFrequency{SuccessfulDeploys: deploys}, Daily: []measures.DailyPoint{}},
-		FlagsSource: api.DeliveryFlagsSourceNoneForTest, UnownedP0: []delivery.UnownedIssue{}, Targets: measures.DefaultTargets,
+		FlagsSource: core.DeliveryFlagsSourceNoneForTest, UnownedP0: []delivery.UnownedIssue{}, Targets: measures.DefaultTargets,
 		Status:    measures.Status{UnownedP0: true},
 		Freshness: delivery.DeliveryFreshnessView{LastEventAt: &computedAt},
 	}
 }
 
-func livePipelineOf(computedAt time.Time, n int) api.DeliveryPipelineResponseForTest {
+func livePipelineOf(computedAt time.Time, n int) core.DeliveryPipelineResponseForTest {
 	empty := measures.Timing{Days: []measures.Day{}}
-	return api.DeliveryPipelineResponseForTest{
+	return core.DeliveryPipelineResponseForTest{
 		Days:       []string{"2026-09-25", "2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01"},
 		ComputedAt: computedAt,
-		PRChecks:   api.DeliveryPipelinePRChecksForTest{Run: empty, SlowestJobs: []measures.JobTiming{}, FailingJobs: []measures.FailingJob{}},
+		PRChecks:   core.DeliveryPipelinePRChecksForTest{Run: empty, SlowestJobs: []measures.JobTiming{}, FailingJobs: []measures.FailingJob{}},
 		ProductionApply: measures.DeployJobTiming{Job: "deploy / production", Timing: measures.Timing{
 			Days: []measures.Day{}, Total: measures.Cell{N: n, Success: n},
 		}},
@@ -130,9 +131,9 @@ func livePipelineOf(computedAt time.Time, n int) api.DeliveryPipelineResponseFor
 
 var liveLegionAt = liveFrom.Add(48 * time.Hour)
 
-func liveLegionBoard(at time.Time, started bool) api.LegionBoardResponseForTest {
+func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest {
 	grown := at.Sub(liveLegionAt).Minutes()
-	cards := map[string][]api.LegionBoardCardForTest{
+	cards := map[string][]core.LegionBoardCardForTest{
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseImplementing, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Slot: new(0),
@@ -142,14 +143,14 @@ func liveLegionBoard(at time.Time, started bool) api.LegionBoardResponseForTest 
 			Key: "ACME-1", Title: "The parent waiting on its child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseAwaitingChildren, PhaseSince: new(liveLegionAt.Add(-4 * time.Hour)), Roles: []string{},
 			BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
-			Waiting: &api.LegionBoardWaitingForTest{
+			Waiting: &core.LegionBoardWaitingForTest{
 				Reason: legion.WaitingBlocked, Since: new(liveLegionAt.Add(-4 * time.Hour)),
 				BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
 			},
 			Tree: "ACME-1",
 		}},
 	}
-	queued := api.LegionBoardCardForTest{
+	queued := core.LegionBoardCardForTest{
 		Key: "ACME-3", Title: "The queued root", Priority: new(2), ResolvedPriority: new(2),
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
 		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
@@ -161,31 +162,31 @@ func liveLegionBoard(at time.Time, started bool) api.LegionBoardResponseForTest 
 	slots := 1
 	if started {
 		queued.Slot, queued.Roles, queued.SlotUse = new(1), []string{"architect"}, new(legion.SlotUseWorking)
-		cards[legion.ColumnDesign] = []api.LegionBoardCardForTest{queued}
+		cards[legion.ColumnDesign] = []core.LegionBoardCardForTest{queued}
 		segments = append(segments, telemetry.IssueSegment{
 			Project: "ACME", IssueKey: "ACME-3", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: 15, Open: 1, ComputedAt: at.Add(-time.Minute),
 		})
 		slots = 2
 	} else {
 		queued.WaitingPlace = new(1)
-		queued.Waiting = &api.LegionBoardWaitingForTest{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
-		cards[legion.ColumnQueue] = []api.LegionBoardCardForTest{queued}
+		queued.Waiting = &core.LegionBoardWaitingForTest{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
+		cards[legion.ColumnQueue] = []core.LegionBoardCardForTest{queued}
 	}
-	columns := make([]api.LegionBoardColumnForTest, 0, len(legion.Columns))
+	columns := make([]core.LegionBoardColumnForTest, 0, len(legion.Columns))
 	for _, column := range legion.Columns {
 		held := cards[column.ID]
 		if held == nil {
-			held = []api.LegionBoardCardForTest{}
+			held = []core.LegionBoardCardForTest{}
 		}
-		columns = append(columns, api.LegionBoardColumnForTest{ID: column.ID, Label: api.LegionBoardColumnLabelsForTest[column.ID], Cards: held})
+		columns = append(columns, core.LegionBoardColumnForTest{ID: column.ID, Label: core.LegionBoardColumnLabelsForTest[column.ID], Cards: held})
 	}
-	header := api.LegionBoardHeaderForTest{
+	header := core.LegionBoardHeaderForTest{
 		SlotsInUse: slots, SlotCap: new(3), Trees: 2, QueueLength: len(cards[legion.ColumnQueue]),
 		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true,
 	}
-	numbers := api.LegionBoardTelemetryForTest{
-		State:    api.TelemetryConfiguredForTest,
-		Window:   delivery.DeliveryWindowView{From: at.AddDate(0, 0, -api.LegionBoardTelemetryDaysForTest), To: at},
+	numbers := core.LegionBoardTelemetryForTest{
+		State:    core.TelemetryConfiguredForTest,
+		Window:   delivery.DeliveryWindowView{From: at.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest), To: at},
 		Segments: segments,
 		Stages: []telemetry.IssueStage{{
 			Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Stage: "implementing", Visits: 2, OpenVisits: 1,
@@ -201,18 +202,18 @@ func liveLegionBoard(at time.Time, started bool) api.LegionBoardResponseForTest 
 			LargestSegment: new("implementing"), LargestShare: new(0.5),
 		}},
 	}
-	return api.LegionBoardResponseForTest{
+	return core.LegionBoardResponseForTest{
 		Project: "ACME", Header: header, Columns: columns, Telemetry: numbers,
 		Settings: map[string]json.RawMessage{"max_slots": json.RawMessage(`3`)}, ComputedAt: at,
 	}
 }
 
-func liveDiff(t *testing.T, held, next api.DeliveryLiveEncodedForTest) (api.DeliveryLiveDelta, bool) {
+func liveDiff(t *testing.T, held, next core.DeliveryLiveEncodedForTest) (core.DeliveryLiveDelta, bool) {
 	t.Helper()
-	delta, ok := api.DiffDeliveryBodyForTest(next, api.DeliveryLiveEncodedRevsForTest(&held))
+	delta, ok := core.DiffDeliveryBodyForTest(next, core.DeliveryLiveEncodedRevsForTest(&held))
 	if !ok {
 		got, want := testserver.LiveComparable(t, held), testserver.LiveComparable(t, next)
-		for _, field := range api.DeliveryLiveClassesWithChangesOfForTest(api.DeliveryLiveKindsForTest[api.DeliveryLiveEncodedKindForTest(&next)]) {
+		for _, field := range core.DeliveryLiveClassesWithChangesOfForTest(core.DeliveryLiveKindsForTest[core.DeliveryLiveEncodedKindForTest(&next)]) {
 			delete(got, field)
 			delete(want, field)
 		}
@@ -225,13 +226,13 @@ func liveDiff(t *testing.T, held, next api.DeliveryLiveEncodedForTest) (api.Deli
 	if got, want := testserver.LiveComparable(t, applied), testserver.LiveComparable(t, next); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the delta does not land on the next body:\napplied: %v\nnext:    %v", got, want)
 	}
-	if got, want := liveFlatRevs(liveApplyRevs(api.DeliveryLiveEncodedRevsForTest(&held), delta.Revs)), liveFlatRevs(api.DeliveryLiveEncodedRevsForTest(&next)); !reflect.DeepEqual(got, want) {
+	if got, want := liveFlatRevs(liveApplyRevs(core.DeliveryLiveEncodedRevsForTest(&held), delta.Revs)), liveFlatRevs(core.DeliveryLiveEncodedRevsForTest(&next)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the delta's revisions do not land on the next body's:\napplied: %v\nnext:    %v", got, want)
 	}
 	return delta, true
 }
 
-func liveApplyRevs(held api.DeliveryLiveRevs, changes api.DeliveryLiveRevChanges) api.DeliveryLiveRevs {
+func liveApplyRevs(held core.DeliveryLiveRevs, changes api.DeliveryLiveRevChanges) core.DeliveryLiveRevs {
 	flat := liveFlatRevs(held)
 	for list, revs := range changes.Items {
 		for id, rev := range revs {
@@ -266,7 +267,7 @@ func liveSetRev(flat map[string]string, rev *string, parts ...string) {
 	}
 }
 
-func liveFlatRevs(revs api.DeliveryLiveRevs) map[string]string {
+func liveFlatRevs(revs core.DeliveryLiveRevs) map[string]string {
 	flat := map[string]string{}
 	for list, items := range revs.Items {
 		for id, rev := range items {
@@ -291,8 +292,8 @@ func liveFlatRevs(revs api.DeliveryLiveRevs) map[string]string {
 	return flat
 }
 
-func liveUnflatRevs(flat map[string]string) api.DeliveryLiveRevs {
-	revs := api.DeliveryLiveRevs{Items: map[string]map[string]string{}, Maps: map[string]map[string]string{}, Counts: map[string]map[string]map[string]string{}, Fields: map[string]string{}}
+func liveUnflatRevs(flat map[string]string) core.DeliveryLiveRevs {
+	revs := core.DeliveryLiveRevs{Items: map[string]map[string]string{}, Maps: map[string]map[string]string{}, Counts: map[string]map[string]map[string]string{}, Fields: map[string]string{}}
 	for path, rev := range flat {
 		parts := strings.Split(path, "\x00")
 		switch parts[0] {
@@ -321,7 +322,7 @@ func liveUnflatRevs(flat map[string]string) api.DeliveryLiveRevs {
 	return revs
 }
 
-func liveCounts(delta api.DeliveryLiveDelta, name string) map[string]map[string]int {
+func liveCounts(delta core.DeliveryLiveDelta, name string) map[string]map[string]int {
 	out := map[string]map[string]int{}
 	for facet, counts := range delta.Counts[name] {
 		out[facet] = map[string]int{}
@@ -336,7 +337,7 @@ func liveCounts(delta api.DeliveryLiveDelta, name string) map[string]map[string]
 	return out
 }
 
-func liveMapValues(t *testing.T, delta api.DeliveryLiveDelta, name string) map[string]any {
+func liveMapValues(t *testing.T, delta core.DeliveryLiveDelta, name string) map[string]any {
 	t.Helper()
 	out := map[string]any{}
 	for key, raw := range delta.Maps[name] {
@@ -349,7 +350,7 @@ func liveMapValues(t *testing.T, delta api.DeliveryLiveDelta, name string) map[s
 	return out
 }
 
-func liveSections(delta api.DeliveryLiveDelta) (set, items, maps_, counts []string) {
+func liveSections(delta core.DeliveryLiveDelta) (set, items, maps_, counts []string) {
 	return slices.Sorted(maps.Keys(delta.Set)), slices.Sorted(maps.Keys(delta.Items)),
 		slices.Sorted(maps.Keys(delta.Maps)), slices.Sorted(maps.Keys(delta.Counts))
 }
@@ -358,20 +359,20 @@ func TestAnUnchangedBodyDiffsToNothing(t *testing.T) {
 	t.Parallel()
 	to := liveFrom.Add(48 * time.Hour)
 	body := liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), livePR(2)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{liveRun(7, 3)})
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, body)
-	again := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, body)
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, body)
+	again := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, body)
 	if _, ok := liveDiff(t, held, again); ok {
 		t.Fatal("an unchanged timeline sent a delta")
 	}
-	if _, ok := api.DiffDeliveryBodyForTest(held, api.DeliveryLiveEncodedRevsForTest(&held)); ok {
+	if _, ok := core.DiffDeliveryBodyForTest(held, core.DeliveryLiveEncodedRevsForTest(&held)); ok {
 		t.Fatal("a body diffed against its own revisions sent a delta")
 	}
-	measuresBody := testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, body.Measures)
-	if _, ok := liveDiff(t, measuresBody, testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, body.Measures)); ok {
+	measuresBody := testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, body.Measures)
+	if _, ok := liveDiff(t, measuresBody, testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, body.Measures)); ok {
 		t.Fatal("unchanged measures sent a delta")
 	}
-	pipeline := testserver.MustEncodeLive(t, api.DeliveryLivePipelineForTest, livePipelineOf(to, 3))
-	if _, ok := liveDiff(t, pipeline, testserver.MustEncodeLive(t, api.DeliveryLivePipelineForTest, livePipelineOf(to, 3))); ok {
+	pipeline := testserver.MustEncodeLive(t, core.DeliveryLivePipelineForTest, livePipelineOf(to, 3))
+	if _, ok := liveDiff(t, pipeline, testserver.MustEncodeLive(t, core.DeliveryLivePipelineForTest, livePipelineOf(to, 3))); ok {
 		t.Fatal("an unchanged pipeline sent a delta")
 	}
 }
@@ -386,8 +387,8 @@ func TestOneMergeSendsOnlyTheCountsItMoved(t *testing.T) {
 	merged := withIssue(livePR(4), "ACME-2", "Second issue")
 	after := append(slices.Clone(before), merged)
 
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(to, before, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
-	next := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(to, after, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(to, before, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	next := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(to, after, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
 		t.Fatal("a merge sent no delta")
@@ -433,9 +434,9 @@ func TestAKeyThatLeftIsNull(t *testing.T) {
 	to := liveFrom.Add(48 * time.Hour)
 	second := withIssue(livePR(2), "ACME-2", "Second issue")
 	second.Author = "hubot"
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), second}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), second}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 	relinked := withIssue(second, "ACME-1", "First issue")
-	next := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), relinked}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	next := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), relinked}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
 		t.Fatal("a re-linked pull request sent no delta")
@@ -469,10 +470,10 @@ func TestAKeyThatLeftIsNull(t *testing.T) {
 func TestAPullRequestThatLeftTheWindowIsRemoved(t *testing.T) {
 	t.Parallel()
 	heldTo := liveFrom.Add(48 * time.Hour)
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(heldTo, []delivery.DeliveryPRView{livePR(1), livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(heldTo, []delivery.DeliveryPRView{livePR(1), livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 	nextBody := liveTimelineOf(heldTo.Add(90*time.Minute), []delivery.DeliveryPRView{livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
 	nextBody.Window.From = liveFrom.Add(90 * time.Minute)
-	next := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, nextBody)
+	next := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, nextBody)
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
 		t.Fatal("a pull request leaving the window sent no delta")
@@ -502,7 +503,7 @@ func TestADeployFlipsEveryWaitingPullRequestItShipped(t *testing.T) {
 	waitingMerged := liveFrom.Add(-2 * time.Hour)
 	waiting := []delivery.DeliveryWaitingPRView{{MergedAt: waitingMerged}, {MergedAt: waitingMerged.Add(time.Hour)}}
 	old := liveRun(99, 0)
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(to, prs, waiting, []delivery.DeliveryRunView{old}))
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(to, prs, waiting, []delivery.DeliveryRunView{old}))
 
 	deployedAt := liveFrom.Add(30 * time.Hour)
 	shipped := make([]delivery.DeliveryPRView, len(prs))
@@ -510,7 +511,7 @@ func TestADeployFlipsEveryWaitingPullRequestItShipped(t *testing.T) {
 		shipped[i] = shippedBy(pr, 100, deployedAt)
 	}
 	flipped := []delivery.DeliveryWaitingPRView{{MergedAt: waitingMerged, DeployedAt: &deployedAt}, {MergedAt: waitingMerged.Add(time.Hour), DeployedAt: &deployedAt}}
-	next := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(to, shipped, flipped, []delivery.DeliveryRunView{old, liveRun(100, 29, shipped...)}))
+	next := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(to, shipped, flipped, []delivery.DeliveryRunView{old, liveRun(100, 29, shipped...)}))
 
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
@@ -538,22 +539,22 @@ func TestAWindowThatMovedAloneSendsNothing(t *testing.T) {
 	t.Parallel()
 	prs := []delivery.DeliveryPRView{livePR(1), livePR(2)}
 	heldTo := liveFrom.Add(48 * time.Hour)
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(heldTo, prs, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(heldTo, prs, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 	nextTo := heldTo.Add(time.Minute)
-	moved := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(nextTo, prs, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
-	if delta, ok := api.DiffDeliveryBodyForTest(moved, api.DeliveryLiveEncodedRevsForTest(&held)); ok {
+	moved := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(nextTo, prs, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	if delta, ok := core.DiffDeliveryBodyForTest(moved, core.DeliveryLiveEncodedRevsForTest(&held)); ok {
 		t.Fatalf("a window that moved alone sent %+v", delta)
 	}
 	window := delivery.DeliveryWindowView{From: liveFrom, To: heldTo}
-	heldMeasures := testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, liveMeasuresOf(window, heldTo, 1))
+	heldMeasures := testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, liveMeasuresOf(window, heldTo, 1))
 	window.To = nextTo
-	if delta, ok := api.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, liveMeasuresOf(window, nextTo, 1)), api.DeliveryLiveEncodedRevsForTest(&heldMeasures)); ok {
+	if delta, ok := core.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, liveMeasuresOf(window, nextTo, 1)), core.DeliveryLiveEncodedRevsForTest(&heldMeasures)); ok {
 		t.Fatalf("a measures window that moved alone sent %+v", delta)
 	}
 
 	retitled := slices.Clone(prs)
 	retitled[1].Title = "feat: renamed"
-	next := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(nextTo, retitled, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	next := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(nextTo, retitled, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
 		t.Fatal("a retitled pull request sent no delta")
@@ -565,7 +566,7 @@ func TestAWindowThatMovedAloneSendsNothing(t *testing.T) {
 	if err := json.Unmarshal(delta.Set["window"], &got); err != nil || !got.To.Equal(nextTo) {
 		t.Errorf("set.window = %s (%v), want to %s", delta.Set["window"], err, nextTo)
 	}
-	afterMove, ok := api.DiffDeliveryBodyForTest(next, api.DeliveryLiveEncodedRevsForTest(&moved))
+	afterMove, ok := core.DiffDeliveryBodyForTest(next, core.DeliveryLiveEncodedRevsForTest(&moved))
 	if !ok {
 		t.Fatal("a retitled pull request sent no delta to a page holding the moved window")
 	}
@@ -582,25 +583,25 @@ func TestComputedAtAndFreshnessAloneAreNoChange(t *testing.T) {
 	failure := "rate limited"
 
 	timeline := liveTimelineOf(heldAt, []delivery.DeliveryPRView{livePR(1)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, timeline)
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, timeline)
 	timeline.Freshness = delivery.DeliveryFreshnessView{LastEventAt: &nextAt, LastError: &failure, UnfetchableCount: 3}
 	timeline.Measures.ComputedAt = nextAt
 	timeline.Measures.Freshness = timeline.Freshness
-	if delta, ok := api.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, timeline), api.DeliveryLiveEncodedRevsForTest(&held)); ok {
+	if delta, ok := core.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, timeline), core.DeliveryLiveEncodedRevsForTest(&held)); ok {
 		t.Errorf("timeline: freshness and computed_at alone sent %+v", delta)
 	}
 
 	measuresBody := liveMeasuresOf(window, heldAt, 1)
-	heldMeasures := testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, measuresBody)
+	heldMeasures := testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, measuresBody)
 	measuresBody.ComputedAt, measuresBody.Freshness = nextAt, delivery.DeliveryFreshnessView{LastError: &failure}
-	if delta, ok := api.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, measuresBody), api.DeliveryLiveEncodedRevsForTest(&heldMeasures)); ok {
+	if delta, ok := core.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, measuresBody), core.DeliveryLiveEncodedRevsForTest(&heldMeasures)); ok {
 		t.Errorf("measures: freshness and computed_at alone sent %+v", delta)
 	}
 
 	pipeline := livePipelineOf(heldAt, 3)
-	heldPipeline := testserver.MustEncodeLive(t, api.DeliveryLivePipelineForTest, pipeline)
+	heldPipeline := testserver.MustEncodeLive(t, core.DeliveryLivePipelineForTest, pipeline)
 	pipeline.ComputedAt, pipeline.Freshness = nextAt, delivery.DeliveryFreshnessView{LastError: &failure}
-	if delta, ok := api.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, api.DeliveryLivePipelineForTest, pipeline), api.DeliveryLiveEncodedRevsForTest(&heldPipeline)); ok {
+	if delta, ok := core.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, core.DeliveryLivePipelineForTest, pipeline), core.DeliveryLiveEncodedRevsForTest(&heldPipeline)); ok {
 		t.Errorf("pipeline: freshness and computed_at alone sent %+v", delta)
 	}
 }
@@ -609,9 +610,9 @@ func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
 	t.Parallel()
 	at := liveFrom.Add(48 * time.Hour)
 	window := delivery.DeliveryWindowView{From: liveFrom, To: at}
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, liveMeasuresOf(window, at, 1))
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, liveMeasuresOf(window, at, 1))
 	nextBody := liveMeasuresOf(window, at.Add(time.Minute), 2)
-	next := testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, nextBody)
+	next := testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, nextBody)
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
 		t.Fatal("a changed measure sent no delta")
@@ -627,7 +628,7 @@ func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
 	nextBody = liveMeasuresOf(window, at, 1)
 	nextBody.UnownedP0 = []delivery.UnownedIssue{{Key: "ACME-7", Title: "Outage"}}
 	nextBody.Status.UnownedP0 = false
-	if delta, ok := liveDiff(t, held, testserver.MustEncodeLive(t, api.DeliveryLiveMeasuresForTest, nextBody)); !ok {
+	if delta, ok := liveDiff(t, held, testserver.MustEncodeLive(t, core.DeliveryLiveMeasuresForTest, nextBody)); !ok {
 		t.Error("an unowned P0 sent no delta")
 	} else if set, _, _, _ := liveSections(delta); !slices.Equal(set, []string{"status", "unowned_p0"}) {
 		t.Errorf("set = %v, want status and unowned_p0", set)
@@ -635,13 +636,13 @@ func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
 
 	prs := []delivery.DeliveryPRView{livePR(1)}
 	timeline := liveTimelineOf(at, prs, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
-	heldTimeline := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, timeline)
+	heldTimeline := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, timeline)
 	timeline.Measures = liveMeasuresOf(timeline.Window, at.Add(time.Minute), 3)
-	delta, ok = liveDiff(t, heldTimeline, testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, timeline))
+	delta, ok = liveDiff(t, heldTimeline, testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, timeline))
 	if !ok {
 		t.Fatal("the timeline's changed measures sent no delta")
 	}
-	var sentWhole api.DeliveryMeasuresResponseForTest
+	var sentWhole core.DeliveryMeasuresResponseForTest
 	if err := json.Unmarshal(delta.Set["measures"], &sentWhole); err != nil || !reflect.DeepEqual(sentWhole.Measures, timeline.Measures.Measures) || !sentWhole.ComputedAt.Equal(timeline.Measures.ComputedAt) {
 		t.Errorf("set.measures = %s (%v), want the timeline's new measures whole", delta.Set["measures"], err)
 	}
@@ -650,8 +651,8 @@ func TestAChangedMeasureSendsTheMeasuresWhole(t *testing.T) {
 func TestAPipelineCardThatMovedIsTheOnlyField(t *testing.T) {
 	t.Parallel()
 	at := liveFrom.Add(12 * time.Hour)
-	held := testserver.MustEncodeLive(t, api.DeliveryLivePipelineForTest, livePipelineOf(at, 3))
-	next := testserver.MustEncodeLive(t, api.DeliveryLivePipelineForTest, livePipelineOf(at.Add(time.Minute), 4))
+	held := testserver.MustEncodeLive(t, core.DeliveryLivePipelineForTest, livePipelineOf(at, 3))
+	next := testserver.MustEncodeLive(t, core.DeliveryLivePipelineForTest, livePipelineOf(at.Add(time.Minute), 4))
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
 		t.Fatal("a production deploy's timing moved and sent no delta")
@@ -667,7 +668,7 @@ func TestAPipelineCardThatMovedIsTheOnlyField(t *testing.T) {
 func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 	t.Parallel()
 	to := liveFrom.Add(48 * time.Hour)
-	page := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
+	page := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(to, []delivery.DeliveryPRView{livePR(1), livePR(2), livePR(3)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{}))
 
 	retitled := livePR(2)
 	retitled.Title = "feat: renamed"
@@ -676,7 +677,7 @@ func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 		ID: "8b1f0e64-58c4-4a3b-9b1e-6f4b2a8d1c11", Name: "Planners", Sessions: []string{"s-1"},
 		CreatedBy: model.Actor{Kind: "user", ID: "alice"}, CreatedAt: to, UpdatedBy: model.Actor{Kind: "user", ID: "alice"}, UpdatedAt: to,
 	}}
-	now := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, nowBody)
+	now := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, nowBody)
 
 	delta, ok := liveDiff(t, page, now)
 	if !ok {
@@ -694,7 +695,7 @@ func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 	if _, sent := delta.Items["runs"]; sent {
 		t.Error("items.runs was sent, though no run changed")
 	}
-	if extra, ok := api.DiffDeliveryBodyForTest(now, liveApplyRevs(api.DeliveryLiveEncodedRevsForTest(&page), delta.Revs)); ok {
+	if extra, ok := core.DiffDeliveryBodyForTest(now, liveApplyRevs(core.DeliveryLiveEncodedRevsForTest(&page), delta.Revs)); ok {
 		t.Errorf("after the resume's delta the page is sent %+v more", extra)
 	}
 }
@@ -702,7 +703,7 @@ func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 	t.Parallel()
 	body := liveTimelineOf(liveFrom.Add(time.Hour), []delivery.DeliveryPRView{livePR(1), livePR(1)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
-	if _, _, err := api.EncodeDeliveryBodyForTest(api.DeliveryLiveTimelineForTest, body); err == nil || !strings.Contains(err.Error(), `"acme/widgets#1" twice`) {
+	if _, _, err := core.EncodeDeliveryBodyForTest(core.DeliveryLiveTimelineForTest, body); err == nil || !strings.Contains(err.Error(), `"acme/widgets#1" twice`) {
 		t.Fatalf("encode = %v, want a refusal naming the repeated id", err)
 	}
 }
@@ -727,7 +728,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	heldTo := liveFrom.Add(48 * time.Hour)
 	second := withIssue(livePR(2), "ACME-2", "Second issue")
 	second.Author = "hubot"
-	held := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, liveTimelineOf(heldTo,
+	held := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, liveTimelineOf(heldTo,
 		[]delivery.DeliveryPRView{livePR(1), second, livePR(3)},
 		[]delivery.DeliveryWaitingPRView{{MergedAt: liveFrom.Add(-3 * time.Hour)}},
 		[]delivery.DeliveryRunView{liveRun(41, 0)}))
@@ -741,7 +742,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		[]delivery.DeliveryRunView{liveRun(41, 0), liveRun(42, 46, shipped)})
 	nextBody.Window.From = liveFrom.Add(90 * time.Minute)
 	nextBody.Measures.Window = nextBody.Window
-	next := testserver.MustEncodeLive(t, api.DeliveryLiveTimelineForTest, nextBody)
+	next := testserver.MustEncodeLive(t, core.DeliveryLiveTimelineForTest, nextBody)
 
 	delta, ok := liveDiff(t, held, next)
 	if !ok {
@@ -750,9 +751,9 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	snapshotAt := heldTo.Add(-time.Minute)
 	delta.Sub, delta.Seq, delta.ChangedAt = "timeline-1", "42", &deployedAt
 
-	legionHeld := testserver.MustEncodeLive(t, api.LegionBoardViewForTest, liveLegionBoard(liveLegionAt, false))
+	legionHeld := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, liveLegionBoard(liveLegionAt, false))
 	legionNextAt := liveLegionAt.Add(90 * time.Minute)
-	legionNext := testserver.MustEncodeLive(t, api.LegionBoardViewForTest, liveLegionBoard(legionNextAt, true))
+	legionNext := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, liveLegionBoard(legionNextAt, true))
 	legionDelta, ok := liveDiff(t, legionHeld, legionNext)
 	if !ok {
 		t.Fatal("the Legion board's change sent no delta")
@@ -765,18 +766,18 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 
 	event := testserver.LiveFixtureEventFrame(t)
 	frames := map[string]any{
-		"snapshot.json":        api.DeliveryLiveEncodedSnapshotForTest(held, "timeline-1", 41, &snapshotAt),
+		"snapshot.json":        core.DeliveryLiveEncodedSnapshotForTest(held, "timeline-1", 41, &snapshotAt),
 		"delta.json":           delta,
-		"after.json":           api.DeliveryLiveEncodedSnapshotForTest(next, "timeline-1", 42, &deployedAt),
-		"legion_snapshot.json": api.DeliveryLiveEncodedSnapshotForTest(legionHeld, "legion-1", 41, &legionSnapshotAt),
+		"after.json":           core.DeliveryLiveEncodedSnapshotForTest(next, "timeline-1", 42, &deployedAt),
+		"legion_snapshot.json": core.DeliveryLiveEncodedSnapshotForTest(legionHeld, "legion-1", 41, &legionSnapshotAt),
 		"legion_delta.json":    legionDelta,
-		"heartbeat.json":       api.LiveHeartbeatForTest,
-		"freshness.json": api.DeliveryLiveFreshness{
+		"heartbeat.json":       core.LiveHeartbeatForTest,
+		"freshness.json": core.DeliveryLiveFreshness{
 			Type:      "freshness",
 			Freshness: delivery.DeliveryFreshnessView{LastEventAt: &snapshotAt, LastReconcileAt: new(snapshotAt.Add(-2 * time.Hour))},
-			Stale:     api.DeliveryReconciledSourcesForTest,
+			Stale:     core.DeliveryReconciledSourcesForTest,
 		},
-		"error.json": api.LiveError{
+		"error.json": core.LiveError{
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
@@ -830,7 +831,7 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 		return data
 	}
 	for name, kind := range map[string]string{
-		"subscribe_timeline.json": api.DeliveryLiveTimelineForTest,
+		"subscribe_timeline.json": core.DeliveryLiveTimelineForTest,
 		"subscribe_events.json":   api.LiveEventsViewForTest,
 		"subscribe_agent.json":    api.LiveAgentViewForTest,
 	} {
@@ -842,13 +843,13 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 		var err error
 		complete := false
 		switch kind {
-		case api.DeliveryLiveTimelineForTest:
-			var resume *api.DeliveryLiveResume
-			resume, err = api.DecodeLiveResumeForTest[api.DeliveryLiveResume](frame.Resume)
+		case core.DeliveryLiveTimelineForTest:
+			var resume *core.DeliveryLiveResume
+			resume, err = api.DecodeLiveResumeForTest[core.DeliveryLiveResume](frame.Resume)
 			complete = resume != nil && frame.View.Window != nil && frame.View.Query != nil
 		case api.LiveEventsViewForTest:
-			var resume *api.EventsLiveResume
-			resume, err = api.DecodeLiveResumeForTest[api.EventsLiveResume](frame.Resume)
+			var resume *core.EventsLiveResume
+			resume, err = api.DecodeLiveResumeForTest[core.EventsLiveResume](frame.Resume)
 			complete = resume != nil
 		case api.LiveAgentViewForTest:
 			complete = !api.HasLiveResumeForTest(frame.Resume) && frame.View.SessionID != nil

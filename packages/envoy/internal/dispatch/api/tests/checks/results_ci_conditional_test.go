@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -39,11 +40,11 @@ func TestTheSecondCheckRunReadOfAnUnchangedHeadIsANotModified(t *testing.T) {
 	names := map[string]struct{}{"go-checks": {}}
 	for i := range 2 {
 		read := api.ServerReadCIRunsForTest(served, t.Context(), delivery.NewestHead{Repo: "acme/widgets", HeadSHA: head}, names)
-		if api.CiHeadReadErrForTest(&read) != nil {
-			t.Fatalf("check-run read %d: %v", i+1, api.CiHeadReadErrForTest(&read))
+		if core.CiHeadReadErrForTest(&read) != nil {
+			t.Fatalf("check-run read %d: %v", i+1, core.CiHeadReadErrForTest(&read))
 		}
-		if run := api.CiHeadReadByIDForTest(&read)[81]; run == nil || api.CiRunNameForTest(run) != "go-checks" {
-			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, api.CiHeadReadByIDForTest(&read))
+		if run := core.CiHeadReadByIDForTest(&read)[81]; run == nil || core.CiRunNameForTest(run) != "go-checks" {
+			t.Fatalf("check-run read %d answered %+v, want go-checks run 81", i+1, core.CiHeadReadByIDForTest(&read))
 		}
 	}
 	mu.Lock()

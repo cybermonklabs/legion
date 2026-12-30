@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -450,7 +451,7 @@ func (*beforeTheKeptNamesRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Tra
 func TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead(t *testing.T) {
 	t.Parallel()
 	const title = "Astrolabe calibration drifts after a reseat"
-	refused := func(t *testing.T, project string) (*store.Store, api.Deps, func(what string) *httptest.ResponseRecorder, apitest.DuplicateRefusal, []byte) {
+	refused := func(t *testing.T, project string) (*store.Store, core.Deps, func(what string) *httptest.ResponseRecorder, apitest.DuplicateRefusal, []byte) {
 		t.Helper()
 		handler, database, deps := testserver.NewTestServer(t, testserver.NearCopyVerdictOptions(t))
 		testserver.SeedMember(t, database, deps, "bob", "full", "")
@@ -551,7 +552,7 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 		member        string
 	}{
 		{"a forced create's title_matches", "TMATCH", 1, true, "title_matches"},
-		{"an unforced create's likely_duplicate", "LIKELY", (api.DuplicateNudgeScoreForTest + api.DuplicateRefuseScoreForTest) / 2, false, "likely_duplicate"},
+		{"an unforced create's likely_duplicate", "LIKELY", (core.DuplicateNudgeScoreForTest + core.DuplicateRefuseScoreForTest) / 2, false, "likely_duplicate"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -623,9 +624,9 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 	t.Parallel()
 	unreadableText, _ := json.Marshal(api.PossibleDuplicateUnreadableTextForTest)
-	namingNote, _ := json.Marshal(api.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: "T-9", Title: `Nine "of" (them)`}))
+	namingNote, _ := json.Marshal(core.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: "T-9", Title: `Nine "of" (them)`}))
 	unreadableNote, _ := json.Marshal(api.NearCopyCheckUnrecordedUnreadableForTest)
-	failedNote, _ := json.Marshal(api.NearCopyCheckFailedForTest)
+	failedNote, _ := json.Marshal(core.NearCopyCheckFailedForTest)
 	for _, row := range []struct {
 		name       string
 		stored     string

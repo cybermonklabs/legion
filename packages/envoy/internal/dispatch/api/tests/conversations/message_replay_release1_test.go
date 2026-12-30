@@ -14,7 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -61,7 +62,7 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	)
 	type resource struct {
 		id, body string
-		excluded []api.BroadcastExclusionForTest
+		excluded []core.BroadcastExclusionForTest
 		copies   []string
 	}
 	type row struct {
@@ -137,9 +138,9 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 				}
 			case replays:
 				var answered struct {
-					ID         string                          `json:"id"`
-					Body       string                          `json:"body"`
-					Excluded   []api.BroadcastExclusionForTest `json:"excluded"`
+					ID         string                           `json:"id"`
+					Body       string                           `json:"body"`
+					Excluded   []core.BroadcastExclusionForTest `json:"excluded"`
 					Recipients []struct {
 						Message struct {
 							ID string `json:"id"`
@@ -193,23 +194,23 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		copied := seedBroadcastCopy(t, database, messaged)
 		controls = append(controls,
 			replaying(agent(version, "control: an agent message whose point names a message this build holds", "agent-held",
-				api.MessageRecoveryForTest{MessageID: heldAgent, Delivery: "btw"}), resource{id: heldAgent, body: heldMessageBody}),
+				core.MessageRecoveryForTest{MessageID: heldAgent, Delivery: "btw"}), resource{id: heldAgent, body: heldMessageBody}),
 			replaying(onIssue(version, "control: an issue message whose point names a message this build holds", "issue-held",
-				api.MessageRecoveryForTest{MessageID: heldIssue, Delivery: "btw"}), resource{id: heldIssue, body: heldMessageBody}),
+				core.MessageRecoveryForTest{MessageID: heldIssue, Delivery: "btw"}), resource{id: heldIssue, body: heldMessageBody}),
 			replaying(broadcast(version, "control: a broadcast with no copy that left no session out", "broadcast-bare",
-				api.BroadcastRecoveryForTest{BroadcastID: bare, Excluded: []api.BroadcastExclusionForTest{}}),
-				resource{id: bare, body: release1BroadcastBody, excluded: []api.BroadcastExclusionForTest{}}),
+				core.BroadcastRecoveryForTest{BroadcastID: bare, Excluded: []core.BroadcastExclusionForTest{}}),
+				resource{id: bare, body: release1BroadcastBody, excluded: []core.BroadcastExclusionForTest{}}),
 			replaying(broadcast(version, "control: a broadcast that left every session out", "broadcast-none",
-				api.BroadcastRecoveryForTest{BroadcastID: leftOut, Excluded: []api.BroadcastExclusionForTest{
+				core.BroadcastRecoveryForTest{BroadcastID: leftOut, Excluded: []core.BroadcastExclusionForTest{
 					{SessionID: "s1", Reason: "does not advertise btw"}, {SessionID: "s2", Reason: "does not advertise btw"},
 				}}),
-				resource{id: leftOut, body: release1BroadcastBody, excluded: []api.BroadcastExclusionForTest{
+				resource{id: leftOut, body: release1BroadcastBody, excluded: []core.BroadcastExclusionForTest{
 					{SessionID: "s1", Title: "", Reason: "does not advertise btw"}, {SessionID: "s2", Title: "", Reason: "does not advertise btw"},
 				}}),
 			replaying(broadcast(version, "control: a broadcast whose copy is a message", "broadcast-messaged",
-				api.BroadcastRecoveryForTest{BroadcastID: messaged, Excluded: []api.BroadcastExclusionForTest{{SessionID: "s2", Reason: "does not advertise btw"}}}),
+				core.BroadcastRecoveryForTest{BroadcastID: messaged, Excluded: []core.BroadcastExclusionForTest{{SessionID: "s2", Reason: "does not advertise btw"}}}),
 				resource{id: messaged, body: release1BroadcastBody, copies: []string{copied},
-					excluded: []api.BroadcastExclusionForTest{{SessionID: "s2", Title: "", Reason: "does not advertise btw"}}}),
+					excluded: []core.BroadcastExclusionForTest{{SessionID: "s2", Title: "", Reason: "does not advertise btw"}}}),
 		)
 	}
 	neither := agent("v1", "control: an agent message whose point names neither a message nor a comment", "agent-neither",
@@ -231,15 +232,15 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 			agent(version, "an agent message whose point names a message this build does not hold", "agent-moved",
 				map[string]any{"message_id": movedAgent, "comment_id": movedAgent, "delivery": "btw"}),
 			agent(version, "an agent message whose point names only a message no row holds", "agent-gone",
-				api.MessageRecoveryForTest{MessageID: uuid.NewString(), Delivery: "btw"}),
+				core.MessageRecoveryForTest{MessageID: uuid.NewString(), Delivery: "btw"}),
 			onIssue(version, "an issue message whose point names a comment and no message", "issue-comment",
 				map[string]any{"comment_id": apitest.SeedRelease1Comment(t, database, &issue, nil), "delivery": "btw"}),
 			onIssue(version, "an issue message whose point names a message this build does not hold", "issue-moved",
 				map[string]any{"message_id": movedIssue, "comment_id": movedIssue, "delivery": "btw"}),
 			onIssue(version, "an issue message whose point names only a message no row holds", "issue-gone",
-				api.MessageRecoveryForTest{MessageID: uuid.NewString(), Delivery: "btw"}),
+				core.MessageRecoveryForTest{MessageID: uuid.NewString(), Delivery: "btw"}),
 			broadcast(version, "a broadcast whose copy is a comment", "broadcast-comments",
-				api.BroadcastRecoveryForTest{BroadcastID: copied, Excluded: []api.BroadcastExclusionForTest{}}),
+				core.BroadcastRecoveryForTest{BroadcastID: copied, Excluded: []core.BroadcastExclusionForTest{}}),
 		)
 	}
 	reused := agent("v1", "the key of an agent message whose point names a comment, under another body", "agent-comment", nil)

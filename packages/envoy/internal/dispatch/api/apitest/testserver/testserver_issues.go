@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func issuesTestInput(options apitest.IssuesTestOptions) api.IssuesDepsInput {
@@ -15,7 +16,7 @@ func issuesTestInput(options apitest.IssuesTestOptions) api.IssuesDepsInput {
 		NewIssueSession:     options.NewIssueSession,
 		IssueCreateScope:    options.IssueCreateScope,
 		OutageIssueProjects: options.OutageIssueProjects,
-		ParentStatusRule:    *api.NewParentStatusRuleForTest(api.ParentStatusRuleFieldsForTest{Projects: slices.Sorted(slices.Values(options.ParentStatusRuleProjects))}),
+		ParentStatusRule:    *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: slices.Sorted(slices.Values(options.ParentStatusRuleProjects))}),
 	}
 }
 

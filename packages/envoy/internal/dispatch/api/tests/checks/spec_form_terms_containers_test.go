@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -110,9 +111,9 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 						artifactID = map[string]string{"spec.md": issue.PrimaryArtifactID, "verification.md": checks.ID}[document]
 						response = apitest.RequestFormApproval(t, tree.Handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true})
 					}
-					var leases []api.SpecFormFindingForTest
+					var leases []core.SpecFormFindingForTest
 					if response.Code == http.StatusConflict {
-						for _, finding := range apitest.DecodeBody[api.SpecFormErrorForTest](t, response).Findings {
+						for _, finding := range apitest.DecodeBody[core.SpecFormErrorForTest](t, response).Findings {
 							if specform.TermKey(finding.Node) == "lease" {
 								leases = append(leases, finding)
 							}
@@ -177,7 +178,7 @@ func TestASecondDefinitionFollowsThePartOfItsContainer(t *testing.T) {
 				t.Fatalf("request: status=%d body=%s, want 409 SPEC_FORM naming %q", response.Code, response.Body.String(), row.want)
 			}
 			var leases []string
-			for _, finding := range apitest.DecodeBody[api.SpecFormErrorForTest](t, response).Findings {
+			for _, finding := range apitest.DecodeBody[core.SpecFormErrorForTest](t, response).Findings {
 				if specform.TermKey(finding.Node) == "lease" {
 					leases = append(leases, string(finding.Kind)+" "+finding.Node+" "+string(finding.Rule))
 				}
@@ -210,8 +211,8 @@ func TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition(t *t
 		t.Run(row.name, func(t *testing.T) {
 			issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, row.name, row.spec)
 			response := apitest.RequestFormApproval(t, tree.Handler, issue.PrimaryArtifactID, nil)
-			body := apitest.DecodeBody[api.SpecFormErrorForTest](t, response)
-			var unreadable []api.SpecFormFindingForTest
+			body := apitest.DecodeBody[core.SpecFormErrorForTest](t, response)
+			var unreadable []core.SpecFormFindingForTest
 			for _, finding := range body.Findings {
 				if finding.Kind == specform.KindDocument {
 					unreadable = append(unreadable, finding)
@@ -221,7 +222,7 @@ func TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition(t *t
 				unreadable[0].Where != "terms.md version 1 of ACME-1" || !strings.Contains(unreadable[0].Detail, wayOut) {
 				t.Fatalf("request: status=%d body=%s, want 409 with one unreadable finding of terms.md version 1 of ACME-1", response.Code, response.Body.String())
 			}
-			gate := api.SpecFormCarryBreaksFormFuncForTest(tree.Deps.SpecForm)
+			gate := core.SpecFormCarryBreaksFormFuncForTest(tree.Deps.SpecForm)
 			tx, err := tree.Database.Pool.Begin(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -264,7 +265,7 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 			if !row.movesFirst {
 				apitest.ReparentFormIssue(t, tree.Handler, b.Key, tree.Root)
 			}
-			heldByA := api.SpecFormTermForTest{Term: "lease", Definition: second, Document: "spec.md", Version: 2, Issue: a.Key}
+			heldByA := core.SpecFormTermForTest{Term: "lease", Definition: second, Document: "spec.md", Version: 2, Issue: a.Key}
 			if listed, count := testserver.ListedOf(t, tree.Handler, a.PrimaryArtifactID, "lease"); count != 1 || listed != heldByA {
 				t.Fatalf("control, before the unreadable version: the list holds lease %d times, as %#v; want once, as %#v", count, listed, heldByA)
 			}
@@ -272,7 +273,7 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 			apitest.StoreUnreadableVersion(t, tree.Database, a.PrimaryArtifactID, 1)
 			want := heldByA
 			if row.movesFirst {
-				want = api.SpecFormTermForTest{Term: "lease", Definition: apitest.OtherLease, Document: "spec.md", Version: 1, Issue: b.Key}
+				want = core.SpecFormTermForTest{Term: "lease", Definition: apitest.OtherLease, Document: "spec.md", Version: 1, Issue: b.Key}
 			}
 			if listed, count := testserver.ListedOf(t, tree.Handler, a.PrimaryArtifactID, "lease"); count != 1 || listed != want {
 				t.Fatalf("the list holds lease %d times, as %#v; want once, as %#v", count, listed, want)
@@ -282,7 +283,7 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 				t.Helper()
 				c := apitest.CreateFormIssue(t, tree.Handler, tree.Root, issue, apitest.SpecWithTerms(apitest.TermLine(term, "A strong wind of one coast.")))
 				opened := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, c.PrimaryArtifactID, nil))
-				if opened.SpecForm == nil || !slices.ContainsFunc(opened.SpecForm.Unread, func(unread api.SpecFormUnreadForTest) bool { return unread.Line == line }) {
+				if opened.SpecForm == nil || !slices.ContainsFunc(opened.SpecForm.Unread, func(unread core.SpecFormUnreadForTest) bool { return unread.Line == line }) {
 					t.Errorf("the request of %s opened, and its spec_form = %#v; want unread to name %q", issue, opened.SpecForm, line)
 				}
 			}
@@ -291,16 +292,16 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 				apitest.ReviseDocument(t, tree.Handler, a.PrimaryArtifactID, apitest.TermLine("lease", second), apitest.TermLine("lease", third), 3)
 				testserver.AwaitSettled(t, tree.Database, a.PrimaryArtifactID)
 				refused := apitest.RequestFormApproval(t, tree.Handler, a.PrimaryArtifactID, nil)
-				byB := func(finding api.SpecFormFindingForTest) bool {
+				byB := func(finding core.SpecFormFindingForTest) bool {
 					return finding.Node == "lease" && finding.Rule == "term-second-definition" &&
 						strings.HasPrefix(finding.Detail, "spec.md version 1 of "+b.Key+" already defines this term")
 				}
-				if refused.Code != http.StatusConflict || !slices.ContainsFunc(apitest.DecodeBody[api.SpecFormErrorForTest](t, refused).Findings, byB) {
+				if refused.Code != http.StatusConflict || !slices.ContainsFunc(apitest.DecodeBody[core.SpecFormErrorForTest](t, refused).Findings, byB) {
 					t.Fatalf("A's next version that keeps lease: status=%d body=%s; want 409 naming B's definition", refused.Code, refused.Body.String())
 				}
 				terms := testserver.UploadFormDocument(t, tree.Handler, tree.Root, "terms.md", apitest.TermsMd(apitest.TermLine("lease", third)))
 				if response := apitest.RequestFormApproval(t, tree.Handler, terms.ID, nil); response.Code != http.StatusConflict ||
-					!slices.ContainsFunc(apitest.DecodeBody[api.SpecFormErrorForTest](t, response).Findings, byB) {
+					!slices.ContainsFunc(apitest.DecodeBody[core.SpecFormErrorForTest](t, response).Findings, byB) {
 					t.Fatalf("the root's terms.md that defines lease: status=%d body=%s; want 409 naming B's definition", response.Code, response.Body.String())
 				}
 				testserver.ApproveRevisionThrough(t, tree, tree.Handler, b, apitest.TermLine("lease", apitest.OtherLease), apitest.TermLine("gust", "A short strong wind of one coast."), 2)
@@ -332,8 +333,8 @@ func TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition(t *testing.
 	refused := apitest.RequestFormApproval(t, tree.Handler, x.PrimaryArtifactID, nil)
 	const wayOut = "Write a new version of that document and request its approval. " +
 		"If Dispatch refuses that request for the same reason, write that version with no definition first"
-	var unreadable []api.SpecFormFindingForTest
-	for _, finding := range apitest.DecodeBody[api.SpecFormErrorForTest](t, refused).Findings {
+	var unreadable []core.SpecFormFindingForTest
+	for _, finding := range apitest.DecodeBody[core.SpecFormErrorForTest](t, refused).Findings {
 		if finding.Kind == specform.KindDocument {
 			unreadable = append(unreadable, finding)
 		}
@@ -353,8 +354,8 @@ func latestUnreadLine(document string, version int, issue string) string {
 		"To change that, write a new version of that document and request its approval."
 }
 
-func namesUnread(unread []api.SpecFormUnreadForTest, artifactID string, version int, line string) bool {
-	return slices.ContainsFunc(unread, func(each api.SpecFormUnreadForTest) bool {
+func namesUnread(unread []core.SpecFormUnreadForTest, artifactID string, version int, line string) bool {
+	return slices.ContainsFunc(unread, func(each core.SpecFormUnreadForTest) bool {
 		return each.ArtifactID == artifactID && each.Version == version && each.Line == line
 	})
 }
@@ -364,7 +365,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 	t.Parallel()
 	fault := testserver.FormFaults[0]
 	spec := "# Spec\n\n" + apitest.FormRequirement(fault.Node, fault.Clean) + "\n## Terms\n\n" + apitest.TermList([]string{apitest.TermLine("lease", apitest.LeaseDefinition)})
-	session := api.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"}
+	session := core.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"}
 	t.Run("the document itself", func(t *testing.T) {
 		t.Parallel()
 		tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
@@ -389,7 +390,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		testserver.AwaitSettled(t, tree.Database, d.PrimaryArtifactID)
 		t.Run("the read at the newer version, which --terms prints", func(t *testing.T) {
 			read := testserver.SpecFormReadOf(t, tree.Handler, d.PrimaryArtifactID)
-			if read.Version != 2 || !slices.Equal(read.Terms, []api.SpecFormTermForTest{session}) || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
+			if read.Version != 2 || !slices.Equal(read.Terms, []core.SpecFormTermForTest{session}) || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
 				t.Errorf("the read of D at version %d lists %#v and names %#v in unread; want version 2, the list without lease, and unread to name %q",
 					read.Version, read.Terms, read.Unread, line)
 			}
@@ -480,7 +481,7 @@ func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 				t.Fatalf("request: status=%d body=%s, want 409 SPEC_FORM naming %q", response.Code, response.Body.String(), row.want)
 			}
 			var got []string
-			for _, finding := range apitest.DecodeBody[api.SpecFormErrorForTest](t, response).Findings {
+			for _, finding := range apitest.DecodeBody[core.SpecFormErrorForTest](t, response).Findings {
 				got = append(got, fmt.Sprintf("%s %s %s", finding.Kind, finding.Node, finding.Rule))
 			}
 			if !slices.Equal(got, row.want) {

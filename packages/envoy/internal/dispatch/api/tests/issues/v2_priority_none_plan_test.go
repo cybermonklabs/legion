@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -114,8 +115,8 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
-	}{{keySetWalkReader, api.V2ReaderCutsForTest}, {keySetCutReader, api.V2ReaderCutsForTest}} {
-		viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: reader.login, Credential: api.PersonCredentialForTest, Proven: true})
+	}{{keySetWalkReader, core.V2ReaderCutsForTest}, {keySetCutReader, core.V2ReaderCutsForTest}} {
+		viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: reader.login, Credential: core.PersonCredentialForTest, Proven: true})
 		if err != nil {
 			t.Fatalf("resolve %s: %v", reader.login, err)
 		}
@@ -124,7 +125,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 			t.Fatalf("%s, who sees %v, reads as the clause the test reads it by: %t (%v), want true", reader.login, viewer.Sees, holds, err)
 		}
 	}
-	if viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: keySetWalkReader, Credential: api.PersonCredentialForTest, Proven: true}); err != nil || !slices.Equal(viewer.Sees, []string{corpus.LargestProject}) {
+	if viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: keySetWalkReader, Credential: core.PersonCredentialForTest, Proven: true}); err != nil || !slices.Equal(viewer.Sees, []string{corpus.LargestProject}) {
 		t.Fatalf("%s sees %v (%v), want %s alone", keySetWalkReader, viewer.Sees, err, corpus.LargestProject)
 	}
 

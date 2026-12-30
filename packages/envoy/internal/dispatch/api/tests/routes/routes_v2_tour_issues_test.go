@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -56,7 +56,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[api.IssueListPageV2ForTest](t, ofProject).Items {
+			for _, issue := range decodeAnswer[core.IssueListPageV2ForTest](t, ofProject).Items {
 				if issue.LastEventID == nil {
 					t.Errorf("the project's list item %s has null last_event_id, want its newest event id", issue.Key)
 				}
@@ -119,7 +119,7 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	type text struct {
 		Text string `json:"text"`
 	}
-	if checks := decodeAnswer[api.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
+	if checks := decodeAnswer[core.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v2 checks read answers %+v, want the one check reading %q", checks, check)
 	}
 	if checks := decodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {
@@ -168,7 +168,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	type text struct {
 		Text string `json:"text"`
 	}
-	if checks := decodeAnswer[api.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
+	if checks := decodeAnswer[core.PageForTest[text]](t, get("/api/v2/issues/"+issue.Key+"/checks")).Items; len(checks) != 1 || checks[0].Text != check {
 		t.Errorf("the /api/v2 checks read answers %+v, want the one check reading %q", checks, check)
 	}
 	if checks := decodeAnswer[apitest.IssueResults](t, get("/api/v1/issues/"+issue.Key+"/results")).Checks; len(checks) != 1 || checks[0].Text != check {

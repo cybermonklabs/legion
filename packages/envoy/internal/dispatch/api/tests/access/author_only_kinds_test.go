@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -165,7 +166,7 @@ func requirePage(t *testing.T, response *httptest.ResponseRecorder, person strin
 	if response.Code != http.StatusOK {
 		t.Fatalf("the page of %s answers %d %s, want 200", person, response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[api.PersonNodesForTest](t, response)
+	read := apitest.DecodeBody[core.PersonNodesForTest](t, response)
 	t.Logf("the page of %s: %+v", person, read)
 	if read.Person != person || read.Total != len(want) || len(read.Rows) != len(want) {
 		t.Fatalf("the page of %s = %+v, want %d rows", person, read, len(want))
@@ -191,7 +192,7 @@ func requirePage(t *testing.T, response *httptest.ResponseRecorder, person strin
 func writeAuthorOnlyLens(t *testing.T, database *store.Store, issue string, author model.Actor, verdict string) string {
 	t.Helper()
 	id := uuid.NewString()
-	testserver.WriteReasoningAs(t, database, issue, author, *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{
+	testserver.WriteReasoningAs(t, database, issue, author, *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 		Kind: graphstore.KindLens, Id: id, Visibility: graphstore.VisibilityAuthor,
 		ParentKind: graphstore.KindIssue, ParentID: issue,
 		Attributes: graphstore.LensAttributes{Verdict: verdict},

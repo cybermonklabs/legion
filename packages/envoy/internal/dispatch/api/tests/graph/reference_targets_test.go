@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -272,7 +272,7 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 	}
 	requireMembers := func(response *httptest.ResponseRecorder, what string) {
 		t.Helper()
-		members := apitest.DecodeBody[api.PageForTest[displaymodel.ReferenceTarget]](t, response)
+		members := apitest.DecodeBody[core.PageForTest[displaymodel.ReferenceTarget]](t, response)
 		if members.Total != len(wanted) || len(members.Items) != len(wanted) {
 			t.Fatalf("%s answered %#v, want one member per reference", what, members)
 		}
@@ -286,7 +286,7 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 	first := read("")
 	etag := apitest.ListETagOf(t, first, "GET /api/v2/reference-targets")
 	requireMembers(first, "the first read")
-	for index, member := range apitest.DecodeBody[api.PageForTest[map[string]any]](t, first).Items {
+	for index, member := range apitest.DecodeBody[core.PageForTest[map[string]any]](t, first).Items {
 		if _, carried := member["status"]; carried != (index < 2) {
 			t.Errorf("%s answered %v, want the key status on a member naming an issue that is not gone alone", wanted[index].Ref, member)
 		}
@@ -318,14 +318,14 @@ func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testin
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	reference := "dispatch://" + issue.Key
 
-	atCap := make([]string, api.ReferenceTargetsMaxForTest)
+	atCap := make([]string, core.ReferenceTargetsMaxForTest)
 	for index := range atCap {
 		atCap[index] = reference
 	}
 	targets, _ := referenceTargets(t, handler, atCap)
-	if len(targets) != api.ReferenceTargetsMaxForTest || targets[api.ReferenceTargetsMaxForTest-1].Name != issue.Title {
+	if len(targets) != core.ReferenceTargetsMaxForTest || targets[core.ReferenceTargetsMaxForTest-1].Name != issue.Title {
 		t.Fatalf("a set of %d references answered %d members, want one per reference, each the issue",
-			api.ReferenceTargetsMaxForTest, len(targets))
+			core.ReferenceTargetsMaxForTest, len(targets))
 	}
 
 	past := referenceTargetsRequest(t, handler, append(atCap, reference), "")

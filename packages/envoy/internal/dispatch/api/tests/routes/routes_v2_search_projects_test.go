@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -93,15 +94,15 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	apitest.ProcessAllPending(t, database, embedder)
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "unmatched words", Projects: []string{"MSVA", "MSVB"}, Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	present := api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))
-	for name, statement := range map[string]string{"column": api.SearchStatementsMeaningSeveralForTest(present), "joined": api.SearchStatementsMeaningSeveralJoinedForTest(present)} {
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "unmatched words", Projects: []string{"MSVA", "MSVB"}, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	present := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
+	for name, statement := range map[string]string{"column": core.SearchStatementsMeaningSeveralForTest(present), "joined": core.SearchStatementsMeaningSeveralJoinedForTest(present)} {
 		rows, err := database.Pool.Query(context.Background(), statement,
 			testserver.PresentMeaningArguments(t, context.Background(), database, parameters, apitest.QueryVector(), embedder.Identity())...)
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}
-		found, err := api.ScanSearchRowsForTest(rows, (*api.SearchParametersTextForTest(&parameters)), (*api.SearchParametersLimitForTest(&parameters)), 0, false)
+		found, err := core.ScanSearchRowsForTest(rows, (*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersLimitForTest(&parameters)), 0, false)
 		rows.Close()
 		if err != nil {
 			t.Fatalf("%s: read the rows: %v", name, err)
@@ -126,25 +127,25 @@ func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.
 	overtaken := apitest.OpenCIPass(t, database, instance, 26*time.Hour)
 	newest := apitest.OpenCIPass(t, database, instance, time.Minute)
 	testserver.HoldCIReconcileLease(t, database)
-	read := func(target string) api.PageForTest[apitest.CiPassView] {
+	read := func(target string) core.PageForTest[apitest.CiPassView] {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.PageForTest[apitest.CiPassView]](t, response)
+		return apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, response)
 	}
 	from := url.QueryEscape(time.Now().Add(-27 * time.Hour).UTC().Format(time.RFC3339))
 	to := url.QueryEscape(time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339))
 	earlier := read("/api/v2/ci-reconcile-passes?from=" + from + "&to=" + to)
 	if earlier.Total != 1 || len(earlier.Items) != 1 || earlier.Items[0].ID != overtaken ||
-		earlier.Items[0].State != string(api.CiPassAbandonedForTest) {
-		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, api.CiPassAbandonedForTest)
+		earlier.Items[0].State != string(core.CiPassAbandonedForTest) {
+		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, core.CiPassAbandonedForTest)
 	}
 	recent := read("/api/v2/ci-reconcile-passes")
 	if recent.Total != 1 || len(recent.Items) != 1 || recent.Items[0].ID != newest ||
-		recent.Items[0].State != string(api.CiPassRunningForTest) {
-		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, api.CiPassRunningForTest)
+		recent.Items[0].State != string(core.CiPassRunningForTest) {
+		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, core.CiPassRunningForTest)
 	}
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes?from="+to+"&to="+from, nil, "alice")
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {

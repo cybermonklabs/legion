@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -82,7 +82,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	}
 	listed := tour.Send(t, tour.StepRoute(t, testserver.TourStep{Method: http.MethodGet, Pattern: "/issues/{key}/steps"}),
 		testserver.TourRequest{Path: map[string]string{"key": issue.Key}, As: testserver.TourPerson("alice")}, "")
-	if read := apitest.DecodeBody[api.PageForTest[model.StepRecord]](t, listed); listed.Code != http.StatusOK || read.Total != 1 ||
+	if read := apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, listed); listed.Code != http.StatusOK || read.Total != 1 ||
 		len(read.Items) != 1 || read.Items[0].ID != run || read.Items[0].Result != "passed" ||
 		read.Items[0].SetModel != apitest.ModelA || !reflect.DeepEqual(read.Items[0].Answers, answers) {
 		t.Fatalf("the list answered %d %s, want the one run, ended passed, on set model %s with answers %v",
@@ -105,7 +105,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 
 	for _, again := range []struct {
 		name, kind, id string
-		route          api.ApiRouteForTest
+		route          core.ApiRouteForTest
 		body           map[string]any
 		stands         func(t *testing.T, answer *httptest.ResponseRecorder) bool
 	}{
@@ -132,7 +132,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	apitest.CloseIssue(t, tour.Handler, issue.Key)
 	listed := tour.Send(t, tour.StepRoute(t, testserver.TourStep{Method: http.MethodGet, Pattern: "/projects/{key}/plans"}),
 		testserver.TourRequest{Path: map[string]string{"key": tour.ProjectOf(t, issue)}, As: testserver.TourPerson("alice")}, "")
-	read := apitest.DecodeBody[api.PageForTest[model.FinishedIssue]](t, listed)
+	read := apitest.DecodeBody[core.PageForTest[model.FinishedIssue]](t, listed)
 	if listed.Code != http.StatusOK || read.Total != 1 || len(read.Items) != 1 {
 		t.Fatalf("the list answered %d %s, want the one finished issue", listed.Code, listed.Body.String())
 	}
@@ -175,16 +175,16 @@ func TestV2StepTasksMatchV1AndPage(t *testing.T) {
 		{Task: "b", Needs: &[]string{"a"}, Planned: apitest.NotStarted("tester")},
 		{Task: "unplanned", Runs: []string{unplanned}},
 	}
-	if got := apitest.StepsTasks(model.IssueSteps{Tasks: apitest.DecodeBody[api.PageForTest[model.StepTask]](t, listed).Items}); !reflect.DeepEqual(got, want) {
+	if got := apitest.StepsTasks(model.IssueSteps{Tasks: apitest.DecodeBody[core.PageForTest[model.StepTask]](t, listed).Items}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("GET /api/v2/issues/%s/step-tasks lists\n%+v\nwant\n%+v", issue.Key, got, want)
 	}
-	if read := apitest.DecodeBody[api.PageForTest[any]](t, listed); read.Total != len(want) || !reflect.DeepEqual(read.Items, v1Tasks) {
+	if read := apitest.DecodeBody[core.PageForTest[any]](t, listed); read.Total != len(want) || !reflect.DeepEqual(read.Items, v1Tasks) {
 		t.Fatalf("GET /api/v2/issues/%s/step-tasks answered %s, want a total of %d and the tasks GET /api/v1/issues/%s/steps answers, %s",
 			issue.Key, listed.Body.String(), len(want), issue.Key, v1.Body.String())
 	}
 
 	paged := tour.Send(t, route, of(issue.Key, url.Values{"limit": {"1"}, "offset": {"1"}}), "")
-	if read := apitest.DecodeBody[api.PageForTest[any]](t, paged); paged.Code != http.StatusOK || read.Total != len(want) || read.Limit != 1 ||
+	if read := apitest.DecodeBody[core.PageForTest[any]](t, paged); paged.Code != http.StatusOK || read.Total != len(want) || read.Limit != 1 ||
 		read.Offset != 1 || len(read.Items) != 1 || !reflect.DeepEqual(read.Items[0], v1Tasks[1]) {
 		t.Fatalf("GET /api/v2/issues/%s/step-tasks?limit=1&offset=1 answered %d %s, want task b alone, of a total of %d",
 			issue.Key, paged.Code, paged.Body.String(), len(want))
@@ -192,7 +192,7 @@ func TestV2StepTasksMatchV1AndPage(t *testing.T) {
 
 	none := tour.Issue(t)
 	empty := tour.Send(t, route, of(none.Key, nil), "")
-	if read := apitest.DecodeBody[api.PageForTest[any]](t, empty); empty.Code != http.StatusOK || read.Total != 0 || read.Items == nil || len(read.Items) != 0 {
+	if read := apitest.DecodeBody[core.PageForTest[any]](t, empty); empty.Code != http.StatusOK || read.Total != 0 || read.Items == nil || len(read.Items) != 0 {
 		t.Fatalf("GET /api/v2/issues/%s/step-tasks, an issue with no plan and no run, answered %d %s, want 200 and items []",
 			none.Key, empty.Code, empty.Body.String())
 	}

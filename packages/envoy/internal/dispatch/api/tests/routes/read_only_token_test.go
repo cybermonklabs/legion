@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -27,8 +28,8 @@ const readWalkRuleRefusal = "the caller rule's own refusal"
 
 const readWalkNoSession = "the caller rule's 400 of a bearer that proves no session"
 
-func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route api.ApiRouteForTest) string {
-	code, _ := api.RenderCodeForTest(route.Version, api.CallerRuleRefusalCodeForTest(route.Caller), 0)
+func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route core.ApiRouteForTest) string {
+	code, _ := core.RenderCodeForTest(route.Version, core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	return apitest.NotTheGatesRefusal(response, code, "")
 }
 
@@ -78,7 +79,7 @@ func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *te
 	return append(tokens, testserver.ReadOnlyPersonalTokens(t, rig)...)
 }
 
-func readOnlyAnswer(route api.ApiRouteForTest, token testserver.ReadOnlyWalkToken) string {
+func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkToken) string {
 	if !route.CallerIntrospection {
 		if route.Method != http.MethodGet {
 			return contracts.DispatchReadOnlyToken
@@ -86,9 +87,9 @@ func readOnlyAnswer(route api.ApiRouteForTest, token testserver.ReadOnlyWalkToke
 		name := route.Method + " " + route.Pattern
 		read := testserver.DeclaredClass(route)
 		switch {
-		case read.Writes != api.ReadWritesNothingForTest:
+		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken
-		case token.Cut != "" && read.AsOf != api.AsOfAnswersForTest && name != api.AsOfCallerRowForTest && name != api.AsOfCallerV2RowForTest &&
+		case token.Cut != "" && read.AsOf != core.AsOfAnswersForTest && name != api.AsOfCallerRowForTest && name != api.AsOfCallerV2RowForTest &&
 			name != api.AsOfMemberReadsRowForTest && name != api.AsOfMemberReadsV2RowForTest:
 			return contracts.DispatchAsOfTokenNotServed
 		case read.RefuseReadOnly:
@@ -101,30 +102,30 @@ func readOnlyAnswer(route api.ApiRouteForTest, token testserver.ReadOnlyWalkToke
 		}
 	}
 	switch route.Caller.Kind {
-	case api.CallerBrowserForTest, api.CallerBrowserSignInForTest, api.CallerPrivacyStoreForTest, api.CallerProjectRepositoryReaderForTest, api.CallerExclusionRosterReaderForTest, api.CallerAccessAccountForTest, api.CallerAdminForTest, api.CallerAdminApproveForTest:
+	case core.CallerBrowserForTest, core.CallerBrowserSignInForTest, core.CallerPrivacyStoreForTest, core.CallerProjectRepositoryReaderForTest, core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest:
 		return readWalkRuleRefusal
-	case api.CallerServiceAloneForTest:
+	case core.CallerServiceAloneForTest:
 		if !token.ServesCoveredRepositories {
 			return readWalkRuleRefusal
 		}
-	case api.CallerUnscopedForTest:
+	case core.CallerUnscopedForTest:
 		if !token.Personal && token.Actor.Project != nil && *token.Actor.Project != "" {
 			return readWalkRuleRefusal
 		}
-	case api.CallerReportSessionForTest, api.CallerReportDaemonForTest:
+	case core.CallerReportSessionForTest, core.CallerReportDaemonForTest:
 		if token.Personal {
 			return readWalkNoSession
 		}
-		if route.Caller.Kind == api.CallerReportDaemonForTest {
+		if route.Caller.Kind == core.CallerReportDaemonForTest {
 			// The walk's narrowed broker tokens lack the daemon's legion-status scope.
 			return readWalkRuleRefusal
 		}
-	case api.CallerNamedSessionForTest:
+	case core.CallerNamedSessionForTest:
 		if !token.Personal {
 			return readWalkRuleRefusal
 		}
 	}
-	probe := &api.V2RequestForTest{}
+	probe := &core.V2RequestForTest{}
 	for _, rule := range route.Authorities {
 		if !api.HoldsForForTest(rule, probe) {
 			continue
@@ -202,7 +203,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				}
 				if why := notTheCallerRulesRefusal(response, route); why != "" {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
-						token.Name, name, why, api.CallerRuleRefusalCodeForTest(route.Caller))
+						token.Name, name, why, core.CallerRuleRefusalCodeForTest(route.Caller))
 				}
 			case readWalkNoSession:
 				if refusal := apitest.GateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
@@ -223,13 +224,13 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		socketOpened := 0
 		live := api.ServerLiveSocketHandlerForTest(rig.Served, func(http.ResponseWriter, *http.Request) { socketOpened++ })
 		response := httptest.NewRecorder()
-		live.ServeHTTP(response, token.Presenting(t, caller, http.MethodGet, api.LiveSocketPatternForTest, nil))
+		live.ServeHTTP(response, token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil))
 		if socketOpened != 0 {
-			t.Errorf("%s: GET %s opened the socket %d times, want none", token.Name, api.LiveSocketPatternForTest, socketOpened)
+			t.Errorf("%s: GET %s opened the socket %d times, want none", token.Name, core.LiveSocketPatternForTest, socketOpened)
 		}
 		liveWant := liveSocketAnswer(token)
 		if why := apitest.NotTheGatesRefusal(response, liveWant, token.Cut); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, api.LiveSocketPatternForTest, why, liveWant)
+			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, core.LiveSocketPatternForTest, why, liveWant)
 		}
 
 		if tally.walked == 0 || tally.walked != mounted {
@@ -254,15 +255,15 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	})
 	for _, token := range testserver.ReadOnlyPersonalTokens(t, rig) {
 		response := httptest.NewRecorder()
-		live.ServeHTTP(response, token.Presenting(t, caller, http.MethodGet, api.LiveSocketPatternForTest, nil))
+		live.ServeHTTP(response, token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil))
 		if opened != 0 {
-			t.Fatalf("%s: GET %s opened the socket %d times, want none", token.Name, api.LiveSocketPatternForTest, opened)
+			t.Fatalf("%s: GET %s opened the socket %d times, want none", token.Name, core.LiveSocketPatternForTest, opened)
 		}
 		if why := apitest.NotTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, api.LiveSocketPatternForTest, why, contracts.DispatchReadOnlyToken)
+			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, core.LiveSocketPatternForTest, why, contracts.DispatchReadOnlyToken)
 		}
-		if why := apitest.NotTheGatesRefusal(rig.Serve(token.Presenting(t, caller, http.MethodGet, api.LiveSocketPatternForTest, nil)), contracts.DispatchReadOnlyToken, ""); why != "" {
-			t.Errorf("%s: GET %s on the mounted server %s, want 403 %s", token.Name, api.LiveSocketPatternForTest, why, contracts.DispatchReadOnlyToken)
+		if why := apitest.NotTheGatesRefusal(rig.Serve(token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil)), contracts.DispatchReadOnlyToken, ""); why != "" {
+			t.Errorf("%s: GET %s on the mounted server %s, want 403 %s", token.Name, core.LiveSocketPatternForTest, why, contracts.DispatchReadOnlyToken)
 		}
 	}
 
@@ -271,28 +272,28 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 		t.Fatalf("mint a personal token that writes: status=%d body=%s", minted.Code, minted.Body.String())
 	}
 	response := httptest.NewRecorder()
-	live.ServeHTTP(response, apitest.BrokerRequest(t, http.MethodGet, api.LiveSocketPatternForTest, nil, "Bearer "+apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token, ""))
+	live.ServeHTTP(response, apitest.BrokerRequest(t, http.MethodGet, core.LiveSocketPatternForTest, nil, "Bearer "+apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token, ""))
 	if opened != 1 {
 		t.Fatalf("GET %s under a personal token that writes opened the socket %d times (status=%d body=%s), want once: the chain admits a token that writes",
-			api.LiveSocketPatternForTest, opened, response.Code, response.Body.String())
+			core.LiveSocketPatternForTest, opened, response.Code, response.Body.String())
 	}
 }
 
 func registerRefusal(t *testing.T) string {
 	t.Helper()
-	return testserver.RegisterRefusalOf(t, api.PackageRegistriesForTest())
+	return testserver.RegisterRefusalOf(t, core.PackageRegistriesForTest())
 }
 
 type routeChange struct {
 	route  string
-	change func(*api.RouteDeclForTest)
+	change func(*core.RouteDeclForTest)
 }
 
 func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	t.Helper()
-	planted := slices.Clone(api.RouteRegistriesDeclarationsForTest(api.PackageRegistriesForTest()))
+	planted := slices.Clone(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
 	for _, change := range changes {
-		index := slices.IndexFunc(planted, func(route api.RouteDeclForTest) bool { return route.Method+" "+route.Pattern == change.route })
+		index := slices.IndexFunc(planted, func(route core.RouteDeclForTest) bool { return route.Method+" "+route.Pattern == change.route })
 		if index < 0 {
 			t.Fatalf("no route declares %s", change.route)
 		}
@@ -316,13 +317,13 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 		why string
 		routeChange
 	}{
-		{"a GET route stating no class", routeChange{unclassed, func(route *api.RouteDeclForTest) { route.Read = api.ReadEntryForTest{} }}},
-		{"a class that is no class", routeChange{unknown, func(route *api.RouteDeclForTest) { route.Read.Writes = api.ReadWritesForTest(99) }}},
-		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *api.RouteDeclForTest) {
-			route.Read = api.ReadEntryForTest{Writes: api.ReadWritesStateForTest, AsOf: api.AsOfNoHistoryForTest}
+		{"a GET route stating no class", routeChange{unclassed, func(route *core.RouteDeclForTest) { route.Read = core.ReadEntryForTest{} }}},
+		{"a class that is no class", routeChange{unknown, func(route *core.RouteDeclForTest) { route.Read.Writes = api.ReadWritesForTest(99) }}},
+		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *core.RouteDeclForTest) {
+			route.Read = core.ReadEntryForTest{Writes: core.ReadWritesStateForTest, AsOf: core.AsOfNoHistoryForTest}
 		}}},
-		{"a write stating a class", routeChange{write, func(route *api.RouteDeclForTest) {
-			route.Read = api.ReadEntryForTest{Writes: api.ReadWritesNothingForTest}
+		{"a write stating a class", routeChange{write, func(route *core.RouteDeclForTest) {
+			route.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest}
 		}}},
 	}
 	refused := func(t *testing.T, refusal, route string) {
@@ -356,7 +357,7 @@ func TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate(t *testing
 		"POST /api/v1/projects/{key}/artifacts", "POST /api/v1/priorities",
 		"GET /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
 	} {
-		refusal := plantedRefusal(t, routeChange{route, func(declaration *api.RouteDeclForTest) { declaration.TargetsPathIssue = true }})
+		refusal := plantedRefusal(t, routeChange{route, func(declaration *core.RouteDeclForTest) { declaration.TargetsPathIssue = true }})
 		if !strings.Contains(refusal, "states TargetsPathIssue") || !strings.Contains(refusal, route) {
 			t.Errorf("api.Register refused %q, want a refusal of a stated TargetsPathIssue naming %s", refusal, route)
 		}

@@ -14,7 +14,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -394,7 +395,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			"question": "Is this passage right?", "anchor": map[string]any{"artifact": "spec", "quote": askQuote},
 		}))
 		for _, anchor := range []*model.Anchor{comment.Anchor, ask.Anchor} {
-			if anchor == nil || api.AnchorNamesNoBlockForTest(anchor) {
+			if anchor == nil || core.AnchorNamesNoBlockForTest(anchor) {
 				t.Fatalf("a create pinned no block of the anchor %+v, so the backfill would have nothing to write", anchor)
 			}
 		}
@@ -444,7 +445,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		`, id, kind).Scan(&blockID); err != nil {
 			t.Fatalf("read the anchor of the %s of %s: %v", kind, id, err)
 		}
-		if got := api.DerefForTest(blockID); got != want {
+		if got := core.DerefForTest(blockID); got != want {
 			t.Fatalf("the %s of %s carries the block id %q, want %q", kind, id, got, want)
 		}
 	}

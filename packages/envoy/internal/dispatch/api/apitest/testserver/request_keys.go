@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -53,9 +54,9 @@ func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, an
 	return rig
 }
 
-func KeyedRigRoute(pattern string) api.RouteDeclForTest {
-	route := api.RouteDeclForTest{Method: http.MethodPost, Pattern: pattern, Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}}
-	if declared, held := api.DeclaredRouteForTest(http.MethodPost + " " + pattern); held {
+func KeyedRigRoute(pattern string) core.RouteDeclForTest {
+	route := core.RouteDeclForTest{Method: http.MethodPost, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}
+	if declared, held := core.DeclaredRouteForTest(http.MethodPost + " " + pattern); held {
 		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
 		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
 	}
@@ -73,7 +74,7 @@ func (rig *KeyedRig) Rows(t *testing.T) int {
 }
 
 func AnswerRun(run int32, w http.ResponseWriter, _ *http.Request) {
-	api.WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
+	core.WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
 }
 
 func RefusalOf(t *testing.T, response *httptest.ResponseRecorder) (code, text string) {
@@ -98,18 +99,18 @@ func (rig *KeyedRig) Writes(t *testing.T) []int32 {
 	return runs
 }
 
-func UnionProbe(route api.ApiRouteForTest, extra map[string]any) (body, member, arm string, union bool) {
+func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member, arm string, union bool) {
 	switch route.Body.Kind {
-	case api.BodyStateUnionForTest:
+	case core.BodyStateUnionForTest:
 		member = "state"
-	case api.BodyKindUnionForTest:
+	case core.BodyKindUnionForTest:
 		member = "kind"
 	default:
 		return "", "", "", false
 	}
 	gated := map[string]bool{}
 	for _, rule := range route.Authorities {
-		if rule.Where.In == api.PartBodyForTest && rule.Where.Name == member {
+		if rule.Where.In == core.PartBodyForTest && rule.Where.Name == member {
 			gated[rule.Value] = true
 		}
 	}
@@ -143,13 +144,13 @@ func UnionProbe(route api.ApiRouteForTest, extra map[string]any) (body, member, 
 func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
 	digest := sha256.New()
-	limit := api.JsonBodyLimitForTest.Bytes
-	if declaration, declared := api.DeclaredRouteForTest(request.Method + " " + pattern); declared {
-		limit = api.RouteDeclBodyLimitForTest(declaration).Bytes
+	limit := core.JsonBodyLimitForTest.Bytes
+	if declaration, declared := core.DeclaredRouteForTest(request.Method + " " + pattern); declared {
+		limit = core.RouteDeclBodyLimitForTest(declaration).Bytes
 	}
-	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, api.PatternWildcards(pattern))
+	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
 	body, err := api.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
-	defer api.KeyedBodyCloseForTest(body)
+	defer core.KeyedBodyCloseForTest(body)
 	if err != nil {
 		t.Fatalf("read the request's body: %v", err)
 	}

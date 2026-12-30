@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func PersonNodeOn(page api.PersonNodesForTest, id string) bool {
-	return slices.ContainsFunc(page.Rows, func(row api.PersonNodeForTest) bool { return row.ID == id })
+func PersonNodeOn(page core.PersonNodesForTest, id string) bool {
+	return slices.ContainsFunc(page.Rows, func(row core.PersonNodeForTest) bool { return row.ID == id })
 }
 
 func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {

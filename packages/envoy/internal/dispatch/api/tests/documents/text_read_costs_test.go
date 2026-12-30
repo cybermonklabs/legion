@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -465,9 +466,9 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 	warm, warmCount, warmExchanges := r.measure(t, target, trees, "", read.wantStatus(), "warm")
 	counts["warm"], exchanges["warm"] = warmCount, warmExchanges
 	if read.kept && !read.asOf {
-		before := api.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(r.served)))
+		before := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(r.served)))
 		_, counts["kept"], exchanges["kept"] = r.measure(t, target, trees, "", read.wantStatus(), "kept")
-		if after := api.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(r.served))); after != before+1 {
+		if after := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(r.served))); after != before+1 {
 			t.Errorf("the kept pass was answered %d times from the kept answers, want once", after-before)
 		}
 	}
@@ -529,7 +530,7 @@ func (r *scopedCostRig) Serve(t *testing.T, target string, trees bool, etag stri
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(r.cookie)
 	if trees {
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	if etag != "" {
 		request.Header.Set("If-None-Match", etag)

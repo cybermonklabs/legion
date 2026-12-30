@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -38,8 +39,8 @@ func approveTermsMd(t *testing.T, tree testserver.SpecFormTree, issue, markdown 
 	return terms
 }
 
-func definitionFinding(name, artifactID string, version int, term, definition, rule, detail string) api.SpecFormFindingForTest {
-	return api.SpecFormFindingForTest{
+func definitionFinding(name, artifactID string, version int, term, definition, rule, detail string) core.SpecFormFindingForTest {
+	return core.SpecFormFindingForTest{
 		Document: name, ArtifactID: artifactID, Version: version,
 		Finding: specform.Finding{
 			Node: term, Kind: specform.KindDefinition, Where: fmt.Sprintf("%s version %d", name, version),
@@ -70,7 +71,7 @@ func TestTheListCountsOnlyApprovedVersions(t *testing.T) {
 	apitest.ReviseDocument(t, tree.Handler, terms.ID, apitest.TermLine("session", apitest.SessionDefinition), apitest.TermLine("session", otherSession), 3)
 	testserver.AwaitSettled(t, tree.Database, terms.ID)
 	issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines lease", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
-	approved := []api.SpecFormTermForTest{
+	approved := []core.SpecFormTermForTest{
 		{Term: "heartbeat", Definition: heartbeat, Document: "terms.md", Version: 1, Issue: "ACME-1"},
 		{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"},
 	}
@@ -126,11 +127,11 @@ func TestTermsMdItselfMayChangeADefinition(t *testing.T) {
 	apitest.ReviseDocument(t, tree.Handler, terms.ID, apitest.TermLine("session", apitest.SessionDefinition), apitest.TermLine("session", otherSession), 2)
 	testserver.AwaitSettled(t, tree.Database, terms.ID)
 	ask := testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, terms.ID, nil)).Ask.ID
-	testserver.RequireTerms(t, tree.Handler, terms.ID, api.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"})
+	testserver.RequireTerms(t, tree.Handler, terms.ID, core.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"})
 	if response := answerFormApproval(t, tree.Handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
 		t.Fatalf("approve terms.md version 2: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	testserver.RequireTerms(t, tree.Handler, terms.ID, api.SpecFormTermForTest{Term: "session", Definition: otherSession, Document: "terms.md", Version: 2, Issue: "ACME-1"})
+	testserver.RequireTerms(t, tree.Handler, terms.ID, core.SpecFormTermForTest{Term: "session", Definition: otherSession, Document: "terms.md", Version: 2, Issue: "ACME-1"})
 }
 
 func TestALevelsOwnTermsMdMakesNoSecondList(t *testing.T) {
@@ -142,7 +143,7 @@ func TestALevelsOwnTermsMdMakesNoSecondList(t *testing.T) {
 	child := apitest.CreateFormIssue(t, tree.Handler, level.Key, "Under the level", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
 	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, child.PrimaryArtifactID, nil))
 	testserver.RequireTerms(t, tree.Handler, child.PrimaryArtifactID,
-		api.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"})
+		core.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"})
 }
 
 func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
@@ -153,7 +154,7 @@ func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
 	apitest.ApproveFormDocument(t, tree.Handler, change.PrimaryArtifactID)
 	other := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Reads the list", testserver.FormFaults[0].Document(testserver.FormFaults[0].Clean))
 	testserver.RequireTerms(t, tree.Handler, other.PrimaryArtifactID,
-		api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: change.Key})
+		core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: change.Key})
 }
 
 func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
@@ -190,8 +191,8 @@ func TestARequestOfTwoDocumentsRefusesASecondDefinition(t *testing.T) {
 	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, issue.PrimaryArtifactID, nil))
 }
 
-func termLineFinding(name, artifactID string, version int, term, definition, where string) api.SpecFormFindingForTest {
-	return api.SpecFormFindingForTest{Document: name, ArtifactID: artifactID, Version: version, Finding: specform.Finding{
+func termLineFinding(name, artifactID string, version int, term, definition, where string) core.SpecFormFindingForTest {
+	return core.SpecFormFindingForTest{Document: name, ArtifactID: artifactID, Version: version, Finding: specform.Finding{
 		Node: term, Kind: "term_line", Where: fmt.Sprintf("%s version %d", name, version),
 		Rule: "term-second-definition", Excerpt: definition,
 		Detail: where + " defines this term. This line has the form of a definition, but it is not under a heading Terms. " +
@@ -227,15 +228,15 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 		"# Verification\n\n## Glossary\n\n- "+apitest.TermLine("valve", "A part that closes a pipe.")+"\n")
 	carried := func(what string, documents []model.AskApprovalDocument, rule specform.Rule, kind specform.Kind, issue string) {
 		t.Helper()
-		form, err := api.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, documents, specform.ActRequest)
+		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, documents, specform.ActRequest)
 		if err != nil {
 			t.Fatalf("judge %s: %v", what, err)
 		}
-		refusal := api.SpecFormResultRefusalForTest(form, specform.ActRequest)
+		refusal := core.SpecFormResultRefusalForTest(form, specform.ActRequest)
 		if refusal == nil {
 			t.Fatalf("the judgment of %s refuses nothing, want a finding of rule %s", what, rule)
 		}
-		for _, finding := range api.SpecFormRefusalFindingsForTest(refusal) {
+		for _, finding := range core.SpecFormRefusalFindingsForTest(refusal) {
 			if finding.Rule == rule && finding.Kind == kind {
 				if finding.Issue != issue {
 					t.Errorf("the finding of %s (%s %s) carries the issue %q, want %q, the issue of the document it names: %+v",
@@ -244,7 +245,7 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 				return
 			}
 		}
-		t.Errorf("the judgment of %s holds no finding of kind %s and rule %s: %+v", what, kind, rule, api.SpecFormRefusalFindingsForTest(refusal))
+		t.Errorf("the judgment of %s holds no finding of kind %s and rule %s: %+v", what, kind, rule, core.SpecFormRefusalFindingsForTest(refusal))
 	}
 	spec := func(issue apitest.FormIssue) model.AskApprovalDocument {
 		return model.AskApprovalDocument{ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1}
@@ -311,12 +312,12 @@ func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNext
 	b := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines gale", apitest.SpecWithTerms(apitest.TermLine("gale", warm)))
 	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, b.PrimaryArtifactID, nil))
 	apitest.ApproveFormDocument(t, tree.Handler, b.PrimaryArtifactID)
-	want := api.SpecFormTermForTest{Term: "gale", Definition: warm, Document: "spec.md", Version: 1, Issue: b.Key}
+	want := core.SpecFormTermForTest{Term: "gale", Definition: warm, Document: "spec.md", Version: 1, Issue: b.Key}
 	if got, count := testserver.ListedOf(t, tree.Handler, a.PrimaryArtifactID, "gale"); count != 1 || got != want {
 		t.Fatalf("the list holds gale %d times, as %#v; want once, as %#v", count, got, want)
 	}
 	where := "spec.md version 1 of " + b.Key
-	if read := testserver.SpecFormReadOf(t, tree.Handler, a.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []api.SpecFormFindingForTest{termLineFinding("spec.md", a.PrimaryArtifactID, 1, "gale", cold, where)}) {
+	if read := testserver.SpecFormReadOf(t, tree.Handler, a.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []core.SpecFormFindingForTest{termLineFinding("spec.md", a.PrimaryArtifactID, 1, "gale", cold, where)}) {
 		t.Fatalf("the read of A = findings %#v, want the line of gale, which %s defines", read.Findings, where)
 	}
 	apitest.ReviseDocument(t, tree.Handler, a.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
@@ -370,7 +371,7 @@ func TestAMoveUnderTheRootLeavesOneDefinitionOfATerm(t *testing.T) {
 	outside := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines session outside the root", apitest.SpecWithTerms(apitest.TermLine("session", otherSession)))
 	apitest.ApproveFormDocument(t, tree.Handler, outside.PrimaryArtifactID)
 	inside := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Reads the list", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
-	want := api.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: tree.Root}
+	want := core.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: tree.Root}
 	if got, count := testserver.ListedOf(t, tree.Handler, inside.PrimaryArtifactID, "session"); count != 1 || got != want {
 		t.Fatalf("control, before the move: the list holds session %d times, as %#v; want once, as %#v", count, got, want)
 	}
@@ -431,10 +432,10 @@ func TestTheRootsTermsMdComesFirstInTheList(t *testing.T) {
 	apitest.ApproveFormDocument(t, tree.Handler, moved.PrimaryArtifactID)
 	terms := approveTermsMd(t, tree, tree.Root, apitest.TermsMd(apitest.TermLine("session", apitest.SessionDefinition)))
 	apitest.ReparentFormIssue(t, tree.Handler, moved.Key, tree.Root)
-	listed := api.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"}
+	listed := core.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"}
 	testserver.RequireTerms(t, tree.Handler, terms.ID, listed)
 	testserver.RequireTerms(t, tree.Handler, moved.PrimaryArtifactID, listed)
-	want := []api.SpecFormFindingForTest{definitionFinding("spec.md", moved.PrimaryArtifactID, 1, "session", otherSession, "term-second-definition",
+	want := []core.SpecFormFindingForTest{definitionFinding("spec.md", moved.PrimaryArtifactID, 1, "session", otherSession, "term-second-definition",
 		alreadyDefines("terms.md version 1 of ACME-1"))}
 	if read := testserver.SpecFormReadOf(t, tree.Handler, moved.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, want) {
 		t.Fatalf("the read of the moved spec = findings %#v, want %#v", read.Findings, want)
@@ -450,11 +451,11 @@ func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 		apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease))+"\n:::requirement{#store-comment}\nDispatch stores each comment.\n:::\n")
 	apitest.ApproveFormDocument(t, tree.Handler, later.PrimaryArtifactID)
 	apitest.ReparentFormIssue(t, tree.Handler, later.Key, tree.Root)
-	testserver.RequireTerms(t, tree.Handler, first.PrimaryArtifactID, api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: first.Key})
+	testserver.RequireTerms(t, tree.Handler, first.PrimaryArtifactID, core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: first.Key})
 	finding := definitionFinding("spec.md", later.PrimaryArtifactID, 1, "lease", apitest.OtherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+first.Key))
-	if read := testserver.SpecFormReadOf(t, tree.Handler, later.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []api.SpecFormFindingForTest{finding}) {
-		t.Fatalf("the read of the later spec = findings %#v, want %#v", read.Findings, []api.SpecFormFindingForTest{finding})
+	if read := testserver.SpecFormReadOf(t, tree.Handler, later.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []core.SpecFormFindingForTest{finding}) {
+		t.Fatalf("the read of the later spec = findings %#v, want %#v", read.Findings, []core.SpecFormFindingForTest{finding})
 	}
 	apitest.ReviseDocument(t, tree.Handler, later.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
 	testserver.AwaitSettled(t, tree.Database, later.PrimaryArtifactID)
@@ -468,7 +469,7 @@ func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 	if response := answerFormApproval(t, tree.Handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
 		t.Fatalf("approve the first spec's version 2: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	testserver.RequireTerms(t, tree.Handler, first.PrimaryArtifactID, api.SpecFormTermForTest{Term: "lease", Definition: changedLease, Document: "spec.md", Version: 2, Issue: first.Key})
+	testserver.RequireTerms(t, tree.Handler, first.PrimaryArtifactID, core.SpecFormTermForTest{Term: "lease", Definition: changedLease, Document: "spec.md", Version: 2, Issue: first.Key})
 }
 
 func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testing.T) {
@@ -507,7 +508,7 @@ func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testin
 			if response := answerFormApproval(t, tree.Handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
 				t.Fatalf("control: approve A's spec and Verification document: status=%d body=%s, want 200", response.Code, response.Body.String())
 			}
-			want := api.SpecFormTermForTest{Term: "lease", Definition: thirdLease, Document: "verification.md", Version: 1, Issue: a.Key}
+			want := core.SpecFormTermForTest{Term: "lease", Definition: thirdLease, Document: "verification.md", Version: 1, Issue: a.Key}
 			if got, count := testserver.ListedOf(t, tree.Handler, a.PrimaryArtifactID, "lease"); count != 1 || got != want {
 				t.Fatalf("control: the list holds lease %d times, as %#v; want once, as %#v", count, got, want)
 			}
@@ -542,7 +543,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 	)
 	type outcome struct {
 		keeper  apitest.FormIssue
-		want    api.SpecFormTermForTest
+		want    core.SpecFormTermForTest
 		other   apitest.FormIssue
 		version int
 	}
@@ -556,7 +557,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 			b := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "B, approved second with lease", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
 			apitest.ApproveFormDocument(t, older, b.PrimaryArtifactID)
 			testserver.ApproveRevisionThrough(t, tree, older, a, apitest.TermLine("sirocco", sirocco), apitest.TermLine("lease", apitest.OtherLease), 2)
-			return outcome{b, api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: b.Key}, a, 2}
+			return outcome{b, core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: b.Key}, a, 2}
 		}},
 		{"A adds lease in its second version, after B defined it, and that approval's time is before A's first", func(t *testing.T, tree testserver.SpecFormTree, older http.Handler) outcome {
 			a := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A, approved first with no lease, its times reversed", apitest.SpecWithTerms(apitest.TermLine("sirocco", sirocco)))
@@ -570,7 +571,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 			`, a.PrimaryArtifactID); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("give A's second approval the earliest time: rows=%d err=%v", tag.RowsAffected(), err)
 			}
-			return outcome{b, api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: b.Key}, a, 2}
+			return outcome{b, core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: b.Key}, a, 2}
 		}},
 		{"A removes lease in its second version and adds it again in its third, after B defined it", func(t *testing.T, tree testserver.SpecFormTree, older http.Handler) outcome {
 			a := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A, approved first with lease", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
@@ -579,7 +580,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 			b := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "B, approved with lease while A holds none", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
 			apitest.ApproveFormDocument(t, older, b.PrimaryArtifactID)
 			testserver.ApproveRevisionThrough(t, tree, older, a, apitest.TermLine("sirocco", sirocco), apitest.TermLine("lease", apitest.OtherLease), 3)
-			return outcome{b, api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: b.Key}, a, 3}
+			return outcome{b, core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: b.Key}, a, 3}
 		}},
 		{"control: A and B define lease in their first versions, and A changes its definition", func(t *testing.T, tree testserver.SpecFormTree, older http.Handler) outcome {
 			a := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A, approved first with lease", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
@@ -587,7 +588,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 			b := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "B, approved second with lease", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
 			apitest.ApproveFormDocument(t, older, b.PrimaryArtifactID)
 			testserver.ApproveRevisionThrough(t, tree, older, a, apitest.TermLine("lease", apitest.LeaseDefinition), apitest.TermLine("lease", thirdLease), 2)
-			return outcome{a, api.SpecFormTermForTest{Term: "lease", Definition: thirdLease, Document: "spec.md", Version: 2, Issue: a.Key}, b, 1}
+			return outcome{a, core.SpecFormTermForTest{Term: "lease", Definition: thirdLease, Document: "spec.md", Version: 2, Issue: a.Key}, b, 1}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -600,8 +601,8 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 			if read := testserver.SpecFormReadOf(t, tree.Handler, got.keeper.PrimaryArtifactID); len(read.Findings) != 0 {
 				t.Errorf("the read of %s, which the list keeps lease from = findings %#v, want none", got.keeper.Key, read.Findings)
 			}
-			want := []api.SpecFormFindingForTest{definitionFinding("spec.md", got.other.PrimaryArtifactID, got.version, "lease", apitest.OtherLease, "term-second-definition",
-				alreadyDefines(api.ListedWhereForTest(got.want.Document, got.want.Version, got.keeper.Key)))}
+			want := []core.SpecFormFindingForTest{definitionFinding("spec.md", got.other.PrimaryArtifactID, got.version, "lease", apitest.OtherLease, "term-second-definition",
+				alreadyDefines(core.ListedWhereForTest(got.want.Document, got.want.Version, got.keeper.Key)))}
 			if read := testserver.SpecFormReadOf(t, tree.Handler, got.other.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, want) {
 				t.Errorf("the read of %s = findings %#v, want %#v", got.other.Key, read.Findings, want)
 			}
@@ -620,8 +621,8 @@ func TestTwoDocumentsThatJoinAtOneMoveKeepTheOrderOfTheirApprovals(t *testing.T)
 		t.Fatalf("approve the spec and its Verification document: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 	apitest.ReparentFormIssue(t, tree.Handler, issue.Key, tree.Root)
-	testserver.RequireTerms(t, tree.Handler, issue.PrimaryArtifactID, api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: issue.Key})
-	want := []api.SpecFormFindingForTest{definitionFinding("verification.md", verification.ID, 1, "lease", apitest.OtherLease, "term-second-definition",
+	testserver.RequireTerms(t, tree.Handler, issue.PrimaryArtifactID, core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: issue.Key})
+	want := []core.SpecFormFindingForTest{definitionFinding("verification.md", verification.ID, 1, "lease", apitest.OtherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+issue.Key))}
 	if read := testserver.SpecFormReadOf(t, tree.Handler, verification.ID); !reflect.DeepEqual(read.Findings, want) {
 		t.Fatalf("the read of the Verification document = findings %#v, want %#v", read.Findings, want)
@@ -643,7 +644,7 @@ func TestEveryApprovalRouteRefusesALineUnderTermsThatIsNoTermLine(t *testing.T) 
 	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
 	requireEveryApprovalRouteRefuses(t, tree, termsLineFault)
 	terms := testserver.UploadFormDocument(t, tree.Handler, tree.Root, "terms.md", apitest.TermsMd(apitest.TermLine("session", apitest.SessionDefinition), termsLineFault.Broken))
-	finding := api.SpecFormFindingForTest{
+	finding := core.SpecFormFindingForTest{
 		Document: "terms.md", ArtifactID: terms.ID, Version: 1,
 		Finding: specform.Finding{
 			Node: termsLineFault.Node, Kind: termsLineFault.Kind, Where: "terms.md version 1",
@@ -660,7 +661,7 @@ func TestAMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	apitest.ApproveFormDocument(t, tree.Handler, earlier.PrimaryArtifactID)
 	listed := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines lease under the root", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
 	apitest.ApproveFormDocument(t, tree.Handler, listed.PrimaryArtifactID)
-	want := api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: listed.Key}
+	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: listed.Key}
 	if got, count := testserver.ListedOf(t, tree.Handler, listed.PrimaryArtifactID, "lease"); count != 1 || got != want {
 		t.Fatalf("control, before the move: the list holds lease %d times, as %#v; want once, as %#v", count, got, want)
 	}
@@ -679,7 +680,7 @@ func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	later := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines lease, approved later", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
 	apitest.ApproveFormDocument(t, tree.Handler, later.PrimaryArtifactID)
 	apitest.ReparentFormIssue(t, tree.Handler, later.Key, tree.Root)
-	want := api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: later.Key}
+	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: later.Key}
 	if got, count := testserver.ListedOf(t, tree.Handler, later.PrimaryArtifactID, "lease"); count != 1 || got != want {
 		t.Fatalf("control, after the first move: the list holds lease %d times, as %#v; want once, as %#v", count, got, want)
 	}
@@ -742,7 +743,7 @@ func TestAMoveInsideTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	arrived := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines lease outside the root", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
 	apitest.ApproveFormDocument(t, tree.Handler, arrived.PrimaryArtifactID)
 	apitest.ReparentFormIssue(t, tree.Handler, arrived.Key, tree.Root)
-	want := api.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: keeper.Key}
+	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: keeper.Key}
 	if got, count := testserver.ListedOf(t, tree.Handler, keeper.PrimaryArtifactID, "lease"); count != 1 || got != want {
 		t.Fatalf("control, before the move inside the root: the list holds lease %d times, as %#v; want once, as %#v", count, got, want)
 	}
@@ -770,7 +771,7 @@ func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing
 		t.Fatalf("control, before the keeper moves out: the list holds lease %d times, as %#v; want once, from %s", count, got, keeper.Key)
 	}
 	apitest.ReparentFormIssue(t, tree.Handler, keeper.Key, tree.Outside)
-	want := api.SpecFormTermForTest{Term: "lease", Definition: thirdLease, Document: "spec.md", Version: 1, Issue: arrivals[1].Key}
+	want := core.SpecFormTermForTest{Term: "lease", Definition: thirdLease, Document: "spec.md", Version: 1, Issue: arrivals[1].Key}
 	if got, count := testserver.ListedOf(t, tree.Handler, arrivals[0].PrimaryArtifactID, "lease"); count != 1 || got != want {
 		t.Fatalf("after the keeper moved out, the list holds lease %d times, as %#v; want the definition that joined next, %#v", count, got, want)
 	}
@@ -779,8 +780,8 @@ func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing
 	}
 	finding := definitionFinding("spec.md", arrivals[0].PrimaryArtifactID, 1, "lease", apitest.OtherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+arrivals[1].Key))
-	if read := testserver.SpecFormReadOf(t, tree.Handler, arrivals[0].PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []api.SpecFormFindingForTest{finding}) {
-		t.Fatalf("the read of %s = findings %#v, want %#v", arrivals[0].Key, read.Findings, []api.SpecFormFindingForTest{finding})
+	if read := testserver.SpecFormReadOf(t, tree.Handler, arrivals[0].PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []core.SpecFormFindingForTest{finding}) {
+		t.Fatalf("the read of %s = findings %#v, want %#v", arrivals[0].Key, read.Findings, []core.SpecFormFindingForTest{finding})
 	}
 }
 
@@ -807,14 +808,14 @@ func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) 
 		listed := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines "+c.term+" under the root", apitest.SpecWithTerms(apitest.TermLine(c.term, apitest.LeaseDefinition)))
 		apitest.ApproveFormDocument(t, tree.Handler, listed.PrimaryArtifactID)
 		apitest.ReparentFormIssue(t, c.mover, earlier.Key, tree.Root)
-		want := api.SpecFormTermForTest{Term: c.term, Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: listed.Key}
+		want := core.SpecFormTermForTest{Term: c.term, Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: listed.Key}
 		if got, count := testserver.ListedOf(t, tree.Handler, listed.PrimaryArtifactID, c.term); count != 1 || got != want {
 			t.Errorf("%s: after it moved %s under %s, the list holds %s %d times, as %#v; want the definition it held, %#v",
 				c.who, earlier.Key, tree.Root, c.term, count, got, want)
 		}
 		finding := definitionFinding("spec.md", earlier.PrimaryArtifactID, 1, c.term, apitest.OtherLease, "term-second-definition", alreadyDefines("spec.md version 1 of "+listed.Key))
-		if read := testserver.SpecFormReadOf(t, tree.Handler, earlier.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []api.SpecFormFindingForTest{finding}) {
-			t.Errorf("%s: the read of %s = findings %#v, want %#v", c.who, earlier.Key, read.Findings, []api.SpecFormFindingForTest{finding})
+		if read := testserver.SpecFormReadOf(t, tree.Handler, earlier.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []core.SpecFormFindingForTest{finding}) {
+			t.Errorf("%s: the read of %s = findings %#v, want %#v", c.who, earlier.Key, read.Findings, []core.SpecFormFindingForTest{finding})
 		}
 	}
 }
@@ -869,7 +870,7 @@ func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			lists := map[string][]api.SpecFormTermForTest{}
+			lists := map[string][]core.SpecFormTermForTest{}
 			for _, build := range []string{"the server that names the root", "a server that names no root"} {
 				tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
 				mover := tree.Handler
@@ -899,20 +900,20 @@ func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	y := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Y", apitest.SpecWithTerms(apitest.TermLine("gale", "A strong wind of one coast.")))
 	apitest.ReviseDocument(t, tree.Handler, x.PrimaryArtifactID, apitest.TermLine("lease", apitest.LeaseDefinition), apitest.TermLine("lease", apitest.OtherLease), 2)
 	testserver.AwaitSettled(t, tree.Database, x.PrimaryArtifactID, y.PrimaryArtifactID)
-	if read := testserver.SpecFormReadOf(t, tree.Handler, y.PrimaryArtifactID); !slices.ContainsFunc(read.Terms, func(term api.SpecFormTermForTest) bool { return term.Term == "lease" }) {
+	if read := testserver.SpecFormReadOf(t, tree.Handler, y.PrimaryArtifactID); !slices.ContainsFunc(read.Terms, func(term core.SpecFormTermForTest) bool { return term.Term == "lease" }) {
 		t.Fatalf("setup: the list of the read of Y = %#v, want lease of %s", read.Terms, x.Key)
 	}
 	apitest.StoreUnreadableVersion(t, tree.Database, x.PrimaryArtifactID, 1)
 	line := specform.UnreadLine("spec.md", 1, x.Key)
 	names := func(read api.SpecFormReadForTest) bool {
-		return slices.ContainsFunc(read.Unread, func(unread api.SpecFormUnreadForTest) bool { return unread.Line == line })
+		return slices.ContainsFunc(read.Unread, func(unread core.SpecFormUnreadForTest) bool { return unread.Line == line })
 	}
 
 	if read := testserver.SpecFormReadOf(t, tree.Handler, y.PrimaryArtifactID); !names(read) {
 		t.Fatalf("control: the read of Y has unread %#v, want the line %q", read.Unread, line)
 	}
 	read := testserver.SpecFormReadOf(t, tree.Handler, x.PrimaryArtifactID)
-	lacks := !slices.ContainsFunc(read.Terms, func(term api.SpecFormTermForTest) bool { return term.Term == "lease" })
+	lacks := !slices.ContainsFunc(read.Terms, func(term core.SpecFormTermForTest) bool { return term.Term == "lease" })
 	if read.Version != 2 || !lacks {
 		t.Fatalf("setup: the read of X is version %d with the list %#v, want version 2 and a list that lacks lease", read.Version, read.Terms)
 	}

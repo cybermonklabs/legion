@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type jsonBodyTail struct{ name, text string }
@@ -31,7 +32,7 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 	const limit = 64
 	read := func(body string) error {
 		var value struct{ Title string }
-		_, err := api.ReadJSONBodyForTest(apitest.RawJSONRequest(http.MethodPost, "/api/v1/widgets", body), &value, limit, api.ErrJSONTooLargeForTest)
+		_, err := core.ReadJSONBodyForTest(apitest.RawJSONRequest(http.MethodPost, "/api/v1/widgets", body), &value, limit, core.ErrJSONTooLargeForTest)
 		return err
 	}
 	for _, tail := range []string{"", " ", "\r\n\t "} {
@@ -44,8 +45,8 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 			t.Errorf("a value and a %s: %v, want INVALID_JSON", tail.name, err)
 		}
 	}
-	if err := read(`{"title":"One."}` + strings.Repeat(" ", limit)); !errors.Is(err, api.ErrJSONTooLargeForTest) {
-		t.Errorf("a value and blanks past the limit: %v, want %v", err, api.ErrJSONTooLargeForTest)
+	if err := read(`{"title":"One."}` + strings.Repeat(" ", limit)); !errors.Is(err, core.ErrJSONTooLargeForTest) {
+		t.Errorf("a value and blanks past the limit: %v, want %v", err, core.ErrJSONTooLargeForTest)
 	}
 }
 
@@ -53,8 +54,8 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	t.Parallel()
 	walked := 0
 	for _, route := range testserver.ReadOnlyTable() {
-		if route.Version != api.ApiV2ForTest || !api.ApiRouteDecodedForTest(route) || route.Body.Sensitive ||
-			!slices.Contains([]api.BodyKindForTest{api.BodyJSONForTest, api.BodyStateUnionForTest, api.BodyKindUnionForTest}, route.Body.Kind) {
+		if route.Version != core.ApiV2ForTest || !core.ApiRouteDecodedForTest(route) || route.Body.Sensitive ||
+			!slices.Contains([]api.BodyKindForTest{core.BodyJSONForTest, core.BodyStateUnionForTest, core.BodyKindUnionForTest}, route.Body.Kind) {
 			continue
 		}
 		walked++
@@ -96,9 +97,9 @@ func TestAWriteTakesOneJSONValueAtEachVersion(t *testing.T) {
 		}
 		return count
 	}
-	for _, version := range []api.ApiVersionForTest{api.ApiV1ForTest, api.ApiV2ForTest} {
+	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
 		send := func(tail string) *httptest.ResponseRecorder {
-			request := apitest.RawJSONRequest(http.MethodPost, api.VersionPrefixForTest(version)+"/issues/"+issue+"/comments", `{"body":"One comment."}`+tail)
+			request := apitest.RawJSONRequest(http.MethodPost, core.VersionPrefixForTest(version)+"/issues/"+issue+"/comments", `{"body":"One comment."}`+tail)
 			request.Header.Set("X-Dispatch-User", "alice")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
@@ -107,14 +108,14 @@ func TestAWriteTakesOneJSONValueAtEachVersion(t *testing.T) {
 		before := comments()
 		for _, tail := range jsonBodyTails() {
 			if response := send(tail.text); response.Code != http.StatusBadRequest || apitest.GateRefusalOf(response).Code != "INVALID_JSON" {
-				t.Errorf("%s, a %s after the comment = %d %s; want 400 INVALID_JSON", api.VersionPrefixForTest(version), tail.name, response.Code, response.Body.String())
+				t.Errorf("%s, a %s after the comment = %d %s; want 400 INVALID_JSON", core.VersionPrefixForTest(version), tail.name, response.Code, response.Body.String())
 			}
 		}
 		if after := comments(); after != before {
-			t.Errorf("%s stored %d comments of the refused bodies, want none", api.VersionPrefixForTest(version), after-before)
+			t.Errorf("%s stored %d comments of the refused bodies, want none", core.VersionPrefixForTest(version), after-before)
 		}
 		if response := send("\n"); response.Code != http.StatusCreated {
-			t.Errorf("%s, the comment alone = %d %s; want 201", api.VersionPrefixForTest(version), response.Code, response.Body.String())
+			t.Errorf("%s, the comment alone = %d %s; want 201", core.VersionPrefixForTest(version), response.Code, response.Body.String())
 		}
 	}
 }

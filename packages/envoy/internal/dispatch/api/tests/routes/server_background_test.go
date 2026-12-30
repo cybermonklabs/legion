@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,7 +21,7 @@ import (
 func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), api.Deps{})
+		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		started, release := make(chan struct{}), make(chan struct{})
 		api.ServerDetachedForTest(served).Go(func() {
 			close(started)
@@ -33,7 +34,7 @@ func TestTheBackgroundWaitHoldsForWorkARequestLeftRunning(t *testing.T) {
 			defer close(waited)
 			api.ServerWaitBackgroundForTest(served)
 		}()
-		testwait.Idle(t, contracts.IdempotencyRunLimit+api.KeyedBookkeepingForTest, "a keyed handler's run past its client is detached work that "+
+		testwait.Idle(t, contracts.IdempotencyRunLimit+core.KeyedBookkeepingForTest, "a keyed handler's run past its client is detached work that "+
 			"IdempotencyRunLimit ends, and the release of its key after that limit runs up to keyedBookkeeping more "+
 			"(keyedWrites, releaseRequestKey): a background wait that gave up at a bound of its own inside that span "+
 			"would return under a run still inside its limits, and shutdown would close the pool under it")
@@ -96,7 +97,7 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedHubSettings(t, database)
 	conn := testserver.NewFakeLiveConn()
-	if !api.ServerDeliveryHubForTest(served).Subscribe(conn, testserver.SubscribeFrame("p", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, ""))) {
+	if !api.ServerDeliveryHubForTest(served).Subscribe(conn, testserver.SubscribeFrame("p", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, ""))) {
 		t.Fatal("the hub refused the view")
 	}
 	testwait.Receive(t, "the hub's answer to the view", conn.Frames)
@@ -125,6 +126,6 @@ func TestRegisterRefusesANilLifetime(t *testing.T) {
 		}
 	}()
 	//nolint:staticcheck // the nil lifetime is what this test passes.
-	api.Register(http.NewServeMux(), nil, api.Deps{})
+	api.Register(http.NewServeMux(), nil, core.Deps{})
 	t.Fatal("api.Register with no lifetime returned, want a panic")
 }

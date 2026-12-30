@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -96,7 +97,7 @@ func TestALostWriteIsRefusedWithItsOperationsAndParticipants(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), recorder, nil, test.err)
+			api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), recorder, nil, test.err)
 			if recorder.Code != http.StatusConflict {
 				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusConflict)
 			}

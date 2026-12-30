@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,7 +24,7 @@ func TestAPersonsOwnAgentReplyWaitsAtTheRootWhileAnOlderReplyHoldsItForKeyShare(
 	older := testserver.WriteAgentReply(t, held.Tx, root.ID, "session", "s1", testserver.DatabaseNow(t, held.Tx))
 
 	replied := apitest.StartOwnAgentReply(t, f.Handler, root.ID)
-	storetest.WaitForStatementBehind(t, f.Database, held.Tx, api.OwnAgentReplyLockRootForTest)
+	storetest.WaitForStatementBehind(t, f.Database, held.Tx, core.OwnAgentReplyLockRootForTest)
 	held.Commit(t)
 
 	response = testwait.Receive(t, "the own reply to answer", replied)

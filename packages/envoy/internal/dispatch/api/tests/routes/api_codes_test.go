@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var v1CodeExceptions = map[string]string{
@@ -260,7 +261,7 @@ type writtenRefusal struct {
 	body   string
 }
 
-func writeUnder(t *testing.T, version api.ApiVersionForTest, write http.HandlerFunc) writtenRefusal {
+func writeUnder(t *testing.T, version core.ApiVersionForTest, write http.HandlerFunc) writtenRefusal {
 	t.Helper()
 	handler := write
 	if version != 0 {
@@ -268,7 +269,7 @@ func writeUnder(t *testing.T, version api.ApiVersionForTest, write http.HandlerF
 	}
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodPost, "/api/scratch", nil))
-	var body api.ErrorBodyForTest
+	var body core.ErrorBodyForTest
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}
@@ -286,7 +287,7 @@ func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 		{
 			what: "a body past its bound, CAP_EXCEEDED under /api/v1",
 			write: func(w http.ResponseWriter, r *http.Request) {
-				api.WriteErrorForTest(w, r, apicode.CapExceededTooLarge, "too big")
+				core.WriteErrorForTest(w, r, apicode.CapExceededTooLarge, "too big")
 			},
 			v1:      writtenRefusal{status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED"},
 			v2:      writtenRefusal{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE"},
@@ -295,7 +296,7 @@ func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 		{
 			what: "a parent loop, returned as an error",
 			write: func(w http.ResponseWriter, r *http.Request) {
-				api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), w, r, api.ErrorfForTest(apicode.ParentCycle, "loop"))
+				api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), w, r, core.ErrorfForTest(apicode.ParentCycle, "loop"))
 			},
 			v1: writtenRefusal{status: http.StatusConflict, code: "PARENT_INPUT"},
 			v2: writtenRefusal{status: http.StatusConflict, code: "ISSUE_CYCLE"},
@@ -303,7 +304,7 @@ func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 		{
 			what: "a code both versions answer alike",
 			write: func(w http.ResponseWriter, r *http.Request) {
-				api.WriteErrorForTest(w, r, apicode.IssueNotFound, "no issue")
+				core.WriteErrorForTest(w, r, apicode.IssueNotFound, "no issue")
 			},
 			v1: writtenRefusal{status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
 			v2: writtenRefusal{status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
@@ -311,27 +312,29 @@ func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 		{
 			what: "a v2-only code",
 			write: func(w http.ResponseWriter, r *http.Request) {
-				api.WriteErrorForTest(w, r, apicode.NoRoute, "no such route")
+				core.WriteErrorForTest(w, r, apicode.NoRoute, "no such route")
 			},
 			v1: writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
 			v2: writtenRefusal{status: http.StatusNotFound, code: "NO_ROUTE"},
 		},
 		{
-			what:  "a v1-only code",
-			write: func(w http.ResponseWriter, r *http.Request) { api.WriteErrorForTest(w, r, apicode.APIV1Ended, "ended") },
-			v1:    writtenRefusal{status: http.StatusGone, code: "API_V1_ENDED"},
-			v2:    writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
+			what: "a v1-only code",
+			write: func(w http.ResponseWriter, r *http.Request) {
+				core.WriteErrorForTest(w, r, apicode.APIV1Ended, "ended")
+			},
+			v1: writtenRefusal{status: http.StatusGone, code: "API_V1_ENDED"},
+			v2: writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
 		},
 		{
 			what:  "the zero Code",
-			write: func(w http.ResponseWriter, r *http.Request) { api.WriteErrorForTest(w, r, apicode.Code{}, "none") },
+			write: func(w http.ResponseWriter, r *http.Request) { core.WriteErrorForTest(w, r, apicode.Code{}, "none") },
 			v1:    writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
 			v2:    writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
 		},
 		{
 			what: "the code whose status is the call's",
 			write: func(w http.ResponseWriter, r *http.Request) {
-				api.WriteErrorAtForTest(w, r, apicode.AnswerNotKept, http.StatusTeapot, "not kept")
+				core.WriteErrorAtForTest(w, r, apicode.AnswerNotKept, http.StatusTeapot, "not kept")
 			},
 			v1: writtenRefusal{status: http.StatusTeapot, code: "ANSWER_NOT_KEPT"},
 			v2: writtenRefusal{status: http.StatusTeapot, code: "ANSWER_NOT_KEPT"},
@@ -339,7 +342,7 @@ func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 		{
 			what: "that code given no status",
 			write: func(w http.ResponseWriter, r *http.Request) {
-				api.WriteErrorForTest(w, r, apicode.AnswerNotKept, "not kept")
+				core.WriteErrorForTest(w, r, apicode.AnswerNotKept, "not kept")
 			},
 			v1: writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
 			v2: writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
@@ -347,23 +350,23 @@ func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 		{
 			what: "another code given a status",
 			write: func(w http.ResponseWriter, r *http.Request) {
-				api.WriteErrorAtForTest(w, r, apicode.IssueNotFound, http.StatusTeapot, "no issue")
+				core.WriteErrorAtForTest(w, r, apicode.IssueNotFound, http.StatusTeapot, "no issue")
 			},
 			v1: writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
 			v2: writtenRefusal{status: http.StatusInternalServerError, code: "INTERNAL"},
 		},
 	} {
 		t.Run(test.what, func(t *testing.T) {
-			for _, version := range []api.ApiVersionForTest{0, api.ApiV1ForTest, api.ApiV2ForTest} {
+			for _, version := range []core.ApiVersionForTest{0, core.ApiV1ForTest, core.ApiV2ForTest} {
 				want := test.v1
-				if version == api.ApiV2ForTest {
+				if version == core.ApiV2ForTest {
 					want = test.v2
 				}
 				got := writeUnder(t, version, test.write)
 				if got.status != want.status || got.code != want.code {
 					t.Errorf("version %d: answered %d %s (%s), want %d %s", version, got.status, got.code, got.body, want.status, want.code)
 				}
-				if test.v1Exact != "" && version != api.ApiV2ForTest && got.body != test.v1Exact {
+				if test.v1Exact != "" && version != core.ApiV2ForTest && got.body != test.v1Exact {
 					t.Errorf("version %d: body %q, want the bytes /api/v1 always wrote, %q", version, got.body, test.v1Exact)
 				}
 			}

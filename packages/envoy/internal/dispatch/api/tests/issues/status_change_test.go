@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -180,7 +181,7 @@ func storedComments(t *testing.T, database *store.Store, keys ...string) []strin
 }
 
 func optionComment(key, body string) string {
-	return key + " " + api.ParentStatusRuleActorForTest.Kind + ":" + api.ParentStatusRuleActorForTest.ID + ": " + body + " " + statusChangeRule
+	return key + " " + core.ParentStatusRuleActorForTest.Kind + ":" + core.ParentStatusRuleActorForTest.ID + ": " + body + " " + statusChangeRule
 }
 
 func namedComment(named, caller, options string, lines ...string) string {
@@ -248,8 +249,8 @@ func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 		}
 		requireComments(t, rig.Database, []string{root, middle, leaf, done, iced},
 			moved(leaf, "todo"), moved(middle, "in_progress"), moved(iced, "icebox"),
-			namedComment(root, "alice", "`include_children`", movedLine(leaf, "todo", "done", api.OptionIncludeChildrenForTest),
-				movedLine(middle, "in_progress", "done", api.OptionIncludeChildrenForTest), movedLine(iced, "icebox", "done", api.OptionIncludeChildrenForTest)))
+			namedComment(root, "alice", "`include_children`", movedLine(leaf, "todo", "done", core.OptionIncludeChildrenForTest),
+				movedLine(middle, "in_progress", "done", core.OptionIncludeChildrenForTest), movedLine(iced, "icebox", "done", core.OptionIncludeChildrenForTest)))
 	})
 
 	t.Run("backlog moves the issues in work under the issue and keeps the rest", func(t *testing.T) {
@@ -278,8 +279,8 @@ func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 			return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `%s` to `backlog` with %s, because alice's status change of %s passed `include_children`.", from, root, root))
 		}
 		requireComments(t, rig.Database, []string{root, child, grandchild, iced, done}, moved(grandchild, "todo"), moved(child, "in_progress"),
-			namedComment(root, "alice", "`include_children`", movedLine(grandchild, "todo", "backlog", api.OptionIncludeChildrenForTest),
-				movedLine(child, "in_progress", "backlog", api.OptionIncludeChildrenForTest)))
+			namedComment(root, "alice", "`include_children`", movedLine(grandchild, "todo", "backlog", core.OptionIncludeChildrenForTest),
+				movedLine(child, "in_progress", "backlog", core.OptionIncludeChildrenForTest)))
 	})
 
 	t.Run("an option that moves no issue, and a call with no option, leave no comment", func(t *testing.T) {
@@ -335,9 +336,9 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	`, child).Scan(&id, &createdAt, &nodeKind, &nodeAddress); err != nil {
 		t.Fatalf("read the comment the status change left on %s: %v", child, err)
 	}
-	if api.DerefForTest(nodeKind) != graphstore.KindComment || api.DerefForTest(nodeAddress) != id {
+	if core.DerefForTest(nodeKind) != graphstore.KindComment || core.DerefForTest(nodeAddress) != id {
 		t.Fatalf("the comment %s on %s names the node (%q, %q), want (%q, %q)",
-			id, child, api.DerefForTest(nodeKind), api.DerefForTest(nodeAddress), graphstore.KindComment, id)
+			id, child, core.DerefForTest(nodeKind), core.DerefForTest(nodeAddress), graphstore.KindComment, id)
 	}
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.Database.Pool, graphstore.KindComment, id)
 	if err != nil || !held {
@@ -351,8 +352,8 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 		t.Errorf("the node is %s/%s, want %s/%s", node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
 	case !node.MadeAt.Equal(createdAt):
 		t.Errorf("the node was made at %s, and its row at %s", node.MadeAt, createdAt)
-	case !node.MadeBy.SameAs(api.ParentStatusRuleActorForTest):
-		t.Errorf("the node was made by %+v, want Dispatch's system actor %+v", node.MadeBy, api.ParentStatusRuleActorForTest)
+	case !node.MadeBy.SameAs(core.ParentStatusRuleActorForTest):
+		t.Errorf("the node was made by %+v, want Dispatch's system actor %+v", node.MadeBy, core.ParentStatusRuleActorForTest)
 	case node.SourceEvent != event:
 		t.Errorf("the node's cause is event %d, want the comment's comment.created, %d", node.SourceEvent, event)
 	}
@@ -451,7 +452,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 		named, child := family(t, "Put back on the backlog", true)
 		seq := issueLastSeqs(t, rig.Database, named, child)
 		label := "a scoped include_children moving a child of another project to backlog"
-		body := map[string]any{"status": "backlog", api.OptionIncludeChildrenForTest: true}
+		body := map[string]any{"status": "backlog", core.OptionIncludeChildrenForTest: true}
 		dryRun(t, label, named, child, body, map[string]any{
 			"issue":   wantChange{named, "in_progress", "", 0, seq[named]}.Issue(),
 			"changed": entries([]wantChange{{child, "backlog", named, seq[child], -1}, {named, "backlog", "", seq[named], -1}}),
@@ -468,7 +469,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 		named, child := family(t, "Picked up", false)
 		seq := issueLastSeqs(t, rig.Database, named, child)
 		label := "a scoped include_children moving a child of another project to todo"
-		body := map[string]any{"status": "todo", api.OptionIncludeChildrenForTest: true}
+		body := map[string]any{"status": "todo", core.OptionIncludeChildrenForTest: true}
 		dryRun(t, label, named, child, body, map[string]any{
 			"issue":   wantChange{named, model.IssueStatusTriage, "", 0, seq[named]}.Issue(),
 			"changed": entries([]wantChange{{named, "todo", "", seq[named], -1}, {child, "todo", named, seq[child], -1}}),
@@ -485,7 +486,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 		named, child := family(t, "Closed without its child", true)
 		seq := issueLastSeqs(t, rig.Database, named, child)
 		label := "a scoped unlink_children unlinking a child of another project"
-		body := map[string]any{"status": "done", api.OptionUnlinkChildrenForTest: true}
+		body := map[string]any{"status": "done", core.OptionUnlinkChildrenForTest: true}
 		dryRun(t, label, named, child, body, map[string]any{
 			"issue":   wantChange{named, "in_progress", "", 0, seq[named]}.Issue(),
 			"changed": entries([]wantChange{{child, "in_progress", "", seq[child], -1}, {named, "done", "", seq[named], -1}}),
@@ -754,7 +755,7 @@ func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T
 			"Dispatch moved this issue from `backlog` to `todo` with %s, because %s's status change of %s passed `include_children`.", named, caller, named))
 	}
 	listed := func(child, named, caller string) string {
-		return namedComment(named, caller, "`include_children`", movedLine(child, "backlog", "todo", api.OptionIncludeChildrenForTest))
+		return namedComment(named, caller, "`include_children`", movedLine(child, "backlog", "todo", core.OptionIncludeChildrenForTest))
 	}
 
 	t.Run("a session the shared token's body names is code that holds no link, line or block", func(t *testing.T) {
@@ -937,12 +938,12 @@ type statusChangeCase struct {
 }
 
 var statusChangeCases = []statusChangeCase{
-	{api.OptionIncludeChildrenForTest, func(t *testing.T, rig testserver.RuleRig, label string) (string, map[string]any, []string) {
+	{core.OptionIncludeChildrenForTest, func(t *testing.T, rig testserver.RuleRig, label string) (string, map[string]any, []string) {
 		named := rig.File(t, label+" parent", "in_progress", "")
 		child := rig.File(t, label+" child", "backlog", named)
 		return named, map[string]any{"status": "todo", "include_children": true}, []string{named, child}
 	}},
-	{api.OptionUnlinkChildrenForTest, func(t *testing.T, rig testserver.RuleRig, label string) (string, map[string]any, []string) {
+	{core.OptionUnlinkChildrenForTest, func(t *testing.T, rig testserver.RuleRig, label string) (string, map[string]any, []string) {
 		named := rig.File(t, label+" parent", "in_progress", "")
 		child := rig.File(t, label+" child", "todo", named)
 		return named, map[string]any{"status": "done", "unlink_children": true}, []string{named, child}
@@ -951,10 +952,10 @@ var statusChangeCases = []statusChangeCase{
 
 func changedOf(t *testing.T, response *httptest.ResponseRecorder) []string {
 	t.Helper()
-	answer := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, response)
+	answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response)
 	listed := make([]string, 0, len(answer.Changed))
 	for _, entry := range answer.Changed {
-		listed = append(listed, entry.Key+" "+entry.Status+" under "+api.DerefForTest(entry.Parent))
+		listed = append(listed, entry.Key+" "+entry.Status+" under "+core.DerefForTest(entry.Parent))
 	}
 	return listed
 }
@@ -984,8 +985,8 @@ func TestADryRunWritesNothing(t *testing.T) {
 				t.Errorf("%s answered Content-Type %q, want application/json", dry, contentType)
 			}
 			answer := apitest.DecodeBody[struct {
-				api.StatusChangeAnswerForTest
-				api.WriteRecipientFieldsForTest
+				core.StatusChangeAnswerForTest
+				core.WriteRecipientFieldsForTest
 			}](t, response)
 			if recipients := answer.Recipients; recipients == nil || !recipients.Known || len(recipients.Items) != 0 || len(recipients.EventIDs) != 0 {
 				t.Errorf("%s answered the recipients %+v, want a known empty audience", dry, recipients)
@@ -1126,7 +1127,7 @@ func TestAStatusChangeRefusedMidwayNamesWhatItChanged(t *testing.T) {
 		t.Errorf("the hook ran after %d steps, want after the one step that committed", hooked)
 	}
 	refusal := apitest.DecodeBody[struct {
-		Changed []api.StatusChangeEntryForTest `json:"changed"`
+		Changed []core.StatusChangeEntryForTest `json:"changed"`
 	}](t, response)
 	if issue := refusal.Changed[0].Issue; issue == nil || issue.ClosedAt == nil || issue.Title != "First child" {
 		t.Errorf("the entry of %s holds %+v, want the closed issue as its write answered it", first, issue)
@@ -1297,8 +1298,8 @@ func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
 	requireNoLabel := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		answer := apitest.DecodeBody[struct {
-			Issue   *model.Issue                   `json:"issue"`
-			Changed []api.StatusChangeEntryForTest `json:"changed"`
+			Issue   *model.Issue                    `json:"issue"`
+			Changed []core.StatusChangeEntryForTest `json:"changed"`
 		}](t, response)
 		if answer.Issue != nil && len(answer.Issue.Labels) != 0 {
 			t.Errorf("%s answered its issue %s with the labels %v another writer added after the call's step, want the step's read",
@@ -1441,7 +1442,7 @@ func requireEachWriteKeepsTheRule(t *testing.T, database *store.Store, after int
 	}
 }
 
-func requireTheCallWroteItsEntries(t *testing.T, database *store.Store, after int64, named string, answer api.StatusChangeAnswerForTest) {
+func requireTheCallWroteItsEntries(t *testing.T, database *store.Store, after int64, named string, answer core.StatusChangeAnswerForTest) {
 	t.Helper()
 	for index, entry := range answer.Changed {
 		if entry.Issue == nil {
@@ -1597,7 +1598,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 			wantChange{iced, "todo", named, seq[iced], seq[iced] + 2},
 			wantChange{grandchild, "todo", child, seq[grandchild], seq[grandchild] + 2},
 		))
-		requireTheCallWroteItsEntries(t, rig.Database, started, named, apitest.DecodeBody[api.StatusChangeAnswerForTest](t, response))
+		requireTheCallWroteItsEntries(t, rig.Database, started, named, apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response))
 		requireEachWriteKeepsTheRule(t, rig.Database, started, states)
 	})
 
@@ -1654,7 +1655,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("POST %s: status=%d body=%s, want 200", path, response.Code, response.Body.String())
 		}
-		answer := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, response)
+		answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response)
 		if len(answer.Changed) != 2 || answer.Changed[0].Key != named || answer.Changed[1].Key != child {
 			t.Fatalf("the call changed %+v, want %s and then %s", answer.Changed, named, child)
 		}
@@ -1724,8 +1725,8 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 			return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `%s` to `backlog` with %s, because alice's status change of %s passed `include_children`.", from, named, named))
 		}
 		requireComments(t, rig.Database, []string{named, child, first, second}, moved(first, "todo"), moved(child, "in_progress"),
-			namedComment(named, "alice", "`include_children`", movedLine(first, "todo", "backlog", api.OptionIncludeChildrenForTest),
-				movedLine(child, "in_progress", "backlog", api.OptionIncludeChildrenForTest)))
+			namedComment(named, "alice", "`include_children`", movedLine(first, "todo", "backlog", core.OptionIncludeChildrenForTest),
+				movedLine(child, "in_progress", "backlog", core.OptionIncludeChildrenForTest)))
 	})
 }
 
@@ -1925,7 +1926,7 @@ type statusChangeKeyRow struct {
 	attempt  int
 	status   *int
 	released bool
-	point    *api.StatusChangeRecoveryForTest
+	point    *core.StatusChangeRecoveryForTest
 }
 
 func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
@@ -1938,7 +1939,7 @@ func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 		t.Fatalf("read the key %s: %v", key, err)
 	}
 	if recovery != nil {
-		row.point = &api.StatusChangeRecoveryForTest{}
+		row.point = &core.StatusChangeRecoveryForTest{}
 		if err := json.Unmarshal(recovery, row.point); err != nil {
 			t.Fatalf("decode the recovery point of %s: %v", key, err)
 		}
@@ -1985,17 +1986,17 @@ func movedComment(key, from, to, named string) string {
 func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	const named = "ACME-1"
-	moved := func(first, count int) []api.StatusChangeMoveForTest {
-		moves := make([]api.StatusChangeMoveForTest, 0, count+1)
+	moved := func(first, count int) []core.StatusChangeMoveForTest {
+		moves := make([]core.StatusChangeMoveForTest, 0, count+1)
 		for index := range count {
-			moves = append(moves, api.StatusChangeMoveForTest{
-				Key: fmt.Sprintf("ACME-%d", first+index), Option: api.OptionIncludeChildrenForTest, From: "in_progress", To: "done",
+			moves = append(moves, core.StatusChangeMoveForTest{
+				Key: fmt.Sprintf("ACME-%d", first+index), Option: core.OptionIncludeChildrenForTest, From: "in_progress", To: "done",
 			})
 		}
-		return append(moves, api.StatusChangeMoveForTest{Key: "ACME-99999", Option: api.OptionUnlinkChildrenForTest})
+		return append(moves, core.StatusChangeMoveForTest{Key: "ACME-99999", Option: core.OptionUnlinkChildrenForTest})
 	}
 	earlier := moved(2, 3000)[:3000]
-	run := api.NewStatusChangeRunForTest(api.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Resumed: &api.StatusChangeRecoveryForTest{Moved: earlier}, Moved: moved(3002, 2000)})
+	run := api.NewStatusChangeRunForTest(api.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Resumed: &core.StatusChangeRecoveryForTest{Moved: earlier}, Moved: moved(3002, 2000)})
 	all := append(slices.Clone(api.StatusChangeRunResumedForTest(run).Moved), api.StatusChangeRunMovedForTest(run)...)
 	body := api.StatusChangeRunNamedCommentForTest(run)
 	if err := itemblocks.Check("body", body); err != nil {
@@ -2027,9 +2028,9 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	}
 
 	few := api.NewStatusChangeRunForTest(api.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Moved: moved(2, 2)})
-	got := named + " " + api.ParentStatusRuleActorForTest.Kind + ":" + api.ParentStatusRuleActorForTest.ID + ": " + api.StatusChangeRunNamedCommentForTest(few)
+	got := named + " " + core.ParentStatusRuleActorForTest.Kind + ":" + core.ParentStatusRuleActorForTest.ID + ": " + api.StatusChangeRunNamedCommentForTest(few)
 	if want := namedComment(named, "alice", "`include_children` and `unlink_children`",
-		movedLine("ACME-2", "in_progress", "done", api.OptionIncludeChildrenForTest), movedLine("ACME-3", "in_progress", "done", api.OptionIncludeChildrenForTest),
+		movedLine("ACME-2", "in_progress", "done", core.OptionIncludeChildrenForTest), movedLine("ACME-3", "in_progress", "done", core.OptionIncludeChildrenForTest),
 		removedLine("ACME-99999", named)); got != want {
 		t.Errorf("the comment for three moves is\n%s\nwant\n%s", got, want)
 	}
@@ -2076,7 +2077,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Error("the repeat that took the key over is marked replayed")
 		}
 		if recipients := apitest.DecodeBody[struct {
-			api.WriteRecipientFieldsForTest
+			core.WriteRecipientFieldsForTest
 		}](t, repeat).Recipients; recipients == nil || recipients.Known {
 			t.Errorf("%s repeated past the lease answered the recipients %+v, want an unknown audience", write, recipients)
 		}
@@ -2101,7 +2102,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
 		if recipients := apitest.DecodeBody[struct {
-			api.WriteRecipientFieldsForTest
+			core.WriteRecipientFieldsForTest
 		}](t, again).Recipients; recipients == nil || recipients.Known {
 			t.Errorf("%s repeated after it finished answered the recipients %+v, want the unknown audience the repeat that finished it answered", write, recipients)
 		}
@@ -2141,8 +2142,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		requireComments(t, rig.Database, append([]string{named}, children...),
 			movedComment(children[0], "todo", "done", named), movedComment(children[1], "todo", "done", named),
 			movedComment(children[2], "todo", "done", named),
-			namedComment(named, "alice", "`include_children`", movedLine(children[0], "todo", "done", api.OptionIncludeChildrenForTest),
-				movedLine(children[1], "todo", "done", api.OptionIncludeChildrenForTest), movedLine(children[2], "todo", "done", api.OptionIncludeChildrenForTest)))
+			namedComment(named, "alice", "`include_children`", movedLine(children[0], "todo", "done", core.OptionIncludeChildrenForTest),
+				movedLine(children[1], "todo", "done", core.OptionIncludeChildrenForTest), movedLine(children[2], "todo", "done", core.OptionIncludeChildrenForTest)))
 	})
 
 	t.Run("a run cut off at its time bound keeps its row with a released lease, and its repeat finishes", func(t *testing.T) {
@@ -2229,7 +2230,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
 		))
-		if !apitest.Replayed(again) || apitest.DecodeBody[api.StatusChangeAnswerForTest](t, again).Issue.Title != "Issue started whose answer was lost" {
+		if !apitest.Replayed(again) || apitest.DecodeBody[core.StatusChangeAnswerForTest](t, again).Issue.Title != "Issue started whose answer was lost" {
 			t.Errorf("the repeat answered %s, want the point replayed with the issue as its step answered it, before the retitle", again.Body.String())
 		}
 		if held := rig.keyRow(t, key); held.attempt != 1 {
@@ -2273,7 +2274,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
 		requireComments(t, rig.Database, []string{named, child}, movedComment(child, "backlog", "todo", named),
-			namedComment(named, "alice", "`include_children`", movedLine(child, "backlog", "todo", api.OptionIncludeChildrenForTest)))
+			namedComment(named, "alice", "`include_children`", movedLine(child, "backlog", "todo", core.OptionIncludeChildrenForTest)))
 	})
 
 	t.Run("a point with no mark and another writer's event on the named issue answers ISSUE_CHANGED", func(t *testing.T) {

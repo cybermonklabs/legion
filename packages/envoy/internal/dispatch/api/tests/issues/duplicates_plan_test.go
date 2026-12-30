@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -51,26 +52,26 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	title := apitest.NearCopyPlanWord(0) + " " + apitest.NearCopyPlanWord(1)
 	spec := apitest.NearCopyPlanWord(2) + " " + apitest.NearCopyPlanWord(3) + "."
 
-	tx, err := database.Pool.BeginTx(ctx, api.RelatedTermReadOptionsForTest)
+	tx, err := database.Pool.BeginTx(ctx, core.RelatedTermReadOptionsForTest)
 	if err != nil {
 		t.Fatalf("begin the read of the terms: %v", err)
 	}
 	served := testserver.DirectServer(deps)
-	picked, err := api.ServerPickRelatedTermsForTest(served, ctx, tx, apitest.NearCopyPlanProject, api.DuplicateGateTextForTest(title, spec), title, api.RelatedExclusionForTest{},
-		model.Actor{}, apitest.EveryProjectViewer, api.PriceUnheldTermsForTest)
+	picked, err := api.ServerPickRelatedTermsForTest(served, ctx, tx, apitest.NearCopyPlanProject, core.DuplicateGateTextForTest(title, spec), title, core.RelatedExclusionForTest{},
+		model.Actor{}, apitest.EveryProjectViewer, core.PriceUnheldTermsForTest)
 	if err != nil {
 		t.Fatalf("pick the create's terms: %v", err)
 	}
-	keyLexemes, err := api.DuplicateKeyLexemesForTest(ctx, tx, apitest.NearCopyPlanProject)
+	keyLexemes, err := core.DuplicateKeyLexemesForTest(ctx, tx, apitest.NearCopyPlanProject)
 	if err != nil {
 		t.Fatalf("read the project's key lexemes: %v", err)
 	}
 	_ = tx.Rollback(ctx)
-	lexemes, weights := api.NearCopyScoreTermsForTest(picked, keyLexemes)
-	if len(lexemes) < api.DuplicateMinTermsForTest || picked.TextLexemes <= api.DuplicateMinTermsForTest {
+	lexemes, weights := core.NearCopyScoreTermsForTest(picked, keyLexemes)
+	if len(lexemes) < core.DuplicateMinTermsForTest || picked.TextLexemes <= core.DuplicateMinTermsForTest {
 		t.Fatalf("the create picks %v of %d lexemes, so the gate would not run the scoring statement", lexemes, picked.TextLexemes)
 	}
-	arguments := []any{apitest.NearCopyPlanProject, lexemes, weights, []string{}, api.NearCopyDecimalForTest(api.DuplicateNudgeScoreForTest), title,
+	arguments := []any{apitest.NearCopyPlanProject, lexemes, weights, []string{}, core.NearCopyDecimalForTest(core.DuplicateNudgeScoreForTest), title,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}
 
 	connection, err := database.Pool.Acquire(ctx)
@@ -78,7 +79,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		t.Fatalf("take a connection for the corpus's plans: %v", err)
 	}
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (format json) "+api.DuplicateScoreQueryForTest, arguments...).Scan(&raw); err != nil {
+	if err := connection.QueryRow(ctx, "explain (format json) "+core.DuplicateScoreQueryForTest, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the scoring statement with its values: %v", err)
 	}
 	testserver.RequireSearchItemsReadByWordProbes(t, "the corpus's plan for the values", explaintest.OnePlan(t, raw))
@@ -89,7 +90,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	if _, err := unprobed.Exec(ctx, "set local enable_bitmapscan = off"); err != nil {
 		t.Fatalf("turn bitmap scans off for the control: %v", err)
 	}
-	if err := unprobed.QueryRow(ctx, "explain (format json) "+api.DuplicateScoreQueryForTest, arguments...).Scan(&raw); err != nil {
+	if err := unprobed.QueryRow(ctx, "explain (format json) "+core.DuplicateScoreQueryForTest, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the scoring statement with bitmap scans off: %v", err)
 	}
 	_ = unprobed.Rollback(ctx)
@@ -113,7 +114,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		{"a connection whose cached plans are generic", []string{"set plan_cache_mode = force_generic_plan"}, 2},
 	} {
 		t.Run(held.name, func(t *testing.T) {
-			plans := &apitest.ReportedPlans{Sent: apitest.SentAs(api.DuplicateScoreQueryForTest)}
+			plans := &apitest.ReportedPlans{Sent: apitest.SentAs(core.DuplicateScoreQueryForTest)}
 			heldDeps := deps
 			heldDeps.Store = apitest.ExplainedStore(t, ctx, database, plans.Notice, held.settings...)
 			gate := testserver.DirectServer(heldDeps)
@@ -121,8 +122,8 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 				{apitest.NearCopyPlanProject, spec}, {nearCopySmallPlanProject, strings.Join(manyWords, " ") + "."},
 			} {
 				for run := 1; run <= held.runs; run++ {
-					if _, err := api.ServerReadDuplicateCandidatesForTest(gate, api.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), model.Actor{}, create.project, title,
-						create.spec, nil, time.Minute, api.DuplicateNudgeScoreForTest); err != nil {
+					if _, err := api.ServerReadDuplicateCandidatesForTest(gate, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), model.Actor{}, create.project, title,
+						create.spec, nil, time.Minute, core.DuplicateNudgeScoreForTest); err != nil {
 						t.Fatalf("run %d of the gate's read in %s: %v", run, create.project, err)
 					}
 					reported := plans.Take(t)
@@ -179,14 +180,14 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 
 	picks := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
-		plans := &apitest.ReportedPlans{Sent: apitest.SentAs(api.RelatedTermSetSQLForTest)}
+		plans := &apitest.ReportedPlans{Sent: apitest.SentAs(core.RelatedTermSetSQLForTest)}
 		heldDeps := deps
 		heldDeps.Store = apitest.ExplainedStore(t, ctx, database, plans.Notice, append([]string{"set auto_explain.log_verbose = on"}, settings...)...)
 		served := testserver.DirectServer(heldDeps)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
-			if _, err := api.ServerPickRelatedTermsForTest(served, ctx, heldDeps.Store.Pool, apitest.NearCopyPlanProject, text, title, api.RelatedExclusionForTest{},
-				model.Actor{}, apitest.EveryProjectViewer, api.PriceUnheldTermsForTest); err != nil {
+			if _, err := api.ServerPickRelatedTermsForTest(served, ctx, heldDeps.Store.Pool, apitest.NearCopyPlanProject, text, title, core.RelatedExclusionForTest{},
+				model.Actor{}, apitest.EveryProjectViewer, core.PriceUnheldTermsForTest); err != nil {
 				t.Fatalf("run %d of the pick: %v", run, err)
 			}
 			reported := plans.Take(t)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -62,7 +63,7 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 				t.Errorf("%s board: the body holds no %s: %s", version, empty, response.Body.String())
 			}
 		}
-		board := apitest.DecodeBody[api.LegionBoardResponseForTest](t, response)
+		board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
 		card := testserver.LegionCard(t, board, key)
 		if card.Phase != legion.PhaseImplementing || card.Slot == nil || *card.Slot != 0 ||
 			strings.Join(card.Roles, ",") != "implementer" || card.PhaseSince == nil || !card.PhaseSince.Equal(changedAt) {
@@ -72,13 +73,13 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 			t.Errorf("%s board: the implementing column holds %v, want %s", version, keys, key)
 		}
 		numbers := board.Telemetry
-		if numbers.State != api.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
+		if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
 			t.Errorf("%s board: telemetry state %q note %v, want not_configured and \"telemetry not configured\"", version, numbers.State, numbers.Note)
 		}
 		if len(numbers.Segments)+len(numbers.Stages)+len(numbers.StageStats)+len(numbers.TypeSummaries) != 0 {
 			t.Errorf("%s board: telemetry holds numbers %+v, want none without a reader", version, numbers)
 		}
-		if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -api.LegionBoardTelemetryDaysForTest)) {
+		if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest)) {
 			t.Errorf("%s board: window %+v, want the seven days up to computed_at %s", version, numbers.Window, board.ComputedAt)
 		}
 	}
@@ -129,11 +130,11 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 		t.Fatalf("read the projects bob sees: %v", err)
 	}
 	conn := testserver.NewFakeLiveConn()
-	if rig.Hub.Subscribe(conn, api.DeliverySubscriptionForTest{Sub: "vault", View: testserver.LegionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
+	if rig.Hub.Subscribe(conn, core.DeliverySubscriptionForTest{Sub: "vault", View: testserver.LegionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
 		t.Fatal("bob's live view of VAULT's board was subscribed")
 	}
 	conn.Refusal(t, "vault", "PROJECT_NOT_FOUND")
-	if !rig.Hub.Subscribe(conn, api.DeliverySubscriptionForTest{Sub: "infra", View: testserver.LegionView("INFRA"), Visible: viewer.Sees, Caller: caller}) {
+	if !rig.Hub.Subscribe(conn, core.DeliverySubscriptionForTest{Sub: "infra", View: testserver.LegionView("INFRA"), Visible: viewer.Sees, Caller: caller}) {
 		t.Fatal("bob's live view of INFRA's board was refused")
 	}
 	if snapshot := conn.Snapshot(t, "infra"); snapshot.Sub != "infra" {
@@ -176,7 +177,7 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 		t.Fatalf("bob sees %v, want VAULT among them before the removal", viewer.Sees)
 	}
 	conn := testserver.NewFakeLiveConn()
-	if !rig.Hub.Subscribe(conn, api.DeliverySubscriptionForTest{Sub: "vault", View: testserver.LegionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
+	if !rig.Hub.Subscribe(conn, core.DeliverySubscriptionForTest{Sub: "vault", View: testserver.LegionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
 	conn.Snapshot(t, "vault")
@@ -191,8 +192,8 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 	apitest.SeedLegionObservation(t, rig.Database, "VAULT", "VAULT-4", legion.FieldPhase, `"reviewing"`, now)
 	apitest.SeedLegionRead(t, rig.Database, "VAULT", now, "")
 	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "VAULT")
-	rig.Clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(api.ViewQuietForTest))
-	rig.Clock.Advance(api.ViewQuietForTest)
+	rig.Clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(core.ViewQuietForTest))
+	rig.Clock.Advance(core.ViewQuietForTest)
 	conn.Refusal(t, "vault", "PROJECT_NOT_FOUND")
 	conn.Empty(t, "the refusal of a subscriber who lost VAULT")
 }
@@ -208,20 +209,20 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 // before his refusal.
 func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
 	t.Parallel()
-	spec, refusal := api.ParseDeliveryLiveViewForTest(testserver.LegionView("VAULT"))
+	spec, refusal := core.ParseDeliveryLiveViewForTest(testserver.LegionView("VAULT"))
 	if refusal == nil {
-		refusal = api.DeliveryLiveSpecSeenByForTest(&spec, []string{"VAULT"})
+		refusal = core.DeliveryLiveSpecSeenByForTest(&spec, []string{"VAULT"})
 	}
 	if refusal != nil {
 		t.Fatalf("read the legion view of VAULT: %+v", refusal)
 	}
 	reached, release := make(chan struct{}), make(chan struct{})
 	var armed atomic.Bool
-	rig := testserver.NewStillHubRig(t, func(hub *api.DeliveryHubForTest) {
-		observe := (*api.DeliveryHubObserveForTest(hub))
-		(*api.DeliveryHubObserveForTest(hub)) = func(note api.DeliveryHubNoteForTest) {
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) {
+		observe := (*core.DeliveryHubObserveForTest(hub))
+		(*core.DeliveryHubObserveForTest(hub)) = func(note core.DeliveryHubNoteForTest) {
 			observe(note)
-			if api.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && api.DeliveryHubNoteViewForTest(&note) == api.DeliveryLiveSpecKeyForTest(&spec) && armed.CompareAndSwap(true, false) {
+			if core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == core.DeliveryLiveSpecKeyForTest(&spec) && armed.CompareAndSwap(true, false) {
 				close(reached)
 				<-release
 			}
@@ -260,8 +261,8 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	apitest.SeedLegionObservation(t, rig.Database, "VAULT", "VAULT-4", legion.FieldPhase, `"reviewing"`, now)
 	apitest.SeedLegionRead(t, rig.Database, "VAULT", now, "")
 	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "VAULT")
-	rig.Clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(api.ViewQuietForTest))
-	rig.Clock.Advance(api.ViewQuietForTest)
+	rig.Clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(core.ViewQuietForTest))
+	rig.Clock.Advance(core.ViewQuietForTest)
 	select {
 	case <-reached:
 	case <-time.After(time.Minute):
@@ -269,7 +270,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	}
 
 	joined := testserver.NewFakeLiveConn()
-	if !rig.Hub.Subscribe(joined, api.DeliverySubscriptionForTest{Sub: "b", View: testserver.LegionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
+	if !rig.Hub.Subscribe(joined, core.DeliverySubscriptionForTest{Sub: "b", View: testserver.LegionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
 	apitest.AccessWrite(t, rig.Database, "take bob off VAULT's access list", func(tx pgx.Tx) error {

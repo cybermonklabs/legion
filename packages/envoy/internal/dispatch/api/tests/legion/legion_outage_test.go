@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -125,7 +126,7 @@ func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 
 	granted := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: ungranted.Database, IssueCreateScope: true, OutageIssueProjects: []string{apitest.BrokerTestProject}})
 	granted.Broker.Says("daemon", testserver.LiveDaemonToken(caller.Jkt))
-	opened := apitest.DecodeBody[api.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the same join under its key once the project is granted", granted.Serve(join()), http.StatusOK))
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the same join under its key once the project is granted", granted.Serve(join()), http.StatusOK))
 	if opened.Issue == "" || opened.Ended {
 		t.Fatalf("the granted join answered %+v, want the open outage issue", opened)
 	}
@@ -149,7 +150,7 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	if r.Embedder.Calls != 0 {
 		t.Errorf("the join that opened the outage's issue embedded %d texts, want none: no check reads them", r.Embedder.Calls)
 	}
-	opened := apitest.DecodeBody[api.LegionOutageRecordForTest](t, first)
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first)
 	var assignee, status string
 	if err := r.Database.Pool.QueryRow(context.Background(), `select coalesce(assignee,''), status from issues where key=$1`, opened.Issue).Scan(&assignee, &status); err != nil {
 		t.Fatal(err)
@@ -161,7 +162,7 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	if assignee != want || status == "done" {
 		t.Fatalf("opened issue assignee %q status %q, want the project default %q and open", assignee, status, want)
 	}
-	if second := r.Send(t, "o-2", apitest.OutageJoin(1, 12, "B/y", "no start error is recorded")); second.Code != http.StatusOK || apitest.DecodeBody[api.LegionOutageRecordForTest](t, second).Issue != opened.Issue {
+	if second := r.Send(t, "o-2", apitest.OutageJoin(1, 12, "B/y", "no start error is recorded")); second.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, second).Issue != opened.Issue {
 		t.Fatalf("second join: %d %s", second.Code, second.Body.String())
 	}
 	if repeat := r.Send(t, "o-1b", apitest.OutageJoin(1, 11, "A/x", "launch refused: no pod")); repeat.Code != http.StatusOK {
@@ -222,7 +223,7 @@ func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 	if joined.Code != http.StatusOK {
 		t.Fatalf("the daemon's join on private %s, its person %s not listed: %d %s, want 200", apitest.BrokerTestProject, apitest.BrokerTestPerson, joined.Code, joined.Body.String())
 	}
-	if opened := apitest.DecodeBody[api.LegionOutageRecordForTest](t, joined); opened.Issue == "" ||
+	if opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, joined); opened.Issue == "" ||
 		apitest.CountRows(t, r.Database, "select count(*) from issues where key=$1 and project_key=$2", opened.Issue, apitest.BrokerTestProject) != 1 {
 		t.Fatalf("the join answered %s, want the outage issue it opened in %s", joined.Body.String(), apitest.BrokerTestProject)
 	}
@@ -242,12 +243,12 @@ func TestLegionOutageJoinAfterItsItemEndedAnswersEnded(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
 	}
-	issue := apitest.DecodeBody[api.LegionOutageRecordForTest](t, first).Issue
+	issue := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first).Issue
 	if ended := r.Send(t, "late-end", map[string]any{"action": "end", "item": 1, "effect": 52}); ended.Code != http.StatusOK {
 		t.Fatalf("end: %d %s", ended.Code, ended.Body.String())
 	}
-	want := api.LegionOutageRecordForTest{Project: apitest.BrokerTestProject, Item: 1, Issue: issue, Ended: true}
-	if repeat := r.Send(t, "late-1b", apitest.OutageJoin(1, 51, "A/x", "launch refused")); repeat.Code != http.StatusOK || apitest.DecodeBody[api.LegionOutageRecordForTest](t, repeat) != want {
+	want := core.LegionOutageRecordForTest{Project: apitest.BrokerTestProject, Item: 1, Issue: issue, Ended: true}
+	if repeat := r.Send(t, "late-1b", apitest.OutageJoin(1, 51, "A/x", "launch refused")); repeat.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, repeat) != want {
 		t.Fatalf("control: the first join sent again under a new key after the end: %d %s, want 200 %+v", repeat.Code, repeat.Body.String(), want)
 	}
 	late := apitest.OutageJoin(1, 53, "B/y", "no start error is recorded")
@@ -256,7 +257,7 @@ func TestLegionOutageJoinAfterItsItemEndedAnswersEnded(t *testing.T) {
 		replayed string
 	}{{"first sent", ""}, {"sent again under its key", "?1"}} {
 		got := r.Send(t, "late-2", late)
-		if got.Code != http.StatusOK || apitest.DecodeBody[api.LegionOutageRecordForTest](t, got) != want || got.Header().Get(contracts.IdempotencyReplayedHeader) != attempt.replayed {
+		if got.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, got) != want || got.Header().Get(contracts.IdempotencyReplayedHeader) != attempt.replayed {
 			t.Fatalf("a new join of item 1 after it ended, %s: %d %s (%s %q), want 200 %+v (%q)", attempt.name, got.Code, got.Body.String(),
 				contracts.IdempotencyReplayedHeader, got.Header().Get(contracts.IdempotencyReplayedHeader), want, attempt.replayed)
 		}
@@ -319,7 +320,7 @@ func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
 	if ended := r.Send(t, "end-open", map[string]any{"action": "end", "item": openItem, "effect": 40}); ended.Code != http.StatusOK {
 		t.Fatalf("end item %d: %d %s", openItem, ended.Code, ended.Body.String())
 	}
-	if retried := r.Send(t, "open-c", later); retried.Code != http.StatusOK || apitest.DecodeBody[api.LegionOutageRecordForTest](t, retried).Item != 3 {
+	if retried := r.Send(t, "open-c", later); retried.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, retried).Item != 3 {
 		t.Fatalf("the open sent again under its own key after item %d ended: %d %s, want 200 for item 3", openItem, retried.Code, retried.Body.String())
 	}
 	if got := apitest.CountRows(t, r.Database, "select count(*) from issues where project_key=$1", apitest.BrokerTestProject); got != 2 {
@@ -345,13 +346,13 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
 	}
-	opened := apitest.DecodeBody[api.LegionOutageRecordForTest](t, first)
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first)
 	if _, err := r.Database.Pool.Exec(ctx, `drop trigger lose_outage_answer on request_keys;
 		update request_keys set leased_at = now() - interval '1 hour' where idempotency_key = 'lost-outage'`); err != nil {
 		t.Fatal(err)
 	}
 	again := r.Send(t, "lost-outage", body)
-	if again.Code != http.StatusOK || apitest.DecodeBody[api.LegionOutageRecordForTest](t, again).Issue != opened.Issue {
+	if again.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, again).Issue != opened.Issue {
 		t.Fatalf("recovered join: %d %s, want issue %s", again.Code, again.Body.String(), opened.Issue)
 	}
 	if got := apitest.CountRows(t, r.Database, "select count(*) from issues where project_key=$1", apitest.BrokerTestProject); got != 1 {

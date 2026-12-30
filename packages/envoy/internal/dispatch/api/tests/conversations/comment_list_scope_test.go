@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -138,7 +139,7 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		if updated.Code != http.StatusOK {
 			t.Fatalf("GET %s of %d comments after one more: status=%d, want 200", target, list.held, updated.Code)
 		}
-		if api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(list.served)), *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: list.world.Issue, Trees: true})) == nil {
+		if core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(list.served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: list.world.Issue, Trees: true})) == nil {
 			t.Fatalf("GET %s of %d comments kept no list, so no update was measured", target, list.held)
 		}
 		measured.update = readBuffers(t, pool, list.recorder.Take())
@@ -264,11 +265,11 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	readers := map[string]model.Actor{"alice": apitest.PrivateNodeAuthor(), "bob": apitest.PrivateNodeReader()}
 	quoted := map[string]string{"alice": `"` + private.Artifact.ID + `"`, "bob": "null"}
 
-	basis, err := api.ServerReadCommentListBasisForTest(served, context.Background(), api.IssueOwnerForTest(world.Issue))
+	basis, err := api.ServerReadCommentListBasisForTest(served, context.Background(), core.IssueOwnerForTest(world.Issue))
 	if err != nil {
 		t.Fatalf("read the list's basis: %v", err)
 	}
-	if _, err := api.ServerCommentListAnswerForTest(served, context.Background(), api.EveryReaderForTest, api.IssueOwnerForTest(world.Issue), "", world.Issue, true, basis); err != nil {
+	if _, err := api.ServerCommentListAnswerForTest(served, context.Background(), core.EveryReaderForTest, core.IssueOwnerForTest(world.Issue), "", world.Issue, true, basis); err != nil {
 		t.Fatalf("warm the list as every reader: %v", err)
 	}
 	etags := map[string]string{}
@@ -281,7 +282,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 		}
 		etags[login] = response.Header().Get("ETag")
 		answer := testserver.CommentListBody(t, response, what)
-		if whole := wholeCommentList(t, served, readers[login], api.IssueOwnerForTest(world.Issue), "", true); !bytes.Equal(answer, whole) {
+		if whole := wholeCommentList(t, served, readers[login], core.IssueOwnerForTest(world.Issue), "", true); !bytes.Equal(answer, whole) {
 			t.Fatalf("%s answers other bytes than the list read whole for %s:\n\tread:  %s\n\twhole: %s", what, login, abbreviate(answer), abbreviate(whole))
 		}
 		if got := replyBlockDocumentOf(t, answer, reply, what); got != quoted[login] {

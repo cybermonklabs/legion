@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // openRoundTripPart opens the 1,000-item corpus through one part of its fill, behind a server.
@@ -28,7 +28,7 @@ func openRoundTripPart(t *testing.T, part int) (http.Handler, threadCorpus) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheFirstPartOfTheRoundTripCorpusHoldsTheLongAsksRepliesAndWordings(t *testing.T) {
 	handler, corpus := openRoundTripPart(t, 1)
-	read := apitest.RoundTripSeedRead[api.AskReadForTest](t, handler, "/api/v1/asks/"+corpus.ask)
+	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, "/api/v1/asks/"+corpus.ask)
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), 1000)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), 1000)
 }
@@ -42,14 +42,14 @@ func TestTheSecondPartOfTheRoundTripCorpusHoldsTheListedAsks(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheThirdPartOfTheRoundTripCorpusHoldsTheLongAsksAnswers(t *testing.T) {
 	handler, corpus := openRoundTripPart(t, 3)
-	read := apitest.RoundTripSeedRead[api.AskReadForTest](t, handler, "/api/v1/asks/"+corpus.ask)
+	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, "/api/v1/asks/"+corpus.ask)
 	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), 1000)
 }
 
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheFirstPartOfTheRoundTripCorpusHoldsTheCommentThread(t *testing.T) {
 	handler, corpus := openRoundTripPart(t, 1)
-	comments := apitest.RoundTripSeedRead[api.CommentReadForTest](t, handler, "/api/v1/comments/"+corpus.comment)
+	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, "/api/v1/comments/"+corpus.comment)
 	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), 1000)
 }
 

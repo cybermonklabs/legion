@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -63,7 +64,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/results", nil, "alice")
 	apitest.RequireTaken(t, "read the child's checks", read, http.StatusOK)
-	checks := apitest.DecodeBody[api.IssueCheckResultsForTest](t, read).Checks
+	checks := apitest.DecodeBody[core.IssueCheckResultsForTest](t, read).Checks
 	if len(checks) != 1 || checks[0].BlockID != "carried" || checks[0].Version != 2 || checks[0].Text != apitest.ParentApprovalReadCheck {
 		t.Fatalf("checks after the draft = %+v, want only the approved v2 check", checks)
 	}
@@ -87,7 +88,7 @@ func TestTheFormerParentApprovalDoesNotAuthorizeTheChild(t *testing.T) {
 	apitest.RequireTaken(t, "move the approved child under a different parent", changed, http.StatusOK)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/results", nil, "alice")
 	apitest.RequireTaken(t, "read checks after changing the parent", read, http.StatusOK)
-	checks := apitest.DecodeBody[api.IssueCheckResultsForTest](t, read).Checks
+	checks := apitest.DecodeBody[core.IssueCheckResultsForTest](t, read).Checks
 	if len(checks) != 1 || checks[0].Version != 2 || checks[0].Text != parentApprovalDraftCheck {
 		t.Fatalf("checks after changing the parent = %+v, want latest v2, not the former parent's v1", checks)
 	}
@@ -689,7 +690,7 @@ func TestParentApprovalFormRefusalTellsTheArchitectWhatToFix(t *testing.T) {
 	doc := f.Verification(t, child.Key, f.Check("check", "The check passes when pull request #12 merges."))
 	response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": doc.Version.Number})
 	apitest.RequireTaken(t, "refuse a check that breaks the form", response, http.StatusConflict)
-	form := apitest.DecodeBody[api.SpecFormErrorForTest](t, response)
+	form := apitest.DecodeBody[core.SpecFormErrorForTest](t, response)
 	if form.Code != "SPEC_FORM" || len(form.Findings) == 0 || form.ChangesReason != "" ||
 		strings.Contains(form.NextStep, "Request changes") || !strings.Contains(form.NextStep, "fix") && !strings.Contains(form.NextStep, "Fix") {
 		t.Fatalf("the form refusal did not tell the architect to fix the text: %+v", form)

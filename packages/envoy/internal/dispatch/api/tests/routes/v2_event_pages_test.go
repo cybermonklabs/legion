@@ -19,13 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 type eventPagesTestPage struct {
 	IssueKey string                       `json:"issue_key"`
 	Events   []map[string]json.RawMessage `json:"events"`
-	Error    *api.ErrorBodyForTest        `json:"error"`
+	Error    *core.ErrorBodyForTest       `json:"error"`
 }
 
 type eventPagesTestAnswer struct {
@@ -44,7 +45,7 @@ func eventPagesTestGet(t *testing.T, tour *testserver.RouteTour, login string) f
 	return func(target string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		response := httptest.NewRecorder()
 		tour.Handler.ServeHTTP(response, request)
 		return response
@@ -116,7 +117,7 @@ func equalEventPagesToIssueRoute(t *testing.T, get func(string) *httptest.Respon
 		if len(got.Events) != len(want) {
 			t.Fatalf("%s before %q: %d events, want the issue route's %d", key, before[key], len(got.Events), len(want))
 		}
-		previous := api.MaxIntegerColumnForTest + 1
+		previous := core.MaxIntegerColumnForTest + 1
 		for at, event := range got.Events {
 			for _, field := range []string{"seq", "type", "created_at", "actor"} {
 				if !apitest.JsonEqual(t, event[field], string(want[at][field])) {
@@ -178,7 +179,7 @@ func TestV2EventPagesEqualTheIssueEventsRoute(t *testing.T) {
 	}
 	for _, before := range []map[string]string{
 		{keys[0]: "401", keys[1]: "80"},
-		{keys[0]: "0", keys[1]: strconv.Itoa(api.MaxIntegerColumnForTest)},
+		{keys[0]: "0", keys[1]: strconv.Itoa(core.MaxIntegerColumnForTest)},
 	} {
 		query := eventPagesTestQuery(keys, before, 1)
 		equalEventPagesToIssueRoute(t, get, keys, before, 1, get("/api/v2/events/pages?"+query.Encode()))
@@ -225,7 +226,7 @@ func TestV2EventPagesRefuseOverTheirCaps(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
 			tour.Handler.ServeHTTP(response, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/events/pages?"+row.query.Encode(), nil, "alice"))
-			refusal := apitest.DecodeBody[api.ErrorBodyForTest](t, response)
+			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != row.code {
 				t.Fatalf("answered %d %s, want 400 %s", response.Code, response.Body.String(), row.code)
 			}
@@ -248,7 +249,7 @@ func TestV2EventPagesReportAMissingIssueAlone(t *testing.T) {
 		t.Fatalf("missing issue has no independent empty error page: %+v", answer)
 	}
 	missing := get("/api/v2/issues/" + keys[1] + "/events?sort=-seq&limit=5")
-	want := apitest.DecodeBody[api.ErrorBodyForTest](t, missing)
+	want := apitest.DecodeBody[core.ErrorBodyForTest](t, missing)
 	if missing.Code != http.StatusNotFound || !reflect.DeepEqual(*answer.Pages[1].Error, want) {
 		t.Fatalf("missing issue error %+v, want the issue route's %d %+v", answer.Pages[1].Error, missing.Code, want)
 	}
@@ -276,7 +277,7 @@ func TestV2EventPagesNeedACredential(t *testing.T) {
 			tour.Handler.ServeHTTP(response, request)
 			answers = append(answers, response)
 		}
-		old, got := apitest.DecodeBody[api.ErrorBodyForTest](t, answers[0]), apitest.DecodeBody[api.ErrorBodyForTest](t, answers[1])
+		old, got := apitest.DecodeBody[core.ErrorBodyForTest](t, answers[0]), apitest.DecodeBody[core.ErrorBodyForTest](t, answers[1])
 		if answers[0].Code != http.StatusUnauthorized || answers[1].Code != http.StatusUnauthorized || old.Code != got.Code {
 			t.Fatalf("credential %q: issue route %d %+v, pages %d %+v; want equal 401 refusals", authorization, answers[0].Code, old, answers[1].Code, got)
 		}
@@ -298,7 +299,7 @@ func TestV2EventPagesAdmitAReadOnlyTokenAsTheIssueRoute(t *testing.T) {
 	keys := []string{tour.IssueOfEvents(t, 29), tour.IssueOfEvents(t, 37)}
 	get := func(target string) *httptest.ResponseRecorder {
 		request := caller.Presenting(t, http.MethodGet, target, token, nil)
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		response := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(response, request)
 		return response
@@ -321,7 +322,7 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 				separator = "&"
 			}
 			response := get(path + separator + url.Values{"as_of": {value}}.Encode())
-			refusal := apitest.DecodeBody[api.QueryKeyUnknownBody](t, response)
+			refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
 				t.Fatalf("%s as_of=%s: %d %s, want the issue route's 400 QUERY_KEY_UNKNOWN for as_of", path, value, response.Code, response.Body.String())
 			}

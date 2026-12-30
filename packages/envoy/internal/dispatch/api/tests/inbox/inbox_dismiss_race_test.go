@@ -13,13 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func writeAgentReplyBehind(into api.QueryerForTest, parent, kind, id string, at time.Time) <-chan error {
+func writeAgentReplyBehind(into core.QueryerForTest, parent, kind, id string, at time.Time) <-chan error {
 	written := make(chan error, 1)
 	go func() {
 		var reply string
@@ -29,7 +30,7 @@ func writeAgentReplyBehind(into api.QueryerForTest, parent, kind, id string, at 
 	return written
 }
 
-func writeThreadReply(t *testing.T, into api.QueryerForTest, issue, thread, kind, id string, at time.Time) string {
+func writeThreadReply(t *testing.T, into core.QueryerForTest, issue, thread, kind, id string, at time.Time) string {
 	t.Helper()
 	var written string
 	if err := into.QueryRow(context.Background(), `

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -293,7 +294,7 @@ func askSessionsInBothLogs(t *testing.T, handler http.Handler, issueKey string) 
 	if log.Code != http.StatusOK {
 		t.Fatalf("read /api/v2 events: status=%d body=%s", log.Code, log.Body.String())
 	}
-	for _, event := range apitest.DecodeBody[api.PageForTest[struct {
+	for _, event := range apitest.DecodeBody[core.PageForTest[struct {
 		Type    string          `json:"type"`
 		Payload json.RawMessage `json:"payload"`
 	}]](t, log).Items {
@@ -586,7 +587,7 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 // as that other session. A caller that acts as the path's session is recorded as it.
 func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing.T) {
 	t.Parallel()
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Logger: slog.New(slog.DiscardHandler)}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}})
 	for _, c := range []struct {
 		why    string
 		caller model.Actor

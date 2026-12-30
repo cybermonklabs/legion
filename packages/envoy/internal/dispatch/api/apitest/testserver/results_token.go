@@ -13,19 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // token (apiRoute.ResultsScope, a route file's routeDecl.ResultsScope), which refuseLimitedToken
 type LimitedToken struct {
 	Kind        string
 	Answer      func(jkt string) ciphertoken.Introspection
-	Listed      func(api.ApiRouteForTest) bool
+	Listed      func(core.ApiRouteForTest) bool
 	Refusal     string
 	ListAnswers map[string]apitest.LimitedAnswer
 	Seed        func(t *testing.T, rig *BrokerTokenRig)
 }
 
-func (c *BrokerCaller) presentingProbe(t *testing.T, route api.ApiRouteForTest, token string) *http.Request {
+func (c *BrokerCaller) presentingProbe(t *testing.T, route core.ApiRouteForTest, token string) *http.Request {
 	t.Helper()
 	request := ReadOnlyWalkToken{Token: token}.Probe(t, c, route)
 	row := sha256.Sum256([]byte(route.Method + " " + route.Pattern))
@@ -46,7 +47,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken) {
 	walked, listed, refusedV2, listedV2 := 0, 0, 0, 0
 	for _, route := range ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		if route.Version == api.ApiV2ForTest && token.Listed(route) {
+		if route.Version == core.ApiV2ForTest && token.Listed(route) {
 			listedV2++
 		}
 		ran := 0
@@ -74,7 +75,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken) {
 			if why := apitest.NotTheGatesRefusal(response, token.Refusal, ""); why != "" {
 				t.Errorf("%s %s for %s, want 403 %s", name, why, token.Kind, token.Refusal)
 			}
-			if route.Version == api.ApiV2ForTest {
+			if route.Version == core.ApiV2ForTest {
 				refusedV2++
 			}
 		}
@@ -86,7 +87,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken) {
 		path  string
 		chain func(http.HandlerFunc) http.Handler
 	}{
-		{api.LiveSocketPatternForTest, api.ServerLiveSocketHandlerFuncForTest(rig.Served)},
+		{core.LiveSocketPatternForTest, api.ServerLiveSocketHandlerFuncForTest(rig.Served)},
 		{room, func(serve http.HandlerFunc) http.Handler {
 			return api.ServerDocumentSocketHandlerForTest(rig.Served, apitest.SocketStandIn(serve))
 		}},
@@ -112,7 +113,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken) {
 		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", listed, token.Kind, len(token.ListAnswers), token.ListAnswers)
 	}
 	t.Logf("walked %d rows of the table (test hooks in) and GET %s with %s: %d listed, %d refused (%d of them /api/v2), every refusal %s",
-		walked, api.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal)
+		walked, core.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal)
 }
 
 func WalkTheMountedServerWith(t *testing.T, token LimitedToken) {
@@ -141,17 +142,17 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken) {
 		walked++
 	}
 
-	live := rig.Serve(caller.Presenting(t, http.MethodGet, api.LiveSocketPatternForTest, presented, nil))
+	live := rig.Serve(caller.Presenting(t, http.MethodGet, core.LiveSocketPatternForTest, presented, nil))
 	if why := apitest.NotTheGatesRefusal(live, token.Refusal, ""); why != "" {
-		t.Errorf("GET %s %s for %s, want 403 %s", api.LiveSocketPatternForTest, why, token.Kind, token.Refusal)
+		t.Errorf("GET %s %s for %s, want 403 %s", core.LiveSocketPatternForTest, why, token.Kind, token.Refusal)
 	}
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
 	if why := apitest.NotTheGatesRefusal(rig.Serve(caller.Presenting(t, http.MethodGet, room, presented, nil)), token.Refusal, ""); why != "" {
-		t.Errorf("GET %s %s for %s, want 403 %s, as GET %s answers it", room, why, token.Kind, token.Refusal, api.LiveSocketPatternForTest)
+		t.Errorf("GET %s %s for %s, want 403 %s, as GET %s answers it", room, why, token.Kind, token.Refusal, core.LiveSocketPatternForTest)
 	}
 
 	if mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served)); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
 	}
-	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, api.LiveSocketPatternForTest, token.Kind)
+	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, core.LiveSocketPatternForTest, token.Kind)
 }

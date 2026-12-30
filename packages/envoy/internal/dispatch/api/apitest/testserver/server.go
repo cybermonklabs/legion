@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -168,12 +169,12 @@ type TestServerOptions struct {
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
 	routeRequests          *apitest.RouteRequests
-	LiveKinds              map[string]api.LiveKindForTest
+	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
-	RewriteDefine          *api.RewriteDefine
+	RewriteDefine          *core.RewriteDefine
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
-	DashboardAssets        api.DashboardAssets
+	DashboardAssets        core.DashboardAssets
 	Relay                  bool
 	Metrics                *metrics.Registry
 	Shares                 *accesslog.Shares
@@ -215,21 +216,21 @@ func WithAdmittedCaller(t testing.TB, served *api.ServerForTest, request *http.R
 	if err != nil {
 		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
 	}
-	return request.WithContext(context.WithValue(request.Context(), api.AdmittedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
+	return request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
 }
 
-func NewTestServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, api.Deps) {
+func NewTestServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
 	handler, database, deps, _ := NewRegisteredTestServer(t, options)
 	return handler, database, deps
 }
 
-func NewRegisteredTestServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, api.Deps, *api.ServerForTest) {
+func NewRegisteredTestServer(t testing.TB, options TestServerOptions) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
 	return buildTestServer(t, options, apitest.CleanupsOf(t))
 }
 
-func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler http.Handler, deps api.Deps, served *api.ServerForTest, stop func()) {
+func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler http.Handler, deps core.Deps, served *api.ServerForTest, stop func()) {
 	t.Helper()
 	if options.Lifetime == nil {
 		options.Lifetime = t.Context()
@@ -249,7 +250,7 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 	}
 }
 
-func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, api.Deps, *api.ServerForTest) {
+func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
 	if options.DocumentClock != nil && options.Settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.Settle)
@@ -419,14 +420,14 @@ func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 
 // registerJoined registers a server on mux with deps for the rest of the test, as Register does on
 // the test's context, and waits out its background work at the test's end (waitBackgroundOf).
-func RegisterJoined(t testing.TB, mux api.RouteMux, deps api.Deps) {
+func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 	t.Helper()
 	served := api.RegisterForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 }
 
-func DirectServer(deps api.Deps) *api.ServerForTest {
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
+func DirectServer(deps core.Deps) *api.ServerForTest {
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
 	return served

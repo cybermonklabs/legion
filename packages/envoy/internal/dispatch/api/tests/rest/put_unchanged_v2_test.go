@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type widgetAnswer struct {
@@ -29,22 +29,22 @@ func TestAnEqualPutBySetterChangesNothing(t *testing.T) {
 
 	for name, test := range map[string]struct {
 		sent, current widgetAnswer
-		setter        api.PutSetterForTest
+		setter        core.PutSetterForTest
 		caller        string
 		unchanged     bool
 	}{
-		"the setter's equal PUT":                         {equal, current, api.SetByForTest("alice"), "alice", true},
-		"another caller's equal PUT":                     {equal, current, api.SetByForTest("alice"), "bob", false},
-		"an equal PUT where nobody set it":               {equal, current, api.SetByForTest(""), "alice", false},
-		"any caller's equal PUT where no setter is kept": {equal, current, api.NoSetterRecordedForTest, "bob", true},
-		"the setter's PUT of another state":              {widgetAnswer{State: "declined", Text: &text, Until: &at}, current, api.SetByForTest("alice"), "alice", false},
-		"the setter's PUT of another text":               {widgetAnswer{State: "answered", Text: &other, Until: &at}, current, api.SetByForTest("alice"), "alice", false},
-		"the setter's PUT leaving the text out":          {widgetAnswer{State: "answered", Until: &at}, current, api.SetByForTest("alice"), "alice", false},
-		"the setter's PUT of another selection":          {widgetAnswer{State: "answered", Selected: []string{"a"}, Text: &text, Until: &at}, current, api.SetByForTest("alice"), "alice", false},
-		"the setter's PUT of a later time":               {widgetAnswer{State: "answered", Text: &text, Until: &later}, current, api.SetByForTest("alice"), "alice", false},
-		"any caller's PUT that changes a member":         {widgetAnswer{State: "answered", Text: &other, Until: &at}, current, api.NoSetterRecordedForTest, "bob", false},
+		"the setter's equal PUT":                         {equal, current, core.SetByForTest("alice"), "alice", true},
+		"another caller's equal PUT":                     {equal, current, core.SetByForTest("alice"), "bob", false},
+		"an equal PUT where nobody set it":               {equal, current, core.SetByForTest(""), "alice", false},
+		"any caller's equal PUT where no setter is kept": {equal, current, core.NoSetterRecordedForTest, "bob", true},
+		"the setter's PUT of another state":              {widgetAnswer{State: "declined", Text: &text, Until: &at}, current, core.SetByForTest("alice"), "alice", false},
+		"the setter's PUT of another text":               {widgetAnswer{State: "answered", Text: &other, Until: &at}, current, core.SetByForTest("alice"), "alice", false},
+		"the setter's PUT leaving the text out":          {widgetAnswer{State: "answered", Until: &at}, current, core.SetByForTest("alice"), "alice", false},
+		"the setter's PUT of another selection":          {widgetAnswer{State: "answered", Selected: []string{"a"}, Text: &text, Until: &at}, current, core.SetByForTest("alice"), "alice", false},
+		"the setter's PUT of a later time":               {widgetAnswer{State: "answered", Text: &text, Until: &later}, current, core.SetByForTest("alice"), "alice", false},
+		"any caller's PUT that changes a member":         {widgetAnswer{State: "answered", Text: &other, Until: &at}, current, core.NoSetterRecordedForTest, "bob", false},
 	} {
-		if got := api.PutChangesNothingForTest(test.sent, test.current, test.setter, test.caller); got != test.unchanged {
+		if got := core.PutChangesNothingForTest(test.sent, test.current, test.setter, test.caller); got != test.unchanged {
 			t.Errorf("%s: changes nothing = %v, want %v", name, got, test.unchanged)
 		}
 	}

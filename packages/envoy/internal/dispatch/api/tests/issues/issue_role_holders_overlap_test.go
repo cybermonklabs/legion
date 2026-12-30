@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,11 +35,11 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	owner := store.IssueOwner(issue)
-	first := api.IssueRoleHolderSetEntryForTest{Role: "architect", Session: "ses-first"}
-	second := api.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "ses-second"}
-	publish := func(handler http.Handler, holders ...api.IssueRoleHolderSetEntryForTest) *httptest.ResponseRecorder {
+	first := core.IssueRoleHolderSetEntryForTest{Role: "architect", Session: "ses-first"}
+	second := core.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "ses-second"}
+	publish := func(handler http.Handler, holders ...core.IssueRoleHolderSetEntryForTest) *httptest.ResponseRecorder {
 		return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
-			map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue))})
+			map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))})
 	}
 
 	firstStore, firstPID := testserver.OneConnectionStore(t, deps)

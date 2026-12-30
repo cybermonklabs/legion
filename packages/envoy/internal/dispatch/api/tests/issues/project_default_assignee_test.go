@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -145,7 +145,7 @@ func TestProjectDefaultAssigneeReadNeedsPersonAndWriteNeedsSettings(t *testing.T
 	token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
 	if refused := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
 		map[string]any{"assignee": "bob"}, token); refused.Code != http.StatusForbidden ||
-		refused.Header().Get("WWW-Authenticate") != api.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+		refused.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 		t.Fatalf("a person-scoped token sets a default: status=%d body=%s, want 403 naming settings", refused.Code, refused.Body.String())
 	}
 	writer := testserver.PersonalTokenHolding(t, database, model.ScopePerson, model.ScopeSettings)

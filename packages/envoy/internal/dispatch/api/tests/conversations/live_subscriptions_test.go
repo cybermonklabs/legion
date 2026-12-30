@@ -20,18 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func hubSubs(hub *api.DeliveryHubForTest) int {
-	api.DeliveryHubMuForTest(hub).Lock()
-	defer api.DeliveryHubMuForTest(hub).Unlock()
+func hubSubs(hub *core.DeliveryHubForTest) int {
+	core.DeliveryHubMuForTest(hub).Lock()
+	defer core.DeliveryHubMuForTest(hub).Unlock()
 	held := 0
-	if api.DeliveryHubGenerationForTest(hub) == nil {
+	if core.DeliveryHubGenerationForTest(hub) == nil {
 		return 0
 	}
-	for _, subs := range api.HubGenerationConnsForTest(api.DeliveryHubGenerationForTest(hub)) {
+	for _, subs := range core.HubGenerationConnsForTest(core.DeliveryHubGenerationForTest(hub)) {
 		held += len(subs)
 	}
 	return held
@@ -46,7 +47,7 @@ func sendMarker(t *testing.T, client *testserver.SocketClient) {
 func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 
 	const deliveryViews = 4
@@ -94,7 +95,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	held := &testserver.HeldWrites{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-		LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
 	}, held.Listen)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
@@ -110,21 +111,21 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 		t.Fatalf("the replaced events subscription's SendWait answered %v, want its context's end", err)
 	}
 	recomputes.awaitQueued(t, "the hub answers x", socket, 1)
-	if len((*api.LiveSocketStreamForTest(socket))) == 0 {
+	if len((*core.LiveSocketStreamForTest(socket))) == 0 {
 		t.Fatal("no frame of x's was left on the stream queue for the answer to overtake")
 	}
 	held.Release()
 	client.Read()
 	for {
 		frame := testserver.DecodeSocketFrame(t, client.Take(t, "the hub's answer for x"))
-		if refusal, ok := frame.(api.LiveError); ok {
+		if refusal, ok := frame.(core.LiveError); ok {
 			if refusal.Sub != "x" || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
 				t.Fatalf("refusal = %+v, want DELIVERY_NOT_CONFIGURED for x", refusal)
 			}
 			break
 		}
 	}
-	apitest.WaitUntil(t, "the writer takes x's last frames off the stream queue", func() bool { return len((*api.LiveSocketStreamForTest(socket))) == 0 })
+	apitest.WaitUntil(t, "the writer takes x's last frames off the stream queue", func() bool { return len((*core.LiveSocketStreamForTest(socket))) == 0 })
 	sendMarker(t, client)
 	if held := hubSubs(api.ServerDeliveryHubForTest(rig.Served)); held != 1 {
 		t.Fatalf("the hub holds %d subscriptions, want x's", held)
@@ -152,7 +153,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	const rounds = 40
 	events := testserver.NewFakeLiveKind(1, 0)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
-		LiveKinds:           map[string]api.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+		LiveKinds:           map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
 	}, nil)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
@@ -177,10 +178,10 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 		client.Send(t, testserver.LiveSubscribe(sub, testserver.EventsView(), ""))
 		running := events.Next(t, sub+"'s events subscription")
 		testwait.Receive(t, sub+"'s first event on the stream", running.FirstQueued)
-		if streamed := len((*api.LiveSocketStreamForTest(socket))); streamed != 1 {
+		if streamed := len((*core.LiveSocketStreamForTest(socket))); streamed != 1 {
 			t.Fatalf("round %d: the stream holds %d frames once %s's events subscription queued its first event, want that event alone", round, streamed, sub)
 		}
-		if queued := len(api.LiveSocketQueueForTest(socket)); queued != 1 {
+		if queued := len(core.LiveSocketQueueForTest(socket)); queued != 1 {
 			t.Fatalf("round %d: the hub's queue holds %d frames when the writer picks, want its answer to %s", round, queued, sub)
 		}
 
@@ -188,10 +189,10 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 		writer.Release()
 		writer.WaitHeld(t)
 		first := client.Next(t, "the first frame for "+sub)
-		if event, ok := first.(api.LiveEventFrame); ok {
+		if event, ok := first.(core.LiveEventFrame); ok {
 			t.Fatalf("round %d: the first event of the events subscription that took %s (%+v) went out before the hub's answer to the delivery view it replaced", round, sub, event)
 		}
-		if refusal, ok := first.(api.LiveError); !ok || refusal.Sub != sub || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
+		if refusal, ok := first.(core.LiveError); !ok || refusal.Sub != sub || refusal.Code != "DELIVERY_NOT_CONFIGURED" {
 			t.Fatalf("round %d: the first frame for %s = %+v, want DELIVERY_NOT_CONFIGURED", round, sub, first)
 		}
 		client.Event(t, sub)
@@ -219,11 +220,11 @@ func newIdleWriterHold(t *testing.T) *idleWriterHold {
 	return writer
 }
 
-func (writer *idleWriterHold) beforePick(socket *api.LiveSocketForTest, takesStream bool) {
-	if !takesStream && len((*api.LiveSocketStreamForTest(socket))) == 0 && len(api.LiveSocketQueueForTest(socket)) > 0 {
+func (writer *idleWriterHold) beforePick(socket *core.LiveSocketForTest, takesStream bool) {
+	if !takesStream && len((*core.LiveSocketStreamForTest(socket))) == 0 && len(core.LiveSocketQueueForTest(socket)) > 0 {
 		writer.streamFirst.Add(1)
 	}
-	if !takesStream || len((*api.LiveSocketStreamForTest(socket))) > 0 || !writer.armed.CompareAndSwap(true, false) {
+	if !takesStream || len((*core.LiveSocketStreamForTest(socket))) > 0 || !writer.armed.CompareAndSwap(true, false) {
 		return
 	}
 	select {
@@ -251,10 +252,10 @@ type hubRecomputes struct {
 	ended chan struct{}
 }
 
-func observeHubRecomputes(hub *api.DeliveryHubForTest) *hubRecomputes {
+func observeHubRecomputes(hub *core.DeliveryHubForTest) *hubRecomputes {
 	recomputes := &hubRecomputes{ended: make(chan struct{})}
-	(*api.DeliveryHubObserveForTest(hub)) = func(note api.DeliveryHubNoteForTest) {
-		if api.DeliveryHubNoteWhatForTest(&note) != "recompute end" {
+	(*core.DeliveryHubObserveForTest(hub)) = func(note core.DeliveryHubNoteForTest) {
+		if core.DeliveryHubNoteWhatForTest(&note) != "recompute end" {
 			return
 		}
 		recomputes.mu.Lock()
@@ -265,13 +266,13 @@ func observeHubRecomputes(hub *api.DeliveryHubForTest) *hubRecomputes {
 	return recomputes
 }
 
-func (recomputes *hubRecomputes) awaitQueued(t *testing.T, what string, socket *api.LiveSocketForTest, n int) {
+func (recomputes *hubRecomputes) awaitQueued(t *testing.T, what string, socket *core.LiveSocketForTest, n int) {
 	t.Helper()
 	testwait.UntilChanged(t, what, func() (int, bool, <-chan struct{}) {
 		recomputes.mu.Lock()
 		ended := recomputes.ended
 		recomputes.mu.Unlock()
-		queued := len(api.LiveSocketQueueForTest(socket))
+		queued := len(core.LiveSocketQueueForTest(socket))
 		return queued, queued == n, ended
 	})
 }
@@ -280,7 +281,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
 	agent := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]api.LiveKindForTest{
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{
 		api.LiveEventsViewForTest: events.Kind(true),
 		api.LiveAgentViewForTest:  agent.Kind(false),
 	}}, nil)
@@ -288,7 +289,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	const session = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	deliveryResume := `{"seq":"0","revs":{"items":{},"maps":{},"counts":{},"fields":{}}}`
 	eventsResume := `{"since":"7"}`
-	pipeline := api.LiveView{DeliveryLiveView: testserver.LivePipelineView(nil)}
+	pipeline := core.LiveView{DeliveryLiveView: testserver.LivePipelineView(nil)}
 
 	for _, test := range []struct {
 		name  string
@@ -328,7 +329,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
 	for name, test := range map[string]struct {
 		build       string
 		header      http.Header
@@ -352,7 +353,7 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	held := &testserver.HeldWrites{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-		LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
 	}, held.Listen)
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
 	held.Hold(t)
@@ -362,7 +363,7 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	socket := rig.Sockets(t, 1)[0]
 	held.WaitHeld(t, socket)
 
-	holds := 1 + int64(cap((*api.LiveSocketStreamForTest(socket))))
+	holds := 1 + int64(cap((*core.LiveSocketStreamForTest(socket))))
 	apitest.AwaitParked(t, "the slow subscription's goroutine", goroutine, "select", "api.(*liveSubscriptionStream).SendWait", func() string {
 		select {
 		case <-running.Done:
@@ -379,7 +380,7 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	} else if sent < holds {
 		t.Fatalf("the subscription waited for room having queued %d frames, short of the %d the held writer and the stream queue hold", sent, holds)
 	}
-	if api.LiveSocketOverflowedForTest(socket) {
+	if core.LiveSocketOverflowedForTest(socket) {
 		t.Fatal("a full stream queue overflowed the socket")
 	}
 
@@ -405,7 +406,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 		held := &testserver.HeldWrites{}
 		rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 			LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-			LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
+			LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)},
 		}, held.Listen)
 		client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
 		held.Hold(t)
@@ -422,7 +423,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 
 	t.Run("its context ends", func(t *testing.T) {
 		testwait.Bubble(t, func(t testing.TB) {
-			stream := api.NewLiveSubscriptionStreamForTest(api.LiveSubscriptionStreamFieldsForTest{Socket: api.NewLiveSocketForTest2(api.LiveSocketFieldsForTest{Stream: make(chan api.LiveStreamFrameForTest, 1), Closed: make(chan struct{})})})
+			stream := core.NewLiveSubscriptionStreamForTest(core.LiveSubscriptionStreamFieldsForTest{Socket: core.NewLiveSocketForTest2(core.LiveSocketFieldsForTest{Stream: make(chan core.LiveStreamFrameForTest, 1), Closed: make(chan struct{})})})
 			requireSendWaitWaits(t, stream, context.Background())
 			ctx, cancel := context.WithCancel(context.Background())
 			returned := sendWaitInBackground(stream, ctx)
@@ -437,35 +438,35 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 	t.Run("the socket ends", func(t *testing.T) {
 		testwait.Bubble(t, func(t testing.TB) {
 			socket := api.NewLiveSocketForTest(context.Background(), nil, nil, nil)
-			(*api.LiveSocketStreamForTest(socket)) = make(chan api.LiveStreamFrameForTest, 1)
-			stream := api.NewLiveSubscriptionStreamForTest(api.LiveSubscriptionStreamFieldsForTest{Socket: socket})
-			ctx, cancel := context.WithCancel(api.LiveSocketCtxForTest(socket))
+			(*core.LiveSocketStreamForTest(socket)) = make(chan core.LiveStreamFrameForTest, 1)
+			stream := core.NewLiveSubscriptionStreamForTest(core.LiveSubscriptionStreamFieldsForTest{Socket: socket})
+			ctx, cancel := context.WithCancel(core.LiveSocketCtxForTest(socket))
 			defer cancel()
 			requireSendWaitWaits(t, stream, ctx)
 			returned := sendWaitInBackground(stream, ctx)
 			requireNoReturn(t, returned)
-			api.LiveSocketEndedForTest(socket)
-			if err := awaitReturn(t, returned); !errors.Is(err, api.ErrLiveSocketClosedForTest) {
+			core.LiveSocketEndedForTest(socket)
+			if err := awaitReturn(t, returned); !errors.Is(err, core.ErrLiveSocketClosedForTest) {
 				t.Fatalf("SendWait answered %v once the socket ended, want errLiveSocketClosed", err)
 			}
 			if ctx.Err() == nil {
 				t.Fatal("the socket ended and the subscription's context did not")
 			}
-			if err := stream.SendWait(ctx, "after the end"); !errors.Is(err, api.ErrLiveSocketClosedForTest) {
+			if err := stream.SendWait(ctx, "after the end"); !errors.Is(err, core.ErrLiveSocketClosedForTest) {
 				t.Fatalf("SendWait after the socket ended answered %v, want errLiveSocketClosed", err)
 			}
 		})
 	})
 }
 
-func requireSendWaitWaits(t testing.TB, stream *api.LiveSubscriptionStreamForTest, ctx context.Context) {
+func requireSendWaitWaits(t testing.TB, stream *core.LiveSubscriptionStreamForTest, ctx context.Context) {
 	t.Helper()
 	if err := stream.SendWait(ctx, "fills the queue"); err != nil {
 		t.Fatalf("SendWait with room answered %v", err)
 	}
 }
 
-func sendWaitInBackground(stream *api.LiveSubscriptionStreamForTest, ctx context.Context) <-chan error {
+func sendWaitInBackground(stream *core.LiveSubscriptionStreamForTest, ctx context.Context) <-chan error {
 	returned := make(chan error, 1)
 	go func() { returned <- stream.SendWait(ctx, "waits for room") }()
 	return returned
@@ -478,7 +479,7 @@ const sendWaitIdleWhy = "SendWait arms no timer of its own, and the socket's tim
 
 func requireNoReturn(t testing.TB, returned <-chan error) {
 	t.Helper()
-	testwait.Idle(t, 2*api.LiveSocketWriteWaitForTest, sendWaitIdleWhy)
+	testwait.Idle(t, 2*core.LiveSocketWriteWaitForTest, sendWaitIdleWhy)
 	select {
 	case err := <-returned:
 		t.Fatalf("SendWait returned %v with no room in the queue", err)

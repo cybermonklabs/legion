@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -167,7 +168,7 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			return spent
 		}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_PROOF_INVALID"},
 		{name: "a proof naming another target", door: door, headers: func(t *testing.T) http.Header {
-			return apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, api.LiveSocketPatternForTest, live("a-token-proved-for-another-target"), nil))
+			return apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, core.LiveSocketPatternForTest, live("a-token-proved-for-another-target"), nil))
 		}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_PROOF_INVALID"},
 		{name: "a proof signed by another key", door: door, headers: func(t *testing.T) http.Header {
 			return door.Presenting(t, testserver.NewBrokerCaller(t), live("a-token-bound-to-another-key"))

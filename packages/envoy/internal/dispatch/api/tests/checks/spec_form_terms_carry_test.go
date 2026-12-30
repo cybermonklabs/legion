@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -79,7 +80,7 @@ func TestTheAnswerCarryLetsNoSecondDefinitionOfAListedTermThrough(t *testing.T) 
 			y := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines zephyr", apitest.SpecWithTerms(apitest.TermLine("zephyr", "The west wind of one valley.")))
 			apitest.ApproveFormDocument(t, tree.Handler, y.PrimaryArtifactID)
 			apitest.ReparentFormIssue(t, tree.Handler, x.Key, tree.Root)
-			listed := api.SpecFormTermForTest{Term: "zephyr", Definition: "The west wind of one valley.", Document: "spec.md", Version: 1, Issue: y.Key}
+			listed := core.SpecFormTermForTest{Term: "zephyr", Definition: "The west wind of one valley.", Document: "spec.md", Version: 1, Issue: y.Key}
 			if got, count := testserver.ListedOf(t, tree.Handler, y.PrimaryArtifactID, "zephyr"); count != 1 || got != listed {
 				t.Fatalf("%s: control, before the answer: the list holds zephyr %d times, as %#v; want %#v", c.why, count, got, listed)
 			}
@@ -161,7 +162,7 @@ func TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer(t *testin
 				if refused.Code != http.StatusConflict {
 					t.Fatalf("control: the person's own Approve of the request: status=%d body=%s, want 409", refused.Code, refused.Body.String())
 				}
-				body := apitest.DecodeBody[api.SpecFormErrorForTest](t, refused)
+				body := apitest.DecodeBody[core.SpecFormErrorForTest](t, refused)
 				if body.Code != "SPEC_FORM" || len(body.Findings) != 1 || body.Findings[0].Document != "verification.md" ||
 					body.Findings[0].Rule != "term-second-definition" || body.Findings[0].Node != "lease" {
 					t.Fatalf("control: the person's own Approve of the request is refused with %+v, want the second definition of lease in verification.md", body)

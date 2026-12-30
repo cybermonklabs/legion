@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -169,7 +170,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-				*api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -204,7 +205,7 @@ func TestRelatedCheckOrdersItemsOfEqualCoordinationByDateThenID(t *testing.T) {
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-				*api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "TIED", Text: "Zymurgy ledger", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "TIED", Text: "Zymurgy ledger", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -256,7 +257,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	key := apitest.CreateSearchIssue(t, handler, "MEAN", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "MEAN", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MEAN", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -280,7 +281,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
-	words := make([]string, api.SuggestionSearchDepthForTest)
+	words := make([]string, core.SuggestionSearchDepthForTest)
 	for index := range words {
 		words[index] = fmt.Sprintf("zymur%cvex", 'a'+index)
 	}
@@ -303,9 +304,9 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	key := apitest.CreateSearchIssue(t, handler, "CROWD", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	crowded := awaitRelatedCheck(t, srv, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "CROWD", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
-	if crowded.Outcome != "found" || crowded.Search != "keywords_only" || len(crowded.Related) != api.SuggestionRelatedCountForTest {
-		t.Fatalf("the keyword-only check = %+v, want %d items found by keywords only", crowded, api.SuggestionRelatedCountForTest)
+	crowded := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CROWD", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	if crowded.Outcome != "found" || crowded.Search != "keywords_only" || len(crowded.Related) != core.SuggestionRelatedCountForTest {
+		t.Fatalf("the keyword-only check = %+v, want %d items found by keywords only", crowded, core.SuggestionRelatedCountForTest)
 	}
 	for _, owner := range apitest.RelatedOwnerKeys(crowded.Related) {
 		if !slices.Contains(crowd, owner) {
@@ -314,7 +315,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 		}
 	}
 
-	suggestions := awaitRelatedCheck(t, srv, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "CROWD", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CROWD", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" || suggestions.SearchNote != "" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -338,19 +339,19 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	deps.Embedder = embedder
 	srv := testserver.DirectServer(deps)
 	apitest.CreateSuggestionProject(t, handler, "MWIN")
-	titles, vectors := relatedVectorCrowd(api.SuggestionSearchDepthForTest)
+	titles, vectors := relatedVectorCrowd(core.SuggestionSearchDepthForTest)
 	keys := apitest.SeedRelatedTitles(t, database, "MWIN", append(titles, keeperTitle))
 	seedRelatedVectors(t, database, embedder, keys, append(vectors, relatedArcVector(0.8)))
 	excluded, keeper := keys[:len(titles)], keys[len(titles)]
-	crowded := awaitRelatedCheck(t, srv, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "MWIN", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
-	if crowded.Outcome != api.RelatedFoundForTest || crowded.Search != api.RelatedMeaningAndKeywordsForTest ||
-		crowded.SearchNote != "" || len(crowded.Related) != api.SuggestionRelatedCountForTest {
-		t.Fatalf("the check with nothing excluded = %+v, want %d nearer issues found by meaning and keywords: an empty keyword fallback would prove nothing about the meaning window", crowded, api.SuggestionRelatedCountForTest)
+	crowded := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MWIN", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	if crowded.Outcome != core.RelatedFoundForTest || crowded.Search != core.RelatedMeaningAndKeywordsForTest ||
+		crowded.SearchNote != "" || len(crowded.Related) != core.SuggestionRelatedCountForTest {
+		t.Fatalf("the check with nothing excluded = %+v, want %d nearer issues found by meaning and keywords: an empty keyword fallback would prove nothing about the meaning window", crowded, core.SuggestionRelatedCountForTest)
 	}
 	if owners := apitest.RelatedOwnerKeys(crowded.Related); slices.Contains(owners, keeper) {
 		t.Fatalf("related owners with nothing excluded = %v, want %s behind the %d nearer issues", owners, keeper, len(excluded))
 	}
-	suggestions := awaitRelatedCheck(t, srv, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "MWIN", Text: text, ExcludeIssues: excluded, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MWIN", Text: text, ExcludeIssues: excluded, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want found by meaning and keywords", suggestions)
 	}
@@ -367,7 +368,7 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 	apitest.CreateSuggestionProject(t, handler, "MFAIL")
 	key := apitest.CreateSearchIssue(t, handler, "MFAIL", "Nightly backups overrun their window", "")
 
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "MFAIL", Text: "Nightly snapshots finish late", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, onHeldClock(srv), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MFAIL", Text: "Nightly snapshots finish late", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
 		suggestions.SearchNote != "the text could not be embedded for meaning search" {
 		t.Fatalf("suggestions = %+v, want found by keywords only, the embedding having failed", suggestions)
@@ -395,12 +396,12 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	started := apitest.FakeClockEpoch.Add(-time.Second)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		answer, _ := api.ServerRunRelatedCheckForTest(srv, api.WithHeldViewerForTest(request, apitest.EveryProjectViewer), *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "MSLOW", Text: "Nightly snapshots finish late", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}), started)
+		answer, _ := api.ServerRunRelatedCheckForTest(srv, core.WithHeldViewerForTest(request, apitest.EveryProjectViewer), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MSLOW", Text: "Nightly snapshots finish late", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}), started)
 		answered <- answer
 	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
-	meaningEnd := started.Add(api.RelatedMeaningAllowanceForTest)
-	embedEnd := apitest.FakeClockEpoch.Add(api.SearchEmbedTimeoutForTest)
+	meaningEnd := started.Add(core.RelatedMeaningAllowanceForTest)
+	embedEnd := apitest.FakeClockEpoch.Add(core.SearchEmbedTimeoutForTest)
 	defer clk.Set(embedEnd)
 	if !embedEnd.After(meaningEnd) {
 		t.Fatalf("the embedding's own deadline %v is not after the meaning deadline %v", embedEnd, meaningEnd)
@@ -443,18 +444,18 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 	return end
 }
 
-func checkOnTheSide(srv *api.ServerForTest, ctx context.Context, input api.RelatedInputForTest) <-chan *displaymodel.Suggestions {
+func checkOnTheSide(srv *api.ServerForTest, ctx context.Context, input core.RelatedInputForTest) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		if viewer, err := api.RelatedInputViewerForTest(&input)(ctx); err == nil {
-			ctx = api.WithHeldViewerForTest(ctx, viewer)
+		if viewer, err := core.RelatedInputViewerForTest(&input)(ctx); err == nil {
+			ctx = core.WithHeldViewerForTest(ctx, viewer)
 		}
 		answered <- api.ServerRelatedCheckForTest(srv, ctx, input)
 	}()
 	return answered
 }
 
-func awaitRelatedCheck(t *testing.T, srv *api.ServerForTest, input api.RelatedInputForTest) *displaymodel.Suggestions {
+func awaitRelatedCheck(t *testing.T, srv *api.ServerForTest, input core.RelatedInputForTest) *displaymodel.Suggestions {
 	t.Helper()
 	return testwait.Receive(t, "the related check to answer", checkOnTheSide(srv, t.Context(), input))
 }
@@ -504,7 +505,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	indexDeps.Store = indexStore
 	indexDeps.Embedder = embedder
 
-	suggestions := awaitRelatedCheck(t, testserver.DirectServer(indexDeps), *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "MINE", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, testserver.DirectServer(indexDeps), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "MINE", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want the meaning search to have answered", suggestions)
 	}
@@ -535,9 +536,9 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
 		t.Fatalf("lock search_items: %v", err)
 	}
-	answered := checkOnTheSide(srv, t.Context(), *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{
+	answered := checkOnTheSide(srv, t.Context(), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
 		Project: "STUCK", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
-		Source: *api.NewSuggestionSourceForTest(api.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
+		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
 	apitest.WaitForDatabaseLocks(t, lockTx, 1)
@@ -557,7 +558,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	row := rows[0]
 	if row.Outcome != "not_made" || row.Search != nil || row.KeywordMS != nil || row.TotalMS < 500 || row.RelatedCount != 0 ||
 		row.Project != "STUCK" || row.SourceKind != "issue" || row.ActorID != "alice" {
-		t.Fatalf("related_checks row = %+v (search %q, keyword_ms set %t), want a not-made issue check that took the 500ms allowance", row, api.DerefForTest(row.Search), row.KeywordMS != nil)
+		t.Fatalf("related_checks row = %+v (search %q, keyword_ms set %t), want a not-made issue check that took the 500ms allowance", row, core.DerefForTest(row.Search), row.KeywordMS != nil)
 	}
 }
 
@@ -583,9 +584,9 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	}
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
-	answered := checkOnTheSide(srv, request, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{
+	answered := checkOnTheSide(srv, request, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
 		Project: "GONE", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
-		Source: *api.NewSuggestionSourceForTest(api.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
+		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
 	apitest.WaitForDatabaseLocks(t, lockTx, 1)
@@ -598,10 +599,10 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 		t.Errorf("suggestions = %+v, want not made, the request having ended first", suggestions)
 	}
 	rows := readRelatedCheckRows(t, database, "source_issue_key = $1 and outcome = 'not_made'", source)
-	if len(rows) != 1 || api.DerefForTest(rows[0].Reason) != "cancelled" {
+	if len(rows) != 1 || core.DerefForTest(rows[0].Reason) != "cancelled" {
 		reasons := make([]string, len(rows))
 		for index, row := range rows {
-			reasons[index] = api.DerefForTest(row.Reason)
+			reasons[index] = core.DerefForTest(row.Reason)
 		}
 		t.Fatalf("not-made related_checks rows for %s have reasons %q, want one cancelled", source, reasons)
 	}
@@ -625,7 +626,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "VTO"}
 	entered := make(chan struct{})
-	answered := make(chan []api.DecisionBlockCheckForTest, 1)
+	answered := make(chan []core.DecisionBlockCheckForTest, 1)
 	go func() {
 		answered <- api.ServerDecisionBlockChecksForTest(srv, t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, clk.Now(),
 			func(ctx context.Context) (model.Viewer, error) {
@@ -653,7 +654,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	}
 	for _, block := range blocks {
 		row, ok := rows[block.ID]
-		if !ok || row.Outcome != "not_made" || api.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
+		if !ok || row.Outcome != "not_made" || core.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
 			t.Fatalf("block %s row = %+v, want timeout recorded for alice", block.ID, row)
 		}
 	}
@@ -690,9 +691,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		{ID: "window", Question: "Which zymurgy ledger drift closes the quarter?"},
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
-	answered := make(chan []api.DecisionBlockCheckForTest, 1)
+	answered := make(chan []core.DecisionBlockCheckForTest, 1)
 	go func() {
-		answered <- api.ServerDecisionBlockChecksForTest(srv, api.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), artifact, blocks,
+		answered <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), artifact, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
 				return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
 			})
@@ -728,9 +729,9 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	for _, block := range blocks {
 		row := rows[block.ID]
 		if row.IssueKey == nil || *row.IssueKey != issue.Key || row.ArtifactID != nil ||
-			row.Outcome != "not_made" || api.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
+			row.Outcome != "not_made" || core.DerefForTest(row.Reason) != "timeout" || row.ActorID != "alice" {
 			t.Fatalf("block %s row = %+v (reason %q), want it recorded not made for time on %s",
-				block.ID, row, api.DerefForTest(row.Reason), issue.Key)
+				block.ID, row, core.DerefForTest(row.Reason), issue.Key)
 		}
 	}
 }
@@ -758,9 +759,9 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if _, err := lockTx.Exec(context.Background(), "lock table asks in access exclusive mode"); err != nil {
 		t.Fatalf("lock asks: %v", err)
 	}
-	suggestions := expireRelatedRecord(t, srv, clk, lockTx, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{
+	suggestions := expireRelatedRecord(t, srv, clk, lockTx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
 		Project: "MIGR", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
-		Source: *api.NewSuggestionSourceForTest(api.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
+		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the search behind it did not answer within 500ms" {
@@ -777,18 +778,18 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	if len(rows) != 1 {
 		t.Fatalf("not-made related_checks rows for %s = %+v, want one", source, rows)
 	}
-	if row := rows[0]; api.DerefForTest(row.Reason) != "timeout" || row.SourceKind != "issue" || row.ActorID != "alice" {
-		t.Fatalf("related_checks row = %+v (reason %q), want the timeout check of the issue", row, api.DerefForTest(row.Reason))
+	if row := rows[0]; core.DerefForTest(row.Reason) != "timeout" || row.SourceKind != "issue" || row.ActorID != "alice" {
+		t.Fatalf("related_checks row = %+v (reason %q), want the timeout check of the issue", row, core.DerefForTest(row.Reason))
 	}
 }
 
-func expireRelatedRecord(t *testing.T, srv *api.ServerForTest, clk *clocktest.Fake, lockTx pgx.Tx, input api.RelatedInputForTest) *displaymodel.Suggestions {
+func expireRelatedRecord(t *testing.T, srv *api.ServerForTest, clk *clocktest.Fake, lockTx pgx.Tx, input core.RelatedInputForTest) *displaymodel.Suggestions {
 	t.Helper()
 	database := api.ServerDepsForTest(srv).Store
 	answered := checkOnTheSide(srv, t.Context(), input)
 	apitest.WaitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := moveToRelatedAllowance(t, clk, (*api.ServerSuggestionTimeoutForTest(srv)))
-	recordEnd := checkEnd.Add(api.RelatedRecordTimeoutForTest)
+	recordEnd := checkEnd.Add(core.RelatedRecordTimeoutForTest)
 	clk.AwaitArmedAt(t, "the first record attempt's deadline", recordEnd)
 
 	ctx := testwait.Context(t)
@@ -856,9 +857,9 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		api.ServerWaitBackgroundForTest(srv)
 	}()
 
-	expireRelatedRecord(t, srv, clk, lockTx, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{
+	expireRelatedRecord(t, srv, clk, lockTx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
 		Project: "SHUT", Text: "Zymurgy ledger totals drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
-		Source: *api.NewSuggestionSourceForTest(api.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
+		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Record: true,
 	}))
 	if got := api.ServerRelatedRecordRetryingForTest(srv).Load(); got != 1 {
@@ -881,7 +882,7 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		t.Fatalf("the shutdown wait panicked: %v", recovered)
 	}
 	rows := readRelatedCheckRows(t, database, "source_issue_key = $1 and outcome = 'not_made'", source)
-	if len(rows) != 1 || api.DerefForTest(rows[0].Reason) != "timeout" {
+	if len(rows) != 1 || core.DerefForTest(rows[0].Reason) != "timeout" {
 		t.Fatalf("not-made related_checks rows for %s once the wait returned = %+v, want the one timeout row", source, rows)
 	}
 }
@@ -895,7 +896,7 @@ func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "BLANK", "Is it to be or not to be", "")
 	srv := testserver.DirectServer(deps)
 	for _, text := range []string{"   \n\t", "Is it to be or not to be?"} {
-		suggestions := awaitRelatedCheck(t, srv, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "BLANK", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		suggestions := awaitRelatedCheck(t, srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "BLANK", Text: text, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 		if suggestions.Outcome != "not_made" || suggestions.Missing != "the text holds no word to search for" ||
 			suggestions.Related == nil || len(suggestions.Related) != 0 || suggestions.SearchQuery != "" {
 			t.Fatalf("check of %q = %+v, want not made for a blank text", text, suggestions)
@@ -1000,7 +1001,7 @@ func (fixture askStateFixture) Answer(t *testing.T, name, login string, body map
 	return apitest.DecodeBody[model.Ask](t, response)
 }
 
-func checkThroughJSON(t *testing.T, srv *api.ServerForTest, input api.RelatedInputForTest) apitest.TestSuggestions {
+func checkThroughJSON(t *testing.T, srv *api.ServerForTest, input core.RelatedInputForTest) apitest.TestSuggestions {
 	t.Helper()
 	encoded, err := json.Marshal(awaitRelatedCheck(t, srv, input))
 	if err != nil {
@@ -1018,7 +1019,7 @@ func TestRelatedCheckShowsAnsweredStateAfterAnAnswerIsReplaced(t *testing.T) {
 	fixture := newAskStateFixture(t, "LATEST")
 	first := fixture.Answer(t, "twice", "alice", map[string]any{"selected": []string{"Brass"}, "text": "Keep the brass one."})
 	fixture.Answer(t, "twice", "alice", map[string]any{
-		"selected": []string{"Steel"}, "text": "Steel after all.", "expected_answer_at": api.TimestampValueForTest(first.Answer.At),
+		"selected": []string{"Steel"}, "text": "Steel after all.", "expected_answer_at": core.TimestampValueForTest(first.Answer.At),
 	})
 
 	target := apitest.CreateSearchIssue(t, fixture.handler, "LATEST", "Hangar assignments", "")
@@ -1047,7 +1048,7 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 		t.Fatalf("resolve: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	suggestions := checkThroughJSON(t, fixture.srv, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "CLOSED", Text: "Who pilots the airship?", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := checkThroughJSON(t, fixture.srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "CLOSED", Text: "Who pilots the airship?", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	item := apitest.RelatedAsk(t, suggestions, fixture.asks["closed"])
 	if item.Ask == nil || item.Ask.State != "resolved" {
 		t.Fatalf("ask state = %+v, want resolved", item.Ask)
@@ -1058,7 +1059,7 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 func TestRelatedCheckShowsAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "OPENASK")
-	suggestions := checkThroughJSON(t, fixture.srv, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "OPENASK", Text: "Should the balloon cross the fjord?", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := checkThroughJSON(t, fixture.srv, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OPENASK", Text: "Should the balloon cross the fjord?", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	item := apitest.RelatedAsk(t, suggestions, fixture.asks["open"])
 	if item.Ask == nil || item.Ask.State != "open" {
 		t.Fatalf("ask state = %+v, want open", item.Ask)
@@ -1090,7 +1091,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}
-	states, err := api.RelatedAskStatesForTest(testwait.Context(t), fixture.database.Pool, results)
+	states, err := core.RelatedAskStatesForTest(testwait.Context(t), fixture.database.Pool, results)
 	if err != nil {
 		t.Fatalf("read the asks' states: %v", err)
 	}
@@ -1107,7 +1108,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	apitest.CreateSuggestionProject(t, handler, "OWNER")
 	key := apitest.CreateSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
 
-	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps), *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "OWNER", Text: "zymurgy ledger drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNER", Text: "zymurgy ledger drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if keys := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
 		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
 	}
@@ -1150,9 +1151,9 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 	}
 	row := foundRows[0]
 	if row.Project != "REC" || row.ActorKind != "user" || row.ActorID != "alice" || row.Outcome != "found" ||
-		api.DerefForTest(row.Search) != "keywords_only" || api.DerefForTest(row.Reason) != "no_embedder" || !slices.Contains(row.Terms, "zymurgi") ||
+		core.DerefForTest(row.Search) != "keywords_only" || core.DerefForTest(row.Reason) != "no_embedder" || !slices.Contains(row.Terms, "zymurgi") ||
 		row.KeywordMS == nil || row.MeaningMS != nil || row.TotalMS < *row.KeywordMS || row.RelatedCount != len(found.Related) {
-		t.Fatalf("found row = %+v (search %q, reason %q), want a found keywords-only check of zymurgi", row, api.DerefForTest(row.Search), api.DerefForTest(row.Reason))
+		t.Fatalf("found row = %+v (search %q, reason %q), want a found keywords-only check of zymurgi", row, core.DerefForTest(row.Search), core.DerefForTest(row.Reason))
 	}
 
 	noneRows := readRelatedCheckRows(t, database, "source_issue_key = $1 and source_kind = 'issue'", noneKey)
@@ -1160,9 +1161,9 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 		t.Fatalf("related_checks rows for %s = %+v, want one", noneKey, noneRows)
 	}
 	row = noneRows[0]
-	if row.Outcome != "none" || api.DerefForTest(row.Search) != "keywords_only" || api.DerefForTest(row.Reason) != "no_embedder" ||
+	if row.Outcome != "none" || core.DerefForTest(row.Search) != "keywords_only" || core.DerefForTest(row.Reason) != "no_embedder" ||
 		len(row.Terms) != 0 || row.KeywordMS == nil || row.RelatedCount != 0 {
-		t.Fatalf("none row = %+v (search %v, reason %v), want a keywords-only check that found nothing", row, api.DerefForTest(row.Search), api.DerefForTest(row.Reason))
+		t.Fatalf("none row = %+v (search %v, reason %v), want a keywords-only check that found nothing", row, core.DerefForTest(row.Search), core.DerefForTest(row.Reason))
 	}
 
 	askRows := readRelatedCheckRows(t, database, "source_ask_id = $1", askID)
@@ -1170,9 +1171,9 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 		t.Fatalf("related_checks rows for the ask %s = %+v, want one", askID, askRows)
 	}
 	row = askRows[0]
-	if row.SourceKind != "ask" || api.DerefForTest(row.SourceIssue) != existing || row.Outcome != "not_made" || row.Search != nil ||
-		api.DerefForTest(row.Reason) != "blank_text" || len(row.Terms) != 0 || row.KeywordMS != nil || row.RelatedCount != 0 {
-		t.Fatalf("ask row = %+v (search %v, reason %v), want a not-made blank-text ask check on %s", row, api.DerefForTest(row.Search), api.DerefForTest(row.Reason), existing)
+	if row.SourceKind != "ask" || core.DerefForTest(row.SourceIssue) != existing || row.Outcome != "not_made" || row.Search != nil ||
+		core.DerefForTest(row.Reason) != "blank_text" || len(row.Terms) != 0 || row.KeywordMS != nil || row.RelatedCount != 0 {
+		t.Fatalf("ask row = %+v (search %v, reason %v), want a not-made blank-text ask check on %s", row, core.DerefForTest(row.Search), core.DerefForTest(row.Reason), existing)
 	}
 }
 
@@ -1220,7 +1221,7 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	key := apitest.CreateSearchIssue(t, handler, "OWNROW", title, spec)
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		*api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "OWNROW", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNROW", Text: text, KeywordsOnly: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if suggestions.Outcome != "found" {
 		t.Fatalf("suggestions = %+v, want the issue found by its own words", suggestions)
 	}
@@ -1292,7 +1293,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 				}
 			}
 			var suggestions displaymodel.Suggestions
-			api.FillRelatedItemsForTest(*api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "SWEEP"}), results, &suggestions)
+			core.FillRelatedItemsForTest(*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "SWEEP"}), results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",
 					test.arrived, suggestions.Related, test.arrived[test.want], test.want, results[test.want].ID, test.why)

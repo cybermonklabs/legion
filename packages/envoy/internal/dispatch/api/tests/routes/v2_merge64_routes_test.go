@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot(t *testing.T) {
@@ -47,7 +48,7 @@ func TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot(t *testing.T) {
 	if one.Code != http.StatusOK {
 		t.Fatalf("the shared token's read of one file by its slug: status=%d body=%s, want 200", one.Code, one.Body.String())
 	}
-	if got := apitest.DecodeBody[api.PageForTest[api.ArtifactV2ForTest]](t, one).Items; len(got) != 1 || got[0].Name != apitest.ListedFile {
+	if got := apitest.DecodeBody[core.PageForTest[core.ArtifactV2ForTest]](t, one).Items; len(got) != 1 || got[0].Name != apitest.ListedFile {
 		t.Fatalf("the shared token's read of one file by its slug answers %+v, want %s alone", got, apitest.ListedFile)
 	}
 	if v1 := apitest.DispatchRequestBearer(t, handler, "/api/v1/agents/"+apitest.ListedSession+"/artifacts/photo-png"); v1.Code != http.StatusOK {
@@ -56,7 +57,7 @@ func TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot(t *testing.T) {
 
 	for _, target := range []string{path, path + "?slug=photo-png"} {
 		admitted := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if got := apitest.DecodeBody[api.PageForTest[api.ArtifactV2ForTest]](t, admitted).Items; admitted.Code != http.StatusOK || len(got) != 1 || got[0].Name != apitest.ListedFile {
+		if got := apitest.DecodeBody[core.PageForTest[core.ArtifactV2ForTest]](t, admitted).Items; admitted.Code != http.StatusOK || len(got) != 1 || got[0].Name != apitest.ListedFile {
 			t.Fatalf("the person's browser reads %s: status=%d body=%s, want 200 with %s alone",
 				target, admitted.Code, admitted.Body.String(), apitest.ListedFile)
 		}
@@ -78,7 +79,7 @@ func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 	if v2.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/known-sessions: status=%d body=%s", v2.Code, v2.Body.String())
 	}
-	want, got := apitest.DecodeBody[api.KnownSessionsForTest](t, v1).Sessions, apitest.DecodeBody[api.PageForTest[api.KnownSessionForTest]](t, v2)
+	want, got := apitest.DecodeBody[api.KnownSessionsForTest](t, v1).Sessions, apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, v2)
 	if len(want) != 1 || want[0].SessionID != apitest.ListedSession {
 		t.Fatalf("GET /api/v1/agents/known answers %+v, want %s alone", want, apitest.ListedSession)
 	}

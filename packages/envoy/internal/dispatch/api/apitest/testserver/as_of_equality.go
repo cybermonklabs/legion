@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -462,7 +463,7 @@ func (r *AsOfRig) Callers(t *testing.T) []apitest.AsOfReader {
 		r.Broker.Says(said.caller.Token, said.answer)
 		actor, _, err := api.ServerBrokerTokenActorForTest(r.Served, r.key.Presenting(t, http.MethodGet, "/api/v1/whoami", said.caller.Token, nil))
 		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != said.readOnly ||
-			actor.Credential.Holds(model.ScopePerson) != said.caller.Person || api.DerefForTest(actor.Owner) != said.caller.Login || !actor.Credential.Cut.IsZero() {
+			actor.Credential.Holds(model.ScopePerson) != said.caller.Person || core.DerefForTest(actor.Owner) != said.caller.Login || !actor.Credential.Cut.IsZero() {
 			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a credential read-only %t, holding person %t, naming the person %q, with no cut",
 				said.caller.Name, actor, err, said.readOnly, said.caller.Person, said.caller.Login)
 		}
@@ -524,7 +525,7 @@ func WithAsOfValue(t *testing.T, target, value string) string {
 		t.Fatalf("parse %s: %v", target, err)
 	}
 	query := parsed.Query()
-	query.Set(api.AsOfParameterForTest, value)
+	query.Set(core.AsOfParameterForTest, value)
 	parsed.RawQuery = query.Encode()
 	return parsed.RequestURI()
 }
@@ -747,7 +748,7 @@ func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 		}
 	}
 	for _, doc := range []any{then, asOf} {
-		apitest.DropMember(doc, []string{api.AsOfParameterForTest})
+		apitest.DropMember(doc, []string{core.AsOfParameterForTest})
 		apitest.EachParent(doc, []string{"asks", "*"}, "", func(_ string, ask map[string]any) { delete(ask, "age_seconds") })
 	}
 	return problems

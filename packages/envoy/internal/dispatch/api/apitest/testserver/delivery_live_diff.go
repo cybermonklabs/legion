@@ -8,29 +8,29 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func MustEncodeLive(t *testing.T, kind string, body any) api.DeliveryLiveEncodedForTest {
+func MustEncodeLive(t *testing.T, kind string, body any) core.DeliveryLiveEncodedForTest {
 	t.Helper()
-	encoded, _, err := api.EncodeDeliveryBodyForTest(kind, body)
+	encoded, _, err := core.EncodeDeliveryBodyForTest(kind, body)
 	if err != nil {
 		t.Fatalf("encode %s body: %v", kind, err)
 	}
 	return encoded
 }
 
-func liveDecoded(t *testing.T, encoded api.DeliveryLiveEncodedForTest) map[string]any {
+func liveDecoded(t *testing.T, encoded core.DeliveryLiveEncodedForTest) map[string]any {
 	t.Helper()
 	var body map[string]any
-	if err := json.Unmarshal(api.DeliveryLiveEncodedBodyForTest(&encoded), &body); err != nil {
+	if err := json.Unmarshal(core.DeliveryLiveEncodedBodyForTest(&encoded), &body); err != nil {
 		t.Fatalf("decode body: %v", err)
 	}
 	return body
 }
 
-func LiveApply(t *testing.T, held api.DeliveryLiveEncodedForTest, delta api.DeliveryLiveDelta) apitest.LiveApplied {
+func LiveApply(t *testing.T, held core.DeliveryLiveEncodedForTest, delta core.DeliveryLiveDelta) apitest.LiveApplied {
 	t.Helper()
 	body := liveDecoded(t, held)
 	var wire struct {
@@ -93,7 +93,7 @@ func LiveApply(t *testing.T, held api.DeliveryLiveEncodedForTest, delta api.Deli
 	for name, value := range wire.Set {
 		body[name] = value
 	}
-	return apitest.LiveApplied{Kind: api.DeliveryLiveEncodedKindForTest(&held), Body: body}
+	return apitest.LiveApplied{Kind: core.DeliveryLiveEncodedKindForTest(&held), Body: body}
 }
 
 func LiveComparable(t *testing.T, of any) map[string]any {
@@ -101,33 +101,33 @@ func LiveComparable(t *testing.T, of any) map[string]any {
 	var kind string
 	var body map[string]any
 	switch of := of.(type) {
-	case api.DeliveryLiveEncodedForTest:
-		kind, body = api.DeliveryLiveEncodedKindForTest(&of), liveDecoded(t, of)
+	case core.DeliveryLiveEncodedForTest:
+		kind, body = core.DeliveryLiveEncodedKindForTest(&of), liveDecoded(t, of)
 	case apitest.LiveApplied:
 		kind, body = of.Kind, of.Body
 	}
-	classes := api.DeliveryLiveKindsForTest[kind]
-	for _, name := range api.DeliveryLiveClassesOutForTest(&classes) {
+	classes := core.DeliveryLiveKindsForTest[kind]
+	for _, name := range core.DeliveryLiveClassesOutForTest(&classes) {
 		delete(body, name)
 	}
-	for name, excluded := range api.DeliveryLiveClassesWholeForTest(&classes) {
+	for name, excluded := range core.DeliveryLiveClassesWholeForTest(&classes) {
 		if object, ok := body[name].(map[string]any); ok {
 			for _, left := range excluded {
 				delete(object, left)
 			}
 		}
 	}
-	for _, list := range api.DeliveryLiveClassesListsForTest(&classes) {
+	for _, list := range core.DeliveryLiveClassesListsForTest(&classes) {
 		body[list] = apitest.LiveByID(t, body[list])
 	}
 	return body
 }
 
-func LiveUpsertIDs(t *testing.T, delta api.DeliveryLiveDelta, list string) []string {
+func LiveUpsertIDs(t *testing.T, delta core.DeliveryLiveDelta, list string) []string {
 	t.Helper()
 	ids := []string{}
 	for _, raw := range delta.Items[list].Upsert {
-		id, err := api.DeliveryLiveItemIDForTest(raw)
+		id, err := core.DeliveryLiveItemIDForTest(raw)
 		if err != nil {
 			t.Fatalf("%s upsert: %v", list, err)
 		}

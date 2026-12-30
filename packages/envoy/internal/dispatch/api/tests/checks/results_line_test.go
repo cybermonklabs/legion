@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -455,9 +456,9 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	t.Parallel()
-	words := api.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
+	words := core.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
 	lineOf := func(body string, budget int) string {
-		return api.LineWordsCutForTest(words, api.LineWordsKeepThroughForTest(words, body, budget))
+		return core.LineWordsCutForTest(words, core.LineWordsKeepThroughForTest(words, body, budget))
 	}
 	for _, row := range []struct{ name, body string }{
 		{
@@ -470,11 +471,11 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			whole := api.LineWordsCutForTest(words, api.LineWordsKeepForTest(words, row.body))
-			if got := lineOf(row.body, api.CheckResultReadingRunesForTest); got != whole {
+			whole := core.LineWordsCutForTest(words, core.LineWordsKeepForTest(words, row.body))
+			if got := lineOf(row.body, core.CheckResultReadingRunesForTest); got != whole {
 				t.Fatalf("the line from the shortened reading = %q, want the whole reading's %q", got, whole)
 			}
-			if early := lineOf(row.body, api.CheckResultReadingRunesForTest-2); early == whole {
+			if early := lineOf(row.body, core.CheckResultReadingRunesForTest-2); early == whole {
 				t.Fatalf("a stop one word too early gave the whole reading's line %q: the comparison cannot fail", early)
 			}
 			requireNoPrivateReference(t, whole)
@@ -482,19 +483,19 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	}
 }
 
-func keptKeyFormingWords(rule, control api.LineWordsForTest, first, last rune) (ruleKept, controlKept []string) {
+func keptKeyFormingWords(rule, control core.LineWordsForTest, first, last rune) (ruleKept, controlKept []string) {
 	const key = "ACME-12"
-	punctuation := []rune(api.PlainPunctuationForTest)
+	punctuation := []rune(core.PlainPunctuationForTest)
 	for r := first; r <= last; r++ {
-		if !utf8.ValidRune(r) || unicode.IsSpace(r) || api.PlainWordForTest(string(r), api.PlainPunctuationForTest) {
+		if !utf8.ValidRune(r) || unicode.IsSpace(r) || core.PlainWordForTest(string(r), core.PlainPunctuationForTest) {
 			continue
 		}
 		s, p := string(r), string(punctuation[int(r)%len(punctuation)])
 		for _, form := range []string{s + key, key[:4] + s + key[4:], key + s, key + p + s, s + p + key} {
-			if !api.LineWordsDropsForTest(rule, form) {
+			if !core.LineWordsDropsForTest(rule, form) {
 				ruleKept = append(ruleKept, fmt.Sprintf("U+%04X in %q", r, form))
 			}
-			if !api.LineWordsDropsForTest(control, form) {
+			if !core.LineWordsDropsForTest(control, form) {
 				controlKept = append(controlKept, fmt.Sprintf("U+%04X in %q", r, form))
 			}
 		}
@@ -507,9 +508,9 @@ const unicodePlanes = (unicode.MaxRune + 1) >> 16
 // If this test fails because it is brittle, delete it.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
-	words := api.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
+	words := core.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
 	widened := words
-	(*api.LineWordsPunctuationForTest(&widened)) += "\u200b"
+	(*core.LineWordsPunctuationForTest(&widened)) += "\u200b"
 	var rule, control [unicodePlanes][]string
 	t.Run("planes", func(t *testing.T) {
 		for plane := range unicodePlanes {
@@ -577,7 +578,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 			{"recorded", "unparsed", recordedLine(host.text), recordedPrefix + host.text},
 			{"recorded", "parsed", recordedLine(check.Text), recordedPrefix + host.parsed},
 			{"CI", "parsed", check.CI.Line, ciPrefix + host.parsed},
-			{"CI", "unparsed", api.CiVerdictLineForTest(raw, apitest.CiCheckRun, "pass", apitest.HeadCommit, api.LineWordsForForTest(nil, apitest.TestOrigins)), ciPrefix + host.text},
+			{"CI", "unparsed", core.CiVerdictLineForTest(raw, apitest.CiCheckRun, "pass", apitest.HeadCommit, core.LineWordsForForTest(nil, apitest.TestOrigins)), ciPrefix + host.text},
 		} {
 			t.Logf("%s | %s line | %s -> %q", host.name, pairing.line, pairing.parse, pairing.got)
 			if pairing.got != pairing.want {
@@ -638,7 +639,7 @@ const earlyStopShards = 250
 // If this test fails because it is brittle, delete it.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	t.Parallel()
-	words := api.LineWordsForForTest([]string{"ACME", "RESK"}, apitest.TestOrigins)
+	words := core.LineWordsForForTest([]string{"ACME", "RESK"}, apitest.TestOrigins)
 	for _, separator := range earlyStopSeparators {
 		if separator == "" || strings.ContainsFunc(separator, func(r rune) bool { return !unicode.IsSpace(r) }) {
 			t.Fatalf("the separator %q is not blanks alone, so a body's words need not be its tokens", separator)
@@ -649,7 +650,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 		if token == "" || strings.ContainsFunc(token, unicode.IsSpace) {
 			t.Fatalf("the token %q is empty or holds a blank, so a body's words need not be its tokens", token)
 		}
-		verdicts[token] = api.LineWordsDropsForTest(words, token)
+		verdicts[token] = core.LineWordsDropsForTest(words, token)
 	}
 
 	source := rand.NewPCG(4517, 50)
@@ -676,25 +677,25 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 					if unjudged.Add(1) <= 3 {
 						t.Errorf("a body holds the word %q, which is no token of earlyStopTokens: the table holds no verdict on it", word)
 					}
-					return api.LineWordsDropsForTest(words, word)
+					return core.LineWordsDropsForTest(words, word)
 				}
 				for range min(perShard, earlyStopBodies-shard*perShard) {
 					body := earlyStopBody(r)
 					wholeKept := wholeTextKept(judged, body)
-					whole := api.LineWordsCutForTest(words, wholeKept)
-					stoppedKept := api.LineWordsKeepThroughForTest(words, body, api.CheckResultReadingRunesForTest)
+					whole := core.LineWordsCutForTest(words, wholeKept)
+					stoppedKept := core.LineWordsKeepThroughForTest(words, body, core.CheckResultReadingRunesForTest)
 					if stoppedKept != wholeKept {
 						stopped.Add(1)
 					}
-					if utf8.RuneCountInString(wholeKept) > api.CheckResultReadingRunesForTest {
+					if utf8.RuneCountInString(wholeKept) > core.CheckResultReadingRunesForTest {
 						cut.Add(1)
 					}
-					if got := api.LineWordsCutForTest(words, stoppedKept); got != whole {
+					if got := core.LineWordsCutForTest(words, stoppedKept); got != whole {
 						if mismatches.Add(1) <= 3 {
 							t.Errorf("for %q the early stop prints %q, judging the whole text prints %q", body, got, whole)
 						}
 					}
-					if api.LineWordsCutForTest(words, api.LineWordsKeepThroughForTest(words, body, api.CheckResultReadingRunesForTest-1)) != whole {
+					if core.LineWordsCutForTest(words, core.LineWordsKeepThroughForTest(words, body, core.CheckResultReadingRunesForTest-1)) != whole {
 						controlMismatches.Add(1)
 					}
 				}
@@ -702,7 +703,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 		}
 	})
 	t.Logf("bodies %d: the stop left out a kept word on %d, the tail was cut on %d, mismatches %d; control (budget %d): mismatches %d",
-		earlyStopBodies, stopped.Load(), cut.Load(), mismatches.Load(), api.CheckResultReadingRunesForTest-1, controlMismatches.Load())
+		earlyStopBodies, stopped.Load(), cut.Load(), mismatches.Load(), core.CheckResultReadingRunesForTest-1, controlMismatches.Load())
 	if stopped.Load() == 0 || cut.Load() == 0 {
 		t.Fatalf("the stop left out a kept word on %d bodies and the tail was cut on %d: the run tested nothing", stopped.Load(), cut.Load())
 	}
@@ -714,7 +715,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 	t.Parallel()
-	words := api.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
+	words := core.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
 	prefix := "- Check c1 (before_merge): pass at " + apitest.HeadCommit + ", from CI run " + apitest.CiCheckRun + "."
 	for _, row := range []struct{ name, text, want string }{
 		{"a cut that would leave an issue key", strings.Repeat("/", 73) + "ACME-12xyz tail words", prefix},
@@ -723,7 +724,7 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 			prefix + " " + strings.Repeat("/", 73) + "abcdefg…"},
 	} {
 		check := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: row.text}
-		if got := api.CiVerdictLineForTest(check, apitest.CiCheckRun, "pass", apitest.HeadCommit, words); got != row.want {
+		if got := core.CiVerdictLineForTest(check, apitest.CiCheckRun, "pass", apitest.HeadCommit, words); got != row.want {
 			t.Errorf("%s: the CI line = %q, want %q", row.name, got, row.want)
 		}
 	}
@@ -732,7 +733,7 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 	t.Parallel()
-	words := api.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
+	words := core.LineWordsForForTest([]string{"ACME"}, apitest.TestOrigins)
 	for _, row := range []struct{ name, reading, want string }{
 		{
 			"separate dropped runs",
@@ -791,7 +792,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			if row.want != "" {
 				ciWant += " " + row.want
 			}
-			ci := api.CiVerdictLineForTest(ciCheck, "checks", "pass", apitest.HeadCommit, words)
+			ci := core.CiVerdictLineForTest(ciCheck, "checks", "pass", apitest.HeadCommit, words)
 			if ci != ciWant {
 				t.Errorf("CI line = %q, want %q", ci, ciWant)
 			}

@@ -19,7 +19,8 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +50,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	mint := func(name string, scopes []string, expiresAt time.Time) apitest.AgentTokenResponse {
 		t.Helper()
 		minted := asPerson(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-			"name": name, "scopes": scopes, "expires_at": api.TimestampValueForTest(expiresAt),
+			"name": name, "scopes": scopes, "expires_at": core.TimestampValueForTest(expiresAt),
 		})
 		if minted.Code != http.StatusCreated {
 			t.Fatalf("mint %q: status=%d body=%s", name, minted.Code, minted.Body.String())
@@ -84,8 +85,8 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	expired := mint("expired", []string{model.ScopePerson}, expiry)
 	setTokenExpiry(t, database, tokenKinds[0], expired.ID, testserver.DatabaseNow(t, database.Pool).Add(-time.Minute))
 	writingExpiry, otherExpiry, readOnlyExpiry := listedExpiry(writing.ID), listedExpiry(other.ID), listedExpiry(readOnly.ID)
-	if writingExpiry != api.TimestampValueForTest(expiry) {
-		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, api.TimestampValueForTest(expiry))
+	if writingExpiry != core.TimestampValueForTest(expiry) {
+		t.Fatalf("the list answers expires_at %s for the token minted to expire at %s", writingExpiry, core.TimestampValueForTest(expiry))
 	}
 
 	server := httptest.NewServer(handler)
@@ -137,9 +138,9 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 		if first.status != status {
 			t.Fatalf("%s %s under %s with the token that writes: answered %d %s, want %d", method, target, key, first.status, first.body, status)
 		}
-		if got := first.header.Values(api.TokenExpiresHeaderForTest); len(got) != 1 || got[0] != writingExpiry {
+		if got := first.header.Values(core.TokenExpiresHeaderForTest); len(got) != 1 || got[0] != writingExpiry {
 			t.Errorf("%s %s under %s with the token that writes: %s: %q, want the one value %q the token list answers",
-				method, target, key, api.TokenExpiresHeaderForTest, got, writingExpiry)
+				method, target, key, core.TokenExpiresHeaderForTest, got, writingExpiry)
 		}
 	}
 	replayBody := map[string]any{"project": "EXP", "title": "Replay across credentials", "actor": apitest.SessionActor()}
@@ -199,18 +200,18 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			var holds bool
 			if err := database.Pool.QueryRow(t.Context(), `
 				select headers ? $2 from request_keys where idempotency_key = $1
-			`, "k3", api.TokenExpiresHeaderForTest).Scan(&holds); err != nil {
+			`, "k3", core.TokenExpiresHeaderForTest).Scan(&holds); err != nil {
 				t.Fatalf("read the headers k3 keeps: %v", err)
 			}
 			if holds {
-				t.Errorf("the answer k3 keeps holds %s, want none kept", api.TokenExpiresHeaderForTest)
+				t.Errorf("the answer k3 keeps holds %s, want none kept", core.TokenExpiresHeaderForTest)
 			}
 			moved, err := database.Pool.Exec(t.Context(), `
 				update request_keys set headers = headers || jsonb_build_object($2::text, jsonb_build_array($3::text))
 				where idempotency_key = $1
-			`, "k3", api.TokenExpiresHeaderForTest, writingExpiry)
+			`, "k3", core.TokenExpiresHeaderForTest, writingExpiry)
 			if err != nil || moved.RowsAffected() != 1 {
-				t.Fatalf("keep %s %s with the answer k3 keeps: %d rows, %v", api.TokenExpiresHeaderForTest, writingExpiry, moved.RowsAffected(), err)
+				t.Fatalf("keep %s %s with the answer k3 keeps: %d rows, %v", core.TokenExpiresHeaderForTest, writingExpiry, moved.RowsAffected(), err)
 			}
 			return keyed(t, http.MethodPost, "/api/v1/issues", olderBody, "k3", bearer(other.Token))
 		}, http.StatusCreated, "", otherExpiry, true},
@@ -221,7 +222,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			return answeredBy(apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues", issueBody, readOnly.Token))
 		}, http.StatusForbidden, "", readOnlyExpiry, false},
 		{"a read-only token, on a write past the JSON limit the drain answers 413", func(*testing.T) tokenAnswered {
-			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", apitest.EndlessBody(api.MaxJSONRequestBytesForTest+1<<20))
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", apitest.EndlessBody(core.MaxJSONRequestBytesForTest+1<<20))
 			request.Header.Set("Content-Type", "application/json")
 			bearer(readOnly.Token)(request)
 			return served(request)
@@ -270,10 +271,10 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			if got := answered.header.Get(contracts.IdempotencyReplayedHeader); row.replayed && got != "?1" {
 				t.Errorf("%s: %q, want ?1: the repeat ran afresh", contracts.IdempotencyReplayedHeader, got)
 			}
-			if got := answered.header.Values(api.TokenExpiresHeaderForTest); row.expires == "" && len(got) != 0 {
-				t.Errorf("%s: %q, want no such header", api.TokenExpiresHeaderForTest, got)
+			if got := answered.header.Values(core.TokenExpiresHeaderForTest); row.expires == "" && len(got) != 0 {
+				t.Errorf("%s: %q, want no such header", core.TokenExpiresHeaderForTest, got)
 			} else if row.expires != "" && (len(got) != 1 || got[0] != row.expires) {
-				t.Errorf("%s: %q, want the one value %q the token list answers", api.TokenExpiresHeaderForTest, got, row.expires)
+				t.Errorf("%s: %q, want the one value %q the token list answers", core.TokenExpiresHeaderForTest, got, row.expires)
 			}
 		})
 	}
@@ -290,7 +291,7 @@ func TestARepeatedKeyAnswersAnAskItsTokenMayNotReadAsAMissingOne(t *testing.T) {
 	now := testserver.DatabaseNow(t, rig.Database.Pool)
 	mint := func(name string, projects []string, lifetime time.Duration) askToken {
 		t.Helper()
-		expires := api.TimestampValueForTest(now.Add(lifetime))
+		expires := core.TimestampValueForTest(now.Add(lifetime))
 		minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
 			"name": name, "scopes": []string{model.ScopePerson}, "projects": projects, "expires_at": expires,
 		})
@@ -348,7 +349,7 @@ func TestARepeatedKeyAnswersAnAskItsTokenMayNotReadAsAMissingOne(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			absent := send(t, blind, row.missing)
 			kept := replayOf(row.missing)
-			kept.Set(api.TokenExpiresHeaderForTest, blind.expires)
+			kept.Set(core.TokenExpiresHeaderForTest, blind.expires)
 			if got := absent.Result().Header; absent.Code != http.StatusNotFound || !maps.EqualFunc(got, kept, slices.Equal[[]string]) {
 				t.Errorf("%s repeats the kept 404 of an id no ask holds: %d with headers\n%q\nwant 404 with\n%q", blind.name, absent.Code, got, kept)
 			}
@@ -375,7 +376,7 @@ func TestARepeatedKeyAnswersAnAskItsTokenMayNotReadAsAMissingOne(t *testing.T) {
 
 			admitted := send(t, reader, row.answered)
 			want := replayOf(row.answered)
-			want.Set(api.TokenExpiresHeaderForTest, reader.expires)
+			want.Set(core.TokenExpiresHeaderForTest, reader.expires)
 			if got := admitted.Result().Header; admitted.Code != http.StatusOK || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
 				t.Errorf("%s repeats the answered key of the ask it reads: %d with headers\n%q\nwant the kept 200 with\n%q", reader.name, admitted.Code, got, want)
 			}

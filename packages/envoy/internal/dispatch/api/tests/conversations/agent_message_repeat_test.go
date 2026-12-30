@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,7 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": body, "delivery": delivery}, map[string]string{"session_id": "s1"}),
 		LeasedAgo: leasedAgo, Status: status,
-		Recovery: api.MessageRecoveryForTest{MessageID: id, Delivery: delivery},
+		Recovery: core.MessageRecoveryForTest{MessageID: id, Delivery: delivery},
 	})
 	return id
 }
@@ -132,12 +133,12 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 	if len(bob) != 1 || bob[0].Message.ID != id || bob[0].Message.SendRequestKey != nil {
 		t.Fatalf("another person's v1 read: %#v, want message %s without a key", bob, id)
 	}
-	aliceV2 := apitest.DecodeBody[api.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
+	aliceV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "alice"))
 	if len(aliceV2.Items) != 1 || aliceV2.Items[0].ID != id ||
 		aliceV2.Items[0].SendRequestKey == nil || *aliceV2.Items[0].SendRequestKey != "press-1" {
 		t.Fatalf("the author's v2 read before POST answers: %#v, want one correlated message", aliceV2)
 	}
-	bobV2 := apitest.DecodeBody[api.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
+	bobV2 := apitest.DecodeBody[core.PageForTest[api.AgentMessageV2ForTest]](t, read(v2Path, "bob"))
 	if len(bobV2.Items) != 1 || bobV2.Items[0].ID != id || bobV2.Items[0].SendRequestKey != nil {
 		t.Fatalf("another person's v2 read: %#v, want message %s without a key", bobV2, id)
 	}
@@ -615,15 +616,15 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), api.RequestKeyClaimKeyForTest{},
+	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), core.RequestKeyClaimKeyForTest{},
 		testserver.ReadSeededRequestKeyClaim(t, database, "alice", "slow", 1))
 	target := "session:s1"
 	delivery := "btw"
 	_, _, err := api.ServerCreateStoredMessageForTest(testserver.DirectServer(deps), slow, "", nil,
-		api.CreateMessageInputForTest{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
+		core.CreateMessageInputForTest{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
 		model.Actor{Kind: "user", ID: "alice"})
-	if err != api.ErrRequestKeyTakenOverForTest {
-		t.Fatalf("the slow holder's write = %v, want %v", err, api.ErrRequestKeyTakenOverForTest)
+	if err != core.ErrRequestKeyTakenOverForTest {
+		t.Fatalf("the slow holder's write = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}
 	if messages := apitest.CountMessages(t, database); messages != 0 {
 		t.Fatalf("the database holds %d messages, want none", messages)

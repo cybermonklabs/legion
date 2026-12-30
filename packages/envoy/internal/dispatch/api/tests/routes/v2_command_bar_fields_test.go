@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -141,14 +142,14 @@ func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 		}
 		return fields[at]
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, api.GoingActionsPathForTest, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, core.GoingActionsPathForTest, nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", api.GoingActionsPathForTest, response.Code, response.Body.String())
+		t.Fatalf("GET %s: status=%d body=%s", core.GoingActionsPathForTest, response.Code, response.Body.String())
 	}
-	actions := apitest.DecodeBody[api.PageForTest[api.GoingActionV2ForTest]](t, response).Items
-	at := slices.IndexFunc(actions, func(action api.GoingActionV2ForTest) bool { return action.Action == "dispatch_issue_update" })
+	actions := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response).Items
+	at := slices.IndexFunc(actions, func(action core.GoingActionV2ForTest) bool { return action.Action == "dispatch_issue_update" })
 	if at < 0 {
-		t.Fatalf("GET %s holds no dispatch_issue_update: %s", api.GoingActionsPathForTest, response.Body.String())
+		t.Fatalf("GET %s holds no dispatch_issue_update: %s", core.GoingActionsPathForTest, response.Body.String())
 	}
 	request := actions[at].Request
 	bound := func(value *float64) float64 {
