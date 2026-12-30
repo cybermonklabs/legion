@@ -9,9 +9,9 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 - Each page or surface is a feature of its own, and every record it shows is the server's; a page may show a pending change before the server answers, and takes it back on a refusal.
   What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
 
-- `e2e/` is the Playwright suite, over a real Dispatch server and the fakes `e2e/README.md` lists, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
+- `e2e/` is the Playwright suite, over a real Dispatch server and the fakes, apart from the stubbed layer (`e2e/stub/`), which runs in a browser against recorded answers with no server.
 
-- API types come from `@legion/contracts`, generated from the server's Go route table (`web/src/api/hand-written-shapes.md` lists the rest).
+- API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
@@ -31,6 +31,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
+  One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
   The alert of "Stop turn" reads it through `endedWithoutVerdict` too.
   The alerts of other features go by the last answer and by whether the reader stopped the write.
@@ -44,6 +45,9 @@ Each concern goes through one module (paths under `web/src/`):
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
 - Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
+
+- Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
+  An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
 
 - Timestamp order: `compareTimestamps` (`lib/timestamps.ts`), since the server's fractions vary in width, which text sorts wrongly, and `Date.parse` drops microseconds.
 
@@ -108,6 +112,12 @@ Each concern goes through one module (paths under `web/src/`):
   It comes through `@legion/proof-editor` and its entries (`@legion/proof-editor/testing` in tests), so editor code, and each fix of an editor gap, stays in `packages/proof-editor`.
 
 - Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
+
+- Do not load a script or a worker from outside the build or from a `blob:` address, load an image or a font from another site, or turn text into code (`eval`, `new Function`).
+  The server sends each page a policy that refuses them (`packages/envoy/internal/dispatch/routes/page_headers.go`), and the page then lacks that part with no error of its own.
+  A worker follows the policy of its own script, which alone may compile WebAssembly.
+  A form that the browser sends by itself may not lead to another site, also not through a redirect: the server answers it with a page that goes on (`writeOnwardPage` in `github_link.go` beside that file).
+  A Vite development server sends no policy, so only the browser suite shows a refusal (`e2e/csp.e2e.ts`).
 
 ## Build and deploy
 

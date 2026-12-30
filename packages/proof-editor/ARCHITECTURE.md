@@ -43,6 +43,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
 
+- The editor's controls (the Insert and Edit table buttons and their menu, the link address box, the selection bar's buttons and the outline handle) come from `@legion/design/dom`, which loads no React.
+  A host that draws the editor imports `@legion/design/theme.css` into its Tailwind stylesheet, since those controls have no look without it.
+  This package keeps their focus, keys, names, roles, position, layer and touch spacing.
+
 - A document socket names `document-delete` and `document-too-large` in `web_capabilities`, so the server can give each page a refusal reason that it knows to keep without resending.
   Both `DOC_UPDATE_REFUSED` and `DOC_TOO_LARGE` at 4413 park the refused rows and their dependent edits before recovery reopens from the server.
   The refusal outcome keeps its reason, and only the acknowledgement of a later user edit clears the page's size notice; recovery, restored rows and derived updates cannot clear it.

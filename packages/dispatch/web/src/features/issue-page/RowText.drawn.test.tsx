@@ -13,6 +13,8 @@ import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
 import type { GraphReferences } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
+import { answerMermaidRequest, type MermaidRequest } from "../refs/mermaid-render.worker";
 import {
   NOTHING_PUBLISHED,
   type PublishedReferences,
@@ -106,6 +108,56 @@ test("a row's marked link is one stop of the f key", async () => {
     ).toEqual(["the HTTP rule"]);
   } finally {
     view.unmount();
+  }
+});
+
+class DiagramWorker extends EventTarget {
+  constructor() {
+    super();
+    setTimeout(() => this.reply({ ready: true }), 0);
+  }
+
+  postMessage(request: MermaidRequest): void {
+    setTimeout(() => this.reply(answerMermaidRequest(request)), 0);
+  }
+
+  terminate(): void {}
+
+  private reply(data: unknown): void {
+    this.dispatchEvent(new MessageEvent("message", { data }));
+  }
+}
+
+test("a row's diagram gives its Mermaid source line no tab stop, and the f key reaches it", async () => {
+  const pageWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  Object.defineProperty(globalThis, "Worker", { configurable: true, value: DiagramWorker });
+  resetMermaidDiagrams();
+  const user = userEvent.setup();
+  const view = drawComment(
+    `See ${MARKED_LINK}.\n\n\`\`\`mermaid\ngraph TD\n  Start --> Finish\n\`\`\`\n`
+  );
+  try {
+    const row = await commentRow(view);
+    const source = await waitFor(() => {
+      const drawn = row.querySelector<HTMLElement>("figure.dispatch-mermaid summary");
+      expect(drawn?.textContent, "the row drew no diagram").toBe("Mermaid source");
+      return drawn;
+    });
+    await waitFor(() =>
+      expect(source?.getAttribute("tabindex"), "the source line keeps its tab stop").toBe("-1")
+    );
+    act(() => row.focus());
+    await user.keyboard("f");
+    expect(document.activeElement?.getAttribute("href")).toBe("https://example.com/x");
+    await user.keyboard("f");
+    expect(document.activeElement, "`f` after the link did not reach the source line").toBe(source);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape did not give the row back").toBe(row);
+  } finally {
+    view.unmount();
+    resetMermaidDiagrams();
+    if (pageWorker === undefined) Reflect.deleteProperty(globalThis, "Worker");
+    else Object.defineProperty(globalThis, "Worker", pageWorker);
   }
 });
 

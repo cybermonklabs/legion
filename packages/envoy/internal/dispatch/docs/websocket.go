@@ -295,7 +295,9 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
-	s.failRoom(room, cause)
+	if !errors.Is(cause, errLoadTimedOut) {
+		s.failRoom(room, cause)
+	}
 }
 
 var errLoadPanic = errors.New("panic")

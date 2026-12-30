@@ -22,6 +22,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
+import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
@@ -349,6 +350,14 @@ export function putProjectDefaultRepository(
   );
 }
 
+export function putProjectAccessPerson(project: string, email: string, options: ApiOptions = {}) {
+  return put(
+    "/api/v2/projects/{key}/access/persons/{email}",
+    { params: { email, key: project } },
+    options
+  );
+}
+
 export async function mintAgentToken(name: string, login: string): Promise<string> {
   const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
   return minted.token;
@@ -382,12 +391,14 @@ export function getIssueEvents(
   );
 }
 
-export function patchIssue(
+export async function patchIssue(
   key: string,
   input: Body<"/api/v1/issues/{key}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/issues/{key}", { body: input, params: { key } }, options);
+  const answer = await patch("/api/v1/issues/{key}", { body: input, params: { key } }, options);
+  if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
+  return answer;
 }
 
 export function changeIssueStatus(
@@ -552,8 +563,10 @@ export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) 
   );
 }
 
-export function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/issues", { body: input }, options);
+export async function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
+  const answer = await post("/api/v1/issues", { body: input }, options);
+  if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
+  return answer;
 }
 
 export function createAsk(
