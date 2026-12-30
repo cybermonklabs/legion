@@ -197,6 +197,10 @@
         "string"
       ]
     },
+    "under": {
+      "description": "The canonical dispatch:// address of the node of the issue's conversation tree the comment was written under; absent when the write named no under, and on a comment under an ask or a comment, which is the reply to it.",
+      "type": "string"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

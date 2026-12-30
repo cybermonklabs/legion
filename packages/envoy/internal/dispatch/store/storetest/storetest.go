@@ -11,10 +11,11 @@
 // disables JIT on one admin connection. Open's template is the server's (serverTemplate): its
 // name, dispatch_shared_v1_<16 hex>_<12 hex> (templateName), holds the digest of the embedded
 // migration files and of the steps storetest adds to them (templateDigest), and the login's key
-// (loginKey). The first test process to look for a template no process has made makes it, with
-// this tree's runner, under the build lock, an exclusive advisory lock in the server's postgres
-// database; every other finds it. This tree's runner migrates it on a clock whose bounds end at
-// the test binary's give-up (templateClock; its lock_timeout ends there too,
+// (loginKey), and ends in _no_owable where the template lacks the owable indexes
+// (store.WithoutOwableIndexesEnv). The first test process to look for a template no process has made
+// makes it, with this tree's runner, under the build lock, an exclusive advisory lock in the
+// server's postgres database; every other finds it. This tree's runner migrates it on a clock
+// whose bounds end at the test binary's give-up (templateClock; its lock_timeout ends there too,
 // testdb.LockTimeoutUntil). Each process keeps the hold, a shared advisory lock, on the template it
 // resolved for as long as it runs (templateConn), and resolves it again where it lost the hold and
 // a sweep dropped the template (createFrom). A test process drops a server template in two places
@@ -142,6 +143,35 @@ const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 // //packages/envoy/internal/dispatch/api/tests:api_release_one_test sets it.
 const TemplatesOnDemandEnv = "DISPATCH_TEST_TEMPLATES_ON_DEMAND"
 
+// WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
+// that starts processes on its databases: cmd/dispatch's starts each with the index build job off,
+// so no process builds the dropped indexes again. In a build without testhooks it is false, and every
+// index stands.
+func WithoutOwableIndexes() bool { return withoutOwableIndexes }
+
+// DropOwableIndexes restores the index-free fixture state after a test applies more migrations.
+// With store.WithoutOwableIndexesEnv unset it changes nothing; otherwise it drops every standing index
+// of the store's owable set and verifies that none remains before the test reads the database.
+func DropOwableIndexes(t testing.TB, database *store.Store) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if err := dropOwableIndexes(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkNoOwableIndexStands(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var templateSuffix = func() string {
+	if withoutOwableIndexes {
+		return "_no_owable"
+	}
+	return ""
+}()
+
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
 	// only Run drops the binary's own templates and waits for the per-test drops.
@@ -232,7 +262,22 @@ func migrateWithThisTree(databaseURL string) error {
 		if _, err := database.RetireIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
-		return partitionTemplate(ctx, database, c, end)
+		if err := partitionTemplate(ctx, database, c, end); err != nil {
+			return err
+		}
+		if withoutOwableIndexes {
+			return dropOwableIndexes(ctx, database)
+		}
+		return nil
+	})
+}
+
+func dropOwableIndexesIn(databaseURL string) error {
+	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+		if err := dropOwableIndexes(ctx, database); err != nil {
+			return err
+		}
+		return checkNoOwableIndexStands(ctx, database)
 	})
 }
 
@@ -643,6 +688,12 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
+	}
+	if withoutOwableIndexes {
+		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
+			database.Pool.Close()
+			t.Fatalf("storetest: %s, a clone of %s: %v", name, template, err)
+		}
 	}
 	if limit := idleLimit(); limit != store.IdleTransactionTimeout {
 		database.Pool.Close()
@@ -1306,6 +1357,12 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		if err := fill(name, connect); err != nil {
 			entry.err = fmt.Errorf("%s template database: %w", step, err)
 			return
+		}
+		if withoutOwableIndexes {
+			if err := throughStore(connect, dropOwableIndexes); err != nil {
+				entry.err = fmt.Errorf("drop the owable indexes of the template database: %w", err)
+				return
+			}
 		}
 		// Postgres refuses to clone a database another session is connected to. Refusing
 		// connections to the template keeps any stray session from making a clone wait or fail.

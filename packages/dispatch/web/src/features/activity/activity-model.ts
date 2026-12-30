@@ -5,6 +5,7 @@ import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delive
 import {
   blockInvalidDescription,
   checkStateSentence,
+  nodeChangeSentence,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
@@ -358,6 +359,8 @@ function describe(
       return `replaced the result for check ${event.payload.check_block_id} at ${event.payload.commit_sha}`;
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
+    case "node.changed":
+      return nodeChangeSentence(event.payload);
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
       return `moved pull request ${repo}#${number} from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;

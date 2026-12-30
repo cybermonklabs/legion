@@ -28,7 +28,7 @@ type CreateMessageInput struct {
 	Occurrence     *int         `json:"occurrence"`
 	Target         *string      `json:"target"`
 	Delivery       *string      `json:"delivery"`
-	Urgency        *string      `json:"urgency"`
+	Urgency        *string      `json:"urgency" closedset:"urgency"`
 	Actor          *model.Actor `json:"actor"`
 }
 
@@ -164,7 +164,7 @@ func (point MessageRecovery) Post() string {
 }
 
 func ValidMessageUrgency(value string) bool {
-	return value == "low" || value == "med" || value == "high" || value == "blocking"
+	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
 func ValidDelivery(value string) bool {

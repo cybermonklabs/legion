@@ -125,6 +125,7 @@ import {
   retryTargetOf,
   rowPosts,
 } from "./exchange-delivery";
+import { KeptSelection } from "./KeptSelection";
 import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
@@ -1967,7 +1968,9 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          <KeptSelection within="[data-agents-list]">
+            <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          </KeptSelection>
         </>
       )}
       {/* The sends sit outside the composer and outside the list, so a send's row outlives both:

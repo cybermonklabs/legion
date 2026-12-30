@@ -53,6 +53,9 @@ type CommentInput struct {
 		ReplaceWith string `json:"replace_with"`
 	} `json:"suggestion"`
 	Visibility string       `json:"visibility" enum:"project,author"`
+	Under      *string      `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, a requirement or a check of the issue, a rejected one included, or an ask or a comment of the issue, which makes it the reply to that ask or comment."`
+	After      *string      `json:"after" description:"With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the comment stands after every node under under made before it."`
+	RespondsTo *string      `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this comment, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this comment responds to. Without under the comment is written under that same node, and without after it stands after that row and the rows that respond to it."`
 	Actor      *model.Actor `json:"actor"`
 	Urgency    *string      `json:"-" dispatch:"private"`
 }
@@ -181,6 +184,7 @@ type CommentThreadTarget struct {
 	AskMoved         bool
 	AskAuthorSession *string
 	ReplyBlock       *namedBlock
+	Under            *underPlace
 }
 
 func (t CommentThreadTarget) openAsk() bool {
@@ -217,11 +221,13 @@ type commentRecovery struct {
 	CommentID    string `json:"comment_id"`
 	LiveView     bool   `json:"live_view,omitempty"`
 	JoinedThread string `json:"joined_thread,omitempty"`
+	Under        string `json:"under,omitempty"`
 }
 
 type replayedComment struct {
 	displaymodel.ShapedComment `dispatch:"private"`
 	JoinedThread               string `json:"joined_thread,omitempty"`
+	Under                      string `json:"under,omitempty"`
 }
 
 func (s *Server) ReplayComment(w http.ResponseWriter, r *http.Request, point commentRecovery, stored []byte) {
@@ -244,7 +250,7 @@ func (s *Server) ReplayComment(w http.ResponseWriter, r *http.Request, point com
 		accesslog.NoteDirectMessage(ctx, comment.ID, point.LiveView && HasLiveViewMessageSource(r))
 	}
 	s.WriteRefreshed(w, r, http.StatusCreated, stored, replayedComment{
-		ShapedComment: texttrees.NewShapedComment(hydrated[0], texttrees.Wanted(r)), JoinedThread: point.JoinedThread,
+		ShapedComment: texttrees.NewShapedComment(hydrated[0], texttrees.Wanted(r)), JoinedThread: point.JoinedThread, Under: point.Under,
 	})
 }
 
@@ -543,12 +549,6 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		if actor, ok = s.RequireActor(w, r, input.Actor); !ok {
 			return
 		}
-		if actor.Kind == "user" && !OnMessageRoute(r.Context()) {
-			if err := addressReply(r.Context(), s.Database(), owner, &input); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
@@ -578,6 +578,32 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := commentRespondsToInput(owner, input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	input, err := commentUnderInput(owner, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var reader model.Actor
+	if input.Under != nil || input.RespondsTo != nil {
+		var ok bool
+		if reader, ok = s.underReader(w, r); !ok {
+			return
+		}
+	}
+	if input, err = s.commentRespondsTo(r.Context(), reader, owner, input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if direct == nil && actor.Kind == "user" && !OnMessageRoute(r.Context()) {
+		if err := addressReply(r.Context(), s.Database(), owner, &input); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	bodyParties := MentionedInBody(r.Context(), pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins))
 	delivery, parties, err := ValidateCommentMentions(input, bodyParties)
 	if direct != nil {
@@ -587,7 +613,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, direct: direct})
+	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader, direct: direct})
 }
 
 // addressReply gives a person's reply on an issue the recipient of its thread (Comment.AddressedTo of
@@ -622,6 +648,7 @@ type ValidatedComment struct {
 	Delivery   string          `json:"-" dispatch:"private"`
 	Parties    threads.Parties `json:"-" dispatch:"private"`
 	direct     *DirectPost
+	Reader     model.Actor `json:"-" dispatch:"private"`
 }
 
 func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owner, validated ValidatedComment) {
@@ -662,6 +689,19 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
+	place, err := commentUnderPlace(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.Under)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	responds, err := readRespondsTo(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.RespondsTo, "the comment")
+	if err == nil {
+		err = responds.refuseUnder(Deref(input.Under))
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	threadTarget, repair, err := s.normalizeCommentThreadTarget(r.Context(), LockedDirectPosts{Tx: tx}, actor, owner, input)
 	if errors.Is(err, errReplyOutsideOwner) {
 		_ = tx.Rollback(r.Context())
@@ -671,6 +711,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	threadTarget.Under = place
 	if repair.Owed() {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			repair.Queue(b)
@@ -781,7 +822,14 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			return
 		}
 	}
-	stored, err := QueueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads)
+	ranked, err := treeTuples(r.Context(), tx, actor, Deref(owner.IssueKey), Deref(input.Under), input.After, responds,
+		graphstore.KindComment, rowID, reads.CreatedAt)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	stored, err := QueueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads,
+		append(threadTarget.Under.tuples(graphstore.KindComment, rowID, actor, reads.CreatedAt), ranked...)...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -798,7 +846,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			}
 			err = QueueRequestKeyRecovery(r.Context(), b, point)
 		} else {
-			err = QueueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, LiveView: direct != nil && direct.LiveView, JoinedThread: joinedThread})
+			err = QueueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, LiveView: direct != nil && direct.LiveView, JoinedThread: joinedThread, Under: threadTarget.Under.address()})
 		}
 		if err != nil {
 			return err
@@ -1021,7 +1069,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	}
 	AnswerPost(w, r, http.StatusCreated, displaymodel.WithAdvice(CommentWriteResponse{
 		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
-		JoinedThread: joinedThread,
+		JoinedThread: joinedThread, Under: threadTarget.Under.address(),
 	}, advice))
 }
 
@@ -1190,6 +1238,7 @@ func ReadNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (Comm
 
 func QueueCommentRow(
 	ctx context.Context, tx pgx.Tx, queue WriteQueue, comment *model.Comment, visibility, suggestionKind string, reads CommentReads,
+	placed ...graphstore.Tuple,
 ) (CommentStoreWrite, error) {
 	author, err := EncodeJSON(comment.Author)
 	if err != nil {
@@ -1208,7 +1257,7 @@ func QueueCommentRow(
 		}
 	}
 	comment.CreatedAt = reads.CreatedAt
-	stored, err := CommentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, reads.Project, reads.Parties)
+	stored, err := CommentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, reads.Project, reads.Parties, placed...)
 	if err != nil {
 		return CommentStoreWrite{}, err
 	}
@@ -1252,6 +1301,7 @@ func (s *Server) QueueCommentCreated(
 	if err != nil {
 		return nil, err
 	}
+	payload.Under = thread.Under.address()
 	payload.SuppressRoute, payload.SuppressedRoute, payload.SuppressedRouteSessionID = resolved.routeSuppression()
 	payload.MentionsDecideRoutes = resolved.DecidesRoutes
 	if comment.AskID != nil {
@@ -1299,6 +1349,7 @@ func CommentStored(
 	ownerArtifactID *string,
 	project string,
 	parties []string,
+	placed ...graphstore.Tuple,
 ) (CommentStoreWrite, error) {
 	var artifacts []string
 	if anchor != nil {
@@ -1327,7 +1378,7 @@ func CommentStored(
 	}
 	node, tuples := graphstore.CommentFacts(nil, rowID, author, at, graphstore.NoEvent, anchorAddress, ownerAddress, project, parties)
 	node.Visibility = visibility
-	return CommentStoreWrite{Written: graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, tuples)}, nil
+	return CommentStoreWrite{Written: graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, append(tuples, placed...))}, nil
 }
 
 func (w CommentStoreWrite) RowNode() (nodeKind, nodeAddress *string) {

@@ -1018,6 +1018,7 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
@@ -1273,6 +1274,10 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
+}
+
+function conversationTree(key: string): RefreshTarget {
+  return { queryKey: ["conversation-tree", key] };
 }
 
 function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }>): boolean {
@@ -1600,6 +1605,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     targets.push({ queryKey: ["asks", key] });
     targets.push({ queryKey: ["decisions", key] });
+    targets.push(conversationTree(key));
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }
@@ -1622,7 +1628,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isCommentLikeEvent(event)) {
-    targets.push({ queryKey: ["comments", key] });
+    targets.push({ queryKey: ["comments", key] }, conversationTree(key));
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
@@ -1649,7 +1655,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         appendAgentConversation(targets, threadTarget);
       }
     }
-    targets.push({ queryKey: ["comments", key] });
+    targets.push({ queryKey: ["comments", key] }, conversationTree(key));
     appendMovedPostReads(targets, event);
     appendPersonPages(targets, event);
     appendRepliedBlock(targets, event);
@@ -1679,6 +1685,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "workflow.wait.declared" ||
     event.type === "workflow.wait.acknowledged"
   ) {
+    return targets;
+  }
+  if (event.type === "node.changed") {
+    targets.push(conversationTree(key));
     return targets;
   }
   return event satisfies never;

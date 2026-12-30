@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -52,7 +54,7 @@ func TestTheCheckRowsAgreeWithValidMessageUrgency(t *testing.T) {
 	db := storetest.Open(t)
 	for _, check := range []string{"comment_deliveries_urgency_check", "message_deliveries_urgency_check"} {
 		holdStringCheckRows(t, db, check, "urgency", core.ValidMessageUrgencyForTest,
-			"low", "med", "high", "blocking", "", "Low", "medium")
+			slices.Concat(pmdoc.AskUrgencyChoices, []string{"", "Low", "medium"})...)
 	}
 }
 

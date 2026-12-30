@@ -383,6 +383,9 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return openAPIApplyFragment(p.PropertySchema, fragment)
 	}
+	if err := e.listClosedSet(p.PropertySchema, p.Field); err != nil {
+		return err
+	}
 	if err := openAPIEnumOntoItems(p.PropertySchema, p.Field); err != nil {
 		return err
 	}
@@ -465,6 +468,34 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 func openAPIMarshalsItself(goType reflect.Type) bool {
 	marshaler := reflect.TypeFor[json.Marshaler]()
 	return goType.Implements(marshaler) || reflect.PointerTo(goType).Implements(marshaler)
+}
+
+func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.StructField) error {
+	tag, tagged := field.Tag.Lookup("closedset")
+	if !tagged {
+		return nil
+	}
+	name, option, _ := strings.Cut(tag, ",")
+	values, known := core.ClosedSets[name]
+	switch {
+	case !known:
+		return fmt.Errorf("the closedset tag of the field %s names %q, which is no set of core.ClosedSets", field.Name, name)
+	case option != "" && option != "v1":
+		return fmt.Errorf("the closedset tag of the field %s has the option %q, and its one option is v1: list the set in the /api/v1 document too", field.Name, option)
+	case schema == nil:
+		return fmt.Errorf("the closedset tag of the field %s names the set %q, and the field has no schema to list it in", field.Name, name)
+	}
+	if e.version == core.ApiV1 && option != "v1" {
+		return nil
+	}
+	if field.Tag.Get("required") == "true" {
+		schema.RemoveType(jsonschema.Null)
+	}
+	schema.Enum = make([]any, len(values))
+	for index, value := range values {
+		schema.Enum[index] = value
+	}
+	return nil
 }
 
 func openAPIEnumOntoItems(schema *jsonschema.Schema, field reflect.StructField) error {
@@ -1153,6 +1184,9 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		key, tagged := field.Tag.Lookup("query")
 		if !tagged {
 			return nil, fmt.Errorf("%s.%s carries no query tag", structure.Name(), field.Name)
+		}
+		if _, tagged := field.Tag.Lookup("closedset"); tagged {
+			return nil, fmt.Errorf("%s.%s carries a closedset tag, which the decoder of an /api/v1 query does not read: list its values in an enum tag", structure.Name(), field.Name)
 		}
 		reflected, err := e.reflector.Reflect(reflect.New(field.Type).Interface(), jsonschema.InlineRefs)
 		if err != nil {
