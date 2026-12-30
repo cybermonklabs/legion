@@ -66,10 +66,9 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 	if err != nil || !changed {
 		return stored, nil, err
 	}
-	return stored, &model.Event{
-		ProjectKey: &project, Type: "user_state.updated", Actor: who,
-		Payload: map[string]any{"login": login, "changed": []string{"snoozed"}},
-	}, nil
+	event := model.UserStateUpdated.New(model.Event{ProjectKey: &project}, who,
+		model.UserStateEventPayload{Login: login, Changed: []string{"snoozed"}})
+	return stored, &event, nil
 }
 
 // Agreement is what a person's mark on an answer came to.
