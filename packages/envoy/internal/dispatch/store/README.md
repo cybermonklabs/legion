@@ -744,6 +744,7 @@ The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement
 In a transaction, send a statement whose only work is to take a lock through a lock-wait helper such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
 On a connection that holds no transaction, send it through `ExecSessionLockWait`.
 A lock inside a statement that also reads or writes rows keeps that statement's timeout, the default or its own.
+The exception is a statement that reads or writes only a few rows beside its lock, such as `keptHeadRead` in `internal/dispatch/delivery` or `search_upkeep_touch_slots`: it goes through a helper too.
 No lint finds a new lock wait that misses this rule, so a review has to.
 Give a statement that Query Insights named past 30 s twice its longest measurement, rounded up to 10 s, or 140 s where Query Insights gives only a band, 16.8 to 67 s.
 Some statements that production measured past 30 s have no such bound, because no Query Insights row names them: twelve rows of `pg_stat_statements` at 30 to 64 s, and one whose longest call took 141 s at a mean of 8 ms over 4,809,105 calls.
