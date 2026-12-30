@@ -68,7 +68,7 @@ type referenceDocument struct {
 	createdBy string
 }
 
-const referenceFixtureDocuments = 45
+const referenceFixtureDocuments = 55
 
 const referenceAnswerMinVersions = 2205
 

@@ -112,9 +112,15 @@ func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *test
 			"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check,
 		}, "alice")
 	}
+	retargeted := func(from string) *httptest.ResponseRecorder {
+		return rig.Post(apitest.NodePath(risk.Address, "pointers"), map[string]any{
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": from, "to": rig.Address("d0"),
+		}, "alice")
+	}
 	apitest.RequireRefusedNaming(t, "a constrained_by out of the owed version's decision d1", constrained(rig.Address("d1")), http.StatusBadRequest, "INVALID_POINTER")
 	rig.RequireOwed("a constrained_by out of the owed version's requirement r1", constrained(rig.Address("r1")))
 	rig.RequireOwed("a prevented_by to the owed version's check k1", prevented(rig.Address("k1")))
+	rig.RequireOwed("a retarget from the owed version's check k1", retargeted(rig.Address("k1")))
 
 	rig.Reconcile()
 	apitest.WantStatus(t, "a constrained_by out of r1 once indexed", constrained(rig.Address("r1")), http.StatusOK)
@@ -122,6 +128,8 @@ func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *test
 	if written.To.Address != rig.Address("k1") {
 		t.Fatalf("the prevented_by once indexed is at %+v, want k1 at %s", written.To, rig.Address("k1"))
 	}
+	apitest.RequireRefusedNaming(t, "a retarget from d2, to which the risk holds no prevented_by", retargeted(rig.Address("d2")),
+		http.StatusNotFound, "NOT_FOUND", graphstore.ErrPointerNotHeld.Error())
 	apitest.RequireRefusedNaming(t, "a constrained_by out of d2 once indexed", constrained(rig.Address("d2")), http.StatusBadRequest, "INVALID_POINTER")
 }
 
