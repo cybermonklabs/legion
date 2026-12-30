@@ -229,6 +229,7 @@ With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is bel
 The header is for tests, and the server does not check who sends it: another value than `on` asks for nothing, and without `DISPATCH_RERANKER` the header changes nothing.
 The issues that the query names by key stay first, in their order, and the reranker orders the rest.
 An issue still stands above its own documents.
+Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall from one hit to the next.
 The search statement itself gives the reranker step its input (each hit's kind, owner and document name, and its whole text as the item holds it now), so the step reads nothing of its own.
 An issue's text there is its title and its specification, not its indexed text, which can be older than the issue.
 A comment's text there is the text its reader may see, as in the snippet.
