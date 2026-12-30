@@ -81,8 +81,8 @@ func restoreNames(names []string) ([]string, error) {
 // nothing. What the database itself says is read once, with the first page of a restore, since that
 // page turns the row rules on.
 func (s *Store) PrepareSessionUseRestore(ctx context.Context, input oauthwire.SessionUseRestore, dispatchSealed []string) ([]string, error) {
-	if input.Restore == "" || input.ID == "" || input.RowRulesSince == "" || input.BrokerNewest < 0 || len(input.Sessions) > oauthwire.MaxNumberedUses || len(dispatchSealed) > oauthwire.MaxNumberedUses {
-		return nil, errors.New("oauthstore: restore page needs the name of its restore, an ID, on-state activation, nonnegative broker bound and at most " + strconv.Itoa(oauthwire.MaxNumberedUses) + " names")
+	if input.Restore == "" || input.ID == "" || input.RowRulesSince == "" || input.BrokerNewest < 0 || input.BrokerNewest > oauthwire.MaxUseNumber || len(input.Sessions) > oauthwire.MaxNumberedUses || len(dispatchSealed) > oauthwire.MaxNumberedUses {
+		return nil, errors.New("oauthstore: restore page needs the name of its restore, an ID, on-state activation, a broker bound from 0 to 2^62 and at most " + strconv.Itoa(oauthwire.MaxNumberedUses) + " names")
 	}
 	var err error
 	input.Sessions, err = restoreNames(input.Sessions)

@@ -387,11 +387,7 @@ func (p *Provider) tellSessionUse(ctx context.Context, principal string, claims 
 		}
 		return number, nil
 	}
-	if admission.Known {
-		return number, nil
-	}
-	if !admission.EffectiveOn {
-		s.notify()
+	if admission.Known || !admission.EffectiveOn {
 		return number, nil
 	}
 	s.cost(ctx, func(ctx context.Context) error { return s.store.RecordUseCost(ctx, admission, s.clock.Now()) })

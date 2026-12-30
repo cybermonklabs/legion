@@ -120,9 +120,11 @@ func TestRestoreBoundValidationAndMonotoneIdempotentPreparation(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `select broker_head from oauth_token_facts_delivery`).Scan(&head); err != nil || head != 7200000001 {
 		t.Fatalf("restore bound regressed=%d %v", head, err)
 	}
-	input.ID, input.BrokerNewest = "negative", -1
-	if _, err := s.PrepareSessionUseRestore(t.Context(), input, []string{}); err == nil {
-		t.Fatal("negative typed restore bound accepted")
+	for id, bound := range map[string]int64{"negative": -1, "without-a-next": oauthwire.MaxUseNumber + 1} {
+		input.ID, input.BrokerNewest = id, bound
+		if _, err := s.PrepareSessionUseRestore(t.Context(), input, []string{}); err == nil {
+			t.Errorf("the restore bound %d was accepted", bound)
+		}
 	}
 }
 

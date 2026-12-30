@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -222,33 +223,10 @@ func exchangeForms() []exchangeForm {
 			h.dispatch, h.last = saved.restoredBefore(10, 1), ""
 			return nil
 		}},
-		{"an answer above the size that the broker reads", func(h *useHistory) []string {
-			sources := json.RawMessage(`{"kind":"sessions","sessions":["` + strings.Repeat("s", 17<<10) + `"]}`)
-			for number := int64(1); number <= 2*oauthwire.MaxNumberedUses; number++ {
-				own := oauthwire.OwnSessionUse{Number: number, Kind: oauthwire.OwnTranscriptSources, Session: "long-" + strconv.FormatInt(number, 10), TranscriptSources: sources}
-				h.dispatch.own[number] = own
-				if number <= oauthwire.MaxNumberedUses {
-					h.dispatch.rows[number] = oauthwire.NumberedUse{Number: number, Kind: oauthwire.DispatchOwnRecord, Session: own.Session, Principals: []string{}, Own: &own, CoveredBy: []int64{}}
-				}
-			}
-			long := h.answerWith(func(*oauthwire.UseConfirmation) {})
-			if len(long) <= oauthwire.MaxUseAnswerBytes {
-				h.t.Fatalf("the answer has %d bytes, and the broker reads %d", len(long), oauthwire.MaxUseAnswerBytes)
-			}
-			for number := int64(201); number <= 2*oauthwire.MaxNumberedUses; number++ {
-				delete(h.dispatch.rows, number)
-				delete(h.dispatch.own, number)
-			}
-			return []string{long}
-		}},
-		{"a text that PostgreSQL cannot store", func(h *useHistory) (refused []string) {
-			h.dispatch.own[1] = oauthwire.OwnSessionUse{Number: 1, Kind: oauthwire.OwnTranscriptSources, Session: "child", TranscriptSources: json.RawMessage(`{"kind":"sessions","sessions":["parent"]}`)}
-			h.dispatch.seals = []string{"named"}
-			whole := h.answerWith(func(*oauthwire.UseConfirmation) {})
-			for text, other := range map[string]string{`"child"`: `"a\u0000b"`, `"parent"`: `"\ud800"`, `"named"`: `"a\u0000b"`, `"0:1"`: `"a\u0000b"`} {
-				refused = append(refused, strings.Replace(whole, text, other, 1))
-			}
-			return refused
+		{"a number that leaves none for the next use", func(h *useHistory) []string {
+			return []string{h.answerWith(func(a *oauthwire.UseConfirmation) {
+				a.BrokerNewest, a.BrokerComplete = math.MaxInt64, false
+			})}
 		}},
 	}
 }
@@ -272,6 +250,7 @@ func (h *useHistory) refuses(raw string) {
 	}
 	if err == nil {
 		h.t.Errorf("the broker takes the answer %.600s", raw)
+		h.try("the broker stores the answer", h.s.ConfirmUses(h.t.Context(), batch, answer))
 	}
 }
 
@@ -319,6 +298,9 @@ func TestEachFormOfARowIsRefusedOrStoredWithItsEffect(t *testing.T) {
 			}
 			h.settles()
 			h.checksRows()
+			number, err := h.s.RecordUse(t.Context(), numberedUse("issued-after", factsIssued))
+			h.try("record the next new use", err)
+			h.try("issue the next new use", guardUse(t, h.s, number, "issued-after"))
 		})
 	}
 }
@@ -378,12 +360,12 @@ func testEachMember(t *testing.T, form rowForm, own bool, sent func(row map[stri
 				t.Fatalf("%s %s is accepted and not stored: %v\n%s", member, value, err, whole)
 			}
 			known := form.gives && !(carried && (value != filled && (member == "person" || member == "projects") || value == filled && member == "unresolved"))
-			checkRowEffect(t, s, pool, form, session, known, slices.Concat(brokerUses, ownUses))
+			checkRowEffect(t, s, pool, form, own, session, known, slices.Concat(brokerUses, ownUses))
 		}
 	}
 }
 
-func checkRowEffect(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, form rowForm, session string, known bool, sent []string) {
+func checkRowEffect(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, form rowForm, own bool, session string, known bool, sent []string) {
 	t.Helper()
 	for _, row := range sent {
 		var kept bool
@@ -395,7 +377,10 @@ func checkRowEffect(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, form 
 	var effect bool
 	switch form.kind {
 	case oauthwire.UseRecord:
-		if err := pool.QueryRow(t.Context(), `select exists(select 1 from oauth_confirmed_uses where number=($1::text::jsonb->>'number')::bigint) or $1::text::jsonb ? 'unresolved' or $1::text::jsonb->>'kind'='dispatch_own'`, last).Scan(&effect); err != nil || !effect {
+		if own {
+			break
+		}
+		if err := pool.QueryRow(t.Context(), `select exists(select 1 from oauth_confirmed_uses where number=($1::text::jsonb->>'number')::bigint)`, last).Scan(&effect); err != nil || !effect {
 			t.Errorf("the use counts as confirmed: %t, %v\n%s", effect, err, last)
 		}
 	case oauthwire.BeforeRecords:

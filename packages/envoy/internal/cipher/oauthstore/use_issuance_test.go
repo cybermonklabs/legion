@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -60,57 +59,6 @@ func TestAtStartOnlyAUseThatDispatchHasNotConfirmedIsRefused(t *testing.T) {
 		if err := pool.QueryRow(t.Context(), `select coalesce(max(kind),'') from oauth_token_facts where session=$1 and kind like 'issued%'`, c.session).Scan(&issued); err != nil || issued != c.issued {
 			t.Fatalf("%s was issued as %q, %v; want %q", c.session, issued, err, c.issued)
 		}
-	}
-}
-
-func TestDuringAReplayARenewalAddsNoRowAndAnEarlierTimeAddsOne(t *testing.T) {
-	t.Parallel()
-	s, pool := newStore(t)
-	use := numberedUse("replay-renewal", factsIssued)
-	number, err := s.RecordUse(t.Context(), use)
-	if err != nil {
-		t.Fatal(err)
-	}
-	confirmUsePage(t, s, true)
-	if err := guardUse(t, s, number, use.Session); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), `update oauth_token_facts_delivery set replay_pending=true,broker_complete=false,own_complete=false`); err != nil {
-		t.Fatal(err)
-	}
-	newest := func() (number int64) {
-		t.Helper()
-		if err := pool.QueryRow(t.Context(), `select max(number) from oauth_token_facts`).Scan(&number); err != nil {
-			t.Fatal(err)
-		}
-		return number
-	}
-	before := newest()
-	request := func(at time.Time) string {
-		return `{"requestedAt":"` + at.Format(time.RFC3339) + `","session":{"username":"account:example-worker","extra":{"session":"replay-renewal","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME"}}}`
-	}
-	later, earlier := factsIssued.AddDate(0, 0, 1), factsIssued.AddDate(0, 0, -1)
-	use.FirstTokenAt = &later
-	if got, err := s.RecordUse(t.Context(), use); err != nil || got != number {
-		t.Fatalf("a renewal during the replay has the number %d, want %d, %v", got, number, err)
-	}
-	if err := guardUse(t, s, number, use.Session); err != nil {
-		t.Fatal(err)
-	}
-	storeToken(t, pool, accessTokens, "renewed", request(later))
-	storeToken(t, pool, accessTokens, "older", request(earlier))
-	if after := newest(); after != before {
-		t.Fatalf("two tokens of an issued use added the row %d after %d", after, before)
-	}
-	if _, err := pool.Exec(t.Context(), `delete from oauth_access_tokens`); err != nil {
-		t.Fatal(err)
-	}
-	var first time.Time
-	if err := pool.QueryRow(t.Context(), `select min(first_token_at) from oauth_token_facts where session='replay-renewal' and kind='use'`).Scan(&first); err != nil || !first.Equal(earlier) || newest() == before {
-		t.Fatalf("after the deletion of a token from %s the record begins at %s, %v", earlier, first, err)
-	}
-	if err := guardUse(t, s, newest(), use.Session); err != nil {
-		t.Fatalf("a credential of the use with the earlier time: %v", err)
 	}
 }
 

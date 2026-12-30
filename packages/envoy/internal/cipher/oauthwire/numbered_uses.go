@@ -25,6 +25,11 @@ const MaxUseBytes = 4 << 20
 // MaxUseAnswerBytes bounds the body of an answer. The broker reads no larger one.
 const MaxUseAnswerBytes = 16 << 20
 
+// MaxUseNumber bounds the number of each row that a message, an answer or a restore names. A new
+// number is one more than the greatest that either side has named, and nothing lowers that one. So a
+// decoder refuses a greater number, which would leave none for the next row.
+const MaxUseNumber = 1 << 62
+
 // NumberedUsesPath is Dispatch's route for a NumberedUses message.
 const NumberedUsesPath = "/api/v2/access/session-uses"
 
@@ -273,11 +278,11 @@ func (s *SessionUseRestore) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	var input restore
-	if _, err := decodeObject(raw, &input, objectForm{names: []string{"restore", "id", "sessions", "projects", "rules_were_off", "all", "row_rules_since", "broker_newest"}}); err != nil {
+	if _, err := decodeObject(raw, &input, restoreForm); err != nil {
 		return err
 	}
-	if input.BrokerNewest < 0 {
-		return errors.New("session uses: restore broker_newest cannot be negative")
+	if input.BrokerNewest < 0 || input.BrokerNewest > MaxUseNumber {
+		return errors.New("session uses: restore broker_newest is negative or above 2^62")
 	}
 	*s = SessionUseRestore(input)
 	return nil
@@ -288,14 +293,29 @@ type objectForm struct {
 	open                      bool
 }
 
-var brokerForm = objectForm{
-	names:    []string{"number", "kind", "session", "principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "principals", "use_number", "own", "covered_by"},
-	nullable: []string{"principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "use_number", "own"},
-}
+var (
+	brokerForm  = formOf[NumberedUse](false)
+	ownForm     = formOf[OwnSessionUse](false)
+	accountForm = formOf[HistoricalAccount](false)
+	restoreForm = formOf[SessionUseRestore](false)
+	requestForm = formOf[NumberedUses](true)
+	answerForm  = formOf[UseConfirmation](true)
+	sourcesForm = objectForm{names: []string{"kind", "sessions"}, optional: []string{"sessions"}, open: true}
+)
 
-var ownForm = objectForm{
-	names:    []string{"number", "kind", "session", "session_sha256", "person", "projects", "unresolved", "transcript_sources", "registration", "registered_at", "transcript_sources_at"},
-	nullable: []string{"session_sha256", "person", "projects", "transcript_sources", "registration", "registered_at", "transcript_sources_at"},
+func formOf[T any](open bool) objectForm {
+	form := objectForm{open: open}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[T]()) {
+		if field.Anonymous {
+			continue
+		}
+		name := field.Tag.Get("json")
+		form.names = append(form.names, name)
+		if field.Type.Kind() == reflect.Pointer || field.Type == reflect.TypeFor[json.RawMessage]() {
+			form.nullable = append(form.nullable, name)
+		}
+	}
+	return form
 }
 
 func decodeObject(raw []byte, into any, form objectForm) (map[string]json.RawMessage, error) {
@@ -395,7 +415,7 @@ func checkTranscriptSources(raw []byte) error {
 		Kind     string   `json:"kind"`
 		Sessions []string `json:"sessions"`
 	}
-	if _, err := decodeObject(raw, &source, objectForm{names: []string{"kind", "sessions"}, optional: []string{"sessions"}, open: true}); err != nil {
+	if _, err := decodeObject(raw, &source, sourcesForm); err != nil {
 		return err
 	}
 	named := len(source.Sessions) != 0
@@ -417,8 +437,8 @@ func decodeOwn(raw []byte) (OwnSessionUse, error) {
 	if !slices.Contains(OwnUseKinds, own.Kind) {
 		return own, errors.New("session uses: unknown own row kind")
 	}
-	if own.Number <= 0 || (own.Session == "") == (own.SessionSHA256 == nil) || !namesProjects(own.Projects) {
-		return own, errors.New("session uses: own row needs a positive number, one valid identity and no empty project")
+	if !validNumber(own.Number) || (own.Session == "") == (own.SessionSHA256 == nil) || !namesProjects(own.Projects) {
+		return own, errors.New("session uses: own row needs a number from 1 to 2^62, one valid identity and no empty project")
 	}
 	carried := OwnSessionUse{Number: own.Number, Kind: own.Kind, Session: own.Session, TranscriptSources: json.RawMessage("null")}
 	switch own.Kind {
@@ -451,8 +471,8 @@ func decodeBroker(raw []byte) (NumberedUse, error) {
 	if !slices.Contains(UseKinds, use.Kind) {
 		return use, errors.New("session uses: unknown broker row kind")
 	}
-	if use.Number <= 0 || use.Session == "" && use.Kind != DispatchOwnRecord || !namesProjects(use.Projects) {
-		return use, errors.New("session uses: broker row needs a positive number, a valid identity and no empty project")
+	if !validNumber(use.Number) || use.Session == "" && use.Kind != DispatchOwnRecord || !namesProjects(use.Projects) {
+		return use, errors.New("session uses: broker row needs a number from 1 to 2^62, a valid identity and no empty project")
 	}
 	carried := NumberedUse{Number: use.Number, Kind: use.Kind, Session: use.Session, Principals: []string{}, CoveredBy: []int64{}}
 	switch use.Kind {
@@ -500,58 +520,39 @@ func decodeBroker(raw []byte) (NumberedUse, error) {
 	return use, nil
 }
 
-func brokerPage(raw json.RawMessage) ([]NumberedUse, error) {
+func rowPage[T any](raw json.RawMessage, decode func([]byte) (T, error), number func(T) int64) ([]T, error) {
 	var rows []json.RawMessage
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, err
 	}
 	if len(rows) > MaxNumberedUses {
-		return nil, errors.New("session uses: broker page exceeds 500 records")
+		return nil, errors.New("session uses: page exceeds 500 records")
 	}
 	if err := checkListBytes(raw, len(rows)); err != nil {
 		return nil, err
 	}
-	uses := make([]NumberedUse, 0, len(rows))
+	uses := make([]T, 0, len(rows))
 	var previous int64
 	for _, row := range rows {
-		use, err := decodeBroker(row)
+		use, err := decode(row)
 		if err != nil {
 			return nil, err
 		}
-		if use.Number <= previous {
-			return nil, errors.New("session uses: broker page is not ordered")
+		if number(use) <= previous {
+			return nil, errors.New("session uses: page is not ordered")
 		}
-		previous = use.Number
+		previous = number(use)
 		uses = append(uses, use)
 	}
 	return uses, nil
 }
 
+func brokerPage(raw json.RawMessage) ([]NumberedUse, error) {
+	return rowPage(raw, decodeBroker, func(use NumberedUse) int64 { return use.Number })
+}
+
 func ownPage(raw json.RawMessage) ([]OwnSessionUse, error) {
-	var rows []json.RawMessage
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, err
-	}
-	if len(rows) > MaxNumberedUses {
-		return nil, errors.New("session uses: own page exceeds 500 records")
-	}
-	if err := checkListBytes(raw, len(rows)); err != nil {
-		return nil, err
-	}
-	uses := make([]OwnSessionUse, 0, len(rows))
-	var previous int64
-	for _, row := range rows {
-		own, err := decodeOwn(row)
-		if err != nil {
-			return nil, err
-		}
-		if own.Number <= previous {
-			return nil, errors.New("session uses: own page is not ordered")
-		}
-		previous = own.Number
-		uses = append(uses, own)
-	}
-	return uses, nil
+	return rowPage(raw, decodeOwn, func(own OwnSessionUse) int64 { return own.Number })
 }
 
 // DecodeNumberedUses takes a message with every member of NumberedUses, also the nullable ones. It
@@ -562,11 +563,7 @@ func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 	if err := checkTexts(raw); err != nil {
 		return batch, err
 	}
-	members, err := decodeObject(raw, &batch, objectForm{
-		names:    []string{"after", "uses", "broker_newest", "own_newest", "knew_row_rules_since", "knew_effective_on", "seal_cursor", "held_own", "not_held_own", "own_uses", "historical_accounts"},
-		nullable: []string{"knew_row_rules_since", "knew_effective_on"},
-		open:     true,
-	})
+	members, err := decodeObject(raw, &batch, requestForm)
 	if err != nil {
 		return batch, err
 	}
@@ -588,7 +585,7 @@ func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 	batch.HistoricalAccounts = make([]HistoricalAccount, 0, len(accounts))
 	for _, raw := range accounts {
 		var account HistoricalAccount
-		if _, err := decodeObject(raw, &account, objectForm{names: []string{"principal", "projects"}, nullable: []string{"projects"}}); err != nil {
+		if _, err := decodeObject(raw, &account, accountForm); err != nil {
 			return batch, err
 		}
 		if account.Principal == "" {
@@ -596,7 +593,7 @@ func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
 		}
 		batch.HistoricalAccounts = append(batch.HistoricalAccounts, account)
 	}
-	if batch.After < 0 || batch.OwnNewest < 0 || batch.BrokerNewest < batch.After {
+	if batch.After < 0 || batch.BrokerNewest < batch.After || batch.BrokerNewest > MaxUseNumber || batch.OwnNewest < 0 || batch.OwnNewest > MaxUseNumber {
 		return batch, errors.New("session uses: invalid request prefix")
 	}
 	for _, numbers := range [][]int64{batch.HeldOwn, batch.NotHeldOwn} {
@@ -621,11 +618,7 @@ func DecodeUseConfirmation(raw []byte) (UseConfirmation, error) {
 	if err := checkTexts(raw); err != nil {
 		return answer, err
 	}
-	members, err := decodeObject(raw, &answer, objectForm{
-		names:    []string{"confirmed", "reset", "effective_on", "row_rules_since", "own_uses", "own_newest", "broker_uses", "broker_newest", "sessions_to_seal", "seal_cursor", "broker_complete", "own_complete", "seals_complete", "confirmed_own", "missing_own"},
-		nullable: []string{"effective_on", "row_rules_since"},
-		open:     true,
-	})
+	members, err := decodeObject(raw, &answer, answerForm)
 	if err != nil {
 		return answer, err
 	}
@@ -637,7 +630,7 @@ func DecodeUseConfirmation(raw []byte) (UseConfirmation, error) {
 	if err != nil {
 		return answer, err
 	}
-	if len(answer.SessionsToSeal) > MaxNumberedUses || answer.Confirmed < 0 || answer.OwnNewest < 0 || answer.BrokerNewest < answer.Confirmed {
+	if len(answer.SessionsToSeal) > MaxNumberedUses || answer.Confirmed < 0 || answer.BrokerNewest < answer.Confirmed || answer.BrokerNewest > MaxUseNumber || answer.OwnNewest < 0 || answer.OwnNewest > MaxUseNumber {
 		return answer, errors.New("session uses: invalid answer bounds")
 	}
 	if err := checkListBytes(members["sessions_to_seal"], len(answer.SessionsToSeal)); err != nil {
@@ -698,14 +691,18 @@ func (a UseConfirmation) ValidateFor(request NumberedUses) error {
 	return nil
 }
 
+func validNumber(number int64) bool {
+	return number > 0 && number <= MaxUseNumber
+}
+
 func numberList(numbers []int64) error {
 	if len(numbers) > MaxNumberedUses {
 		return errors.New("session uses: identity page exceeds 500 records")
 	}
 	var previous int64
 	for _, number := range numbers {
-		if number <= previous {
-			return errors.New("session uses: identity page is not positive sorted unique")
+		if number <= previous || !validNumber(number) {
+			return errors.New("session uses: identity page is not positive sorted unique, or has a number above 2^62")
 		}
 		previous = number
 	}

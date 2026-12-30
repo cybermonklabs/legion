@@ -5553,7 +5553,7 @@ If the migration can take longer there, run it before you update the component:
 1. Register a copy of the component's task definition for the broker with the new image.
    Leave the `healthCheck` of the broker's container out of the copy, and leave out the Tailscale container if there is one.
 2. Start one task of the copy by itself, not as a service, in the cluster, the subnets and the security group of the broker's service.
-   The broker of the earlier release goes on running beside it, and requests that issue or end a token or a grant wait as step 2 above says.
+   The broker of the earlier release goes on running beside it, and requests that issue or end a token or a grant wait, as step 2 of [Updating to the first release with the record](#updating-to-the-first-release-with-the-record) says.
 3. When the task logs `broker listening`, the migration is done.
    Stop the task and update the component.
 

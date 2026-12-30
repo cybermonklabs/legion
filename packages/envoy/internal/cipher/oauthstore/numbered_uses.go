@@ -535,25 +535,21 @@ func (s *Store) guardUse(ctx context.Context, session string, number int64, star
 	if a.Refused(startupComplete) {
 		return a, ErrUseUnconfirmed
 	}
-	var original oauthwire.NumberedUse
 	var issued bool
-	if err := tx.QueryRow(ctx, `select payload,oauth_use_issued(number) from oauth_token_facts where number=$1 and session=$2 and kind='use'`, number, session).Scan(&original, &issued); err != nil {
+	if err := tx.QueryRow(ctx, `select oauth_use_issued(number) from oauth_token_facts where number=$1 and session=$2 and kind='use'`, number, session).Scan(&issued); err != nil {
 		return a, err
 	}
 	if issued {
 		return a, nil
 	}
-	row := oauthwire.NumberedUse{Session: session, UseNumber: &number}
 	switch {
 	case configured && a.confirmed:
-		row.Kind = oauthwire.IssuedWithYes
+		_, err = appendUses(ctx, tx, oauthwire.NumberedUse{Kind: oauthwire.IssuedWithYes, Session: session, UseNumber: &number})
 	case configured && a.Known:
-		row.Kind, row.CoveredBy = oauthwire.IssuedWithCoverage, a.coveredBy
+		_, err = appendUses(ctx, tx, oauthwire.NumberedUse{Kind: oauthwire.IssuedWithCoverage, Session: session, UseNumber: &number, CoveredBy: a.coveredBy})
 	default:
-		row = original
-		row.Number, row.Kind = 0, oauthwire.IssuedWithoutYes
+		_, err = tx.Exec(ctx, `select append_oauth_use(payload || '{"kind":"issued_without_yes"}') from oauth_token_facts where number=$1`, number)
 	}
-	_, err = appendUses(ctx, tx, row)
 	a.Added = err == nil
 	return a, err
 }

@@ -9,9 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -116,102 +113,35 @@ func TestOriginalBrokerReplayMismatchRollsBackEarlierRowsAndSwitch(t *testing.T)
 	}
 }
 
-func lostUses(t *testing.T, uses int) (restored *oauthstore.Store, pool *pgxpool.Pool, lost []oauthwire.NumberedUse) {
-	t.Helper()
-	before, _ := newStore(t)
-	for i := range uses {
-		if _, err := before.RecordUse(t.Context(), numberedUse("lost-"+strconv.Itoa(i), factsIssued)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for {
-		batch, err := before.UseBatch(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, use := range batch.Request.Uses {
-			if use.Kind == oauthwire.UseRecord {
-				lost = append(lost, use)
-			}
-		}
-		if len(lost) == uses {
-			restored, pool = newStore(t)
-			return restored, pool, lost
-		}
-		if err := before.ConfirmUses(t.Context(), batch, useAnswer(batch, nil)); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func dispatchHolding(batch oauthstore.UseBatch, held []oauthwire.NumberedUse) oauthwire.UseConfirmation {
-	answer := useAnswer(batch, nil)
-	carried := map[int64]bool{}
-	for _, use := range batch.Request.Uses {
-		carried[use.Number] = true
-	}
-	var missing []oauthwire.NumberedUse
-	for _, use := range held {
-		answer.BrokerNewest = max(answer.BrokerNewest, use.Number)
-		if use.Number > batch.Request.After && !carried[use.Number] && (use.Number < answer.Confirmed || use.Number > batch.Request.BrokerNewest && answer.Confirmed == batch.Request.BrokerNewest) {
-			missing = append(missing, use)
-		}
-	}
-	if len(missing) > oauthwire.MaxNumberedUses {
-		missing = missing[:oauthwire.MaxNumberedUses]
-		answer.Reset, answer.Confirmed, answer.BrokerComplete = true, batch.Request.After, false
-	}
-	answer.BrokerUses = missing
-	return answer
-}
-
 func TestARestoredBrokerThatIssuedFirstGetsItsLostRowsBack(t *testing.T) {
 	t.Parallel()
 	for _, uses := range []int{1, 600} {
 		t.Run(strconv.Itoa(uses), func(t *testing.T) {
 			t.Parallel()
-			s, pool, lost := lostUses(t, uses)
-			projects := []string{"ACME"}
-			own := oauthwire.OwnSessionUse{Number: 5, Kind: oauthwire.OwnUseRecord, Session: "told-by-dispatch", Projects: &projects}
-			numbered := oauthwire.NumberedUse{Number: lost[len(lost)-1].Number + 1, Kind: oauthwire.DispatchOwnRecord, Session: own.Session, Own: &own, Principals: []string{}, CoveredBy: []int64{}}
-			held := append(slices.Clone(lost), numbered)
-			fresh, err := s.RecordUse(t.Context(), numberedUse("issued-first", factsIssued))
-			if err != nil {
-				t.Fatal(err)
+			h := newUseHistory(t, 0, oauthwire.MaxNumberedUses, oauthwire.MaxNumberedUses)
+			for i := range uses {
+				_, err := h.s.RecordUse(t.Context(), numberedUse("lost-"+strconv.Itoa(i), factsIssued))
+				h.try("record a use", err)
 			}
-			if fresh <= numbered.Number {
-				t.Fatalf("the new use has the number %d below a lost one, so the test proves nothing", fresh)
+			h.settles()
+			h.dispatch.own[5] = oauthwire.OwnSessionUse{Number: 5, Kind: oauthwire.OwnUseRecord, Session: "told-by-dispatch", Projects: &[]string{"ACME"}, TranscriptSources: json.RawMessage("null")}
+			h.settles()
+			lost := h.dispatch.newest()
+			h.s, h.pool = newStore(t)
+			h.last = ""
+			fresh, err := h.s.RecordUse(t.Context(), numberedUse("issued-first", factsIssued))
+			h.try("record a use after the restore", err)
+			if fresh <= lost {
+				t.Fatalf("the new use has the number %d and the last lost row %d, so the test proves nothing", fresh, lost)
 			}
-			if err := guardUse(t, s, fresh, "issued-first"); err != nil {
-				t.Fatal(err)
-			}
-			complete := false
-			for range 6 {
-				batch, err := s.UseBatch(t.Context())
-				if err != nil {
-					t.Fatal(err)
+			h.try("issue a use after the restore", guardUse(t, h.s, fresh, "issued-first"))
+			h.settles()
+			h.checksRows()
+			for _, use := range h.dispatch.rows {
+				if use.Kind != oauthwire.UseRecord {
+					continue
 				}
-				answer := dispatchHolding(batch, held)
-				if answer.OwnNewest = own.Number; batch.Request.OwnNewest < own.Number {
-					answer.OwnUses = []oauthwire.OwnSessionUse{own}
-				}
-				if err := s.ConfirmUses(t.Context(), batch, answer); err != nil {
-					t.Fatal(err)
-				}
-				if complete = answer.BrokerComplete; complete {
-					break
-				}
-			}
-			batch, err := s.UseBatch(t.Context())
-			if err != nil || !complete || batch.ReplayPending {
-				t.Fatalf("after 6 messages complete=%t, replay pending=%t, %v", complete, batch.ReplayPending, err)
-			}
-			var ownNumbers []int64
-			if err := pool.QueryRow(t.Context(), `select array_agg(number) from oauth_token_facts where kind = 'dispatch_own'`).Scan(&ownNumbers); err != nil || !slices.Equal(ownNumbers, []int64{numbered.Number}) {
-				t.Fatalf("Dispatch's own row stands in the record at %v, %v; want it once, at its number %d of before the restore", ownNumbers, err, numbered.Number)
-			}
-			for _, use := range append(lost, oauthwire.NumberedUse{Number: fresh, Session: "issued-first"}) {
-				if a, err := s.ReadUseAdmission(t.Context(), use.Session, use.Number); err != nil || !a.Known || !a.Sealed {
+				if a, err := h.s.ReadUseAdmission(t.Context(), use.Session, use.Number); err != nil || !a.Known || !a.Sealed {
 					t.Fatalf("the use %d of %s after the exchange: %+v, %v; want it confirmed and its session sealed", use.Number, use.Session, a, err)
 				}
 			}

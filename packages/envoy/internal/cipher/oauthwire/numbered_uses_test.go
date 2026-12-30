@@ -2,6 +2,7 @@ package oauthwire_test
 
 import (
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,9 @@ import (
 
 const wholeUseAnswer = `{"confirmed":0,"reset":false,"effective_on":null,"row_rules_since":null,"own_uses":[],"own_newest":0,"broker_uses":[],"broker_newest":0,"sessions_to_seal":[],"seal_cursor":"","broker_complete":true,"own_complete":true,"seals_complete":true,"confirmed_own":[],"missing_own":[]}`
 const wholeUseRequest = `{"after":0,"uses":[],"broker_newest":0,"own_newest":0,"knew_row_rules_since":null,"knew_effective_on":null,"seal_cursor":"","held_own":[],"not_held_own":[],"own_uses":[],"historical_accounts":[]}`
+const wholeUseRestore = `{"restore":"TEXT","id":"page","sessions":[],"projects":[],"rules_were_off":false,"all":false,"row_rules_since":"on","broker_newest":0}`
+const ownUseRow = `{"number":N,"kind":"use","session":"s","session_sha256":null,"person":null,"projects":null,"unresolved":false,"transcript_sources":null,"registration":null,"registered_at":null,"transcript_sources_at":null}`
+const sealedRow = `{"number":N,"kind":"sealed","session":"s","principal":null,"person":null,"service":null,"held_for":null,"project_scope":null,"projects":null,"first_token_at":null,"principals":[],"use_number":null,"own":null,"covered_by":[]}`
 
 func TestUseConfirmationRequiresEveryFieldAndAWholeAnswer(t *testing.T) {
 	t.Parallel()
@@ -230,9 +234,53 @@ func TestARowThatNamesAnEmptyProjectIsRefused(t *testing.T) {
 	}
 }
 
+func TestTheNumbersOfAPageRise(t *testing.T) {
+	t.Parallel()
+	for member, row := range map[string]string{"own_uses": ownUseRow, "broker_uses": sealedRow} {
+		for numbers, accepted := range map[[2]string]bool{{"1", "2"}: true, {"2", "1"}: false, {"1", "1"}: false} {
+			page := strings.Replace(row, "N", numbers[0], 1) + "," + strings.Replace(row, "N", numbers[1], 1)
+			if _, err := oauthwire.DecodeUseConfirmation([]byte(strings.Replace(wholeUseAnswer, `"`+member+`":[]`, `"`+member+`":[`+page+`]`, 1))); (err == nil) != accepted {
+				t.Errorf("%s with the numbers %q: %v, want accepted %t", member, numbers, err, accepted)
+			}
+		}
+	}
+}
+
+func TestANumberThatLeavesNoneForTheNextRowIsRefused(t *testing.T) {
+	t.Parallel()
+	const wrapped = `{"number":1,"kind":"dispatch_own","session":"s","principal":null,"person":null,"service":null,"held_for":null,"project_scope":null,"projects":null,"first_token_at":null,"principals":[],"use_number":null,"own":` + ownUseRow + `,"covered_by":[]}`
+	answer := func(raw []byte) error { _, err := oauthwire.DecodeUseConfirmation(raw); return err }
+	request := func(raw []byte) error { _, err := oauthwire.DecodeNumberedUses(raw); return err }
+	restore := func(raw []byte) error { return json.Unmarshal(raw, new(oauthwire.SessionUseRestore)) }
+	for _, c := range []struct {
+		name, whole, member, value string
+		decode                     func([]byte) error
+	}{
+		{"the answer", wholeUseAnswer, `"broker_newest":0`, `"broker_newest":N`, answer},
+		{"the answer", wholeUseAnswer, `"own_newest":0`, `"own_newest":N`, answer},
+		{"the answer", wholeUseAnswer, `"broker_uses":[]`, `"broker_uses":[` + sealedRow + `]`, answer},
+		{"the answer", wholeUseAnswer, `"broker_uses":[]`, `"broker_uses":[` + wrapped + `]`, answer},
+		{"the answer", wholeUseAnswer, `"own_uses":[]`, `"own_uses":[` + ownUseRow + `]`, answer},
+		{"the answer", wholeUseAnswer, `"confirmed_own":[]`, `"confirmed_own":[N]`, answer},
+		{"the answer", wholeUseAnswer, `"missing_own":[]`, `"missing_own":[N]`, answer},
+		{"the message", wholeUseRequest, `"broker_newest":0`, `"broker_newest":N`, request},
+		{"the message", wholeUseRequest, `"own_newest":0`, `"own_newest":N`, request},
+		{"the message", wholeUseRequest, `"own_uses":[]`, `"own_uses":[` + ownUseRow + `]`, request},
+		{"the message", wholeUseRequest, `"held_own":[]`, `"held_own":[N]`, request},
+		{"the message", wholeUseRequest, `"not_held_own":[]`, `"not_held_own":[N]`, request},
+		{"the restore", wholeUseRestore, `"broker_newest":0`, `"broker_newest":N`, restore},
+	} {
+		for number, accepted := range map[int64]bool{oauthwire.MaxUseNumber: true, oauthwire.MaxUseNumber + 1: false, math.MaxInt64: false} {
+			value := strings.Replace(c.value, "N", strconv.FormatInt(number, 10), 1)
+			if err := c.decode([]byte(strings.Replace(c.whole, c.member, value, 1))); (err == nil) != accepted {
+				t.Errorf("%s with %s: %v, want accepted %t", c.name, value, err, accepted)
+			}
+		}
+	}
+}
+
 func TestATextThatNoDatabaseCanStoreIsRefused(t *testing.T) {
 	t.Parallel()
-	const restore = `{"restore":"TEXT","id":"page","sessions":[],"projects":[],"rules_were_off":false,"all":false,"row_rules_since":"on","broker_newest":0}`
 	decoders := []struct {
 		name   string
 		decode func(text string) error
@@ -250,7 +298,7 @@ func TestATextThatNoDatabaseCanStoreIsRefused(t *testing.T) {
 			return err
 		}},
 		{"the name of a restore", func(text string) error {
-			return json.Unmarshal([]byte(strings.Replace(restore, "TEXT", text, 1)), new(oauthwire.SessionUseRestore))
+			return json.Unmarshal([]byte(strings.Replace(wholeUseRestore, "TEXT", text, 1)), new(oauthwire.SessionUseRestore))
 		}},
 	}
 	for text, accepted := range map[string]bool{

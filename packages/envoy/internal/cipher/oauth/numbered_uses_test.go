@@ -364,52 +364,63 @@ func withParameter(t *testing.T, dsn, name, value string) string {
 
 func TestACredentialThatAddsNoRowWakesNoSender(t *testing.T) {
 	t.Parallel()
-	h := newUsesHTTP(t)
-	f := usesFixture(t, h)
-	f.registers(t, account, "renewing-pod", "renewing-session")
-	if status, body := f.podAsks(t, account, "renewing-pod", "renewing-session"); status != http.StatusOK {
-		t.Fatalf("the first credential = %d %v", status, body)
-	}
-	f.sendsUses(t)
-	clk := clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
-	broker := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
-		c.Exchange, c.Uses = f.config, h.settings(t)
-		c.Uses.Clock = clk
-	})
-	asks := func(uid, session string) {
-		t.Helper()
-		form := exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, session)
-		if status, _, body := broker.post(t, "/token", form, newKey(t)); status != http.StatusOK {
-			t.Fatalf("a credential of %s = %d %v", session, status, body)
-		}
-	}
-	for range 3 {
-		asks("renewing-pod", "renewing-session")
-	}
-	before := len(h.messages())
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	ended := make(chan struct{})
-	go func() { defer close(ended); broker.provider.RunSessionUses(ctx) }()
-	clk.AwaitArmedAt(t, "the sender's next interval", clk.Now().Add(5*time.Second))
-	f.registers(t, account, "new-pod", "new-session")
-	asks("new-pod", "new-session")
-	empty := 0
-	testwait.Until(t, "the message with the new use", func() (sent int, told bool) {
-		messages := h.messages()[before:]
-		empty = 0
-		for _, message := range messages {
-			if len(message.Uses) == 0 {
-				empty++
+	for _, c := range []struct {
+		name      string
+		confirmed bool
+		empty     int
+	}{{"a renewal of a confirmed use", true, 1}, {"a renewal of an unconfirmed use with the rules off", false, 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newUsesHTTP(t)
+			f := usesFixture(t, h)
+			f.registers(t, account, "renewing-pod", "renewing-session")
+			if status, body := f.podAsks(t, account, "renewing-pod", "renewing-session"); status != http.StatusOK {
+				t.Fatalf("the first credential = %d %v", status, body)
 			}
-			told = told || slices.ContainsFunc(message.Uses, func(use oauthwire.NumberedUse) bool { return use.Session == "new-session" })
-		}
-		return len(messages), told
-	})
-	cancel()
-	testwait.Receive(t, "the sender's end", ended)
-	if empty != 1 {
-		t.Errorf("the sender sent %d messages without a row, want the one of its start alone: a renewal has nothing to tell", empty)
+			if c.confirmed {
+				f.sendsUses(t)
+			}
+			clk := clocktest.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+			broker := newFixtureOn(t, f.dsn, func(config *oauth.Config) {
+				config.Exchange, config.Uses = f.config, h.settings(t)
+				config.Uses.Clock = clk
+			})
+			asks := func(uid, session string) {
+				t.Helper()
+				form := exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, session)
+				if status, _, body := broker.post(t, "/token", form, newKey(t)); status != http.StatusOK {
+					t.Fatalf("a credential of %s = %d %v", session, status, body)
+				}
+			}
+			for range 3 {
+				asks("renewing-pod", "renewing-session")
+			}
+			before := len(h.messages())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ended := make(chan struct{})
+			go func() { defer close(ended); broker.provider.RunSessionUses(ctx) }()
+			clk.AwaitArmedAt(t, "the sender's next interval", clk.Now().Add(5*time.Second))
+			f.registers(t, account, "new-pod", "new-session")
+			asks("new-pod", "new-session")
+			empty := 0
+			testwait.Until(t, "the message with the new use", func() (sent int, told bool) {
+				messages := h.messages()[before:]
+				empty = 0
+				for _, message := range messages {
+					if len(message.Uses) == 0 {
+						empty++
+					}
+					told = told || slices.ContainsFunc(message.Uses, func(use oauthwire.NumberedUse) bool { return use.Session == "new-session" })
+				}
+				return len(messages), told
+			})
+			cancel()
+			testwait.Receive(t, "the sender's end", ended)
+			if empty != c.empty {
+				t.Errorf("the sender sent %d messages without a row, want the %d of its start alone: a renewal has nothing to tell", empty, c.empty)
+			}
+		})
 	}
 }
 
