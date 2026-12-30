@@ -24,6 +24,7 @@ func TestChildReopenAuthorityUsesStoredAncestorProjects(t *testing.T) {
 		{"v2 patch", http.MethodPatch, "/api/v2/issues/PUB-1", false},
 		{"v1 status change", http.MethodPost, "/api/v1/issues/PUB-1/status-change", false},
 		{"v2 cascade", http.MethodPatch, "/api/v2/issues/PUB-1", true},
+		{"v2 state", http.MethodPut, "/api/v2/issues/PUB-1/state", false},
 	} {
 		for _, governed := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/governed=%t", route.name, governed), func(t *testing.T) {
@@ -38,7 +39,11 @@ func TestChildReopenAuthorityUsesStoredAncestorProjects(t *testing.T) {
 				mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{ParentStatusRuleProjects: []string{"PRIV"}})
 				apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
 				token := testserver.PersonalTokenOwnedBy(t, database, "bob")
-				body := map[string]any{"status": "todo", "actor": apitest.SessionActor()}
+				field := "status"
+				if route.name == "v2 state" {
+					field = "state"
+				}
+				body := map[string]any{field: "todo", "actor": apitest.SessionActor()}
 				if route.cascade {
 					body["include_children"] = true
 				}
@@ -49,7 +54,7 @@ func TestChildReopenAuthorityUsesStoredAncestorProjects(t *testing.T) {
 					if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
 						t.Fatal("refused agent reopen changed the child or its events")
 					}
-					person := testserver.IssueWriteRequest(t, mounted, "alice", route.method, route.path, map[string]any{"status": "todo"})
+					person := testserver.IssueWriteRequest(t, mounted, "alice", route.method, route.path, map[string]any{field: "todo"})
 					apitest.RequireTaken(t, "person retains authority to reopen through hidden ancestors", person, http.StatusOK)
 					if apitest.CountRows(t, database, `select count(*) from issues where key = $1 and status = 'in_progress' and closed_at is null`, parent) != 1 {
 						t.Fatal("person's reopen failed to reopen the governed ancestor")
@@ -63,7 +68,7 @@ func TestChildReopenAuthorityUsesStoredAncestorProjects(t *testing.T) {
 }
 
 func TestStatusChangeCommentsUseStoredIssueProjects(t *testing.T) {
-	for _, operation := range []string{"cascade", "unlink", "reopen", "repair"} {
+	for _, operation := range []string{"cascade", "unlink", "state", "reopen", "repair"} {
 		for _, sameProject := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/same-project=%t", operation, sameProject), func(t *testing.T) {
 				database := storetest.Open(t)
@@ -90,6 +95,9 @@ func TestStatusChangeCommentsUseStoredIssueProjects(t *testing.T) {
 					}
 					response := testserver.IssueWriteRequest(t, mounted, "alice", http.MethodPost, "/api/v1/issues/"+parent+"/status-change", body)
 					apitest.RequireTaken(t, "status change across a stored-project mismatch", response, http.StatusOK)
+				case "state":
+					response := testserver.IssueWriteRequest(t, mounted, "alice", http.MethodPut, "/api/v2/issues/"+parent+"/state", map[string]any{"state": "todo", "include_children": true, "reason": "Both start."})
+					apitest.RequireTaken(t, "state written across a stored-project mismatch", response, http.StatusOK)
 				case "reopen":
 					response := testserver.IssueWriteRequest(t, mounted, "alice", http.MethodPatch, "/api/v2/issues/PUB-1", map[string]any{"status": "todo"})
 					apitest.RequireTaken(t, "reopen the governed ancestor", response, http.StatusOK)
@@ -113,7 +121,7 @@ func TestStatusChangeCommentsUseStoredIssueProjects(t *testing.T) {
 				if parentComments == "" || strings.Contains(parentComments, "PUB-1") != sameProject {
 					t.Fatalf("parent comment used the child's prefix: %s", parentComments)
 				}
-				if operation == "cascade" || operation == "unlink" {
+				if operation == "cascade" || operation == "unlink" || operation == "state" {
 					if childComments == "" || strings.Contains(childComments, parent) != sameProject {
 						t.Fatalf("child comment used the parent's prefix: %s", childComments)
 					}

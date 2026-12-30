@@ -103,6 +103,7 @@ func TestARepeatedWriteNamesNoRecipientOfAParentThatBecameHidden(t *testing.T) {
 		"a v1 patch":         {http.MethodPatch, "/api/v1/issues/PUB-1", todo},
 		"a v2 patch":         {http.MethodPatch, "/api/v2/issues/PUB-1", todo},
 		"a v1 status change": {http.MethodPost, "/api/v1/issues/PUB-1/status-change", todo},
+		"a v2 state":         {http.MethodPut, "/api/v2/issues/PUB-1/state", map[string]any{"state": "todo", "reason": "It starts."}},
 		"a v2 status write": {http.MethodPost, "/api/v2/issues/PUB-1/status-writes",
 			map[string]any{"status": "todo", "expected_sequence": 0, "write_id": "414bdba8-1111-4111-8111-111111111111"}},
 	} {

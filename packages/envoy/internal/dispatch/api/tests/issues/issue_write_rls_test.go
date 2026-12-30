@@ -141,6 +141,7 @@ func TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS(t *testing.T) {
 		{http.MethodPatch, "/api/v1/issues/{key}", map[string]any{"title": "Visible renamed work"}, map[string]any{"title": "", "priority": 9}},
 		{http.MethodPatch, "/api/v2/issues/{key}", map[string]any{"status": "todo"}, map[string]any{"status": "not-a-status"}},
 		{http.MethodPost, "/api/v1/issues/{key}/status-change", map[string]any{"status": "todo"}, map[string]any{"status": "not-a-status", "include_children": true, "unlink_children": true}},
+		{http.MethodPut, "/api/v2/issues/{key}/state", map[string]any{"state": "todo", "reason": "It starts."}, map[string]any{"state": "todo", "include_children": true, "unlink_children": true}},
 		{http.MethodPost, "/api/v2/issues/{key}/status-writes", map[string]any{"status": "todo", "expected_sequence": 0, "write_id": "414bdba8-1111-4111-8111-111111111111"}, map[string]any{"status": "not-a-status", "write_id": "invalid"}},
 		{http.MethodPost, "/api/v1/issues/{key}/claim", map[string]any{}, map[string]any{"force": "invalid"}},
 		{http.MethodDelete, "/api/v1/issues/{key}/claim", map[string]any{}, map[string]any{"actor": "invalid"}},
@@ -304,6 +305,7 @@ func TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain(t *testing.T) {
 						body                map[string]any
 					}{
 						{http.MethodPatch, "/api/v1/issues/PUB-1", "issue.updated", map[string]any{"title": "Renamed visible issue"}},
+						{http.MethodPut, "/api/v2/issues/PUB-1/state", "issue.updated", map[string]any{"state": "backlog", "reason": "It waits."}},
 						{http.MethodPost, "/api/v1/issues/PUB-1/claim", "issue.claimed", map[string]any{}},
 						{http.MethodDelete, "/api/v1/issues/PUB-1/claim", "issue.released", map[string]any{}},
 						{http.MethodPut, "/api/v2/issues/PUB-1/claim", "issue.claimed", map[string]any{}},
@@ -315,6 +317,9 @@ func TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain(t *testing.T) {
 							t.Errorf("write answer exposes hidden ancestry: %s", response.Body)
 						}
 						issue := apitest.DecodeBody[model.Issue](t, response)
+						if strings.HasSuffix(call.path, "/state") {
+							issue = apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response).Issue
+						}
 						if !authorized && (issue.Parent != nil || issue.PriorityFrom != nil) {
 							t.Errorf("write answer disclosed hidden parent or priority source: %s", response.Body)
 						}
@@ -446,20 +451,31 @@ func TestIssueWriteOwnerRulesAreRequired(t *testing.T) {
 	}
 }
 
+type cascadeWrite struct{ method, path, field string }
+
+func (write cascadeWrite) body(status string, more map[string]any) map[string]any {
+	body := map[string]any{write.field: status}
+	maps.Copy(body, more)
+	return body
+}
+
+var cascadeWrites = map[string]cascadeWrite{
+	"v1 status change": {http.MethodPost, "/api/v1/issues/PUB-1/status-change", "status"},
+	"v2 patch":         {http.MethodPatch, "/api/v2/issues/PUB-1", "status"},
+	"v2 state":         {http.MethodPut, "/api/v2/issues/PUB-1/state", "state"},
+}
+
 func TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer(t *testing.T) {
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
+	for name, write := range cascadeWrites {
+		t.Run(name, func(t *testing.T) {
 			database := storetest.Open(t)
 			apitest.SeedIssueWriteProjects(t, database)
 			mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
 			apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", new(1))
 			apitest.SeedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
 			apitest.SeedExec(t, database, "seed dependency carried by recovery", `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PRIV-1')`)
-			path, method := "/api/v1/issues/PUB-1/status-change", http.MethodPost
-			if version == "v2" {
-				path, method = "/api/v2/issues/PUB-1", http.MethodPatch
-			}
-			body := map[string]any{"status": "todo", "include_children": true, "expected_sequence": 0}
+			path, method := write.path, write.method
+			body := write.body("todo", map[string]any{"include_children": true, "expected_sequence": 0})
 			const key = "status-recovery-under-current-viewer"
 			send := func() *httptest.ResponseRecorder {
 				request := apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), "bob")
@@ -504,8 +520,8 @@ func TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer(t *testing.
 }
 
 func TestStatusChangeConflictsAndCascadesProjectHiddenBranches(t *testing.T) {
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
+	for name, write := range cascadeWrites {
+		t.Run(name, func(t *testing.T) {
 			database := storetest.Open(t)
 			apitest.SeedIssueWriteProjects(t, database)
 			mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{ParentStatusRuleProjects: []string{"PUB", "PRIV"}})
@@ -513,22 +529,19 @@ func TestStatusChangeConflictsAndCascadesProjectHiddenBranches(t *testing.T) {
 			apitest.SeedIssueWriteRow(t, database, "PRIV-1", "PUB-1", "triage", "B", nil)
 			apitest.SeedIssueWriteRow(t, database, "PUB-2", "PRIV-1", "triage", "C", nil)
 			apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
-			path, method := "/api/v1/issues/PUB-1/status-change", http.MethodPost
-			if version == "v2" {
-				path, method = "/api/v2/issues/PUB-1", http.MethodPatch
-			}
-			refused := testserver.IssueWriteRequest(t, mounted, "bob", method, path, map[string]any{"status": "done", "dry_run": true})
+			path, method := write.path, write.method
+			refused := testserver.IssueWriteRequest(t, mounted, "bob", method, path, write.body("done", map[string]any{"dry_run": true}))
 			apitest.RequireTaken(t, "refuse close above hidden open child", refused, http.StatusConflict)
 			body := apitest.DecodeBody[core.StatusChangeConflictForTest](t, refused)
 			if body.Code != "PARENT_STATUS_CONFLICT" || len(body.Issues) != 0 || strings.Contains(refused.Body.String(), "PRIV-1") || strings.Contains(refused.Body.String(), "PUB-2") {
 				t.Fatalf("status conflict exposed hidden branch: %s", refused.Body)
 			}
-			inside := testserver.IssueWriteRequest(t, mounted, "alice", method, path, map[string]any{"status": "done", "dry_run": true})
+			inside := testserver.IssueWriteRequest(t, mounted, "alice", method, path, write.body("done", map[string]any{"dry_run": true}))
 			apitest.RequireTaken(t, "authorized close conflict", inside, http.StatusConflict)
 			if !strings.Contains(inside.Body.String(), "PRIV-1") {
 				t.Fatalf("authorized conflict lost child: %s", inside.Body)
 			}
-			changed := testserver.IssueWriteRequest(t, mounted, "bob", method, path, map[string]any{"status": "todo", "include_children": true})
+			changed := testserver.IssueWriteRequest(t, mounted, "bob", method, path, write.body("todo", map[string]any{"include_children": true}))
 			apitest.RequireTaken(t, "cascade above hidden branch", changed, http.StatusOK)
 			if strings.Contains(changed.Body.String(), "PRIV-1") || strings.Contains(changed.Body.String(), "PUB-2") {
 				t.Fatalf("cascade exposed skipped branch: %s", changed.Body)

@@ -70,7 +70,7 @@ func listedFirstPlanDrives(tour *testserver.RouteTour) []compatibilityDrive {
 }
 
 const (
-	listedWriteParts  = 12
+	listedWriteParts  = 18
 	listedWritePrefix = "TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart"
 )
 
@@ -82,7 +82,7 @@ var listedWritesTaken = map[string][]string{
 		"POST /api/v1/issues/{key}/messages", "POST /api/v2/issues/{key}/messages",
 		"POST /api/v1/issues/{key}/results", "POST /api/v2/issues/{key}/results",
 		"POST /api/v1/issues/{key}/results/dry-run", "POST /api/v2/issues/{key}/results/dry-run",
-		"POST /api/v1/issues/{key}/status-change",
+		"POST /api/v1/issues/{key}/status-change", "PUT /api/v2/issues/{key}/state",
 		"POST /api/v1/issues/{key}/status-writes", "POST /api/v2/issues/{key}/status-writes",
 	},
 	listedByDaemon: {
@@ -144,6 +144,30 @@ func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart11(t *testin
 
 func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart12(t *testing.T) {
 	requireListedWrites(t, 11)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart13(t *testing.T) {
+	requireListedWrites(t, 12)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart14(t *testing.T) {
+	requireListedWrites(t, 13)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart15(t *testing.T) {
+	requireListedWrites(t, 14)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart16(t *testing.T) {
+	requireListedWrites(t, 15)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart17(t *testing.T) {
+	requireListedWrites(t, 16)
+}
+
+func TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart18(t *testing.T) {
+	requireListedWrites(t, 17)
 }
 
 func requireListedWrites(t *testing.T, part int) {

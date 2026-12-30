@@ -144,10 +144,10 @@ func twinCases() []twinCase {
 			}, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "external": "acme/widgets#8"}}}, []int{200}, "", ""},
 			twinCase{"B2", version + " PATCH of a rank beside a hidden blocker", ordered, patch(map[string]any{"rank": map[string]string{"before": "PUB-2"}}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
 			twinCase{"B2", version + " POST that waits for an issue behind a hidden one", ordered, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "New work", "force": true, "priority": 2, "parent": "PUB-2", "labels": []string{"legion"}, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
-			twinCase{"B3", version + " PATCH that parks a team over a hidden child", team, patch(map[string]any{"status": "backlog"}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
-			twinCase{"B3", version + " PATCH that takes the legion label off over a hidden child", team, patch(map[string]any{"labels": []string{}}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
-			twinCase{"B4", version + " PATCH that closes what a hidden issue waits for", held, patch(map[string]any{"status": "done"}), []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
-			twinCase{"B4", version + " PATCH that closes and opens it again", held, append(patch(map[string]any{"status": "done"}), patch(map[string]any{"status": "in_progress"})...), []int{200, 200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
+			twinCase{"B3 " + version, version + " PATCH that parks a team over a hidden child", team, patch(map[string]any{"status": "backlog"}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
+			twinCase{"B3 " + version, version + " PATCH that takes the legion label off over a hidden child", team, patch(map[string]any{"labels": []string{}}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
+			twinCase{"B4 " + version, version + " PATCH that closes what a hidden issue waits for", held, patch(map[string]any{"status": "done"}), []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
+			twinCase{"B4 " + version, version + " PATCH that closes and opens it again", held, append(patch(map[string]any{"status": "done"}), patch(map[string]any{"status": "in_progress"})...), []int{200, 200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
 		)
 		for _, ref := range []string{"acme/widgets#7", "ACME/Widgets#7", "https://github.com/acme/widgets/pull/7"} {
 			cases = append(cases, twinCase{"B10", version + " POST that imports what a hidden issue holds, as " + ref, func(t *testing.T, d *store.Store) {
@@ -157,19 +157,23 @@ func twinCases() []twinCase {
 		}
 	}
 	write := func(route, status string) twinCall {
+		if route == "state" {
+			return twinCall{http.MethodPut, "/api/v2/issues/PUB-1/state", map[string]any{"state": status, "reason": "a reason"}}
+		}
 		if route == "status-writes" {
 			return twinCall{http.MethodPost, "/api/v2/issues/PUB-1/status-writes", map[string]any{"status": status, "reason": "a reason", "expected_sequence": 0, "write_id": twinID}}
 		}
 		return twinCall{http.MethodPost, "/api/v1/issues/PUB-1/status-change", map[string]any{"status": status, "reason": "a reason"}}
 	}
-	for route, version := range map[string]string{"status-change": "v1", "status-writes": "v2"} {
+	for route, version := range map[string]string{"status-change": "v1", "status-writes": "v2", "state": "v2"} {
 		cases = append(cases,
 			twinCase{"B1 " + version, route + " of an issue with a hidden open blocker", waits("in_progress"), []twinCall{write(route, "in_progress")}, []int{200}, "events", `"unmet_blockers": \[[^\]]*"PRIV-1"`},
-			twinCase{"B3", route + " that parks a team over a hidden child", team, []twinCall{write(route, "backlog")}, []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
-			twinCase{"B4", route + " that closes what a hidden issue waits for", held, []twinCall{write(route, "done")}, []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
+			twinCase{"B3 " + version, route + " that parks a team over a hidden child", team, []twinCall{write(route, "backlog")}, []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
+			twinCase{"B4 " + version, route + " that closes what a hidden issue waits for", held, []twinCall{write(route, "done")}, []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
 		)
 	}
-	return cases
+	return append(cases,
+		twinCase{"B4 v2", "state that closes, with no reason, what a hidden issue waits for", held, []twinCall{{http.MethodPut, "/api/v2/issues/PUB-1/state", map[string]any{"state": "done"}}}, []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`})
 }
 func TestAnOutsidersIssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForAFullViewer(t, "B1 v1") }
 
@@ -177,9 +181,13 @@ func TestAnOutsidersV2IssueWriteRecordsEveryBlocker(t *testing.T) { storesAsForA
 
 func TestAnOutsidersIssueWriteMovesEveryRankOrder(t *testing.T) { storesAsForAFullViewer(t, "B2") }
 
-func TestAnOutsidersStopReachesEveryIssueBelow(t *testing.T) { storesAsForAFullViewer(t, "B3") }
+func TestAnOutsidersStopReachesEveryIssueBelow(t *testing.T) { storesAsForAFullViewer(t, "B3 v1") }
 
-func TestAnOutsidersCloseWakesEveryWaitingIssue(t *testing.T) { storesAsForAFullViewer(t, "B4") }
+func TestAnOutsidersV2StopReachesEveryIssueBelow(t *testing.T) { storesAsForAFullViewer(t, "B3 v2") }
+
+func TestAnOutsidersCloseWakesEveryWaitingIssue(t *testing.T) { storesAsForAFullViewer(t, "B4 v1") }
+
+func TestAnOutsidersV2CloseWakesEveryWaitingIssue(t *testing.T) { storesAsForAFullViewer(t, "B4 v2") }
 
 func TestAnOutsidersImportFindsEveryHolder(t *testing.T) { storesAsForAFullViewer(t, "B10") }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -42,6 +43,29 @@ func TestANewTitleShowsNoSignOfItsOnlyHiddenReference(t *testing.T) {
 			references, named := newest.Payload["references_changed"]
 			if want := person == "alice" && key != "PUB-3"; newest.Type != "issue.updated" || named != want {
 				t.Errorf("%s reads the %s of an issue with %s with references_changed %s, present %t, want %t", person, newest.Type, holds, references, named, want)
+			}
+		}
+	}
+}
+
+func TestTheEventsOfAPlanLeaveOutAHiddenIssueThatItNeeds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	apitest.SeedIssueWriteProjects(t, database)
+	apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
+	apitest.SeedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
+	mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
+	testserver.CreateIssueDocument(t, mounted.Handler, "PRIV-1", "plan.md", ":::plan_task{#first}\nBuild the parser.\n:::\n")
+	testserver.CreateIssueDocument(t, mounted.Handler, "PUB-1", "plan.md",
+		":::plan_task{#second needs=\"dispatch://PRIV-1/artifact/plan-md#b-first\"}\nUse the parser.\n:::\n")
+	apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
+	for _, path := range []string{"/api/v1/issues/PUB-1/events", "/api/v2/issues/PUB-1/events", "/api/v2/events"} {
+		for person, sees := range map[string]bool{"alice": true, "bob": false} {
+			response := testserver.IssueWriteRequest(t, mounted, person, http.MethodGet, path, nil)
+			apitest.RequireTaken(t, "read "+path+" as "+person, response, http.StatusOK)
+			body := response.Body.String()
+			if !strings.Contains(body, "artifact.created") || strings.Contains(body, "PRIV-1") != sees {
+				t.Errorf("%s reads at %s an event of the plan that names the hidden issue: %t, want %t: %s", person, path, !sees, sees, body)
 			}
 		}
 	}
