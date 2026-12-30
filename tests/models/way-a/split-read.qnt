@@ -2312,7 +2312,7 @@ module wayAReadService {
     rsListsPassed(profile).then(rsNextForBoth("B")).then(wk("r1")).then(logCut(2)).then(publish("A"))
   action rsNextRound(profile: str): bool = rsPlaceTakenAnew(profile).then(rsNextForBoth("B"))
   run rsPlaceShowsLossCaseTest =
-    rsPlaceTakenAnew("listLoss").expect(AtLeastOnce and not(heldOrTold(3)) and rsPlaceLost and bkt.pseq == 3
+    rsPlaceTakenAnew("listLoss").expect(AtLeastOnce and not(heldOrTold(3)) and rsPlaceTaken and bkt.pseq == 3
       and not(bkt.sign))
   run rsLookFindsLossCaseTest =
     rsNextRound("listLoss").then(wk("r1"))

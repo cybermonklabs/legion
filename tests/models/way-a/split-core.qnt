@@ -432,6 +432,7 @@ module wayA {
 
 
 
+
   type RSJudge = {
     backward: bool, wrongContext: bool, earlyOwn: bool, stranded: bool, expiredUntold: bool, lossUntold: bool,
     leaked: bool, givenMoved: bool, lostGap: bool, losses: Set[(str, str, int)], confirmed: Set[RSTold],
@@ -1847,7 +1848,7 @@ module wayA {
 
   def rsReadOther(me: Rep, n: int): bool =
     me.read.keys().contains(n) and n >= log.first and (n > log.last or ent(n).uid != me.read.get(n))
-  def rsPlaceLost: bool =
+  def rsPlaceTaken: bool =
     rsDuty and bkt.plog == log.id and bkt.owner != "" and rsReadOther(nodes.get(bkt.owner), bkt.pseq)
 
 
@@ -5222,7 +5223,7 @@ module wayA {
 
 
 
-  def rsLossShown(q: int): bool = rsDuty and rs.cutTo >= 0 and q > rs.cutTo and (rsPlaceLost or bkt.sign)
+  def rsLossShown(q: int): bool = rsDuty and rs.cutTo >= 0 and q > rs.cutTo and (rsPlaceTaken or bkt.sign)
 
 
 
@@ -5510,7 +5511,8 @@ module wayA {
   val RSSignHoldsPlace: bool = not(rsDuty and bkt.sign and ghost.signPlace >= 0) or bkt.pseq == ghost.signPlace
 
   val RSLookToldOnce: bool = not(rsg.lookUntold)
-  val rsListChecks: bool = RSSignHoldsPlace and RSLookToldOnce and RSOneDraw and RSLostStart and RSGivenMovesOn and RSRowLossTold and RSListKeepsAnswered
+  val rsListChecks: bool = RSSignHoldsPlace and RSLookToldOnce and RSOneDraw and RSLostStart and RSGivenMovesOn
+    and RSRowLossTold and RSListKeepsAnswered
     and RSListGapWithBase and RSWholeGapBeforeClear and RSHostSavesListAndGap and RSHandoverKeepsTime
     and RSWholeUndoesNothing and RSLastWriteWhileOwed and RSPresenceBeforeList and RSPresenceOnlyToStore
     and RSEndIsFirstWriting
@@ -5822,7 +5824,7 @@ module wayARuns {
   action writesAll(r: str): bool =
     if (MODE == "batch") writeKeys(r) else rowOr(r, "s1").then(rowOr(r, "s2")).then(mOr(r)).then(placeOr(r))
   action rsLookOr(r: str): bool =
-    if (owns(r) and (rsPlaceLost or not(nodes.get(r).looked))) rsLookAgain(r) else unchangedAll
+    if (owns(r) and (rsPlaceTaken or not(nodes.get(r).looked))) rsLookAgain(r) else unchangedAll
   action wk(r: str): bool =
     if (not(rsDuty)) writesAll(r) else rsLookOr(r).then(if (bkt.sign) unchangedAll else writesAll(r))
 
