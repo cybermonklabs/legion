@@ -417,6 +417,9 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 		wants = append(wants, turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]})
 	}
 	slices.SortStableFunc(wants, func(a, b turnWant) int {
+		if !a.lock.ofOwner() && !b.lock.ofOwner() {
+			return cmp.Compare(a.lock.name(), b.lock.name())
+		}
 		if a.rank != b.rank || !a.lock.ofOwner() {
 			return cmp.Compare(a.rank, b.rank)
 		}
