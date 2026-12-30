@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock"
@@ -62,6 +63,14 @@ func (s *contextBoundLoads) Load(ctx context.Context, room string) (persistence.
 	case <-s.ended:
 		return persistence.LoadResult{}, errors.New("test: the test ended with the load held")
 	}
+}
+
+func (s *contextBoundLoads) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room != s.room {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	_, err := s.Load(ctx, room)
+	return LoadedDocument{}, err
 }
 
 func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
@@ -141,14 +150,7 @@ func TestAnAnswersSendEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
 	}
 }
 
-// A published write's loss check is bounded by publishedLossTimeout or, where it is longer, the
-// room queries' wait (recordPublishedLoss), on Deps.Clock: with production's wait, roomQueryWait,
-// the bound is publishedLossTimeout's 10 s, and with a wait of a minute (roomQueries.wait, as a
-// test's Deps.RoomQueryDeadline gives answerWait) it is that minute. No other process holds the
-// document and no room of it is resident here, so the check loads the stored document, and each
-// row's store holds that load until its context ends (contextBoundLoads): once the check waits
-// there, it is still pending a nanosecond short of its bound, and ends once the fake reaches it.
-func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testing.T) {
+func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
@@ -157,7 +159,7 @@ func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testin
 		wait, bound time.Duration
 	}{
 		{"production's wait", 0, publishedLossTimeout},
-		{"a wait of a minute", time.Minute, time.Minute},
+		{"a query wait of a minute", time.Minute, publishedLossTimeout},
 	} {
 		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 		loads := &contextBoundLoads{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}, 1), ended: t.Context().Done()}
@@ -169,7 +171,7 @@ func TestAPublishedLossCheckEndsAtTheLongerOfItsTimeoutAndTheQueryWait(t *testin
 		checked := make(chan struct{})
 		go func() {
 			defer close(checked)
-			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}})
+			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil)
 		}()
 		testwait.Receive(t, row.name+": the loss check to load the stored document", loads.entered)
 		requireDueAt(t, fake, row.name+": the published write's loss check", due)

@@ -108,6 +108,12 @@ func ValidTransferID(id string) bool {
 	return isRandomID(id)
 }
 
+// ValidLink reports whether link is the id of a session's stored path: 64 lower-case hexadecimal
+// characters.
+func ValidLink(link string) bool {
+	return isDigestHex(link)
+}
+
 func timeIfSet(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -219,9 +225,9 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 		if r.has("request") {
 			request := r.object("request", r.fields["request"])
 			request.keys([]string{"to", "after"})
-			t.Request = &TransferRequest{To: oneOf(request, "to", sides), After: request.matching("after", isDigestHex, linkForm)}
+			t.Request = &TransferRequest{To: oneOf(request, "to", sides), After: request.matching("after", ValidLink, linkForm)}
 		}
-		t.PathLink = r.matching("path_link", isDigestHex, linkForm)
+		t.PathLink = r.matching("path_link", ValidLink, linkForm)
 	}
 	return t
 }
@@ -236,7 +242,7 @@ func decodeTransferChange(r *recordReader, startIsDue func(*TransferChange) bool
 	c := &TransferChange{
 		TransferID: r.matching("transfer", isRandomID, "a transfer id"),
 		Place:      r.integerWithin("place", 1, JSONSequenceMax),
-		Link:       r.matching("link", isDigestHex, linkForm),
+		Link:       r.matching("link", ValidLink, linkForm),
 		At:         r.time("at"),
 		Side:       oneOf(r, "side", sides),
 	}
