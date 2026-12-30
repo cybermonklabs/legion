@@ -1435,8 +1435,7 @@ type fenceRouteWrite struct {
 // fence 2 and is held there (AfterFenceCheck), before its first transaction asks for the gate;
 // FENCEA's fence is raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of
 // its own: every row DatabaseFingerprint reads, request_keys among them, is as it stood once the
-// raise had answered. The table leaves out the /api/v2 close, plan, task, run and workflow writes
-// of the daemon's client.
+// raise had answered.
 // The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
@@ -2742,7 +2741,17 @@ func TestAReasonedCloseUnderAnInvocationIsRefusedWhole(t *testing.T) {
 			release()
 			requireFenceRefusal(t, "the close once the fence stands at 3", testwait.Receive(t, "the close", closed), http.StatusConflict, contracts.StaleEpochCode, "")
 			testserver.AwaitBackgroundWrites(t, rig.Served)
-			apitest.AssertUnchanged(t, "the refused close", before, storedApartFromFences(t, rig.fenceRig))
+			after := storedApartFromFences(t, rig.fenceRig)
+			if held == "before its commit" {
+				if bound := apitest.CountRows(t, rig.Database, `select count(*) from request_invocations where invocation_id = 'a-deposed-daemons-close' and digest = $1`, digest); bound != 1 {
+					t.Errorf("the claim that committed before the raise left %d rows that bind the invocation to its digest, want 1", bound)
+				}
+				if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_invocations`); rows != 1 {
+					t.Errorf("the refused close left %d invocations, want the one its claim bound before the raise", rows)
+				}
+				delete(after, "request_invocations")
+			}
+			apitest.AssertUnchanged(t, "the refused close", before, after)
 			rig.requireNoRoomFailed(t, "once the close was refused")
 			if live := rig.liveText(t, notes); live != text {
 				t.Errorf("the refused close left the live document %q, want %q", live, text)

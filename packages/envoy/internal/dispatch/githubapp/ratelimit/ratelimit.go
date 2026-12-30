@@ -332,10 +332,6 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 		returning `+columns)
 }
 
-// record runs statement, one write of a limit that returns its row, for Record and
-// RecordRESTPrimary. The limit holds whatever becomes of the request whose call met it, so its
-// transaction takes neither the controller binding's request-write check nor the ordinary
-// keyed-write commit step; the Legion fence's step still runs (store.WithoutBeforeCommit).
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause Cause, statement string) (Limit, error) {
 	ctx = store.WithoutBeforeCommit(ctx)
 	tx, err := s.pool.Begin(ctx)
