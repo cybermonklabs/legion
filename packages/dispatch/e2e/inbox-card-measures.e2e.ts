@@ -6,10 +6,11 @@
  *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
  *  ask's body starts as high there; in the split pane a finger presses each control of the head over at least 44 by
  *  44 px, and on a phone, where the head's line and the asker's link share 81 px, each control over 41 px of height and
- *  the link under them over 40 px; the question keeps at least half the card's width at each width the two layouts
- *  draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one,
- *  after a load and a reload, also when the decision block's own wording answers after the document's own text has
- *  landed.
+ *  the link under them over 40 px; a title of 160 characters keeps at least half the head, beside the kind's word, in
+ *  the reading pane at 1680, 1728, 1920 and 2560 px; the question keeps at least half the card's width at each width
+ *  the two layouts draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the
+ *  settled one, after a load and a reload, also when the decision block's own wording answers after the document's own
+ *  text has landed.
  *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
  *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
@@ -19,16 +20,20 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createProject,
   patchIssue,
   requestApproval,
   withOpenedAsk,
 } from "./api";
 import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { indexedBlockAsk } from "./editor";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { sql } from "./psql";
 import { SPLIT_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -139,6 +144,77 @@ async function seedItems(): Promise<Record<Kind, Item>> {
       thread,
     },
   };
+}
+
+const LONG_TITLE =
+  "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
+
+async function seedLongTitles(): Promise<Record<Kind, Item>> {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  await sql("UPDATE projects SET next_number = 6758 WHERE key = 'INFRA'");
+  const seedIssue = async (spec: string) => {
+    const issue = await createIssue({
+      assignee: "alice",
+      force: true,
+      project: "INFRA",
+      spec,
+      title: LONG_TITLE,
+    });
+    await patchIssue(issue.key, { priority: 1 });
+    return issue;
+  };
+  const asked = await seedIssue("# Lease mirror\n\nThe mirror retries refused leases.\n");
+  const question = await createAsk(
+    asked.key,
+    { options: OPTIONS, question: "Keep retrying a refused lease?", urgency: "high" },
+    asTester
+  );
+  const decided = await seedIssue(
+    '# Move order\n\n:::ask{#move-order urgency="high" multiple="false"}\nWhich one moves first?\n\n- The mirror: It holds no lease.\n- The ledger: It holds every lease.\n:::\n'
+  );
+  const decision = await indexedBlockAsk(decided.key, "move-order");
+  const moved = await seedIssue("# Ledger move\n\nThe mirror moves first.\n");
+  const approval = withOpenedAsk(
+    await requestApproval(moved.primary_artifact_id, { summary: "The plan." }, asTester)
+  ).ask;
+  await sql(`UPDATE asks SET urgency = 'high' WHERE id = ${sqlLiteral(approval.id)}`);
+  const replay = await seedIssue("# Replay\n\nA cold start replays one hour.\n");
+  const thread = await seedCommentThread(replay.key, "How far back?", "One hour.");
+  const ofAsk = (id: string, issueKey: string): Item => ({
+    card: `[data-ask-card="${id}"]`,
+    issueKey,
+    row: id,
+    thread: id,
+  });
+  return {
+    approval: ofAsk(approval.id, moved.key),
+    decision: ofAsk(decision.id, decided.key),
+    question: ofAsk(question.id, asked.key),
+    thread: {
+      card: `article[data-inbox-thread-card="${thread}"]`,
+      issueKey: replay.key,
+      row: replyRowId(thread),
+      thread,
+    },
+  };
+}
+
+interface TitleReading {
+  readonly head: number;
+  readonly kindWord: number;
+  readonly title: number;
+}
+
+async function readTitle(card: Locator): Promise<TitleReading> {
+  return card.evaluate((frame) => {
+    const wide = (selector: string) =>
+      Math.round(frame.querySelector(selector)?.getBoundingClientRect().width ?? 0);
+    return {
+      head: wide("[data-pane-head-line]") || wide("[data-ask-card-head]"),
+      kindWord: wide("[data-ask-kind-word]"),
+      title: wide("[data-card-issue-title]"),
+    };
+  });
 }
 
 function itemView(page: Page): Locator {
@@ -477,7 +553,12 @@ async function countTaps(page: Page): Promise<void> {
 }
 
 for (const { link, reach, where, windows } of [
-  { link: 44, reach: 44, where: "in the split pane", windows: STILL_WIDTHS.slice(0, 2) },
+  {
+    link: 44,
+    reach: 44,
+    where: "in the split pane",
+    windows: [...STILL_WIDTHS.slice(0, 2), { height: 900, width: 1728 }],
+  },
   {
     link: 40,
     reach: 41,
@@ -485,7 +566,7 @@ for (const { link, reach, where, windows } of [
     windows: [390, 360].map((width) => ({ height: 844, width })),
   },
 ]) {
-  // SLOW(>=2s): four items seeded, each opened at two widths with a finger, two of them in the Threads tab too.
+  // SLOW(>=2s): four items seeded, each opened at two or three widths with a finger, two of them in the Threads tab too.
   test(`${where} a finger presses every control of a card's head over 44 px of width and ${reach} px of height, and below 1280 px the asker's link under them over ${link} px`, async ({
     browser,
   }, testInfo) => {
@@ -556,6 +637,35 @@ for (const { link, reach, where, windows } of [
     }
   });
 }
+
+// SLOW(>=2s): four items seeded, each opened at four widths.
+test("a long title keeps at least half the head beside the kind's word in the reading pane at 1680, 1728, 1920 and 2560 px", async ({
+  page,
+}, testInfo) => {
+  const items = await seedLongTitles();
+  const numbers: Record<string, number> = {};
+  await watchParts(page, CARD_PARTS);
+  try {
+    for (const width of [1680, 1728, 1920, 2560]) {
+      await page.setViewportSize({ height: 900, width });
+      for (const kind of KINDS) {
+        const at = `${width} px, a ${kind}`;
+        const card = await openItem(page, items[kind], "/?assignee=everyone");
+        await settledParts(page, at);
+        const { head, kindWord, title } = await readTitle(card);
+        numbers[`head ${kind} ${width}`] = head;
+        numbers[`title ${kind} ${width}`] = title;
+        numbers[`kind's word ${kind} ${width}`] = kindWord;
+        expect
+          .soft(title, `${at}: the title against half the head's ${head} px`)
+          .toBeGreaterThanOrEqual(head / 2);
+        expect.soft(kindWord, `${at}: the width of the kind's word`).toBeGreaterThan(20);
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "title");
+  }
+});
 
 const QUESTION_WIDTHS = [390, SPLIT_WIDTH - 1, SPLIT_WIDTH, 1180, 1440, 2560] as const;
 
