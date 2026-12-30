@@ -333,7 +333,15 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) (sees
 }
 
 func (d *socketEventDelivery) projectedEvents(page []core.RelayedEvent, hidden []int64) (map[int64]core.RelayedEvent, error) {
-	if access.SeesEveryRow(d.viewer) {
+	viewer := d.viewer
+	caller, held := model.SocketReader(d.ctx)
+	if held {
+		var err error
+		if viewer, err = d.server.ViewerOf(d.ctx, caller); err != nil {
+			return nil, err
+		}
+	}
+	if access.SeesEveryRow(viewer) {
 		return nil, nil
 	}
 	seen := make([]model.Event, 0, len(page))
@@ -342,8 +350,7 @@ func (d *socketEventDelivery) projectedEvents(page []core.RelayedEvent, hidden [
 			seen = append(seen, relayed.Event)
 		}
 	}
-	caller, _ := model.SocketReader(d.ctx)
-	changed, err := d.server.ProjectRelayedEvents(d.ctx, caller, d.viewer, seen)
+	changed, err := d.server.ProjectRelayedEvents(d.ctx, caller, viewer, seen)
 	if err != nil {
 		return nil, err
 	}
