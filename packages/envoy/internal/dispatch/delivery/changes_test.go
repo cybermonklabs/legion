@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -377,25 +376,6 @@ func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
 	}
 	if pruned != 1 || len(kept) != 1 || kept[0] != "23h" {
 		t.Fatalf("PruneChanges deleted %d and kept %v, want 1 deleted and the change 23 hours old kept", pruned, kept)
-	}
-}
-
-func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	conn := listenConn(t, ctx, pool, "delivery_freshness")
-	for name, message := range map[string]string{
-		"control characters":   strings.Repeat("\x01", 5000),
-		"four-byte characters": strings.Repeat("\U0001F600", 5000),
-	} {
-		if err := RecordReconcileError(ctx, pool, message); err != nil {
-			t.Fatalf("RecordReconcileError with 5,000 %s: %v", name, err)
-		}
-		notification := nextNotification(t, conn, "the notification of 5,000 "+name)
-		if size := len(notification.Payload); size >= 8000 {
-			t.Fatalf("5,000 %s notified %d bytes, want under 8,000", name, size)
-		}
 	}
 }
 

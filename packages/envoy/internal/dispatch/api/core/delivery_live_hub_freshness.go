@@ -43,7 +43,12 @@ func (h *DeliveryHub) readFreshness(g *hubGeneration) {
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read the freshness row; retrying", "error", err)
-			time.AfterFunc(time.Second, func() { Signal(g.wakeFreshness) })
+			if g.freshnessRetry.CompareAndSwap(false, true) {
+				h.Clock.At(h.Clock.Now().Add(time.Second), func() {
+					g.freshnessRetry.Store(false)
+					Signal(g.wakeFreshness)
+				})
+			}
 		}
 		return
 	}
