@@ -576,6 +576,52 @@ func TestCommitMessageReadsAsksGitHubOnceForEachKey(t *testing.T) {
 	}
 }
 
+func TestAnInstalledParentRefreshStopsAtASuspendedInstallation(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 97
+	now := time.Now()
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
+			attribution_source, title, url, event_at, head_repo, head_repo_id)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', 'none', 'the work', $4, $5, $6, 4242)
+	`, parentRepo, number, fmt.Sprintf("%040x", number), parentURL(number), now, forkRepo); err != nil {
+		t.Fatalf("store the parent's webhook head: %v", err)
+	}
+	fake := newFakeGitHub(t)
+	fake.suspendInstallation(parentRepo)
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	var mu sync.Mutex
+	var requests []string
+	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		fake.mux.ServeHTTP(w, r)
+	}})
+	owner, repo, _ := strings.Cut(forkRepo, "/")
+	if _, err := client.RepositoryToken(ctx, owner, repo); err != nil {
+		t.Fatalf("warm the fork's token: %v", err)
+	}
+	mu.Lock()
+	from := len(requests)
+	mu.Unlock()
+
+	err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, parentRepo, number, now)
+	if !errors.Is(err, githubapp.ErrInstallationSuspended) {
+		t.Errorf("the refresh returned %v, want the suspended installation error", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"GET /repos/" + parentRepo + "/installation"}
+	if got := requests[from:]; !slices.Equal(got, want) {
+		t.Errorf("the refresh sent %v, want %v", got, want)
+	}
+}
+
 func assertPullRequestsEqual(t *testing.T, got, want FetchedPullRequest) {
 	t.Helper()
 	if got.Number != want.Number || got.Title != want.Title || got.URL != want.URL || got.Author != want.Author ||
