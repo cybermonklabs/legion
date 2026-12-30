@@ -40,6 +40,7 @@ go_library(
         "expiry.go",
         "filter_subject.go",
         "github_rate_publish.go",
+        "handover_notice.go",
         "header_block.go",
         "hub_build.go",
         "intake.go",
