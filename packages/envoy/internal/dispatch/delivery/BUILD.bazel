@@ -304,6 +304,7 @@ go_test(
         "intakes_test.go",
         "item_admission_list_test.go",
         "item_admission_test.go",
+        "item_claim_changes_test.go",
         "item_claim_marks_lock_test.go",
         "item_claim_marks_many_rows_test.go",
         "item_claim_marks_provenance_test.go",
