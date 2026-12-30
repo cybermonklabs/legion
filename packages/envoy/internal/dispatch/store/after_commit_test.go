@@ -41,7 +41,7 @@ func acquiredConn(t *testing.T, database *Store) *pgxpool.Conn {
 	return conn
 }
 
-func beginOn(t *testing.T, conn *pgxpool.Conn) pgx.Tx {
+func beginOnConn(t *testing.T, conn *pgxpool.Conn) pgx.Tx {
 	t.Helper()
 	tx, err := conn.Begin(context.Background())
 	if err != nil {
@@ -50,7 +50,7 @@ func beginOn(t *testing.T, conn *pgxpool.Conn) pgx.Tx {
 	return tx
 }
 
-func execOn(t *testing.T, tx pgx.Tx, sql string) {
+func execOnConn(t *testing.T, tx pgx.Tx, sql string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), sql); err != nil {
 		t.Fatalf("%s: %v", sql, err)
@@ -67,11 +67,11 @@ func TestACommitHookRunsOnceItsTransactionCommits(t *testing.T) {
 	conn := acquiredConn(t, openEmptyTestStore(t))
 	stamps, stampRuns := recordedHook("stamps")
 	marks, markRuns := recordedHook("marks")
-	tx := beginOn(t, conn)
+	tx := beginOnConn(t, conn)
 	stamps.Add(conn.Conn(), "a")
 	marks.Add(conn.Conn(), "m")
 	stamps.Add(conn.Conn(), "b")
-	execOn(t, tx, "select 1")
+	execOnConn(t, tx, "select 1")
 	if len(stampRuns.values) != 0 || len(markRuns.values) != 0 {
 		t.Fatalf("the hooks ran %v and %v before the COMMIT", stampRuns.values, markRuns.values)
 	}
@@ -84,7 +84,7 @@ func TestACommitHookRunsOnceItsTransactionCommits(t *testing.T) {
 	if !slices.EqualFunc(markRuns.values, [][]string{{"m"}}, slices.Equal) {
 		t.Fatalf("the marks hook ran %v, want once over m", markRuns.values)
 	}
-	next := beginOn(t, conn)
+	next := beginOnConn(t, conn)
 	if err := next.Commit(ctx); err != nil {
 		t.Fatalf("commit the next transaction: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestACommitHookRunsNothingForATransactionThatDoesNotCommit(t *testing.T) {
 			}
 		}},
 		{"whose commit fails", func(t *testing.T, tx pgx.Tx) {
-			execOn(t, tx, "insert into deferred_once values (1), (1)")
+			execOnConn(t, tx, "insert into deferred_once values (1), (1)")
 			if err := tx.Commit(context.Background()); err == nil {
 				t.Fatal("the commit of a deferred unique violation succeeded")
 			}
@@ -130,11 +130,11 @@ func TestACommitHookRunsNothingForATransactionThatDoesNotCommit(t *testing.T) {
 				t.Fatalf("create the deferred table: %v", err)
 			}
 			hook, runs := recordedHook("stamps")
-			tx := beginOn(t, conn)
+			tx := beginOnConn(t, conn)
 			hook.Add(conn.Conn(), "lost")
 			ending.end(t, tx)
-			next := beginOn(t, conn)
-			execOn(t, next, "select 1")
+			next := beginOnConn(t, conn)
+			execOnConn(t, next, "select 1")
 			if err := next.Commit(ctx); err != nil {
 				t.Fatalf("commit the next transaction: %v", err)
 			}
@@ -151,16 +151,16 @@ func TestASavepointRolledBackKeepsItsValues(t *testing.T) {
 	t.Parallel()
 	conn := acquiredConn(t, openEmptyTestStore(t))
 	hook, runs := recordedHook("stamps")
-	tx := beginOn(t, conn)
+	tx := beginOnConn(t, conn)
 	hook.Add(conn.Conn(), "a")
 	nested := beginNested(t, tx)
 	hook.Add(conn.Conn(), "b")
 	if err := nested.Rollback(context.Background()); err != nil {
 		t.Fatalf("roll back the nested transaction: %v", err)
 	}
-	execOn(t, tx, "savepoint named")
+	execOnConn(t, tx, "savepoint named")
 	hook.Add(conn.Conn(), "c")
-	execOn(t, tx, "rollback to savepoint named")
+	execOnConn(t, tx, "rollback to savepoint named")
 	hook.Add(conn.Conn(), "d")
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
@@ -216,7 +216,7 @@ func TestACommitHookLogsTheValuesItCannotRun(t *testing.T) {
 	hook, runs := recordedHook("untraced stamps")
 	conn := acquiredFrom(t, untraced)
 	for _, value := range []string{"first", "second"} {
-		tx := beginOn(t, conn)
+		tx := beginOnConn(t, conn)
 		hook.Add(conn.Conn(), value)
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit: %v", err)
@@ -283,7 +283,7 @@ func TestAPooledConnectionCarriesNoValueIntoItsNextTransaction(t *testing.T) {
 		leave func(t *testing.T, conn *pgxpool.Conn)
 	}{
 		{"by a transaction rolled back", func(t *testing.T, conn *pgxpool.Conn) {
-			tx := beginOn(t, conn)
+			tx := beginOnConn(t, conn)
 			hook.Add(conn.Conn(), "rolled back")
 			if err := tx.Rollback(ctx); err != nil {
 				t.Fatalf("roll back: %v", err)
@@ -297,7 +297,7 @@ func TestAPooledConnectionCarriesNoValueIntoItsNextTransaction(t *testing.T) {
 		left.leave(t, leaving)
 		leaving.Release()
 		conn := acquiredFrom(t, pool)
-		tx := beginOn(t, conn)
+		tx := beginOnConn(t, conn)
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the next caller's transaction: %v", err)
 		}
@@ -337,8 +337,8 @@ func TestAFailingCommitHookLeavesTheCommitStanding(t *testing.T) {
 		panic("the hook's panic")
 	})
 	after, runs := recordedHook("after")
-	tx := beginOn(t, conn)
-	execOn(t, tx, "insert into committed_rows values (1)")
+	tx := beginOnConn(t, conn)
+	execOnConn(t, tx, "insert into committed_rows values (1)")
 	failing.Add(conn.Conn(), "f")
 	panicking.Add(conn.Conn(), "p")
 	after.Add(conn.Conn(), "a")
