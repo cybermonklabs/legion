@@ -88,7 +88,7 @@ var ServerQueueApprovalReviewsForTest = (*server).QueueApprovalReviews
 
 var ServerReadLegionBoardForTest = (*server).ReadLegionBoard
 
-func ServerSlowWritesForTest(v *server) *sync.Map { return &v.SlowWrites }
+func ServerSlowWritesForTest(v *server) *sync.Map { return &v.Hooks.SlowWrites }
 
 type SlowWriteArmFieldsForTest struct {
 	Delay    time.Duration

@@ -24,8 +24,6 @@ const OMITTED: Record<string, string> = {
     "The daemon raises its writer fence; config does not manage its epoch.",
   "GET /api/v1/settings/architecture-sources":
     "Cross-project aggregate; config reads each project's sources through the project route.",
-  "POST /api/v1/settings/new-issue/_test":
-    "Test-only process-local hook, not a production setting write.",
   "GET /api/v1/going/capability":
     "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
   "GET /api/v1/credentials/capabilities":
