@@ -23,6 +23,7 @@ import {
   type MarkedList as MarkedListModel,
   SELECTION_BAR_TOP_PROPERTY,
   SelectionBar,
+  type SelectionOverflow,
   useLastMarkedPlace,
 } from "./SelectionBar";
 
@@ -298,6 +299,56 @@ test("phone overflow actions are only in More selection actions, and running one
     expect(presses).toBe(1);
     expect(menu()).toBeNull();
     expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press that waits for More selection actions to open is dropped when More goes away first", async () => {
+  let presses = 0;
+  const overflowRef = createRef<SelectionOverflow>();
+  const bar = (actions: boolean) => (
+    <SelectionBar
+      count={1}
+      label="Selected rows"
+      marked={tickedRows}
+      phone={{
+        overflowActions: actions
+          ? [
+              {
+                id: "snooze",
+                draw: (close) => (
+                  <button
+                    data-test-snooze=""
+                    onClick={() => {
+                      close();
+                      presses++;
+                    }}
+                    type="button"
+                  >
+                    Snooze selected
+                  </button>
+                ),
+              },
+            ]
+          : [],
+        overflowRef,
+      }}
+    >
+      <button type="button">Clear selection</button>
+    </SelectionBar>
+  );
+  const view = render(bar(true));
+  try {
+    act(() => {
+      overflowRef.current?.press("[data-test-snooze]");
+      view.rerender(bar(false));
+    });
+    expect(screen.queryByRole("button", { name: "More selection actions" })).toBeNull();
+    await act(async () => view.rerender(bar(true)));
+    await act(nextFrame);
+    expect(presses).toBe(0);
+    expect(screen.queryByRole("dialog", { name: "More selection actions" })).toBeNull();
   } finally {
     view.unmount();
   }

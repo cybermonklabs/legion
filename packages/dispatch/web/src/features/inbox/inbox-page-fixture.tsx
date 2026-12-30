@@ -14,6 +14,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { PageReadTogether } from "../refs/reference-reads-together";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
+import type { PersonKeys } from "../shell/keymap-catalogue";
 import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_SPLIT_WIDTH,
@@ -132,6 +133,7 @@ export function renderInbox(
     main = false,
     pane = true,
     pageReads = false,
+    personKeys,
     routed = false,
     runtime,
   }: {
@@ -141,6 +143,7 @@ export function renderInbox(
     main?: boolean;
     pane?: boolean;
     pageReads?: boolean;
+    personKeys?: PersonKeys;
     routed?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
@@ -161,7 +164,7 @@ export function renderInbox(
     page
   );
   const content = (
-    <KeymapProvider>
+    <KeymapProvider personKeys={personKeys}>
       <RouteProbe />
       {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
