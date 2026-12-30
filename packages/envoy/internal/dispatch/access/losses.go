@@ -56,3 +56,8 @@ func LossesSince(ctx context.Context, q store.Queryer, viewer model.Viewer, sinc
 	losses.Any = losses.Any || viewer.Restricted
 	return losses, nil
 }
+
+func admittedGroupMembersSQL(nameExpr string) string {
+	return `array(select member.person from access_group_members member
+		where member.group_name = ` + nameExpr + `)`
+}
