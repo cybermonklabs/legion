@@ -97,8 +97,6 @@ fn beside(name: &str, variable: &str) -> Result<PathBuf> {
 /// The project as Lake loads it, and the modules that its targets need.
 fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<(Project, Graph)> {
     let project = Project::load(lakeside, root, cache)?;
-    // What the C compiler and the linker are is found beside the making of the graph and of the units.
-    leanplug::native::begin_finding_tools(&project);
     let graph = Graph::find(&project, cache)?;
     project.end_lakeside();
     profile::event_at("the project is loaded");
@@ -152,9 +150,6 @@ fn run(options: Options) -> Result<u8> {
     profile::note("answers_from_layers", counts.kept as u64);
     profile::note("questions_to_the_plug_in", counts.asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
-    profile::note("tools_looked_at", leanplug::native::looks_at_tools());
-    profile::note("tools_found_again", leanplug::native::tools_found_again());
-    profile::note("steps_asked_for_scripts", leanplug::native::steps_asked());
     let modules = before.map(|before| Modules::of(&engine, &ends, &before));
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
