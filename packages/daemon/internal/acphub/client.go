@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -219,7 +220,7 @@ func (c *client) history(asked request) {
 		return
 	}
 	from, part := h.lines.newest(params.From, params.To, partBytes)
-	c.queue(answer{text: func() ([]byte, error) {
+	c.queue(answer{after: last, text: func() ([]byte, error) {
 		data, err := part.read()
 		if errors.Is(err, os.ErrClosed) {
 			h.mu.Lock()
@@ -383,7 +384,7 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 		behind := c.joined && c.next <= last
 		if len(c.out) > 0 && (!behind || c.out[0].after < c.next) {
 			next := c.out[0]
-			c.out = c.out[1:]
+			c.out = slices.Delete(c.out, 0, 1)
 			h.notify()
 			h.mu.Unlock()
 			return next.text, nil
@@ -421,17 +422,9 @@ func (c *client) send(data []byte) error {
 		}
 		if data = data[written:]; written > 0 {
 			idle = 0
-			continue
-		}
-		if idle += takeStep; idle >= takeTimeout || c.hub.ended() {
+		} else if idle += takeStep; idle >= takeTimeout {
 			return fmt.Errorf("it took nothing for %v: %w", idle, err)
 		}
 	}
 	return nil
-}
-
-func (h *Hub) ended() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.closed
 }

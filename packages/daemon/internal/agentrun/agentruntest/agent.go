@@ -24,7 +24,8 @@ const Model = "claude-scripted-1"
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
-// The agent takes each message only when the channel that Hang gives is closed. Steering offers
+// The agent takes each message only when the channel that Hang gives is closed. When Gone says so,
+// the adapter lives on and Claude Code behind it has ended. Steering offers
 // _session/steering, which puts a message into the turn of a prompt that runs, as codex-acp 2.18.0 does.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
@@ -37,6 +38,7 @@ type Agent struct {
 	Steering  bool
 	Unshown   bool
 	Commands  []string
+	Gone      func() bool
 
 	mu       sync.Mutex
 	requests []Request
@@ -269,7 +271,13 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 		l.reply(id, map[string]any{"configOptions": l.options()})
 	case acp.AgentMethodSessionSetConfigOption:
-		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": l.options()})
+		if l.agent.Gone != nil && l.agent.Gone() {
+			l.refuse(id, &acp.RequestError{Code: -32603, Message: "Internal error: The Claude Agent session has ended. Please start a new session."})
+			return
+		}
+		if options := l.options(); options != nil {
+			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
+		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
 		if refuse := l.agent.Refuse; refuse != nil {

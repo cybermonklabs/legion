@@ -433,10 +433,7 @@ func TestPlaceOfAMessage(t *testing.T) {
 			claude, settings := prepare(t)
 			keep(t, settings, append(slices.Clone(rows), tc.later...)...)
 			place, err := claude.Place(conversation, tc.sought)
-			if shown := place.Row != ""; place.At.IsZero() == shown {
-				t.Errorf("the message came at %v, want a time only where the conversation shows it: %t", place.At, shown)
-			}
-			if place.At = (time.Time{}); place != tc.want || err != nil {
+			if place != tc.want || err != nil {
 				t.Fatalf("got the place %+v (%v), want %+v", place, err, tc.want)
 			}
 		})
@@ -464,6 +461,25 @@ func TestBlocksThatTheAdapterPassesOn(t *testing.T) {
 		if got := claude.Takes(tc.block); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
 		}
+	}
+}
+
+func TestTheQuestionSetsTheModeThatClaudeCodeHas(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+	conn := agentruntest.Connect(t, agent)
+	session, err := claude.Open(t.Context(), conn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := agent.Requests()
+	if err := claude.Ask(t.Context(), conn, session); err != nil {
+		t.Fatal(err)
+	}
+	asked := agent.Requests()[len(opened):]
+	if last := opened[len(opened)-1]; len(asked) != 1 || asked[0].Method != acp.AgentMethodSessionSetConfigOption || string(asked[0].Params) != string(last.Params) {
+		t.Fatalf("the program got %s, want only its mode again, as at the start: %s", asked, last)
 	}
 }
 

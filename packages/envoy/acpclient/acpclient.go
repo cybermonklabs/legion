@@ -164,6 +164,7 @@ type Conn struct {
 
 	endOnce sync.Once
 	ended   chan struct{}
+	drained chan struct{}
 }
 
 // Connect sends initialize on rw and returns once the agent has answered it. It fails where the
@@ -184,7 +185,8 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		queue: make(chan notification, backlogSize),
 		ended: make(chan struct{}),
 
-		broken: make(chan struct{}),
+		broken:  make(chan struct{}),
+		drained: make(chan struct{}),
 	}
 	c.cond = sync.NewCond(&c.mu)
 
@@ -231,6 +233,9 @@ func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 
 // Done closes when the connection ends.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
+
+// Drained closes when the agent's output has ended and the handler has had each notification of it.
+func (c *Conn) Drained() <-chan struct{} { return c.drained }
 
 // Err is why the connection ended, and nil while it stands.
 func (c *Conn) Err() error {
@@ -432,17 +437,21 @@ func (c *Conn) read(params json.RawMessage) Update {
 }
 
 // take puts one notification into the queue once it has room, and is false where the connection ended
-// before.
+// before. While the queue has room it takes each one, also after the end, because no update is dropped.
 func (c *Conn) take(n notification) bool {
 	select {
 	case c.queue <- n:
-		c.mu.Lock()
-		c.arrived++
-		c.mu.Unlock()
-		return true
-	case <-c.broken:
-		return false
+	default:
+		select {
+		case c.queue <- n:
+		case <-c.broken:
+			return false
+		}
 	}
+	c.mu.Lock()
+	c.arrived++
+	c.mu.Unlock()
+	return true
 }
 
 // errNoHead is behind a FaultEnvelope whose params are an object without what every update states.
@@ -464,6 +473,7 @@ func listsKind(kind string) bool {
 // deliver gives the handler each notification, in the order in which the agent sent them, until
 // split has closed the queue and the handler has had what it held.
 func (c *Conn) deliver() {
+	defer close(c.drained)
 	for n := range c.queue {
 		if n.update != nil {
 			c.h.Update(*n.update)

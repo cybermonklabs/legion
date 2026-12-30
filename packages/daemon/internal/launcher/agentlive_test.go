@@ -337,7 +337,7 @@ func TestAStopDuringLoginRefusesTheStartAndLeavesNoProcess(t *testing.T) {
 	a.conn.send(order)
 	pid := 0
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
-		if body, err := os.ReadFile(marker); err == nil {
+		if body, _ := os.ReadFile(marker); len(body) > 0 {
 			pid, _ = strconv.Atoi(string(body))
 			break
 		}

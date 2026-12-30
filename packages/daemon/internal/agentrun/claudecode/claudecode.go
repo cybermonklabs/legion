@@ -179,7 +179,11 @@ func (c *Claude) meta() map[string]any {
 
 // Ask sets the permission mode that Claude Code has already.
 func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.Session) error {
-	return session.SetOption(ctx, modeOption, modeAllowed)
+	err := session.SetOption(ctx, modeOption, modeAllowed)
+	if isGone(err) {
+		return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
+	}
+	return err
 }
 
 // Withholds names nothing: Claude Code has no command that turns its plan mode on.
