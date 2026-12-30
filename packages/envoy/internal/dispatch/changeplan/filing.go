@@ -17,10 +17,10 @@ const (
 )
 
 const fileRules = `You write the title and the short spec of one new issue for an issue tracker, from what a person asked and from what is on their page.
-The input is JSON: "request", the words the person typed; "selected_text", the text they selected in a document, when there is one; "selected_blocks", the blocks of that document that hold it, in their order; "page_issue", the issue whose page is open, when there is one; "selected_issues", the issues ticked on the page, when there are any.
+The input is JSON: "request", the words the person typed; "selected_text", the text they selected in a document, when there is one; "page_issue", the issue whose page is open, when there is one; "selected_issues", the issues ticked on the page, when there are any.
 Answer with JSON alone: {"title":"...","spec":"..."}.
 The title states the problem or the result in at most 90 characters. When "request" gives a title, copy it exactly, without its quotation marks. Otherwise write a short, specific title that starts with a capital letter and ends with no full stop.
-The spec is Markdown of at most 1200 characters. Write in it only what "request", "selected_text", "selected_blocks", "page_issue" and "selected_issues" say. Quote or restate their words; where "selected_text" holds the text the person selected, the spec restates that text.
+The spec is Markdown of at most 1200 characters. Write in it only what "request", "selected_text", "page_issue" and "selected_issues" say. Quote or restate their words; where "selected_text" holds the text the person selected, the spec restates that text.
 Write no fact that they do not give: no cause, no plan, no owner, no date, no measurement, no issue key and no name of your own. Do not guess why the thing is wanted or how it is to be done.
 When they give nothing beyond the title, answer "spec": "".`
 

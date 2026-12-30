@@ -74,9 +74,9 @@ type Source interface {
 }
 
 // Request is what the person asked, on which page, and what they asked before it in the same
-// conversation, the oldest first. Selected are the issues ticked in a list on the page. Blocks
-// are the blocks of a document that the text the person selected touches, in document order, as
-// the person may read them, and Selection is that text, given only where those blocks hold it.
+// conversation, the oldest first. Selected are the issues ticked in a list on the page. Selection
+// is the text the person selected in a document, given only where the person may read every block
+// that it touches and those blocks show the same words; nothing else of those blocks is given.
 // Session is the agent session on the page.
 type Request struct {
 	Words     string
@@ -84,7 +84,6 @@ type Request struct {
 	Issue     string
 	Project   string
 	Selected  []string
-	Blocks    []Block
 	Selection string
 	Session   string
 	Person    string
@@ -95,15 +94,6 @@ func (r Request) selectionInto(input map[string]any) {
 	if r.Selection != "" {
 		input["selected_text"] = r.Selection
 	}
-	if len(r.Blocks) != 0 {
-		input["selected_blocks"] = r.Blocks
-	}
-}
-
-// Block is a block of a document, as the person may read it: its reference and its text.
-type Block struct {
-	Ref  string `json:"ref"`
-	Text string `json:"text"`
 }
 
 // Turn is an earlier request of the conversation. Reply is what the bar asked back. Done says that
