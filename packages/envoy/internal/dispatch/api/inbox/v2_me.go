@@ -50,13 +50,13 @@ func markWriteRefusals() []apicode.Refusal {
 
 var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask"}
 
-var MarkArms = map[string]any{
-	"issue":    issueMarkV2Input{},
-	"agent":    agentMarkV2Input{},
-	"document": documentMarkV2Input{},
-	"thread":   threadMarkV2Input{},
-	"message":  messageMarkV2Input{},
-	"ask":      AskMarkV2Input{},
+var MarkArms = map[string]reflect.Type{
+	"issue":    reflect.TypeFor[issueMarkV2Input](),
+	"agent":    reflect.TypeFor[agentMarkV2Input](),
+	"document": reflect.TypeFor[documentMarkV2Input](),
+	"thread":   reflect.TypeFor[threadMarkV2Input](),
+	"message":  reflect.TypeFor[messageMarkV2Input](),
+	"ask":      reflect.TypeFor[AskMarkV2Input](),
 }
 
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
@@ -340,7 +340,7 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 	if !known {
 		return markWrite{}, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(MarkArms)), ", "))
 	}
-	value := reflect.New(reflect.TypeOf(arm))
+	value := reflect.New(arm)
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
 		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}

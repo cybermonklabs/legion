@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -35,11 +36,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the conversation's rule does not let it read.",
 		Handler:  (&Server{Server: s}).putCommentStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"open":     CommentStateInput{},
-			"resolved": ResolveCommentStateInput{},
-			"accepted": CommentStateInput{},
-			"rejected": CommentStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"open":     reflect.TypeFor[CommentStateInput](),
+			"resolved": reflect.TypeFor[ResolveCommentStateInput](),
+			"accepted": reflect.TypeFor[CommentStateInput](),
+			"rejected": reflect.TypeFor[CommentStateInput](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.ShapedComment{},

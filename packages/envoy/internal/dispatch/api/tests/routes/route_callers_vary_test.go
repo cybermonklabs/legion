@@ -503,16 +503,9 @@ func (v callerVary) Send(t *testing.T, send callerSend, target callerTarget) cal
 }
 
 func declaresActor(body core.RequestBodyForTest) bool {
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value != nil && core.DeclaresMemberForTest(core.MembersDeclaredByForTest(reflect.TypeOf(value)), "actor") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(core.BodyTypesForTest(body), func(typ reflect.Type) bool {
+		return core.DeclaresMemberForTest(core.MembersDeclaredByForTest(typ), "actor")
+	})
 }
 
 func (v callerVary) answersAttempt(t *testing.T, built callerBuilt) {

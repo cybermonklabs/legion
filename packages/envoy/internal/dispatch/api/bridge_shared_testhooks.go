@@ -131,6 +131,8 @@ func LayerJudgementRefusalForTest(v *layerJudgement) error { return v.refusal }
 
 const ListAnswerCacheBytesForTest = listAnswerCacheBytes
 
+const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
+
 const MaintenanceLeaseForTest = maintenanceLease
 
 var MaintenancePassForTest = maintenancePass

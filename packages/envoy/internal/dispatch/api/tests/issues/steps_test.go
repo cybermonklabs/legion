@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -1384,20 +1385,37 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 				}
 			} else {
 				last := since
+				ends := 0
 				for range 64 {
-					frame, event := testserver.NextEvent(t, socket, "events")
-					if event.ID <= last {
-						t.Fatalf("socket position reversed: %d after %d", event.ID, last)
+					arrived := testserver.EventFeedFrame(t, socket, "an event or the end of the revoked reader's view")
+					if ended, over := arrived.(apiMoveAccess.LiveEnded); over {
+						if ends++; ended.Reason != apiMoveAccess.LiveEndedBehindForTest {
+							t.Fatalf("the revoked reader's view ended as %q, want %q", ended.Reason, apiMoveAccess.LiveEndedBehindForTest)
+						}
+						if start := testserver.SubscribeEventsStart(t, socket, "events", &last); start.ReplayComplete {
+							t.Fatalf("the revoked reader's view began again with %+v, want it told to read again", start)
+						}
+						continue
 					}
-					last = event.ID
+					frame, ok := arrived.(core.LiveEventFrame)
+					if !ok {
+						t.Fatalf("frame = %+v, want an event of the revoked reader's view", arrived)
+					}
 					var row model.Event
 					if err := json.Unmarshal(frame.Event, &row); err != nil {
 						t.Fatal(err)
 					}
+					if row.ID <= last {
+						t.Fatalf("socket position reversed: %d after %d", row.ID, last)
+					}
+					last = row.ID
 					rows = append(rows, row)
 					if isMarker(row) {
 						break
 					}
+				}
+				if ends != 1 {
+					t.Errorf("the revoked reader's view ended %d times, want once at the revocation", ends)
 				}
 			}
 			if !slices.ContainsFunc(rows, isMarker) {
