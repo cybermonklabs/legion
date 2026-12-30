@@ -49,7 +49,8 @@ func isDeadlocked(err error) bool {
 // TestTheFirstRecordOfAHeadAndABatchOfItsRowsDoNotDeadlock: a batch can lock no row of a head that nothing has recorded. The
 // record of such a head takes the lock on its commit alone and then writes every CI row of the commit. So it can hold a row
 // that the batch waits for, or hold the commit while the batch inserts a row there. The control takes the rows without the
-// commit's lock before them.
+// commit's lock before them. The record reads the rows in their order in the table, so the row that the batch takes first is
+// written again and comes last there.
 func TestTheFirstRecordOfAHeadAndABatchOfItsRowsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, kind := range ciRowKinds {
@@ -70,6 +71,9 @@ func crossWithTheFirstRecord(t *testing.T, kind ciRowKind, inserts, ordered bool
 	t.Helper()
 	w, ctx, sha := newWorld(t), testwait.Context(t), headSHA(1)
 	applyEach(t, w.pool, kind.message(t, 2, sha, 2), kind.message(t, 1, sha, 1))
+	if tag, err := w.pool.Exec(ctx, `update `+kind.table+` set repo = repo where `+kind.row, int64(1)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the batch's first row again: %d rows, %v", tag.RowsAffected(), err)
+	}
 	messages := []Message{kind.message(t, 1, sha, 11), kind.message(t, 2, sha, 12)}
 	if inserts {
 		messages = append(messages, kind.message(t, 3, sha, 13))

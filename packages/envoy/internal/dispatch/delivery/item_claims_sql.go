@@ -54,12 +54,15 @@ revoke select, insert, update, delete on public.pull_request_items from dispatch
 -- A pull request may name a key or cite an address that is too long for an index entry, so the searches compare hashes.
 create function public.item_search_hashes(p_entries text[]) returns bigint[]
 language sql immutable strict parallel safe as $$ select array(select hashtextextended(entry, 0) from unnest(p_entries) entry) $$;
-revoke all on function public.item_search_hashes(text[]) from public, dispatch_app, dispatch_row_limited;
--- The insert of an issue or a link waits for these searches, so no pending list may grow before them.
+-- Whoever writes a row of an indexed table runs this function.
+grant execute on function public.item_search_hashes(text[]) to public;
+-- The save of an issue or a link waits for these searches, so no pending list may grow before them.
 create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (public.item_search_hashes(unfound_issue_keys))
     with (fastupdate = off) where unfound_issue_keys <> '{}';
 create index pull_request_items_cited_addresses on public.pull_request_items using gin (public.item_search_hashes(cited_addresses))
     with (fastupdate = off) where cited_addresses <> '{}';
+create index pull_request_items_search_keys on public.pull_request_items
+    using gin (public.item_search_hashes(own_issue_keys || item_claim_issue_keys)) with (fastupdate = off);
 
 create table public.pull_request_item_heads (
     repo text not null,

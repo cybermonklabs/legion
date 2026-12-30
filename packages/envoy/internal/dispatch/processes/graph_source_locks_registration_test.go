@@ -2,10 +2,13 @@ package processes
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,6 +37,17 @@ func TestEachProcessRegistersThatItLocksTheSourcesOfAGraphWrite(t *testing.T) {
 	first := mustRegisterHolding(t, database, "c1", "K0", fake)
 	second := mustRegisterHolding(t, database, "c1", "K0", clocktest.New(time.Now()))
 	want("two processes of this build", 2, 0)
+	requests := storetest.Request(t, database).Pool
+	for _, statement := range []string{
+		`insert into server_process_graph_source_locks (instance, graph_source_locks) values (gen_random_uuid(), 1)`,
+		`update server_process_graph_source_locks set graph_source_locks = 1`,
+		`delete from server_process_graph_source_locks`,
+	} {
+		var refused *pgconn.PgError
+		if _, err := requests.Exec(ctx, statement); !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+			t.Errorf("a request that runs %q got %v, want no right to the table", statement, err)
+		}
+	}
 
 	earlier := insertEarlierBuildProcess(t, database, 0)
 	want("beside a process of an earlier build", 2, 1)

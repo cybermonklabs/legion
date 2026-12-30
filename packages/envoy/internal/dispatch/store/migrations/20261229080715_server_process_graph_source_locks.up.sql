@@ -14,6 +14,9 @@ create table public.server_process_graph_source_locks (
   graph_source_locks bigint not null
 );
 
+-- Only the server registers its processes. A request that could write a row here could let the key fill start too early.
+revoke all on public.server_process_graph_source_locks from public, dispatch_app, dispatch_row_limited;
+
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then

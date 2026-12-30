@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -44,7 +45,7 @@ func TestABatchEventStillLeavesWithItsNumbers(t *testing.T) {
 		t.Fatalf("record the batch: %t, %v", recorded, err)
 	}
 	rows := map[string]int64{}
-	read, err := database.Pool.Query(t.Context(), `select project_key, id from events where type = $1 and target_project_keys = '{*}'`, mergebotstore.GroupRecordedEventType)
+	read, err := database.Pool.Query(t.Context(), `select project_key, id from events where type = $1 and target_project_keys = '{*}'`, model.GroupRecordedEventType)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,7 @@ func TestABatchEventStillLeavesWithItsNumbers(t *testing.T) {
 		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
 			t.Fatal(err)
 		}
-		if event.Type != mergebotstore.GroupRecordedEventType {
+		if event.Type != model.GroupRecordedEventType {
 			continue
 		}
 		var numbers []int

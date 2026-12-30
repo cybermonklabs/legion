@@ -853,7 +853,7 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 			(select count(*) from events where project_key = $4 and type = $6),
 			(select count(*) from merge_bot_staging_left where repo = $1 and number = $2),
 			(select coalesce('GDGT' = any(target_project_keys), false) from deploys where source = 'delivery_run' and run_id = $3)`,
-		deliveryRepo, number, runID, deliveryProject, DeployWrittenEventType, mergebotstore.GroupRecordedEventType).
+		deliveryRepo, number, runID, deliveryProject, model.DeployWrittenEventType, model.GroupRecordedEventType).
 		Scan(&credited, &deploys, &written, &groups, &departures, &deployReached); err != nil {
 		t.Fatalf("read what the crossing committed: %v", err)
 	}
@@ -861,7 +861,7 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 		t.Errorf("the head is credited to %q and its deploy carries the new project %t, want %s and true", credited, deployReached, to)
 	}
 	if deploys != 1 || written != 1 {
-		t.Errorf("the recorder left %d deploys and %d %s events, want 1 of each", deploys, written, DeployWrittenEventType)
+		t.Errorf("the recorder left %d deploys and %d %s events, want 1 of each", deploys, written, model.DeployWrittenEventType)
 	}
 	if groups != 1 || departures != 1 {
 		t.Errorf("the merge bot left %d group events and %d departures, want 1 of each", groups, departures)

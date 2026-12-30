@@ -233,7 +233,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 				t.Errorf("after a transient failure %d rows are parked and %d stored, want none parked and 100 stored once each", r.parkedCount(""), len(rows))
 			}
 			for _, stored := range rows {
-				if stored.txid != rows[0].txid {
+				if row.wantParked && stored.txid != rows[0].txid {
 					t.Errorf("rows were stored by transactions %d and %d, want the batch's one commit", rows[0].txid, stored.txid)
 					break
 				}

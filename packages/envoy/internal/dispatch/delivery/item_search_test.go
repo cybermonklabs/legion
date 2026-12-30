@@ -49,7 +49,7 @@ func TestANewIssueAndANewLinkSearchTheItemsByAnIndex(t *testing.T) {
 		exec(`set local enable_bitmapscan = on`)
 		exec(`insert into pull_request_items (repo, number, unfound_issue_keys, cited_addresses)
 			select 'acme/found', n, array['FIND-' || n], array['https://github.com/acme/cited/issues/' || n] from generate_series(1, $1::integer) n`, items)
-		if searched := itemsReadInOrder(t, tx, func() { saves(before + 1) }); (searched == 0) != !kept {
+		if searched := pullRequestsReadInOrder(t, tx, func() { saves(before + 1) }); (searched == 0) != !kept {
 			t.Errorf("a new issue and a new link read %d items one after another, with functions that keep their first plan: %t", searched, kept)
 		}
 		var marks int
@@ -65,11 +65,12 @@ func TestANewIssueAndANewLinkSearchTheItemsByAnIndex(t *testing.T) {
 	}
 }
 
-func itemsReadInOrder(t *testing.T, tx pgx.Tx, act func()) int {
+func pullRequestsReadInOrder(t *testing.T, tx pgx.Tx, act func()) int {
 	t.Helper()
 	read := func() (rows int) {
 		t.Helper()
-		if err := tx.QueryRow(t.Context(), `select seq_tup_read from pg_stat_xact_all_tables where relid = 'public.pull_request_items'::regclass`).Scan(&rows); err != nil {
+		if err := tx.QueryRow(t.Context(), `select sum(seq_tup_read)::integer from pg_stat_xact_all_tables
+			where relid in ('public.pull_request_items'::regclass, 'public.pull_request_heads'::regclass, 'public.delivery_pull_requests'::regclass)`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		return rows
@@ -77,6 +78,89 @@ func itemsReadInOrder(t *testing.T, tx pgx.Tx, act func()) int {
 	from := read()
 	act()
 	return read() - from
+}
+
+func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	const rows = 5000
+	naming := []struct{ table, column string }{
+		{"pull_request_heads", "issue_key"},
+		{"pull_request_heads", "item_claim_issue_keys"},
+		{"pull_request_heads", "commit_keys"},
+		{"pull_request_heads", "commit_trailer_keys"},
+		{"delivery_pull_requests", "issue_key"},
+		{"delivery_pull_requests", "item_claim_issue_keys"},
+		{"delivery_pull_requests", "attribution_title_keys"},
+		{"delivery_pull_requests", "attribution_branch_keys"},
+		{"delivery_pull_requests", "attribution_commit_keys"},
+		{"delivery_pull_requests", "attribution_body_trailer_keys"},
+		{"delivery_pull_requests", "attribution_commit_trailer_keys"},
+		{"delivery_pull_requests", "attribution_title_only_keys"},
+		{"pull_request_items", "own_issue_keys"},
+		{"pull_request_items", "item_claim_issue_keys"},
+		{"pull_request_items", "cited_addresses"},
+	}
+	columns := map[string]string{
+		"pull_request_heads":     "head_sha, head_ref, base_ref, state) select 'acme/found', n, 'head-' || n, 'work', 'main', 'open'",
+		"delivery_pull_requests": "title, url, author) select 'acme/found', n, 'Work', 'https://github.com/acme/found/pull/' || n, 'octocat'",
+		"pull_request_items":     "own_claims_unread) select 'acme/found', n, false",
+	}
+	for _, indexed := range []bool{true, false} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, statement, args...); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		exec(`insert into projects (key, name, default_assignee) values ('FIND', 'Find', 'alice')`)
+		exec(`insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+			select 'FIND-' || n, 'FIND', n, 'Issue', '{"kind":"user","id":"alice"}', n::text, case when n = 3 then 'FIND-2' end from generate_series(1, 3) n`)
+		exec(`insert into issue_external_links (issue_key, url, kind) values ('FIND-3', 'https://github.com/acme/cited/issues/3', 'url')`)
+		for table, columns := range columns {
+			exec(`alter table ` + table + ` disable trigger user`)
+			exec(`insert into `+table+` (repo, number, `+columns+` from generate_series(1, $1::integer) n`, rows)
+		}
+		want := make([]int, len(naming))
+		for index, named := range naming {
+			want[index] = index + 1
+			value := "array['FIND-3']"
+			switch named.column {
+			case "issue_key":
+				value = "'FIND-3'"
+			case "cited_addresses":
+				value = "array['https://github.com/acme/cited/issues/3']"
+			}
+			exec(`update `+named.table+` set `+named.column+` = `+value+` where number = $1`, index+1)
+		}
+		if !indexed {
+			exec(`set local enable_bitmapscan = off`)
+		}
+		for _, move := range []string{
+			`update issues set parent_key = 'FIND-1' where key = 'FIND-2'`,
+			`update projects set default_repo = 'acme/moved' where key = 'FIND'`,
+		} {
+			exec(`delete from pull_request_item_claim_marks`)
+			if searched := pullRequestsReadInOrder(t, tx, func() { exec(move) }); (searched == 0) != indexed {
+				t.Errorf("%s reads %d rows one after another, with its indexes in use: %t", move, searched, indexed)
+			}
+			var marked []int
+			if err := tx.QueryRow(ctx, `select array_agg(distinct number order by number) from pull_request_item_claim_marks where repo = 'acme/found'`).Scan(&marked); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(marked, want) {
+				t.Errorf("%s marks the pull requests %v, want %v", move, marked, want)
+			}
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // TestWordsTooLongForAnIndexEntryAreStoredAndFound stores a pull request that names a key and cites an address of random digits,
