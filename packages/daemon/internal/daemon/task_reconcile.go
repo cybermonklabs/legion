@@ -1500,7 +1500,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 		return nil, nil
 	}
 	if status, source := statusSourceOfRead(snapshot, local); source != nil {
-		if status.WriterRole == nil || *status.WriterRole != managingParentWriter {
+		if status.WriterRole == nil || *status.WriterRole == managingParentWriter {
 			return nil, nil
 		}
 		hint := intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.updated", Event: source.EventID, Revision: source.Sequence, Lifecycle: true}
@@ -1517,6 +1517,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 	var park *intake.TaskStopEvent
 	for _, event := range missed {
 		if life := event.Lifecycle; life != nil {
+			park = nil
 			if life.Change.ParentParked && life.Issue.Status == snapshot.Status {
 				park = life
 			}
