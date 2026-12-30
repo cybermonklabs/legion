@@ -4187,7 +4187,7 @@ The proxy username is the caller’s own claim and grants no access.
 A refusal line uses a supplied caller `session` in place of the enrollment’s. This includes a refusal of
 `CONNECT` or of a plain request as well as one on a decrypted connection. A call to the GitHub API
 host also names its `route`: the path with the owner and the repository, each number, each
-40-hex commit, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
+full commit id, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
 `git/matching-refs` and `releases/tags` made placeholders
 (`/repos/{owner}/{repo}/actions/runs/{id}/jobs`); any other segment, a branch after `commits` or a
 label's name, stays as the path writes it. A GraphQL call's route is `graphql <operation> <field>`
