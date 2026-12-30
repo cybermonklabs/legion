@@ -307,34 +307,37 @@ func (row candidate) commentBody() string {
 		row.issue, state, since, row.rule, row.issue, row.rule, row.keepByLink(), row.issue, row.marker())
 }
 
-func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(row.issue)); err != nil {
-		return false, err
-	}
-	tag, err := tx.Exec(ctx, `update pull_request_closes set closed_at = now() where id = $1 and closed_at is null and dropped_at is null`, row.attempt.id)
-	if err != nil {
-		return false, fmt.Errorf("record the close: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
-	}
-	event, err := c.broker.Append(ctx, tx, model.Event{
-		IssueKey: &row.issue, Type: PullRequestClosedEventType,
-		Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
-		Payload: IssuePullRequestClosedEventPayload{
-			Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
-			CommentID: *row.attempt.commentID, CommentURL: commentURL,
+func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (recorded bool, err error) {
+	var event model.Event
+	err = c.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "pull-request-close", Subject: row.issue,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			return store.LockOwner(ctx, tx, store.IssueOwner(row.issue))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `update pull_request_closes set closed_at = now() where id = $1 and closed_at is null and dropped_at is null`, row.attempt.id)
+			if err != nil {
+				return fmt.Errorf("record the close: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return nil
+			}
+			recorded = true
+			event, err = c.broker.Append(ctx, tx, model.Event{
+				IssueKey: &row.issue, Type: PullRequestClosedEventType,
+				Actor: model.Actor{Kind: "system", ID: "pull-request-close"},
+				Payload: IssuePullRequestClosedEventPayload{
+					Repo: row.repo, Number: row.number, URL: row.url, Rule: row.rule, Status: row.attempt.status, Since: row.enteredAt.UTC(),
+					CommentID: *row.attempt.commentID, CommentURL: commentURL,
+				},
+			})
+			return err
 		},
 	})
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil || !recorded {
 		return false, err
 	}
 	c.broker.Publish(event)

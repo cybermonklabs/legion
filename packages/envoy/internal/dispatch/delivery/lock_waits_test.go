@@ -45,9 +45,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return LockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
 	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
-			from (values ($1::text)) named(repo)`, repo)
-		return err
+		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo})
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
