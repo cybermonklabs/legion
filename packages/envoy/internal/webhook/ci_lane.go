@@ -32,6 +32,7 @@ type githubOptions struct {
 	statusApp          string
 	mergeState         MergeStateObserver
 	bodies             bool
+	repositoryCache    bool
 }
 
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
