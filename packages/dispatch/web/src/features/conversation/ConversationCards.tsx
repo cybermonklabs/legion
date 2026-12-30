@@ -344,9 +344,9 @@ export function AvatarTurn({
       data-turn={id}
       ref={register}
     >
-      <div className="flex gap-3">
+      <div className="flex flex-wrap gap-3">
         <Avatar actor={author} />
-        <div className="min-w-0 flex-1">{children}</div>
+        <div className="min-w-0 flex-1 basis-16">{children}</div>
         <TurnActions>{actions}</TurnActions>
       </div>
       {under}
