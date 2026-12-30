@@ -2523,23 +2523,7 @@ answered ask.
 
 ## A pod `legion project release` left
 
-A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
-
-Where the result shows a left Sandbox that is not an issue pod, a left issue pod with no claim line, or a claim line of a left issue pod that does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before step 1.
-
-Move nothing while such a pod stands, and recover it in this order:
-
-1. Restart the daemon on the configuration of the cluster that holds the pod.
-   The boot ends the release and starts each claim it stopped again in that cluster, except the claims the boot leaves stopped, and the left pod's claims stay queued, which no boot starts.
-   If the daemon already runs on another cluster's configuration, release the project there first, so that the restart leaves no pod behind in that cluster.
-
-2. For each claim of that pod (its line ends `queued (the next boot does not start it)`), run `legion claims retry --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk and on the session it kept, so it can push.
-   Leave a claim queued to give its unpushed work up: the next release reads a pod where no role process runs through its launcher, asks nobody, and deletes it (`deleted_lost` where that read counts an unpushed commit).
-   Where a retry leaves the role waiting for its start, or the role does not start in that pod, stop and ask the Legion owner before step 3.
-
-3. Run the release again.
-   It exits 1 where the release records a failure, ends before it finishes, or leaves a Sandbox, and 0 once it finishes with no failure and no pod left.
-   Only then restart the daemon on the configuration of the cluster the project moves to.
+Move nothing while a pod that `legion project release` left stands, and stop and ask the Legion owner how to recover it.
 
 A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
 
