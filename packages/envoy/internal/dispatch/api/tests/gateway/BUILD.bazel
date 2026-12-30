@@ -5,9 +5,13 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA")  # ke
 # gazelle:build_tags testhooks
 
 _RESULT = anchored(["TestGatewayResultCLIThroughMountedDispatch"])
+
 _LIMITER = "^quota-limiter-35-.*$$"
+
 _PROOF = "^(clean|quota|reset)-proof-503$$"
+
 _CHECK = ":database_skips_check"
+
 _TOOLS = [
     "bun",
     "git",
