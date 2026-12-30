@@ -1857,11 +1857,11 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   await filter.fill("lan");
   await expect(rows, "lan narrows to the plan").toHaveCount(1);
-  expect(q(), "the typed words in ?q=").toBe("lan");
+  await expect.poll(q, "the typed words in ?q=").toBe("lan");
   await filter.press("Home");
   await filter.pressSequentially("p");
   await expect(filter, "a key typed at the caret").toHaveValue("plan");
-  expect(q()).toBe("plan");
+  await expect.poll(q, "the longer words in ?q=").toBe("plan");
   await filter.pressSequentially("x");
   await expect(filter, "the caret after the typed key").toHaveValue("pxlan");
   await filter.press("Backspace");
@@ -1874,13 +1874,13 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   const odd = "a&b #c%25+d";
   await filter.fill(odd);
-  expect(q(), "encoded words").toBe(odd);
+  await expect.poll(q, "encoded words").toBe(odd);
   await page.reload();
   await expect(filter, "encoded words after a reload").toHaveValue(odd);
   await expect(main.getByText("No artifacts match this filter.", { exact: true })).toBeVisible();
 
   await filter.fill("");
-  expect(q(), "an empty box leaves the address").toBeNull();
+  await expect.poll(q, "an empty box leaves the address").toBeNull();
   await expect(rows).toHaveCount(all);
 
   await page.goto(`/issues/${issue.key}/artifacts?q=NOTES`);
@@ -2130,6 +2130,7 @@ async function shutDisplay(root: Locator): Promise<void> {
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);

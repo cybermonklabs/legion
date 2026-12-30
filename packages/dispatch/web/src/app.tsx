@@ -9,6 +9,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -336,6 +337,7 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 }
 
 function SignInPage(): ReactNode {
+  const notKeptWordsId = useId();
   const queryClient = useQueryClient();
   const { pathname, search, state } = useLocation();
   const query = copyAddress();
@@ -345,21 +347,18 @@ function SignInPage(): ReactNode {
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <KeptWrites>
-        {(describedBy) => (
-          <a
-            aria-describedby={describedBy}
-            className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-            href={addressPath("/auth/start", query)}
-            onClick={(event) => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              writesOf(queryClient).leavingToSignIn();
-            }}
-          >
-            Sign in with Google
-          </a>
-        )}
-      </KeptWrites>
+      <a
+        aria-describedby={notKeptWordsId}
+        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
+        href={addressPath("/auth/start", query)}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          writesOf(queryClient).leavingToSignIn();
+        }}
+      >
+        Sign in with Google
+      </a>
+      <KeptWrites notKeptWordsId={notKeptWordsId} />
     </ShellMessagePage>
   );
 }
@@ -747,14 +746,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
     if (migrated.current === key) return;
-    const kept = window.localStorage.getItem(key);
-    if (kept === null) return;
+    if (window.localStorage.getItem(key) === null) return;
     migrated.current = key;
     void (async () => {
-      const old = legacyPinnedIds(kept);
-      for (const [at, sessionId] of old.entries()) {
-        if ((await writePin(sessionId, true)) === "failed") return;
-        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
+      for (;;) {
+        const [sessionId] = legacyPinnedIds(window.localStorage.getItem(key));
+        if (sessionId === undefined) break;
+        if (!(await writePin(sessionId, true))) return;
+        const left = legacyPinnedIds(window.localStorage.getItem(key));
+        window.localStorage.setItem(key, JSON.stringify(left.filter((id) => id !== sessionId)));
       }
       window.localStorage.removeItem(key);
     })();

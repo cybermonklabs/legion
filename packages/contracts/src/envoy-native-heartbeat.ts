@@ -15,7 +15,10 @@ export type HeartbeatPresence = (typeof HEARTBEAT_PRESENCES)[number];
 
 export const HEARTBEAT_REFUSAL_CODES = ["unavailable", "bad_request"] as const;
 
-export const HEARTBEAT_REFUSAL_CODE_PATTERN = /^[a-z0-9_-]{1,64}$/;
+export const HEARTBEAT_REFUSAL_CODE_MAX_BYTES = 64;
+export const HEARTBEAT_REFUSAL_CODE_PATTERN = new RegExp(
+  `^[a-z0-9_-]{1,${HEARTBEAT_REFUSAL_CODE_MAX_BYTES}}$`
+);
 
 export type HeartbeatRequest =
   | { readonly request_id: string; readonly presence: EnvoyPresence }
@@ -71,7 +74,7 @@ function readRefusal(reader: RecordReader): HeartbeatRefusal {
   const code = reader.matching(
     "code",
     (value) => HEARTBEAT_REFUSAL_CODE_PATTERN.test(value),
-    "one lowercase word of at most 64 bytes"
+    `one lowercase word of at most ${HEARTBEAT_REFUSAL_CODE_MAX_BYTES} bytes`
   );
   if (code !== "unavailable") return { code };
   return { code, retry_after_ms: reader.integer("retry_after_ms", JSON_SEQUENCE_MAX, 1) };

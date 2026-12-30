@@ -26,6 +26,7 @@ go_test(
     name = "goingrun_test",
     srcs = [
         "goingrun_test.go",
+        "grant_owner_rule_test.go",
         "lock_waits_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/goingrun/goingrun_test.tsv",

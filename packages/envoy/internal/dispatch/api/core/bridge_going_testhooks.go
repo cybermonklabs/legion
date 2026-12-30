@@ -111,6 +111,26 @@ var ServerChangePlannerForTest = (*Server).changePlanner
 
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
 
+func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {
+	return &PlanBackend{writer: f.Writer, Holders: f.Holders}
+}
+
+func NewPlanHolderForTest(f PlanHolderFieldsForTest) *PlanHolder {
+	return &PlanHolder{judged: f.Judged, err: f.Err}
+}
+
+var PlanBackendClaimPermittedForTest = (*PlanBackend).claimPermitted
+
+type PlanBackendFieldsForTest struct {
+	Writer  IssueWriter
+	Holders map[string]PlanHolder
+}
+
+type PlanHolderFieldsForTest struct {
+	Judged Judgement
+	Err    error
+}
+
 func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
 }
