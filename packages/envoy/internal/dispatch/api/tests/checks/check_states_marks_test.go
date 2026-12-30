@@ -46,6 +46,15 @@ const (
 		":::\n"
 )
 
+func headOntoItsRow(t *testing.T, r *testserver.MarksRig, repo string, number int, sha, state, issue string) {
+	t.Helper()
+	r.Exec(t, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+		values ($1, $2, $3, $4, nullif($5, ''), now())
+		on conflict (lower(repo), number) do update set
+			(head_sha, state, issue_key, event_at) = (excluded.head_sha, excluded.state, excluded.issue_key, excluded.event_at)`,
+		repo, number, sha, state, issue)
+}
+
 func lastMark(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var id int64
@@ -252,7 +261,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "an open row inserted under another letter case marks the displaced row's issue " +
+			name: "an open head written under another letter case marks the issue its row had and the issue it has now, " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.OtherProject(t)
@@ -260,19 +269,19 @@ func markRows() []markRow {
 				r.Head(t, apitest.MarksOtherRepo, 70, apitest.HeadCommit, "open", "OTHR-1")
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-2")
+				headOntoItsRow(t, r, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-2")
 			},
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
-			name: "a closed row inserted under another letter case marks the displaced open row's issue " +
+			name: "a close written under another letter case marks the issue its open row had " +
 				"and the issue that links the pull request alone", issues: 2,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "open", "ACME-1")
 				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "closed", "")
+				headOntoItsRow(t, r, marksLinkedRepo, 71, apitest.HeadCommit, "closed", "")
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
@@ -539,15 +548,14 @@ func markRows() []markRow {
 			marked: []string{"ACME-1"},
 		},
 		{
-			name: "a close of a pull request deletes its former heads under every spelling and marks its issue", issues: 1,
+			name: "a close of a pull request deletes its former heads and marks its issue", issues: 1,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksOwnRepoCased, 70, apitest.NewHeadCommit, "open", "ACME-1")
-				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "")
-				r.FormerHead(t, marksOwnRepoCased, 70, apitest.HeadCommit)
+				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
+				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.MergeCommit)
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, marksOwnRepoCased)
+				r.Exec(t, `update pull_request_heads set state = 'closed' where repo = $1 and number = 70`, apitest.MarksOwnRepo)
 				if heads := r.FormerHeads(t); len(heads) != 0 {
 					t.Fatalf("after the close the former heads are %v, want none", heads)
 				}
@@ -623,7 +631,7 @@ func markRows() []markRow {
 	}
 	for _, state := range []string{"open", "merged", "closed"} {
 		rows = append(rows, markRow{
-			name: "a " + state + " insert under another letter case displacing a merged row marks its attributed and linked holders", issues: 3,
+			name: "a merged row written as " + state + " under another letter case marks its attributed and linked holders", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.OtherProject(t)
 				r.Head(t, marksLinkedRepoCased, 71, apitest.HeadCommit, "merged", "ACME-1")
@@ -631,7 +639,7 @@ func markRows() []markRow {
 				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepoCased+"/pull/71")
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, state, "ACME-3")
+				headOntoItsRow(t, r, marksLinkedRepo, 71, apitest.HeadCommit, state, "ACME-3")
 			},
 			marked: []string{"ACME-1", "ACME-2", "ACME-3"}, unmarked: []string{"OTHR-1"},
 		})

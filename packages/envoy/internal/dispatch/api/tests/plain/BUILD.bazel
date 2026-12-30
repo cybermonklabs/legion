@@ -73,6 +73,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/webhooktest",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_reearth_ygo//crdt",

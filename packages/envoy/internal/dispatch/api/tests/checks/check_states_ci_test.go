@@ -1314,6 +1314,62 @@ func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T)
 	requireCheckStatesCIFailure(t, rig.CheckStatesRig, id)
 }
 
+func TestACopySettledBeforeTheListenersRecordIsAnsweredAtItsSettlement(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesIntakeRig(t, apitest.CheckStatesWithCI)
+	records := &apitest.ListenerBridgeFixture{Repository: apitest.CiJobRepository, Commit: apitest.EachHeadH1}
+	_, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store: rig.Database, StagedCI: true, CiRecords: records,
+	})
+	rig.Settler = rig.SettlerOf(t, deps, "legacy listener record after its copy", core.CheckStatesHooksForTest{})
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	owner, repo, _ := strings.Cut(apitest.CiJobRepository, "/")
+	record := func(generation uint64, job cirecord.Check) cirecord.State {
+		state := cirecord.State{Owner: owner, Repo: repo, Number: "70", SHA: apitest.EachHeadH1, Generation: generation, RunsWhole: true,
+			Checks: map[string]cirecord.Check{contracts.CheckNameKey(apitest.CheckStatesJob): job}, SuiteFacts: apitest.BridgeSuiteFacts()}
+		state.SettledHash = state.Hash()
+		return state
+	}
+	failed := cirecord.Check{Name: apitest.CheckStatesJob, CheckRunID: 901, AppID: contracts.GithubActionsAppID, SuiteID: "100",
+		Status: "completed", Conclusion: "failure", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
+	records.Set(record(1, failed), true, nil)
+	rig.startIntake(t, rig.Issue)
+	stands := func(when, state string) {
+		t.Helper()
+		if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k3"); !held || row.State != state {
+			t.Fatalf("%s, k3's published state is %+v (held=%t), want %s", when, row, held, state)
+		}
+	}
+	stands("while the listener's record holds the failed run", "no")
+
+	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "success", apitest.CiRunCompletedAt)
+	if dueMarksHeld(t, rig.Database, rig.Issue) == 0 {
+		t.Fatal("the applied copy left no mark of its issue")
+	}
+	if events := testserver.SettleOwed(t, rig.CheckStatesRig); len(events) != 0 {
+		t.Fatalf("the settle before the record's write published %v, want nothing", apitest.EventLines(events))
+	}
+	stands("before the record's write", "no")
+
+	passed := failed
+	passed.CheckRunID, passed.Conclusion = 902, "success"
+	settled := record(2, passed)
+	records.Set(settled, true, nil)
+	payload, err := json.Marshal(cirecord.SummaryOf(settled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := rig.publisher.PublishAckWithin(testwait.Context(t), contracts.Envelope{
+		EventID: t.Name(), Source: "github", SourceEventID: t.Name(), TraceID: t.Name(),
+		Topic: contracts.GithubSubject(owner, repo, "pr.70.checks"), Payload: string(payload), IssuedAt: time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("publish the listener settlement: %v", err)
+	}
+	rig.awaitAcked(t, stored.Sequence, "intake of the listener settlement")
+	wantCISuccess(t, "the settle of the listener's settlement", testserver.SettleOwed(t, rig.CheckStatesRig), apitest.EachHeadH1)
+}
+
 func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)

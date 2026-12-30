@@ -52,6 +52,7 @@ go_test(
         "search_bar_test.go",
         "search_bench_test.go",
         "search_bm25_access_test.go",
+        "search_bm25_author_test.go",
         "search_bm25_condition_test.go",
         "search_bm25_count_label_test.go",
         "search_bm25_depths_test.go",
@@ -153,7 +154,7 @@ go_test(
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -229,11 +230,4 @@ go_test(
     ],
 )
 
-test_parts(
-    capped_parts = [
-        "no_database_test",
-    ],
-    long_parts = [
-        "no_database_test",
-    ],
-)
+test_parts()

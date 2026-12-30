@@ -50,20 +50,35 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 }
 
 type countedEvidence struct {
-	inner cievents.Reader
+	inner cievents.HeadsReader
 	err   error
 	mu    sync.Mutex
 	reads map[string]int
+	calls int
 }
 
 func (c *countedEvidence) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
 	c.mu.Lock()
+	c.calls++
 	c.reads[repo+"@"+sha]++
 	c.mu.Unlock()
 	if c.err != nil {
 		return cievents.Head{}, c.err
 	}
 	return c.inner.Read(ctx, repo, sha)
+}
+
+func (c *countedEvidence) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	c.mu.Lock()
+	c.calls++
+	for _, ref := range refs {
+		c.reads[ref.Repo+"@"+ref.SHA]++
+	}
+	c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.inner.ReadHeads(ctx, refs)
 }
 
 func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer) {

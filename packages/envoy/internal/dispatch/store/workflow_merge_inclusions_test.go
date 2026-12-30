@@ -1,13 +1,12 @@
 package store
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -43,11 +42,10 @@ func TestWorkflowMergeInclusionMigrationScopesSavedAnswers(t *testing.T) {
 			t.Fatalf("store evidence for %v: %v", row, err)
 		}
 	}
-	var refusal *pgconn.PgError
-	if _, err := pool.Exec(ctx, insert, "acme/widgets", "reported", "head", "merge", firstAttempt, 31, 70, firstReport, 70_031, false); !errors.As(err, &refusal) || refusal.Code != "23505" {
+	if _, err := pool.Exec(ctx, insert, "acme/widgets", "reported", "head", "merge", firstAttempt, 31, 70, firstReport, 70_031, false); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("write a second answer for the same attempt and delivery = %v, want a unique violation", err)
 	}
-	if _, err := pool.Exec(ctx, insert, "acme/widgets", "other-report", "other-head", "other-merge", firstAttempt, 31, 70, firstReport, 70_031, nil); !errors.As(err, &refusal) || refusal.Code != "23502" {
+	if _, err := pool.Exec(ctx, insert, "acme/widgets", "other-report", "other-head", "other-merge", firstAttempt, 31, 70, firstReport, 70_031, nil); !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
 		t.Fatalf("write an unanswered comparison = %v, want a not-null violation", err)
 	}
 }
