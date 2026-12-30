@@ -94,9 +94,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if err != nil {
 				w.log.Warn("could not settle the independent root before applying its listing", "issue", fact.Key, "error", err)
 				w.taskIssues.deferRead(hint)
-				continue
 			}
-			if handled {
+			if err != nil || handled {
+				standing = append(standing, fact)
 				continue
 			}
 		}
@@ -421,7 +421,7 @@ func (w *workflowRuntime) recoverListedRootStop(ctx context.Context, snapshot di
 	if !snapshot.Open {
 		return true, nil
 	}
-	if err := w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{linked: true}); err != nil {
+	if err := w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
 		return false, err
 	}
 	current, err := w.recordOf(ctx, snapshot.Issue)
@@ -556,13 +556,20 @@ func (w *workflowRuntime) applyCommittedTaskFold(ctx context.Context, recorded *
 	// missed reasoned cancellation reaches no other listing or reload route, and its stream message
 	// may be gone.
 	fact.FoldedCloseSeq = change.FoldedCloseSeq
-	kind := "fold-close"
 	if change.FoldedCloseSeq == 0 {
-		fact.CancelledCloseSeq, kind = change.CancelledCloseSeq, "cancelled-close"
+		fact.CancelledCloseSeq = change.CancelledCloseSeq
 	}
 	// The committed event decides the close. The current row supplies its issue fields.
 	fact.Observed = false
-	fact, err = w.prepareIssueOn(ctx, fact, recorded, true)
+	return w.applyTaskFold(ctx, recorded, fact)
+}
+
+func (w *workflowRuntime) applyTaskFold(ctx context.Context, recorded *record.Issue, fact intake.DispatchIssue) error {
+	kind := "fold-close"
+	if fact.FoldedCloseSeq == 0 {
+		kind = "cancelled-close"
+	}
+	fact, err := w.prepareIssueOn(ctx, fact, recorded, true)
 	if err != nil {
 		return err
 	}

@@ -228,12 +228,12 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
 			before = hint.Revision - 1
 		}
-		scan := missedStopScan{linked: hint.Parent}
+		var scan missedStopScan
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
 				return err
 			}
-			if scan.reopen != nil {
+			if len(scan.owed) != 0 {
 				if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
 					return err
 				}
@@ -1070,39 +1070,71 @@ func (q *taskIssueQueue) applyMissedTodo(ctx context.Context, snapshot, shown di
 	return err
 }
 
-func (q *taskIssueQueue) settleReopenBeforeStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, reopen *intake.TaskStopEvent, stop int64) error {
-	if reopen == nil {
-		return nil
+func (q *taskIssueQueue) applyMissedClose(ctx context.Context, shown dispatch.WorkflowSnapshot, local record.Issue, closed intake.TaskMissedClose) error {
+	if shown.Parent != nil {
+		if err := q.checkTaskChildBinding(ctx, shown); err != nil {
+			return err
+		}
 	}
-	local, err := q.readTaskIssue(ctx, "read the closed child before the missed todo that its stop follows", snapshot.Issue)
-	if err != nil || local == nil || !closedUnheldChild(*local) || !local.Behind(reopen.Hint.Revision) {
-		return err
+	if closed.Fact.VerifiedCloseAt == nil {
+		return q.work.applyTaskFold(ctx, &local, closed.Fact)
 	}
+	return q.applyTaskCloseFactFrom(ctx, "dispatch", closed.Event, closed.Fact)
+}
+
+func missedChildStep(event intake.TaskMissedEvent) (id, seq int64, parent string) {
+	if closed := event.Close; closed != nil {
+		return closed.Event, closed.Fact.Seq, closed.Fact.Parent
+	}
+	return event.Lifecycle.Hint.Event, event.Lifecycle.Hint.Revision, event.Lifecycle.Issue.Parent
+}
+
+func (q *taskIssueQueue) settleMissedChange(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan, stop int64) error {
+	owed := scan.owed
+	scan.owed = nil
 	notice := intake.DispatchEventID(stop)
 	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{notice})
 	if err != nil || taken[notice] {
 		return err
 	}
-	if local.Parent == nil || snapshot.Parent == nil || snapshot.Parent.Issue != *local.Parent || reopen.Issue.Parent != *local.Parent {
-		return errTaskChildBindingChanged
+	for _, event := range owed {
+		id, seq, parent := missedChildStep(event)
+		local, err := q.readTaskIssue(ctx, "read the child before a close or reopening its stop follows", snapshot.Issue)
+		if err != nil || local == nil {
+			return err
+		}
+		if !local.Behind(seq) {
+			continue
+		}
+		if local.Parent == nil || parent != *local.Parent || snapshot.Parent != nil && snapshot.Parent.Issue != *local.Parent {
+			return errTaskChildBindingChanged
+		}
+		q.work.log.Info("issue worker: a close or reopening the worker missed applies to the child at its own event before the stop that follows it",
+			"issue", snapshot.Issue, "event_id", intake.DispatchEventID(id), "seq", seq, "closes", event.Close != nil, "stop_event_id", notice,
+			"recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
+		if event.Close != nil {
+			err = q.applyMissedClose(ctx, snapshot, *local, *event.Close)
+		} else {
+			err = q.applyMissedTodo(ctx, missedEventSnapshot(snapshot, event.Lifecycle.Issue), snapshot, *event.Lifecycle, snapshot.Parent != nil)
+		}
+		if err != nil {
+			return err
+		}
+		current, err := q.readTaskIssue(ctx, "read whether the child took the close or reopening", snapshot.Issue)
+		if err != nil {
+			return err
+		}
+		if current != nil && current.Behind(seq) {
+			return fmt.Errorf("the event at %d of %s has not settled, so the stop %s after it waits", seq, snapshot.Issue, notice)
+		}
 	}
-	q.work.log.Info("issue worker: a move to todo the worker missed reopens the closed child at its own event before the stop that follows it", "issue", snapshot.Issue,
-		"event_id", intake.DispatchEventID(reopen.Hint.Event), "seq", reopen.Hint.Revision, "stop_event_id", notice, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
-	if err := q.applyMissedTodo(ctx, missedEventSnapshot(snapshot, reopen.Issue), snapshot, *reopen, true); err != nil {
-		return err
-	}
-	current, err := q.readTaskIssue(ctx, "read whether the missed todo reopened the closed child", snapshot.Issue)
-	if err != nil || current == nil || !current.Behind(reopen.Hint.Revision) {
-		return err
-	}
-	return fmt.Errorf("the todo at %d of %s has not settled, so the stop notice %s after it waits", reopen.Hint.Revision, snapshot.Issue, notice)
+	return nil
 }
 
 type missedStopScan struct {
 	through int64
 	took    bool
-	linked  bool
-	reopen  *intake.TaskStopEvent
+	owed    []intake.TaskMissedEvent
 }
 
 func closedUnheldChild(issue record.Issue) bool {
@@ -1122,31 +1154,38 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	if local.Parent == nil && snapshot.Parent == nil && !scan.linked && awaitsFirstHandout(*local) {
-		return nil
-	}
 	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through)
 	if err != nil {
 		return err
 	}
 	scan.through = through
-	held, took := local.StoppedBy != "", scan.took
-	defer func() { scan.took = took }()
+	held := local.StoppedBy != ""
 	settle := func() error {
 		current, err := q.readTaskIssue(ctx, "read the issue after taking an event it missed", snapshot.Issue)
-		if err != nil {
+		if err != nil || current == nil {
 			return err
 		}
-		now := current != nil && current.StoppedBy != ""
-		took, held = took || !held && now, now
+		now := current.StoppedBy != ""
+		scan.took, held, local = scan.took || !held && now, now, current
 		return nil
 	}
+	settleOwed := func(stop int64) error {
+		if len(scan.owed) == 0 {
+			return nil
+		}
+		if err := q.settleMissedChange(ctx, snapshot, scan, stop); err != nil {
+			return err
+		}
+		return settle()
+	}
 	for _, event := range missed {
-		if notice := event.Notice; notice != nil {
+		switch {
+		case event.Notice != nil:
+			notice := event.Notice
 			if notice.Event == applied {
 				continue
 			}
-			if err := q.settleReopenBeforeStop(ctx, snapshot, scan.reopen, notice.Event); err != nil {
+			if err := settleOwed(notice.Event); err != nil {
 				return err
 			}
 			q.work.log.Info("issue worker: a stop notice the worker missed is applied at its own event", "issue", snapshot.Issue,
@@ -1158,27 +1197,51 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if err := settle(); err != nil {
 				return err
 			}
-			continue
-		}
-		life := *event.Lifecycle
-		switch {
-		case life.Change.Resumed || life.Change.OwnTodo:
-			if !took {
-				if life.Change.Resumed && closedUnheldChild(*local) {
-					scan.reopen = event.Lifecycle
-				}
+		case event.Close != nil:
+			if claim.IsTreeRoot(local.Key, local.Tree) {
 				continue
 			}
-			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
-				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
-			if err := q.applyMissedTodo(ctx, snapshot, snapshot, life, false); err != nil {
+			if !scan.took {
+				scan.owed = append(scan.owed, event)
+				continue
+			}
+			q.work.log.Info("issue worker: a close the worker missed applies to the child at its own event after the stop this read took", "issue", snapshot.Issue,
+				"event_id", intake.DispatchEventID(event.Close.Event), "seq", event.Close.Fact.Seq, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
+			if err := q.applyMissedClose(ctx, snapshot, *local, *event.Close); err != nil {
 				return err
 			}
 			if err := settle(); err != nil {
 				return err
 			}
-			took = false
-		case !held && taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
+		case event.Lifecycle.Change.Resumed || event.Lifecycle.Change.OwnTodo:
+			life := *event.Lifecycle
+			if !scan.took {
+				if life.Change.Resumed && (len(scan.owed) != 0 || closedUnheldChild(*local)) {
+					scan.owed = append(scan.owed, event)
+				}
+				continue
+			}
+			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
+				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
+			at := snapshot
+			if record.ClosedByItsRecord(*local) {
+				at = missedEventSnapshot(snapshot, life.Issue)
+			}
+			if err := q.applyMissedTodo(ctx, at, snapshot, life, false); err != nil {
+				return err
+			}
+			if err := settle(); err != nil {
+				return err
+			}
+			scan.took = false
+		case taskLifecycleStops(missedEventSnapshot(snapshot, event.Lifecycle.Issue), event.Lifecycle.Change):
+			life := *event.Lifecycle
+			if err := settleOwed(life.Hint.Event); err != nil {
+				return err
+			}
+			if held {
+				continue
+			}
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {

@@ -1465,11 +1465,19 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 // (daemon listingReadmits) reads the same predicate.
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
-	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
-		stored.Parent == nil && claim.IsTreeRoot(stored.Key, stored.Tree) &&
-		observation.Parent == "" && observation.HandedOver && observation.Status == "todo" &&
+	return verifyingRoot(stored) && stored.Parent == nil && observation.Parent == "" && observation.HandedOver && observation.Status == "todo" &&
 		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
 		stored.Behind(observation.Seq)
+}
+
+// HeldRootReadmitsOnTodo reports whether a stopped root is re-admitted, and not only resumed, by the
+// todo that clears its stop: a verifying root, or one that waits for a slot after an earlier handout.
+func HeldRootReadmitsOnTodo(stored record.Issue) bool {
+	return stored.StoppedBy != "" && (verifyingRoot(stored) || stored.Phase == phase.Admitted && stored.HandoutSeq > 0)
+}
+
+func verifyingRoot(stored record.Issue) bool {
+	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() && claim.IsTreeRoot(stored.Key, stored.Tree)
 }
 
 func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.Handover) error {

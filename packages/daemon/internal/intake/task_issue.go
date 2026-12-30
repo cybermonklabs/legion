@@ -508,16 +508,25 @@ type TaskStopNotice struct {
 }
 
 // TaskMissedEvent is one stored event that the issue worker takes at its own event where it missed
-// it: a lifecycle event (Lifecycle) or an issue.stopped notice (Notice).
+// it: a lifecycle event (Lifecycle), an issue.stopped notice (Notice) or a close that ends the
+// issue's work (Close).
 type TaskMissedEvent struct {
 	Lifecycle *TaskStopEvent
 	Notice    *TaskStopNotice
+	Close     *TaskMissedClose
+}
+
+// TaskMissedClose is one stored issue.closed event that ends an issue's work: Dispatch's verified
+// close, a fold into another issue or a reasoned cancellation.
+type TaskMissedClose struct {
+	Event int64
+	Fact  DispatchIssue
 }
 
 // ReadTaskMissedStops reads the issue's stored events after `after` through `through` and answers, in
 // sequence order, each park, each label removal, each move to todo that can resume the issue (a
-// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo) and each
-// issue.stopped notice. It drops none: the issue worker takes each at its own event (R36), so a stop
+// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo), each close
+// that ends its work and each issue.stopped notice. It drops none: the issue worker takes each at its own event (R36), so a stop
 // it missed still ends the run that stop reached, and a later move resumes only what it resumes. A
 // stored move to todo proves no run, so it outdates no notice: only a readmission the daemon proved
 // does (settleStopReached).
@@ -531,6 +540,14 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 				return fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
 			}
 			missed = append(missed, TaskMissedEvent{Notice: &TaskStopNotice{Event: event.ID, Fact: fact.(StopReached)}})
+		case "issue.closed":
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return fmt.Errorf("decode the close of %s at revision %d: %w", issue, event.Seq, err)
+			}
+			if closed := fact.(DispatchIssue); closed.VerifiedCloseAt != nil || closed.FoldedCloseSeq != 0 || closed.CancelledCloseSeq != 0 {
+				missed = append(missed, TaskMissedEvent{Close: &TaskMissedClose{Event: event.ID, Fact: closed}})
+			}
 		case "issue.updated":
 			change, fact, err := decodeTaskIssueLifecycle(event)
 			if err != nil {

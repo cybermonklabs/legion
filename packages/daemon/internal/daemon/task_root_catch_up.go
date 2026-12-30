@@ -9,10 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -243,7 +243,7 @@ func (q *taskIssueQueue) catchUpIndependentRoot(ctx context.Context, snapshot di
 			}
 			continue
 		}
-		if (pin.issue.Phase == phase.Verifying || pin.issue.Phase == phase.Admitted && pin.issue.HandoutSeq > 0) && pin.issue.StoppedBy != "" &&
+		if admit.HeldRootReadmitsOnTodo(pin.issue) &&
 			(event.Change.Resumed && fact.DispatchUser() != "" || event.Change.OwnTodo) {
 			applyCtx = intake.WithTaskIndependentRootProof(applyCtx, &intake.TaskIndependentRootProof{
 				Issue: pin.issue.Key, Project: pin.issue.Project, Tree: pin.issue.Tree, Generation: pin.issue.Generation,
@@ -281,8 +281,7 @@ func (q *taskIssueQueue) catchUpIndependentRoot(ctx context.Context, snapshot di
 			if err != nil || current == nil {
 				return err
 			}
-			current.LastDispatchSeq = through
-			if err := q.work.engine.WriteIssue(ctx, tx, *current); err != nil {
+			if err := q.work.engine.SettleJudgedHistory(ctx, tx, *current, through); err != nil {
 				return err
 			}
 			next, err := q.readIndependentRootPin(ctx, tx, pin.issue.Key)
@@ -467,9 +466,8 @@ func (q *taskIssueQueue) applyIndependentClosedPeriod(ctx context.Context, tx pg
 func independentEventSnapshot(snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) dispatch.WorkflowSnapshot {
 	snapshot = missedEventSnapshot(snapshot, fact)
 	snapshot.Revision = fact.Seq
-	snapshot.Parent = nil
-	if fact.Parent != "" {
-		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: fact.Parent}
+	if snapshot.Parent != nil && snapshot.Parent.Issue != fact.Parent {
+		snapshot.Parent = nil
 	}
 	return snapshot
 }

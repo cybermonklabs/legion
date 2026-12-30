@@ -34,6 +34,13 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
 }
 
+// SettleJudgedHistory moves a root's Dispatch cursor over an interval whose every event the issue
+// worker has judged and applied at its own sequence, so no later read judges that interval again.
+func (e *Engine) SettleJudgedHistory(ctx context.Context, tx pgx.Tx, issue record.Issue, through int64) error {
+	issue.LastDispatchSeq = through
+	return e.WriteIssue(ctx, tx, issue)
+}
+
 type Request struct {
 	Requester claim.Role
 	Text      string

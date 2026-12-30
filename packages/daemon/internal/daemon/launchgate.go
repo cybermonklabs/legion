@@ -114,7 +114,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
 	if root.Issue != issue.Key || root.Project != issue.Project || !root.Open || !root.Labeled ||
-		root.Parent != nil && root.Parent.TaskKey != "" ||
+		root.Parent != nil ||
 		root.Revision < issue.LastDispatchSeq || root.Revision < readmission.Seq ||
 		(root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)

@@ -154,7 +154,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A managing parent's park releases the source without marking it, since that parent may resume it.
   A session's source receipt stays absent on replay; its recorded actor and the descendant receipt fences still apply.
   Closed-period recovery binds the original close, failed results, retractions and authorized `todo` to the recorded root's identity; raw-parent changes do not change that identity, while actual child bindings keep their separate proof rules.
-  A missed authorized reopening of a closed child settles before a later stop is consumed, while the original task binding and retained check failures still hold.
+  The closes and authorized reopenings of a child that the worker missed settle in order, each at its own event, before the stop that follows them is taken.
+  So each closed period keeps its check failures, which no read finds once the cursor has passed them, and the child stands in the generation that delivery in order would leave.
+  A task binding that Dispatch served for the child must still hold while they settle.
   The person's own park or `todo` still stops or resumes it under its new parent.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
