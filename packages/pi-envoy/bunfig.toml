@@ -3,4 +3,5 @@ preload = [
   "../contracts/src/held-secrets-test-preload.ts",
   "@legion/test-fixtures/row-deadline",
   "./test/host-registry-preload.ts",
+  "../cipher-client/test/no-outside-services-preload.ts",
 ]
