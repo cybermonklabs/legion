@@ -294,7 +294,10 @@ go_test(
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 7,  # keep
-    tags = ["resources:memory:9600"],  # keep
+    tags = [
+        "probe-notags",
+        "resources:memory:9600",
+    ],  # keep
     tools = [
         "git",
         "postgresql",
