@@ -484,7 +484,7 @@ its own uid alone.
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
 An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (140), among them a shared pool of 51 (`store.sharedPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (48), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
-The delivery hub and event stream relay open their listeners only while subscribed.
+The event stream relay opens its listener only while subscribed.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.

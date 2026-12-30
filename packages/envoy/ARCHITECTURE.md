@@ -378,9 +378,17 @@ The three share one module, which pins their dependency versions, and one image;
   Row or statement triggers on the rows it derives from write it in the writing transaction.
   Otherwise it is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
+  The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only store what they heard and never take its lock.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
-  The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
+  One timer does more: each process reads the newest event id every 50 ms and wakes its readers of the event log (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
   A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
+
+- A reader of the event log stores no position above the safe horizon (`events.Horizon`), since an event at a lower id can still commit.
+  The delivery live hub and the Legion facts act on a committed event without waiting for an older write that is still open: they keep the events they took above their position in memory (`events.Taken`).
+  After a restart the facts worker reads those events again and writes the same rows, so what it does with an event must hold when it is done twice.
+  A hub that starts only marks them as taken, since it reads every view after that.
+  Neither waits for the delivery change log's lock, which a write holds until it commits: they only try it, and one mover for each process (`delivery.ChangeMover`) waits its turn.
+  The facts worker keeps those ids when another process moves the stored position, since what it wrote for them stands: otherwise two processes that take turns would each read every event above the horizon again on each wake while an open write holds it.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
@@ -426,12 +434,12 @@ The three share one module, which pins their dependency versions, and one image;
   When that read succeeds again and the state is the one last published, no event follows, so the web app reads a results answer that holds `ci_unread` again on a timer.
   A CI record that is missing or overflowed is an answer, and its `unknown` is published.
 
-- The check states settler commits a settle in transactions of at most 50 events, since every live reader of the event log waits for the oldest open event write.
+- The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
   A transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
   After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
   So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
-  Such a transaction leaves the set's Verification stamp alone, since an empty stamp can be all that says that a settle is owed.
+  Every transaction but the last leaves the issue's Verification stamp different from its serial, so a settle that stopped is owed whatever had owed it.
   Only the last transaction deletes the rows of heads that left the issue.
   Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
 

@@ -39,6 +39,8 @@ var ErrStaleFixFindingForTest = errStaleFixFinding
 
 type ForwardMergesResponseForTest = forwardMergesResponse
 
+const GoingStoppedByPersonForTest = goingStoppedByPerson
+
 var HasLiveResumeForTest = hasLiveResume
 
 const IntentPastBoundFormatForTest = intentPastBoundFormat

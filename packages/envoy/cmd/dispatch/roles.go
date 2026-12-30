@@ -42,6 +42,7 @@ const (
 	jobEmbedderKeepWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
+	jobEventWakes
 	jobHorizonObserver
 	jobOutboxPublisher
 	jobEmbeddingQueue
@@ -89,6 +90,7 @@ const (
 	jobSuggestionOutcomeSweep
 	jobCheckStates
 	jobLegionFacts
+	jobDeliveryChangesAge
 	jobMaintenanceSweep
 	jobDeliveryResume
 	jobRegistryPrune
@@ -130,6 +132,7 @@ var jobs = [...]struct {
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
+	jobEventWakes:                     {"event wakes", roles.All, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
@@ -177,6 +180,7 @@ var jobs = [...]struct {
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
+	jobDeliveryChangesAge:             {"delivery changes age", workerRole, nil, nil},
 	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},

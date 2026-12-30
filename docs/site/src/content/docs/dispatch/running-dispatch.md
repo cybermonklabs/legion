@@ -884,6 +884,10 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 50 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, live pages, the outbox and the private-projects list can lag. The first failure logs at WARN and the read that ends them at INFO.
+
+`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
+
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
@@ -1424,6 +1428,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
 | Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` | `dispatch-horizon` |
+| Event wakes | Every role | 1 | — | — | `dispatch-event-wakes` |
 | Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
 | Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
 | Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
@@ -1437,18 +1442,17 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
-| Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
-Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
+Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
-| `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 135 | 45 |
+| `rooms` | 71 | 0 |
+| `worker` or `rooms,worker` | 136 | 45 |
 | `api,worker` or `all` | 140 | 48 |
 
 The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.

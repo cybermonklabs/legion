@@ -9,8 +9,10 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
@@ -40,7 +42,9 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
-var DrainSearchItemsQueueForTest = drainSearchItemsQueue
+func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
+	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
+}
 
 var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
 
@@ -63,8 +67,6 @@ var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
 const SearchAuthorMaxForTest = searchAuthorMax
 
 type SearchFiltersV2ForTest = searchFiltersV2
-
-const SearchItemsDrainFailedForTest = searchItemsDrainFailed
 
 const SearchItemsDrainedForTest = searchItemsDrained
 

@@ -562,7 +562,9 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	drain := func(step string) {
 		t.Helper()
 		for batch := range 100 {
-			taken, _, _, err := database.drainSearchItemsQueueBatch(ctx, versions.HeadForm, 3, false)
+			taken, _, _, err := database.drainSearchItemsQueueBatch(ctx, false, func(ctx context.Context, tx pgx.Tx) (SearchItemsBatch, error) {
+				return DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, 3)
+			})
 			if err != nil {
 				t.Fatalf("%s, worker batch %d: %v", step, batch, err)
 			}

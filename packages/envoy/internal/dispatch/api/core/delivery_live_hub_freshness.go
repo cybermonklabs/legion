@@ -43,26 +43,17 @@ func (h *DeliveryHub) applyFreshness(g *hubGeneration, payload string) {
 }
 
 func (h *DeliveryHub) readFreshness(g *hubGeneration) {
-	h.mu.Lock()
-	heard := g.heard
-	h.mu.Unlock()
 	settings, err := delivery.GetSettings(g.readContext(), h.Server.Deps.Store.Pool)
 	if errors.Is(err, delivery.ErrNoSettings) {
 		return
 	}
 	if err != nil {
-		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live hub could not read the freshness row; retrying", "error", err)
-			time.AfterFunc(time.Second, func() { Signal(g.wakeFreshness) })
-		}
+		h.retryRead(g, "dispatch: delivery live hub could not read the freshness row; retrying", err, func(heard *hubHeard) { heard.freshnessRow = true })
 		return
 	}
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if g.heard != heard {
-		return
-	}
 	h.hearFreshnessLocked(g, deliveryFreshnessRow{
 		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: freshnessError(settings.LastError),
 	}, now)
@@ -80,7 +71,7 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	if last := g.fresh.lastReconcileAt; last != nil && now.Sub(*last) > deliveryStaleAfter {
 		stale = append(stale, deliveryReconciledSources...)
 	}
-	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
+	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable.count}
 }
 
 func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time) {

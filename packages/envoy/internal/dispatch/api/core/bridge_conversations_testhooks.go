@@ -149,8 +149,6 @@ func EventStreamRelayLagEveryForTest(v *EventStreamRelay) *time.Duration { retur
 
 var EventStreamRelayMeasureLagForTest = (*EventStreamRelay).measureLag
 
-func EventStreamRelayStartingForTest(v *EventStreamRelay) chan struct{} { return v.starting }
-
 func EventStreamRelayStartsReadForTest(v *EventStreamRelay) int { return v.startsRead }
 
 var EventStreamRelayWindowForTest = (*EventStreamRelay).window

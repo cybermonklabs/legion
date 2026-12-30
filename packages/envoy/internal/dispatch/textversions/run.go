@@ -90,9 +90,12 @@ type Config struct {
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
 	Serving <-chan struct{}
-	// Events is signalled after each commit that wrote an event (the listener hub's wake on the
-	// events channel, api.EventsChannel): the holder's passes run on it. Nil wakes no pass but the
-	// first of each hold and the horizon's own re-reads.
+	// Events is signalled after each commit that wrote an event, every 250 ms while an open write
+	// holds the horizon below the newest id, and every 500 ms while the search queue holds a row (the
+	// listener hub's wake on the events channel, events.LogChannel): the holder's passes run on it,
+	// but while the horizon holds events back only on a signal that finds it moved
+	// (runner.horizonMoved). Nil wakes no pass but the first of each hold and the horizon's own
+	// re-reads.
 	Events <-chan struct{}
 	// Released is signalled after a hold is released (the listener hub's wake on
 	// duty.HoldReleasedChannel): a standby tries for the hold on it, as well as on its retry
@@ -169,8 +172,9 @@ func (c Config) releaseBound() time.Duration {
 // A standby tries immediately, on cfg.Released (dispatch_duty_holds) and at standbyRetry
 // by default. The holder runs a pass immediately and on cfg.Events (dispatch_events). Each pass
 // reads the safe horizon and processes IDs above the cursor up to it. If events remain above
-// the horizon, it checks again after rereadFirst, doubling to rereadMax: a rolled-back write
-// sends no wake. At rest it sends nothing but hold renewals. A failed pass logs the error
+// the horizon, it checks again after rereadFirst, doubling to rereadMax, and a signal of
+// cfg.Events starts a pass sooner only where the horizon has moved, since a pass before that
+// would read nothing. At rest it sends nothing but hold renewals. A failed pass logs the error
 // and retries after rereadFirst, doubling up to failRetryMax.
 // After a caught-up pass the spec vector pass (runner.specVectors) first sweeps the hold,
 // then processes issue versions the fill replaced. With neither owed it arms no timer.
@@ -340,12 +344,13 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,
 // then one each time cfg.Events is signalled, and while the horizon stands below an id a read of
 // it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it
-// (rereadBackoff). A pass that fails is followed by another 1 s later, doubling to failRetryMax
+// (rereadBackoff), or at a signal that finds the horizon moved (horizonMoved). A pass that fails is
+// followed by another 1 s later, doubling to failRetryMax
 // (failRetryBackoff), and the events do not hurry it. A pass that succeeds starts the failure's
 // doubling again from its base, and one that leaves the horizon held below nothing the re-read's.
 // After each pass that caught up the spec vector pass runs (specVectors), on a state of this
 // hold's own, whose first sweep's first batch forgets the keys the fill kept before it, an earlier
-// hold's among them (runner.specVectors): it yields to a fill pass once cfg.Events is signalled
+// hold's among them (runner.specVectors): it yields to a fill pass once such a signal comes
 // or the read of the horizon again is due, and a batch of it that fails is tried again after the
 // next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
 // is lost rolls back, and a pause or a rest ends there.
@@ -392,7 +397,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 			if due > 0 {
 				until = r.fill.clock.Now().Add(due)
 			}
-			fillFirst, err := r.specVectors(held, pass, until)
+			fillFirst, err := r.specVectors(held, pass, safe, until)
 			if ctx.Err() != nil || r.lost(held, hold, err) {
 				return
 			}
@@ -409,7 +414,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 				}
 			}
 		}
-		if !r.await(held, due, woken) {
+		if !r.await(held, safe, due, woken) {
 			return
 		}
 	}
@@ -425,7 +430,12 @@ func (r *runner) lost(held context.Context, hold *duty.Hold, err error) bool {
 		(err != nil && !r.fill.clock.Now().Before(hold.Deadline()))
 }
 
-func (r *runner) await(held context.Context, due time.Duration, woken bool) bool {
+func (r *runner) horizonMoved(held context.Context, safe int64) bool {
+	now, err := r.cfg.Horizon.Safe(held)
+	return err != nil || now != safe
+}
+
+func (r *runner) await(held context.Context, safe int64, due time.Duration, woken bool) bool {
 	var timer <-chan time.Time
 	if due > 0 {
 		t := r.fill.clock.NewTimer(due)
@@ -439,13 +449,18 @@ func (r *runner) await(held context.Context, due time.Duration, woken bool) bool
 	if r.cfg.waiting != nil {
 		r.cfg.waiting(due)
 	}
-	select {
-	case <-held.Done():
-		return false
-	case <-timer:
-	case <-events:
+	for {
+		select {
+		case <-held.Done():
+			return false
+		case <-timer:
+			return true
+		case <-events:
+			if due == 0 || r.horizonMoved(held, safe) {
+				return true
+			}
+		}
 	}
-	return true
 }
 
 const caughtUpQuery = `select f.event_id, f.reach, (extract(epoch from now() - f.reach) * 1000)::bigint,

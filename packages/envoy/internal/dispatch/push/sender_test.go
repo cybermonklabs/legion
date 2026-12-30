@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -587,7 +586,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
-	cfg.Events = hub.Wake(core.EventsChannel)
+	cfg.Events = hub.Wake(events.LogChannel)
 	type receipt struct {
 		ask string
 		at  time.Time

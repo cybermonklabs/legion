@@ -181,7 +181,6 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
 	conn.Snapshot(t, "vault")
-	rig.WaitFor(t, 0, "the listener's first connection", testserver.NoteIs("connected"))
 	rig.SettlePastQuiet(t)
 
 	apitest.AccessWrite(t, rig.Database, "take bob off VAULT's access list", func(tx pgx.Tx) error {
@@ -253,7 +252,6 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	held := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(held, testserver.SubscribeFrame("a", testserver.LegionView("VAULT")))
 	held.Snapshot(t, "a")
-	rig.WaitFor(t, 0, "the listener's first connection", testserver.NoteIs("connected"))
 	rig.SettlePastQuiet(t)
 
 	armed.Store(true)

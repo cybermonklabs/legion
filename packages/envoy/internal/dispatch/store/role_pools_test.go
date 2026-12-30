@@ -30,7 +30,6 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"dispatch-listener test": "listener: hub",
 		"dispatch-sender test":   "listener: room-sync sender",
 		"dispatch-event-relay":   "listener: event relay",
-		"dispatch-delivery-hub":  "listener: delivery hub",
 		"dispatch-outbox-listen": "listener: outbox LISTEN",
 	}
 	wantFields["listen"] = len(listeners)
@@ -92,25 +91,26 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		set          roles.Set
-		connections  int
 		leaseCallers int
+		connections  int
 	}{
-		{roles.Of(roles.API), 81, 3},
-		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 135, 45},
-		{roles.Of(roles.API, roles.Rooms), 81, 3},
-		{roles.Of(roles.API, roles.Worker), 140, 48},
-		{roles.Of(roles.Rooms, roles.Worker), 135, 45},
-		{roles.All, 140, 48},
+		{roles.Of(roles.API), 3, 81},
+		{roles.Of(roles.Rooms), 0, 71},
+		{roles.Of(roles.Worker), 45, 136},
+		{roles.Of(roles.API, roles.Rooms), 3, 81},
+		{roles.Of(roles.API, roles.Worker), 48, 140},
+		{roles.Of(roles.Rooms, roles.Worker), 45, 136},
+		{roles.All, 48, 140},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
 				t.Errorf("LeaseCallersFor = %d, want %d", got, tc.leaseCallers)
 			}
+			connections := tc.connections
 			defaults := DefaultPoolSizes(tc.set)
 			for _, sizes := range []PoolSizes{{}, defaults} {
-				if got := ConnectionsFor(tc.set, sizes); got != tc.connections {
-					t.Errorf("ConnectionsFor = %d, want %d", got, tc.connections)
+				if got := ConnectionsFor(tc.set, sizes); got != connections {
+					t.Errorf("ConnectionsFor = %d, want %d", got, connections)
 				}
 			}
 			for _, change := range []struct {
@@ -134,7 +134,7 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 				const delta = 5
 				var override PoolSizes
 				*override.field(change.kind) = new(row.DefaultFor(tc.set) + delta)
-				want := tc.connections
+				want := connections
 				if opened {
 					want += delta
 				}
@@ -342,7 +342,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = roomsPool.Horizon()
 	checkOutsideRoles(t, err, "event horizon", rooms)
 	checkListenerOutsideRoles(t, roomsPool, RelayListenerApplicationName, "listener: event relay", rooms)
-	checkListenerOutsideRoles(t, roomsPool, DeliveryHubListenerApplicationName, "listener: delivery hub", rooms)
+	openTestPool(t, roomsPool.EventWakes)
 
 	apiPool.Close()
 	if _, err := apiPool.Leases(); !errors.Is(err, ErrPoolClosed) {
@@ -403,7 +403,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				want string
 			}{
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
-				{DeliveryHubListenerApplicationName, prefixed("dispatch-delivery-hub")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
 				{TestHooksListenerApplicationName, prefixed("dispatch-test-hooks")},
 				{"dispatch-listener test", "dispatch-listener test"},
@@ -504,6 +503,7 @@ func roleTestPools(p *Pool) []testPoolOpener {
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
 		{compactionPool, "dispatch-compaction", p.Compaction},
 		{horizonPool, "dispatch-horizon", p.Horizon},
+		{eventWakesPool, "dispatch-event-wakes", p.EventWakes},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
 		{textTreesPool, "dispatch-text-trees", unwrap(p.TextTrees)},
 		{healthPool, "dispatch-health", p.healthPool},

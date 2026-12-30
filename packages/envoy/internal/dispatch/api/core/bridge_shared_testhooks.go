@@ -338,17 +338,13 @@ func DeliveryFreshnessHeardLastReconcileAtForTest(v *deliveryFreshnessHeard) *ti
 	return v.lastReconcileAt
 }
 
-func DeliveryFreshnessHeardUnfetchableForTest(v *deliveryFreshnessHeard) int { return v.unfetchable }
-
-func DeliveryHubBackoffForTest(v *DeliveryHub) *func(attempt int) time.Duration { return &v.backoff }
+func DeliveryFreshnessHeardUnfetchableForTest(v *deliveryFreshnessHeard) int {
+	return v.unfetchable.count
+}
 
 var DeliveryHubCatchUpNowForTest = (*DeliveryHub).catchUpNow
 
 func DeliveryHubClockForTest(v *DeliveryHub) *HubClock { return &v.Clock }
-
-func DeliveryHubDialForTest(v *DeliveryHub) *func(ctx context.Context) (*pgx.Conn, error) {
-	return &v.Dial
-}
 
 type DeliveryHubForTest = DeliveryHub
 
@@ -489,6 +485,8 @@ func EventStreamRelayMuForTest(v *EventStreamRelay) *sync.Mutex { return &v.mu }
 
 func EventStreamRelayRunningForTest(v *EventStreamRelay) *duty.Work { return &v.running }
 
+func EventStreamRelayStartingForTest(v *EventStreamRelay) chan struct{} { return v.starting }
+
 var EventStreamRelaySubscribeForTest = (*EventStreamRelay).Subscribe
 
 func EventStreamRelayWaitFuncForTest(v *EventStreamRelay) func() { return v.Wait }
@@ -539,15 +537,23 @@ type HeldRequestKeyFieldsForTest struct {
 
 func HubGenerationChangeForTest(v *hubGeneration) *delivery.ChangeCursor { return &v.change }
 
-func HubGenerationConnectedForTest(v *hubGeneration) chan struct{} { return v.connected }
-
 func HubGenerationFreshForTest(v *hubGeneration) deliveryFreshnessHeard { return v.fresh }
+
+func HubGenerationInboxForTest(v *hubGeneration) *hubInbox { return v.inbox }
 
 func HubGenerationP0ForTest(v *hubGeneration) map[string]struct{} { return v.p0 }
 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
-func HubGenerationWakeChangesForTest(v *hubGeneration) chan struct{} { return v.wakeChanges }
+func HubHeardChangesForTest(v *hubHeard) *bool { return &v.changes }
+
+func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
+
+func HubHeardEventsForTest(v *hubHeard) *bool { return &v.events }
+
+func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
+
+func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
 
 type HubTimerForTest = HubTimer
 

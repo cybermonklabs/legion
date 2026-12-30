@@ -1,13 +1,15 @@
 package main
 
 import (
+	"log/slog"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -20,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+const eventWakeFailuresMetric = "envoy_dispatch_event_wake_read_failures_total"
 
 const (
 	blockIndexWakeSetting     = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
@@ -47,9 +51,9 @@ func (state *startupState) configureWakes() {
 	if state.boot.BlockIndexTestWake {
 		blockIndexTestWake = wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)
 	}
-	eventsWake := wakeFor(jobSuggestionOutcomeSweep, core.EventsChannel)
+	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.LogChannel)
 	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
-	factsEventsWake := wakeFor(jobLegionFacts, core.EventsChannel)
+	factsEventsWake := wakeFor(jobLegionFacts, events.LogChannel)
 	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
 	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
 	var factsWorkflow *legionfacts.WorkflowSignals
@@ -65,14 +69,14 @@ func (state *startupState) configureWakes() {
 	}
 	if natsClient != nil {
 		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
-		privateProjectsWake = wakeFor(jobPrivateProjects, core.EventsChannel)
+		privateProjectsWake = wakeFor(jobPrivateProjects, events.LogChannel)
 	}
 	if appCfg != nil {
 		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
 		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
-		eventStoreWake = wakeFor(jobEventStoreMigrations, core.EventsChannel)
+		eventStoreWake = wakeFor(jobEventStoreMigrations, events.LogChannel)
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
@@ -84,7 +88,7 @@ func (state *startupState) configureWakes() {
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
 		if runner.allows(jobMergeWindow) {
-			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(core.EventsChannel)}
+			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(events.LogChannel)}
 		}
 	}
 	var mergeGroupCancelWake <-chan struct{}
@@ -94,15 +98,19 @@ func (state *startupState) configureWakes() {
 	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
 	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
 	if !boot.SearchFillOff {
-		textVersionsEventsWake = wakeFor(jobKeywordFill, core.EventsChannel)
+		textVersionsEventsWake = wakeFor(jobKeywordFill, events.LogChannel)
 		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
 	}
 	var pushEvents, pushReleased <-chan struct{}
 	if boot.Push.key != nil {
-		pushEvents = wakeFor(jobPushSender, core.EventsChannel)
+		pushEvents = wakeFor(jobPushSender, events.LogChannel)
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
-	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, core.EventsChannel)
+	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.LogChannel)
+	outboxEventsWake := wakeFor(jobOutboxPublisher, events.LogChannel)
+	if runner.allows(jobEventWakes) {
+		state.configureLogWaker()
+	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
@@ -134,6 +142,7 @@ func (state *startupState) configureWakes() {
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
+		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
@@ -142,4 +151,19 @@ func (state *startupState) configureWakes() {
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 	}
+}
+
+func (state *startupState) configureLogWaker() {
+	pool, err := state.database.Pool.EventWakes()
+	if err != nil {
+		slog.Error("dispatch: open the event wakes' pool", "error", err)
+		state.exitBoot()
+	}
+	failures := state.met.NewCounter(eventWakeFailuresMetric,
+		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
+	failures.Declare()
+	waker := events.NewLogWaker(pool)
+	waker.Readers = func() { state.listenerHub.Signal(events.LogChannel) }
+	waker.Failed = func() { failures.Inc() }
+	state.logWaker = waker
 }

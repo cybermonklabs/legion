@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +24,9 @@ type notePause struct {
 
 type pausePoint struct {
 	match   func(core.DeliveryHubNoteForTest) bool
+	each    bool
 	reached chan struct{}
+	reach   sync.Once
 	note    core.DeliveryHubNoteForTest
 	resume  chan struct{}
 	once    sync.Once
@@ -39,10 +43,14 @@ func pauseNotes(hub *core.DeliveryHubForTest) *notePause {
 			pause.mu.Unlock()
 			return
 		}
-		pause.armed = nil
-		point.note = note
+		if !point.each {
+			pause.armed = nil
+		}
+		point.reach.Do(func() {
+			point.note = note
+			close(point.reached)
+		})
 		pause.mu.Unlock()
-		close(point.reached)
 		select {
 		case <-point.resume:
 		case <-lifetime.Done():
@@ -52,7 +60,15 @@ func pauseNotes(hub *core.DeliveryHubForTest) *notePause {
 }
 
 func (p *notePause) At(match func(core.DeliveryHubNoteForTest) bool) *pausePoint {
-	point := &pausePoint{match: match, reached: make(chan struct{}), resume: make(chan struct{})}
+	return p.arm(&pausePoint{match: match})
+}
+
+func (p *notePause) AtEach(match func(core.DeliveryHubNoteForTest) bool) *pausePoint {
+	return p.arm(&pausePoint{match: match, each: true})
+}
+
+func (p *notePause) arm(point *pausePoint) *pausePoint {
+	point.reached, point.resume = make(chan struct{}), make(chan struct{})
 	p.mu.Lock()
 	p.armed = point
 	p.mu.Unlock()
@@ -158,6 +174,62 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	rig.SettlePastQuiet(t)
 	if n := rig.RecomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and one after its read = %d, want 2", n)
+	}
+}
+
+// TestAnOlderReadPutsBackNoOldUnfetchableCount holds a view's read that counted no unfetchable pull
+// request, and lets another view's later read, which counted one, end first.
+func TestAnOlderReadPutsBackNoOldUnfetchableCount(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	apitest.SeedHubSettings(t, rig.Database)
+	apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, rig.Clock.Now().Add(-3*time.Hour)))
+	conn := testserver.NewFakeLiveConn()
+	timeline, pipeline := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, ""), testserver.LivePipelineView(nil)
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", timeline))
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("p", pipeline))
+	conn.FirstSnapshots(t, "t", "p")
+	rig.SettlePastQuiet(t)
+	ofView := func(view core.DeliveryLiveView, what string) func(core.DeliveryHubNoteForTest) bool {
+		t.Helper()
+		spec, refusal := core.ParseDeliveryLiveViewForTest(view)
+		if refusal != nil {
+			t.Fatalf("read the %s view: %+v", view.Kind, refusal)
+		}
+		return func(note core.DeliveryHubNoteForTest) bool {
+			return core.DeliveryHubNoteWhatForTest(&note) == what && core.DeliveryHubNoteViewForTest(&note) == core.DeliveryLiveSpecKeyForTest(&spec)
+		}
+	}
+
+	start := rig.Mark()
+	older := pause.At(ofView(timeline, "recompute read"))
+	testcleanup.Add(t, older.proceed)
+	apitest.UpsertPR(t, rig.Database, apitest.HubPR(2, rig.Clock.Now().Add(-2*time.Hour)))
+	rig.PassQuiet(t)
+	older.Wait(t, "of the timeline's read, which has counted")
+	rig.WaitFor(t, start, "the end of the pipeline's read beside it", ofView(pipeline, "recompute end"))
+
+	if err := delivery.MarkPullRequestUnfetchable(t.Context(), rig.Database.Pool, "acme/widgets", 1, "the pull request is gone"); err != nil {
+		t.Fatalf("mark the pull request unfetchable: %v", err)
+	}
+	core.DeliveryHubCatchUpNowForTest(rig.Hub)
+	rig.WaitChangeCursor(t, latestChange(t, rig.Database))
+	rig.Clock.Advance(core.ViewQuietForTest)
+	rig.WaitFreshnessHeard(t, "the later read to count the unfetchable pull request", func(heard core.DeliveryFreshnessHeardForTest) bool {
+		return core.DeliveryFreshnessHeardUnfetchableForTest(&heard) == 1
+	})
+	older.proceed()
+	rig.SettlePastQuiet(t)
+
+	var counts []int
+	for len(conn.Frames) > 0 {
+		if fresh, ok := (<-conn.Frames).Frame.(core.DeliveryLiveFreshness); ok {
+			counts = append(counts, fresh.Freshness.UnfetchableCount)
+		}
+	}
+	if !slices.Equal(counts, []int{1}) {
+		t.Fatalf("the freshness frames carry the unfetchable counts %v, want 1 once: the held read's older count must not follow it", counts)
 	}
 }
 
