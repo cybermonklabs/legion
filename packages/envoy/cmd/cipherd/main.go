@@ -289,6 +289,7 @@ func main() {
 	}
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
+		projectClient.RequireDeadline = cfg.HoldRequiresDeadline
 		projectClient.Keep(st, slog.Default(), registry)
 		projectAccess = projectClient
 	}
@@ -403,7 +404,7 @@ func main() {
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
-		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline})
+		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
 	} else {

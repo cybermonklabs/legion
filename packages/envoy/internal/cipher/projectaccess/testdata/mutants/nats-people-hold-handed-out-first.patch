@@ -13,4 +13,4 @@
 +	if answer.kind != MemberFull || answer.held == nil {
  		return false
  	}
- 	return answer.until.IsZero() || answer.until.After(answer.asOf) && answer.until.After(c.now())
+ 	return c.NotHeldDeadline(answer.until, answer.asOf) == DeadlineStands
