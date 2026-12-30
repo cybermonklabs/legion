@@ -213,7 +213,7 @@ func TestMain(m *testing.M) {
 			child.Env = append(os.Environ(), "CHILD=1")
 			said, err := child.CombinedOutput()
 			const mark = "\x16"
-			if form := "^" + mark + "=== RUN   TestA\n" + mark + "=== PAUSE TestA\n" + mark + "=== CONT  TestA\n" + mark + "--- PASS: TestA .*\n" + mark + "=== NAME  \nPASS\n$"; err != nil || !regexp.MustCompile(form).Match(said) {
+			if form := "^" + mark + "=== RUN   TestA\n" + mark + "=== PAUSE TestA\n" + mark + "=== NAME  \n" + mark + "=== CONT  TestA\n" + mark + "--- PASS: TestA .*\n" + mark + "PASS\n$"; err != nil || !regexp.MustCompile(form).Match(said) {
 				panic(fmt.Sprintf("%v %q", err, said))
 			}
 			flag.Parse()
