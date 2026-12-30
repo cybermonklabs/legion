@@ -94,8 +94,11 @@ sign_in() {
   if [[ -n ${BUILD_SERVICE_TAILNET:-} ]]; then
     resolver=$(jq -er '.resolver | strings | select(. != "")' <<< "$BUILD_SERVICE_TAILNET")
     mask "$resolver"
-    address=$(dig +short +time=5 +tries=3 "@$resolver" "$host" A | awk '/^[0-9.]+$/ { print; exit }')
-    [[ -n $address ]]
+    # Only a dotted-quad address passes: dig +short also prints CNAME targets, and "." among them.
+    while read -r address; do
+      [[ $address =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && break
+    done < <(dig +short +time=5 +tries=3 "@$resolver" "$host" A)
+    [[ $address =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
     mask "$address"
     printf '%s %s\n' "$address" "$host" | sudo tee -a /etc/hosts > /dev/null
   fi

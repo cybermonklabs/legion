@@ -65,6 +65,7 @@ SH
 # dig as the private network's resolver answers it, and sudo only as far as pinning a name for the runner.
 cat > "$work/bin/dig" << 'SH'
 #!/usr/bin/env bash
+[[ -n ${FAKE_DIG_ROOT:-} ]] && { printf '%s\n' . 1.25; exit 0; }
 [[ -z ${FAKE_DIG_EMPTY:-} && " $* " == *' @10.0.0.53 buildbarn.private.test A '* ]] && printf '%s\n' ';; comment' 10.9.8.7
 exit 0
 SH
@@ -545,6 +546,13 @@ check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-empty" 2> /dev/null || true)" '')"
+
+echo "With BUILD_SERVICE_TAILNET, an answer with no IPv4 address, such as a CNAME to the root, ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-root" FAKE_DIG_ROOT=1 "${oidc[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "prints no option" "$(is "$out" '')"
+check "pins nothing" "$(is "$(cat "$work/hosts-root" 2> /dev/null || true)" '')"
+check "lists nothing for redaction" "$(is "$(cat "$runner/build-service/redact" 2> /dev/null || true)" '')"
 
 echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET:"
 tailnet_run() {
