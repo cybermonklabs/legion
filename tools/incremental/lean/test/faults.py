@@ -58,8 +58,13 @@ FAULTS = {
                 "heads.rs",
                 "        self.settle(project, graph, nodes)?;\n        let is_simple",
                 '        if crate::fault("stale") {\n            let all: Vec<usize> = (0..graph.nodes.len()).collect();\n            if self.settle(project, graph, &all).is_err() {\n                self.is_settled.fill(false);\n            }\n        }\n        self.settle(project, graph, nodes)?;\n        let is_simple',
-            )
+            ),
+            ("heads.rs", "        if self.is_settled[node] {\n", '        if self.is_settled[node] && !crate::fault("stale") {\n'),
         ],
+    ),
+    "settled": (
+        "what is below a module is what was there when it was first looked at, though a module there compiled after that",
+        [("heads.rs", 'if self.is_settled[node] && !crate::fault("stale") {', 'if self.is_settled[node] && !crate::fault("stale") && !crate::fault("settled") {')],
     ),
     "toolchain": (
         "a file of the toolchain that is written during a build is none",
@@ -186,6 +191,14 @@ FAULTS = {
         "nobody looks once more, at the end of a build, at what the compiles looked at",
         [("main.rs", "    engine.look_back();\n", '    if !leanplug::fault("unlooked") {\n        engine.look_back();\n    }\n')],
     ),
+    "all-again": (
+        "a module that ran in a build is decided once more in it by its record alone, as one that did not",
+        [("engine/engine.rs", "let own = self.ran_already(&unit.unit, withdrawn);", 'let own = if crate::fault("all-again") { None } else { self.ran_already(&unit.unit, withdrawn) };')],
+    ),
+    "leftover": (
+        "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
+        [("engine/engine.rs", "self.left.as_ref().and_then(|left| left.get(&unit))\n", 'self.left.as_ref().and_then(|left| left.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
+    ),
     "unread": (
         "a file of the build directory that nobody can read counts as whole",
         [("engine/world.rs", "            Err(unread) => Err(unread),\n", '            Err(_) if crate::fault("unread") => Ok(true),\n            Err(unread) => Err(unread),\n')],
@@ -250,7 +263,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_SURROUNDINGS = {"rights", "denied", "programs", "before", "during", "late", "unlooked", "unread"}
+OF_SURROUNDINGS = {"rights", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
 
 
 def names():

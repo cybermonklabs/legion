@@ -72,6 +72,10 @@ def write(path, text):
     return step
 
 
+def writes(files):
+    return [write(path, text) for path, text in files.items()]
+
+
 def remove(path):
     return lambda one: (one.tree / path).unlink(missing_ok=True)
 
@@ -490,6 +494,30 @@ def is_there(one):
         write("shared/two", "")(one)
 
 
+# `Early` declares `twice` where a file is there. `Late` has that name too, and `Both` imports the two and uses nothing of them.
+DECLARES_WHERE = """import Lean.Elab.Command
+open Lean Elab Command
+
+run_cmd do
+  if ← System.FilePath.pathExists "{}" then
+    elabCommand (← `(def $(mkIdent `twice) : Nat := 1))
+""".format
+BOTH = "import Garden.Early\nimport Garden.Late\n\ndef Garden.both : Nat := 1\n"
+
+
+def late_and_give(number, act):
+    """`Late` with another record for each number, so that what is below `Both` is asked before `Give` compiles, which imports `Both`
+    and does this."""
+    give = f"import Lean.Elab.Command\nimport Garden.Both\n\n{BY_RENAME}\nrun_cmd do\n  {act}\n"
+    return {"Garden/Late.lean": f"def twice : Nat := 2\ndef thrice : Nat := {number}\n", "Garden/Give.lean": give}
+
+
+def the_file_comes(number):
+    # a build from nothing finds it there
+    is_there = lambda one: write("shared/two", "")(one) if one.name == "nothing" else None
+    return also(is_there, *writes(late_and_give(number, 'put "shared/two"')))
+
+
 def unsaid(what, head, more=None, is_said_before=False, **settings):
     """A case in which compile-time code of `List` lists a directory, and that of `Give`, which imports it, then puts a file there by
     the `put` that `head` gives: once after an edit, and once in the first build of all, where no module has a record yet. The import
@@ -742,6 +770,23 @@ CASES = {
         "compile-time code renames a file into a directory in which another module says that it wrote, after a third one has listed it",
         "\n" + BY_RENAME,
         is_said_before=True,
+    ),
+    "declared-in-between": Case(
+        "a file comes that nobody says, and with it a module declares a name that another one has, after a module that imports both was decided",
+        files(**{"Garden/Early.lean": DECLARES_WHERE("shared/two"), "Garden/Both.lean": BOTH, **late_and_give(1, "pure ()")}) | {"shared/one": ""},
+        [
+            ("nothing changes", nothing),
+            ("the file comes", the_file_comes(2)),
+            ("nothing changes after it", nothing),
+            ("it goes", also(remove("shared/two"), write("Garden/Both.lean", BOTH + "#eval Garden.both\n"), *writes(late_and_give(3, "pure ()")))),
+            # now the files that `Early` had with it come back
+            ("it comes again", the_file_comes(4)),
+            ("the other one has another name", write("Garden/Late.lean", "def thrice : Nat := 5\n")),
+        ],
+        kept={"nothing changes": ("Garden.A", "Garden.B", "Garden.Both", "Garden.Early", "Garden.Give", "Garden.Late")},
+        # as in `written-beside`
+        lake=False,
+        found_by=("settled",),
     ),
     "acts-once": Case(
         "compile-time code moves, removes and makes files, each once, and a file comes that nobody says into a directory that another module lists",
