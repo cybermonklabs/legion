@@ -4179,6 +4179,14 @@ async function drawRequestAtFive(client: QueryClient, shown: number): Promise<vo
   view.unmount();
 }
 
+async function refuseTheTextAtFive(client: QueryClient): Promise<void> {
+  await listVersionFive(client);
+  defaultGetArtifactVersion.mockImplementation(() => Promise.reject(refusal()));
+  const { view } = renderPane({ ask: twoDocumentApproval(), client });
+  await screen.findByText("Could not load this document version.");
+  view.unmount();
+}
+
 test.each([
   {
     breaks: (client: QueryClient) =>
@@ -4195,6 +4203,15 @@ test.each([
       readFor(client, ["artifact", "artifact-v"], async () => verificationDocument()),
     name: "another document of its request can no longer be read",
     why: "A document of this request can no longer be read. You can approve the request once it can be read again.",
+  },
+  {
+    breaks: refuseTheTextAtFive,
+    heals: (client: QueryClient) =>
+      readFor(client, ["artifact", "artifact-1", "version", 5], async () =>
+        versionText(5, "# Spec\n")
+      ),
+    name: "Dispatch refuses the text of its document's newest version",
+    why: "This document can no longer be read. You can approve it once it can be read again.",
   },
   {
     breaks: (client: QueryClient) =>
@@ -4250,9 +4267,24 @@ test.each([
 test.each([
   { fails: false, name: "has not drawn version 5 yet" },
   { fails: true, name: "cannot draw version 5" },
+  {
+    fails: true,
+    first: approvalAsk(undefined, {
+      approval: {
+        artifact_id: "artifact-a",
+        documents: null,
+        name: "other.md",
+        requested_version: 5,
+        version: 5,
+      },
+      id: "ask-other",
+      question: "Approve other.md (version 5)?",
+    }),
+    name: "cannot draw version 5, opened after a request whose own version 5 was drawn",
+  },
 ])(
   "Pending changes holds a kept Inbox Approve of version 4 while the pane $name, and after that pane has closed",
-  async ({ fails }) => {
+  async ({ fails, first }) => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
     const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
@@ -4267,14 +4299,25 @@ test.each([
       </QueryClientProvider>
     );
     const drawn = Promise.withResolvers<void>();
-    const { view } = renderPane({
-      ask,
+    let opened = first === undefined;
+    const { rerender, view } = renderPane({
+      ask: first ?? ask,
       client,
-      createEditor: () => async () => {
-        await drawn.promise;
-        throw new Error("no such block");
+      createEditor:
+        (inner) =>
+        async (...args) => {
+          if (!opened) return inner(...args);
+          await drawn.promise;
+          throw new Error("no such block");
+        },
+      seed: (seeded) => {
+        seedTwoDocuments(seeded, 5);
+        seedDocument(
+          seeded,
+          document({ id: "artifact-a", name: "other.md", versions: [version(5)] }),
+          { 5: "# Other\n" }
+        );
       },
-      seed: (seeded) => seedTwoDocuments(seeded, 5),
     });
     const expectHeld = async () => {
       await user.click(cornerRetry());
@@ -4285,6 +4328,11 @@ test.each([
     };
     try {
       await screen.findByRole("region", { name: "Document version 5" });
+      if (first !== undefined) {
+        await approveOnceShown();
+        opened = true;
+        rerender(ask);
+      }
       if (fails) {
         await act(async () => drawn.resolve());
         await screen.findByText("This version could not be rendered: no such block");

@@ -55,6 +55,11 @@ function versionsOf(client: QueryClient, artifactId: string): NonNullable<Artifa
   return client.getQueryData<Artifact>(["artifact", artifactId])?.versions ?? [];
 }
 
+export function newestTextRefused(client: QueryClient, artifactId: string): boolean {
+  const newest = Math.max(...versionsOf(client, artifactId).map(({ number }) => number));
+  return readState(client, ["artifact", artifactId, "version", newest]).kind === "refused";
+}
+
 export function namesNewer(
   client: QueryClient,
   { artifactId, version }: NonNullable<ReviewScope["requested"]>

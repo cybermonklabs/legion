@@ -266,12 +266,15 @@ function ApprovalBody({
   const failed = artifactRead.replaced || (artifact !== undefined && latestVersion === undefined);
   const versionRead = useVersionText(artifactId, latestVersion, { enabled: settled });
   const shownReads = [artifactRead, versionRead];
-  const [noted, setNoted] = useState<{ state: VersionTextState; version: number } | undefined>();
+  const [noted, setNoted] = useState<
+    { artifactId: string; state: VersionTextState; version: number } | undefined
+  >();
   const noteText = useCallback(
-    (version: number, state: VersionTextState) => setNoted({ state, version }),
-    []
+    (version: number, state: VersionTextState) => setNoted({ artifactId, state, version }),
+    [artifactId]
   );
-  const text = noted !== undefined && noted.version === latestVersion ? noted.state : "loading";
+  const text =
+    noted?.artifactId === artifactId && noted.version === latestVersion ? noted.state : "loading";
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
     settled && artifact !== undefined && versionRead.data?.markdown.includes(":ask{") === true;

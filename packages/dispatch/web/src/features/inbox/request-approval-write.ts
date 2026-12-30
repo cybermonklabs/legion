@@ -8,6 +8,7 @@ import {
   isVersionText,
   keptScope,
   namesNewer,
+  newestTextRefused,
   type ReviewScope,
   scopeDrawn,
   storedAsPlain,
@@ -91,7 +92,12 @@ function retryHeldBecause(
   const drawn = scopeDrawn(client, subject);
   const kindOf = (queryKey: QueryKey) => readState(client, queryKey).kind;
   const texts = others.filter(isVersionText);
-  if ([read, ...texts].some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable";
+  if (
+    [read, ...texts].some((queryKey) => kindOf(queryKey) === "refused") ||
+    newestTextRefused(client, String(read[1]))
+  ) {
+    return "unreadable";
+  }
   if (others.some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable_other";
   if (requested !== null) {
     if (drawn && namesNewer(client, requested)) {
