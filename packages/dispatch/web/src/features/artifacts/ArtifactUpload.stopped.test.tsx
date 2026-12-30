@@ -875,17 +875,18 @@ test("an upload refused before its key was read, after a lost answer, says it ma
 test("a draft's upload refused before its key was read, after a lost answer, says it may be stored, and so after a Retry", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const forbidden = new ApiError(
-    403,
-    { code: "FORBIDDEN", error: "This attempt was forbidden" },
-    undefined,
-    undefined,
-    true
-  );
+  const forbidden = () =>
+    new ApiError(
+      403,
+      { code: "FORBIDDEN", error: "This attempt was forbidden" },
+      undefined,
+      undefined,
+      true
+    );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
     (_owner, _input, bounds) => {
       bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      return Promise.reject(uploadArtifact.mock.calls.length > 1 ? forbidden : unreachable);
+      return Promise.reject(uploadArtifact.mock.calls.length > 1 ? forbidden() : unreachable);
     }
   );
   const view = renderWith(<DraftHarness />);
