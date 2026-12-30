@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// `TestEachLaterMigrationRunsAgainOverWhatItMade` and `TestEachNewestMigrationRunsAgainOverWhatItMade`
-// send each migration from `laterMigrationsStart` on a second time, each in its own target: the
-// first those before `newestMigrationsStart`, the second those from it on.
-// When the second takes more than 15 s on the build service, move its start forward: give the
-// target a prepared state of its own with a later cutoff, and set `newestMigrationsStart` to that
-// cutoff.
 const (
 	laterMigrationsStart        = startingStateVersion
 	newestMigrationsStart       = 20261227063300

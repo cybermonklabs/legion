@@ -573,6 +573,11 @@ The three share one module, which pins their dependency versions, and one image;
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+  `TestEachLaterMigrationRunsAgainOverWhatItMade` and `TestEachNewestMigrationRunsAgainOverWhatItMade` send each migration from `laterMigrationsStart` on a second time, each in its own target: the first those before `newestMigrationsStart`, the second those from it on.
+  When the second takes more than 15 s on the build service, move its start forward: give the target a prepared state of its own with a later cutoff, and set `newestMigrationsStart` to that cutoff.
+  Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
+  On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
+  The server still checks its executable, and the read and restore count against the test's time limit.
 
 ### The NATS account layout
 
