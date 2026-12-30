@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -410,7 +410,7 @@
+@@ -435,7 +435,7 @@
  // isEnd reports whether look has found an end by somebody else, which the owner has to have in its record.
  func isEnd(look markstore.Look) bool {
  	_, isNew := marks.Agent{}.Notes(look.Found, "")

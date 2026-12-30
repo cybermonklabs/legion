@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -327,7 +327,7 @@
+@@ -335,7 +335,7 @@
  		a.OperatorEndedAt, a.MarkEndedAs = end.At, end.Reason
  	case !isOwnReason(end.Reason):
  		if owed := (OwedEnd{end.ID, end.Reason}); !slices.Contains(a.OwedEnds, owed) {

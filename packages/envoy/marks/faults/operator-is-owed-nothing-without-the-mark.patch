@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -168,7 +168,7 @@
+ func (a Agent) withoutMark() Agent {
+ 	without := Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,
+ 		OwedEnds: a.OwedEnds, FoundID: a.FoundID, FoundNumber: a.FoundNumber, ReportID: a.ReportID, IsDeleted: a.IsDeleted}
+-	if a.isOperatorOwed() {
++	if false {
+ 		without.MarkEndedAs = a.MarkEndedAs
+ 	}
+ 	return without

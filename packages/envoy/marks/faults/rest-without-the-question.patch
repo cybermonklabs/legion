@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -195,7 +195,7 @@
+@@ -203,7 +203,7 @@
  
  // Rest is the record of an agent that is owed no end once two looks since RestID was asked have found neither answer.
  func (a Agent) Rest() Agent {
@@ -9,7 +9,7 @@
  		return a
  	}
  	a = a.withoutMark()
-@@ -382,7 +382,7 @@
+@@ -392,7 +392,7 @@
  		if !isWhole {
  			return a, false
  		}

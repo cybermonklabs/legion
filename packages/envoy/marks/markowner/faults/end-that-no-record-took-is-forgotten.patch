@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -418,7 +418,7 @@
+@@ -443,7 +443,7 @@
  // keepsEnd keeps an end by somebody else until the record has it. The caller holds l.mu.
  func (l *Loop) keepsEnd(look markstore.Look) {
  	session := look.Key.Session

@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -407,7 +407,7 @@
+ 	switch {
+ 	case at < 0:
+ 		l.unheard[key] = append(kept, &unsaved{look, time.Now()})
+-	case !isNone(look.Look) || isNone(kept[at].Look):
++	default:
+ 		kept[at] = &unsaved{look, time.Now()}
+ 	}
+ }

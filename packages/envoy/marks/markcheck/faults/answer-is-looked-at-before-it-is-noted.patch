@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -786,9 +786,6 @@
+@@ -819,9 +819,6 @@
  		}
  		return l.judgesOnce(ctx, look, nil)
  	case marks.ActHear:

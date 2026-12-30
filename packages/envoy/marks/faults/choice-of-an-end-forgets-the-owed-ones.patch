@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -163,7 +163,7 @@
+@@ -167,7 +167,7 @@
  // withoutMark leaves out what the record holds of the last suspend and its mark, and keeps what is owed for others.
  func (a Agent) withoutMark() Agent {
- 	return Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,
+ 	without := Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,
 -		OwedEnds: a.OwedEnds, FoundID: a.FoundID, FoundNumber: a.FoundNumber, ReportID: a.ReportID, IsDeleted: a.IsDeleted}
 +		FoundID: a.FoundID, FoundNumber: a.FoundNumber, ReportID: a.ReportID, IsDeleted: a.IsDeleted}
- }
- 
- // Owes is the record of an agent that runs once an answer to the mark with id is left. The owner owes that end from then on.
+ 	if a.isOperatorOwed() {
+ 		without.MarkEndedAs = a.MarkEndedAs
+ 	}

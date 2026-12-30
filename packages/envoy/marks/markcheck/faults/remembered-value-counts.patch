@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  	// sighted is the newest number that this process has seen of each mark and answer in the last two passes, for as long as a
-@@ -740,8 +741,31 @@
+@@ -773,8 +774,31 @@
  	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -378,6 +378,9 @@
+@@ -388,6 +388,9 @@
  	id := left.MarkID(a.EndID(), mark.ID)
  	isThere := id != "" && id == mark.ID && mark.State == native.MarkStateEnded
  	switch drain := left.Judge(before, a.EndID()); {

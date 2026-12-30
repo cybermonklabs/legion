@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -436,7 +436,7 @@
+@@ -446,7 +446,7 @@
  // its reason, and the record has the reason of one by somebody else that is gone. An operator's is none of those, since in the
  // store it always means an end that no owner has answered. A suspend is given up where its agent has never been frozen.
  func (a Agent) OwnEnd(found Found, left, before *Left) Ending {

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -538,7 +538,7 @@
+@@ -563,7 +563,7 @@
  
  func (l *Loop) completes(ctx context.Context, store string, complete markstore.Look) error {
  	sessions, err := l.records.Sessions(ctx)

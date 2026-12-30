@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -343,7 +343,7 @@
+ 			}
+ 			return a.Hears()
+ 		}
+-		if !a.isOperatorOwed() {
++		if true {
+ 			a.MarkEndedAs = end.Reason
+ 		}
+ 	}

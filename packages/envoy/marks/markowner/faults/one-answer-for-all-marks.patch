@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -402,7 +402,7 @@
+ 	}
+ 	at := slices.IndexFunc(kept, func(last *unsaved) bool {
+ 		of, _ := marks.AnsweredMark(key.Kind, last.Data)
+-		return of == id
++		return of == id || true
+ 	})
+ 	switch {
+ 	case at < 0:

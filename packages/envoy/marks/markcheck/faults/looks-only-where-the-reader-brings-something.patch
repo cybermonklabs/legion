@@ -16,7 +16,7 @@
  	maps.DeleteFunc(l.first, func(_ native.MarkKeyName, first note) bool {
  		return first.left != nil && time.Since(first.at) >= 2*l.options.PassEvery
  	})
-@@ -525,8 +527,15 @@
+@@ -550,8 +552,15 @@
  }
  
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string, complete markstore.Look, isNamed bool) error {
@@ -32,7 +32,7 @@
  			return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  		})
  	}
-@@ -686,6 +695,11 @@
+@@ -719,6 +728,11 @@
  			continue
  		}
  		l.sees(look)
