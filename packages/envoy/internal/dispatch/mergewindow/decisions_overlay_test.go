@@ -276,6 +276,14 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 //   - The merge bot excluded #2 at its head while its checks and the worker's answer about #1 and
 //     #2 are unread: the bot takes no head it excluded. The control is an exclusion of an older
 //     head of #2, which does not bind this one.
+//   - The review rules of #2's base are read and require a rule the window cannot enforce
+//     (unenforcedRule): #2 reads unread on that rule at every read, so no read makes it ready.
+//     The control is #2 with those rules unread.
+//
+// One row runs the other way. A merge group the bot has in flight holds what it conflicts with
+// whatever its approval says, so #2 in flight, with the review rules of its base and its checks
+// unread, is named while the worker's answer is pending, though a request for changes stands at
+// its head. Its control is #2 in flight with no request for changes, also named.
 func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 	t.Parallel()
 	// named evaluates s with the worker's answer that #1 and #2 conflict, or, where pending, with
@@ -392,6 +400,43 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 		}
 		if named(t, peer(headOf(2)), true) {
 			t.Error("#2 is named while the merge bot excluded its head: the bot takes no head it excluded, whatever its checks say")
+		}
+	})
+	t.Run("a known rule the window cannot enforce", func(t *testing.T) {
+		t.Parallel()
+		peer := func(known bool) mergewindow.Snapshot {
+			return window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.Unread = []string{mergewindow.UnreadReviewRules}
+				if known {
+					p.Unread, p.ReviewRules.ThreadResolution = nil, true
+				}
+			}))
+		}
+		if !named(t, peer(false), false) {
+			t.Error("the control, #2 with its base's review rules unread, is not named: a read of those rules can make it a holder")
+		}
+		if named(t, peer(true), false) {
+			t.Error("#2 is named while its base's read rules require one the window cannot enforce: no read makes it ready")
+		}
+	})
+	t.Run("a request for changes on a pull request the merge bot has in flight", func(t *testing.T) {
+		t.Parallel()
+		peer := func(refused bool) mergewindow.Snapshot {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+				p.ChecksHead, p.Unread = "older", []string{mergewindow.UnreadReviewRules}
+				if refused {
+					p.ChangesRequested = []string{"alice"}
+				}
+			}))
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}},
+				InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}}}
+			return s
+		}
+		if !named(t, peer(false), true) {
+			t.Error("the control, #2 in flight with no request for changes, is not named: the pending answer can make it a holder")
+		}
+		if !named(t, peer(true), true) {
+			t.Error("#2 is not named while the merge bot has it in flight: a group in flight holds what it conflicts with whatever its approval says, so the pending answer can make it a holder")
 		}
 	})
 }

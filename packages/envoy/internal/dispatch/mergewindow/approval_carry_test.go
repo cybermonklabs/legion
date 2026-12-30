@@ -126,16 +126,22 @@ func TestANotJudgedCheckNamesNoDraftAsAPossibleHolder(t *testing.T) {
 // check says the window cannot tell whether #2 holds #1, since the read can make it a holder.
 // Where a reviewer has already asked #2 for changes, no outcome of that read makes #2 ready, so it
 // can hold nothing: the fact stays unread and stays named, and #2 is not named as a possible
-// holder. A reviewer found the window naming it on 2026-12-29.
+// holder. A reviewer found the window naming it on 2026-12-29. The same holds where the merge bot
+// decides and has already refused #2 on every fact it reads (Take false, nothing unread), for a
+// failed acceptance of its issue for instance: the carry read changes none of them. A reviewer
+// found the window naming it on 2026-12-30. Where the bot takes #2, #2 is named.
 func TestANotJudgedCheckNamesNoPullRequestAlreadyRuledOut(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		change func(*PullRequest)
+		takes  map[int]BotTake
 		named  bool
 	}{
-		{"ready but for the carry", func(*PullRequest) {}, true},
-		{"a reviewer has asked it for changes", func(p *PullRequest) { p.ChangesRequested = []string{"bob"} }, false},
+		{"ready but for the carry", func(*PullRequest) {}, nil, true},
+		{"a reviewer has asked it for changes", func(p *PullRequest) { p.ChangesRequested = []string{"bob"} }, nil, false},
+		{"the merge bot takes it", func(*PullRequest) {}, map[int]BotTake{2: {Take: true}}, true},
+		{"the merge bot refused it on facts it read", func(*PullRequest) {}, map[int]BotTake{2: {}}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -153,6 +159,9 @@ func TestANotJudgedCheckNamesNoPullRequestAlreadyRuledOut(t *testing.T) {
 				pull(3, "shared", "second", "50", "older"),
 			}}
 			row.change(&s.PullRequests[1])
+			if row.takes != nil {
+				s.Bot = &BotFacts{Takes: row.takes}
+			}
 			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{{From: "older", To: "shared"}: rankCarryUnread}
 			for _, h := range Evaluate(s, nil).Heads {
 				if h.Head != "subject" {

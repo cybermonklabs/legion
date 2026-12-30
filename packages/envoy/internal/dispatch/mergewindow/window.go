@@ -600,7 +600,9 @@ func (w *window) mayHold(i int) bool {
 
 // ruledOut is whether i cannot land for a reason no read of this pass clears, so no unread fact
 // of i can make it a holder. A pull request the merge queue holds, or whose queue place is
-// unread, is ruled out by none of these: the queue lands what it holds whatever they say.
+// unread, and one in a merge group the bot has in flight, are ruled out by none of these: the
+// queue lands what it holds, and a group in flight holds what it conflicts with (judgeRun),
+// whatever they say.
 //
 //   - Its approval is refused on facts read at its head (approvalRefused): a request for changes
 //     stands, fewer approvals stand than its base's review rules ask for (one where they are
@@ -608,20 +610,30 @@ func (w *window) mayHold(i int) bool {
 //     approval check did not pass. Reading the review rules of its base can only raise how many
 //     approvals it needs, so it clears none of these. Where the state at its head is unread,
 //     those facts may be of an older head, so they rule out nothing.
+//   - The review rules of its base are read and require a rule the window cannot enforce
+//     (unenforcedRule): its readiness reads that rule unread at every read, so it is never ready.
 //   - Where the merge bot decides what lands, the bot refuses it on a fact no read changes
 //     (mergebot.Ready, View.WouldTake): its head branch is in a fork, its body names an issue key
-//     that names no issue (ClaimIssueMissing, set only once its link read is settled), or the bot
-//     excluded its head.
+//     that names no issue (ClaimIssueMissing, set only once its link read is settled), the bot
+//     excluded its head, or the bot already answered for its head this pass that it does not take
+//     it, with no fact unread (Takes; a failed acceptance of its issue, for instance).
 func (w *window) ruledOut(i int) bool {
 	p := w.prs[i]
-	if p.Queued || QueuePlaceUnread(p) {
+	if p.Queued || QueuePlaceUnread(p) || w.flying[i] {
 		return false
 	}
 	if !p.stateUnread() && approvalRefused(p, w.s.ApprovalCheck, w.checkMode) {
 		return true
 	}
-	return w.s.Bot != nil && (p.CrossRepository || p.ClaimIssueMissing ||
-		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head}))
+	if !slices.Contains(p.Unread, UnreadReviewRules) && unenforcedRule(p, w.checkMode).Unread != "" {
+		return true
+	}
+	if w.s.Bot == nil {
+		return false
+	}
+	take, answered := w.s.Bot.Takes[p.Number]
+	return p.CrossRepository || p.ClaimIssueMissing || answered && !take.Take && take.Unread == "" ||
+		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
 }
 
 func (w *window) holderUnread(q int) bool {
