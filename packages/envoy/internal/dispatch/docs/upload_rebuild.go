@@ -22,7 +22,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, op.rebuildRefused(roomOpenHere)
 	}
 	retired := op.fork.StateVector()
-	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
+	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
 	if err != nil {
 		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
