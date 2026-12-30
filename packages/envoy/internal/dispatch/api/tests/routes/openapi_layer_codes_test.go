@@ -16,7 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -56,6 +58,14 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 		return request
 	}
 	retitle := []byte(`{"title":"Retitled by a layer's test"}`)
+	daemonWrite := func(t *testing.T, issue apitest.TourIssue, epoch string) *http.Request {
+		t.Helper()
+		project := tour.ProjectOf(t, issue)
+		caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection { return testserver.FenceDaemonToken(jkt, project) })
+		request := caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+issue.Key, token, map[string]any{"title": "Retitled"})
+		request.Header.Set(contracts.LegionEpochHeader, epoch)
+		return request
+	}
 
 	for _, refusal := range []layerRefusal{
 		{
@@ -163,6 +173,49 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 				caller, token := brokerToken(t, apitest.LiveNamedToken)
 				return caller.Presenting(t, http.MethodPost, "/api/v2/agents/session-someone-else/artifacts", token,
 					map[string]any{"name": "notes.txt", "content": "Notes."})
+			},
+		},
+		{
+			layer: "the Legion fence's first check, an epoch below the fence", method: http.MethodPatch, pattern: "/issues/{key}",
+			code: contracts.StaleEpochCode,
+			request: func(t *testing.T) *http.Request {
+				issue := tour.Issue(t)
+				project := tour.ProjectOf(t, issue)
+				if _, err := legion.RaiseFence(t.Context(), tour.Database.Pool, project, 2, core.LegionDaemonSessionPrefixForTest+project, legion.RaiseHooks{}); err != nil {
+					t.Fatalf("raise %s's fence to 2: %v", project, err)
+				}
+				return daemonWrite(t, issue, project+"/1")
+			},
+		},
+		{
+			layer: "the Legion fence's first check, an epoch above the fence", method: http.MethodPatch, pattern: "/issues/{key}",
+			code: contracts.EpochNotRaisedCode,
+			request: func(t *testing.T) *http.Request {
+				issue := tour.Issue(t)
+				return daemonWrite(t, issue, tour.ProjectOf(t, issue)+"/1")
+			},
+		},
+		{
+			layer: "the Legion fence's first check, a Legion-Epoch that does not parse", method: http.MethodPatch, pattern: "/issues/{key}",
+			code: apicode.EpochInput.Name(),
+			request: func(t *testing.T) *http.Request {
+				return daemonWrite(t, tour.Issue(t), "x")
+			},
+		},
+		{
+			layer: "the raise's check of its caller", method: http.MethodPut, pattern: "/projects/{key}/legion/fence",
+			code: apicode.FenceWriter.Name(),
+			request: func(t *testing.T) *http.Request {
+				return asPerson(jsonRequest(http.MethodPut, "/api/v2/projects/"+tour.Project(t)+"/legion/fence", []byte(`{"epoch":1}`)))
+			},
+		},
+		{
+			layer: "the raise's check of its body", method: http.MethodPut, pattern: "/projects/{key}/legion/fence",
+			code: apicode.FenceInput.Name(),
+			request: func(t *testing.T) *http.Request {
+				project := tour.Project(t)
+				caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection { return testserver.FenceDaemonToken(jkt, project) })
+				return caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+project+"/legion/fence", token, map[string]any{"epoch": 0})
 			},
 		},
 		{
