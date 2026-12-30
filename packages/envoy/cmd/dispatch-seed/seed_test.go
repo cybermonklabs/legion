@@ -610,13 +610,9 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
 	requireBeforeTheVersionForm(t, database, "after the seed")
+	requireNoLaterObject(t, database)
 	assertNoOwedWork(t, database, staleExcerptCounts)
 	storeAQuestionAgain(t, database)
-	var left int
-	if err := database.Pool.QueryRow(ctx, `select (select count(*) from pg_proc where proname in ('embedding_queue_windows', 'embedding_windows_dequeue'))
-		+ (select count(*) from pg_views where viewname in ('document_block_history', 'document_block_text_store'))`).Scan(&left); err != nil || left != 0 {
-		t.Errorf("the seed left %d of the objects that it made for itself, which the next migration would refuse: %v", left, err)
-	}
 
 	report := stdout.String()
 	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
@@ -2207,4 +2203,38 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+func requireNoLaterObject(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, object := range laterObjects {
+		if held, err := object.held(t.Context(), database); err != nil || held {
+			t.Errorf("the schema lacked the %s %s before the seed, and holds it afterwards: %t, %v", object.kind, object.name, held, err)
+		}
+	}
+}
+
+func TestTheFunctionThatTheSeedMakesIsClosedToPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop function public.embedding_windows_dequeue(text, text, text[])`); err != nil {
+		t.Fatal(err)
+	}
+	if err := withLaterObjects(ctx, database, func() error {
+		var open bool
+		if err := database.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, 'public.embedding_windows_dequeue(text, text, text[])', 'EXECUTE')`).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			t.Error("while the seed runs, PUBLIC may execute the function that deletes from embedding_queue as the owner")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var left bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`).Scan(&left); err != nil || left {
+		t.Errorf("the function that the seed made stands after it: %t, %v", left, err)
+	}
 }

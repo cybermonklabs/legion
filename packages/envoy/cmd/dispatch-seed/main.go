@@ -72,6 +72,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -182,7 +183,9 @@ type Options struct {
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
-// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
+// need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
+// migration it runs that function's own statements alone, since the rest can refuse an older schema.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -218,76 +221,75 @@ func Seed(ctx context.Context, options Options) error {
 	})
 }
 
-var laterObjects = []struct {
-	name, held, drop string
-	migration        int
-	function         string
-}{
-	{
-		name: "the view document_block_history", migration: 20261228084004,
-		held: `select to_regclass('public.document_block_history') is not null`,
-		drop: `drop view if exists public.document_block_history`,
-	},
-	{
-		name: "the view document_block_text_store", migration: 20261229010500,
-		held: `select to_regclass('public.document_block_text_store') is not null`,
-		drop: `drop view if exists public.document_block_text_store`,
-	},
-	{
-		name: "the function embedding_windows_dequeue", migration: 20261230112931, function: "embedding_windows_dequeue",
-		held: `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`,
-		drop: `drop function if exists public.embedding_windows_dequeue(text, text, text[])`,
-	},
-	{
-		name: "the function embedding_queue_windows", migration: 20261230225300, function: "embedding_queue_windows",
-		held: `select to_regprocedure('public.embedding_queue_windows(text, text)') is not null`,
-		drop: `drop function if exists public.embedding_queue_windows(text, text)`,
-	},
+type laterObject struct {
+	kind, name, arguments string
+	migration             int
 }
 
-// withLaterObjects runs fill on a database that holds what the block index and the writer of windows
-// use and an older schema has not. It makes each such object from its migration's own file and
-// drops it after fill, whatever fill answers: the migration would refuse a database that holds it
-// already.
+var laterObjects = []laterObject{
+	{"view", "public.document_block_history", "", 20261228084004},
+	{"view", "public.document_block_text_store", "", 20261229010500},
+	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
+	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
+}
+
+func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
+	if o.kind == "view" {
+		return schemaCarriesTable(ctx, database, o.name)
+	}
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
+		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
+	}
+	return held, nil
+}
+
+func (o laterObject) statements() (string, error) {
+	text, err := store.MigrationText(o.migration)
+	if err != nil || o.kind == "view" {
+		return text, err
+	}
+	var own []string
+	for _, statement := range pgmigrate.Statements(text) {
+		if strings.HasPrefix(statement, "create function "+o.name+"(") || strings.HasPrefix(statement, "revoke execute on function "+o.name+"(") {
+			own = append(own, statement)
+		}
+	}
+	if len(own) != 2 {
+		return "", fmt.Errorf("migration %d makes %s and takes it from PUBLIC in %d statements, want 2", o.migration, o.name, len(own))
+	}
+	return strings.Join(own, ";\n"), nil
+}
+
 func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	for _, later := range laterObjects {
-		var held bool
-		if err := database.Pool.QueryRow(ctx, later.held).Scan(&held); err != nil {
-			return fmt.Errorf("look for %s: %w", later.name, err)
+	var made []laterObject
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		for _, object := range made {
+			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
+			}
+		}
+	}()
+	for _, object := range laterObjects {
+		held, err := object.held(ctx, database)
+		if err != nil {
+			return err
 		}
 		if held {
 			continue
 		}
-		made, readErr := store.MigrationText(later.migration)
-		if readErr != nil {
-			return readErr
+		statements, err := object.statements()
+		if err != nil {
+			return err
 		}
-		if later.function != "" {
-			if made, readErr = createFunctionStatement(made, later.function); readErr != nil {
-				return fmt.Errorf("read %s from migration %d: %w", later.name, later.migration, readErr)
-			}
+		if _, err := database.Pool.Exec(ctx, statements); err != nil {
+			return fmt.Errorf("make the %s %s for the seed: %w", object.kind, object.name, err)
 		}
-		defer func() {
-			dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			if _, dropErr := database.Pool.Exec(dropping, later.drop); dropErr != nil {
-				err = errors.Join(err, fmt.Errorf("drop the seed's own copy of %s: %w", later.name, dropErr))
-			}
-		}()
-		if _, err := database.Pool.Exec(ctx, made); err != nil {
-			return fmt.Errorf("make %s for the seed: %w", later.name, err)
-		}
+		made = append(made, object)
 	}
 	return fill()
-}
-
-func createFunctionStatement(migration, function string) (string, error) {
-	_, body, found := strings.Cut(migration, "\ncreate function public."+function+"(")
-	body, _, ended := strings.Cut(body, "$$;")
-	if !found || !ended {
-		return "", fmt.Errorf("it holds no statement that makes %s", function)
-	}
-	return "create function public." + function + "(" + body + "$$;", nil
 }
 
 func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {

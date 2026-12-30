@@ -9,21 +9,13 @@ revoke execute on function public.search_upkeep_slot(text, text) from dispatch_a
 revoke execute on function public.search_upkeep_touch_slots(int[]) from dispatch_app;
 
 grant execute on function public.embedding_windows_enqueue(text, text, jsonb) to public;
-grant execute on function public.search_upkeep_artifact_versions_mark() to public;
-grant execute on function public.search_upkeep_artifacts_mark() to public;
-grant execute on function public.search_upkeep_count_rows() to public;
-grant execute on function public.search_upkeep_embedding_rows() to public;
 grant execute on function public.search_upkeep_emit_count(text, bigint) to public;
 grant execute on function public.search_upkeep_issue_classes(text[]) to public;
-grant execute on function public.search_upkeep_issues_mark() to public;
 grant execute on function public.search_upkeep_kept_triggers_stand() to public;
-grant execute on function public.search_upkeep_off() to public;
-grant execute on function public.search_upkeep_preserve_truncated_markdown() to public;
-grant execute on function public.search_upkeep_queue_truncate_refused() to public;
 grant execute on function public.search_upkeep_slot(text, text) to public;
 grant execute on function public.search_upkeep_touch_issues(text[]) to public;
 grant execute on function public.search_upkeep_touch_slots(int[]) to public;
-grant execute on function public.search_upkeep_truncated() to public;
+grant execute on function public.search_upkeep_try_slots(int[]) to public;
 
 do $rights$
 declare
