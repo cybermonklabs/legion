@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  `go run ./cmd/going-bakeoff --key-file <file>` measures the decision model on the 130 decision cases of `going/bakeoff/cases.json`.
-  Each case gives the words, the page, the action a person wants, and whether the words ask a question. The command reads each case through the server's own line code and reports the share with the right kind of write (none, new issues, or a change, from the case's action) and the right line on top (floor 95%), and the share answered in under 500 ms (floor 95%). It exits 1 when a floor is missed or a case is unanswered; with `--repeats`, each repeat must meet the floors on its own.
+  `go run ./cmd/going-bakeoff --key-file <file>` measures the decision model on the 137 decision cases of `going/bakeoff/cases.json`, with two numbers, each with a floor of 95%.
+  Each case gives the words, the page, the write operations of the command bar's catalogue that make each change a person wants (or none), and whether the words ask a question. The right line is the right kind of write (none, new issues, or a change) and the right line on top, read through the server's own line code, with 95% of the answers in under 500 ms. The right action is the operations that the change planner chooses for the same words and page: one of each change and no other, and nothing for a case of no write; no plan is built and nothing is written. It exits 1 when a floor is missed or a line or an action is unanswered; with `--repeats`, each repeat must meet the floors on its own. `--score <file> --moved` scores a kept run against the cases with every change moved to other operations, the control of the right action.
 time: 2026-12-29T13:15:35Z
 custom:
   Issue: INFRA-1588

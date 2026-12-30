@@ -7,23 +7,31 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/bakeoff"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
+type answerer func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision
+
 type standIn struct {
-	server *httptest.Server
-	calls  atomic.Int64
-	bearer atomic.Value
+	server  *httptest.Server
+	calls   atomic.Int64
+	bearer  atomic.Value
+	pages   sync.Map
+	refuses string
 }
 
-func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, id string) agentloop.Decision) *standIn {
+func newStandIn(t *testing.T, delay time.Duration, answer answerer) *standIn {
 	t.Helper()
 	cases, err := bakeoff.Load(bakeoff.Files)
 	if err != nil {
@@ -47,13 +55,22 @@ func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, i
 		}
 		time.Sleep(delay)
 		words, _ := asked.State["request"].(string)
+		if _, chooses := asked.Questions["group"]; chooses {
+			s.pages.Store(words, asked.State["page"])
+		}
+		if _, refused := asked.Questions[s.refuses]; refused {
+			http.Error(w, "the stand-in refuses", http.StatusInternalServerError)
+			return
+		}
 		c, known := byWords[words]
 		if !known {
-			c = bakeoff.Case{Words: words, Action: bakeoff.ActionNone, Asks: new(bool)}
+			c = bakeoff.Case{Words: words, Action: bakeoff.Action{bakeoff.ActionNone}, Asks: new(bool)}
 		}
 		answers := map[string]agentloop.Decision{}
-		for id := range asked.Questions {
-			answers[id] = answer(c, id)
+		for id, q := range asked.Questions {
+			var offered map[string]string
+			_ = json.Unmarshal(q.Criteria, &offered)
+			answers[id] = answer(c, id, offered)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-latest", "answers": answers,
 			"usage": map[string]int{"input_tokens": 1, "output_tokens": 1}})
@@ -62,18 +79,66 @@ func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, i
 	return s
 }
 
-func asLabelled(c bakeoff.Case, id string) agentloop.Decision {
-	writes := map[string]string{bakeoff.WritesNone: question.WritesNothing, bakeoff.WritesCreate: question.WritesNewIssue,
-		bakeoff.WritesChange: question.WritesOther}[c.Writes()]
-	switch id {
-	case question.WritesID:
-		return agentloop.Decision{Type: "choice", Choice: writes, Confidence: 1}
-	case question.InstructsID:
-		return yesNo(writes != question.WritesNothing)
-	case question.AsksID:
-		return yesNo(*c.Asks)
+func asLabelled(t *testing.T) answerer {
+	t.Helper()
+	catalogue, err := api.BuildGoingAPI()
+	if err != nil {
+		t.Fatal(err)
 	}
-	return agentloop.Decision{Type: "noul", Confidence: 1}
+	groupOf := func(change bakeoff.Action) string {
+		operation, _ := catalogue.Named(change[0])
+		return operation.Group
+	}
+	var mu sync.Mutex
+	given := map[string][]string{}
+	return func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
+		changes := c.Changes()
+		writes := map[string]string{bakeoff.WritesNone: question.WritesNothing, bakeoff.WritesCreate: question.WritesNewIssue,
+			bakeoff.WritesChange: question.WritesOther}[c.Writes()]
+		switch id {
+		case question.WritesID:
+			return pick(writes)
+		case question.InstructsID:
+			return yesNo(writes != question.WritesNothing)
+		case question.AsksID:
+			return yesNo(*c.Asks)
+		case "several":
+			return yesNo(len(changes) > 1)
+		case "group":
+			mu.Lock()
+			delete(given, c.Words)
+			mu.Unlock()
+			if len(changes) == 0 {
+				return pick("nothing")
+			}
+			return pick(groupOf(changes[0]))
+		case "next":
+			if len(changes) < 2 {
+				return pick("none")
+			}
+			return pick(groupOf(changes[1]))
+		case "route":
+			mu.Lock()
+			defer mu.Unlock()
+			for _, change := range changes {
+				if slices.ContainsFunc(change, func(name string) bool { return slices.Contains(given[c.Words], name) }) {
+					continue
+				}
+				for _, name := range change {
+					if _, held := offered[name]; held {
+						given[c.Words] = append(given[c.Words], name)
+						return pick(name)
+					}
+				}
+			}
+			return pick("none")
+		}
+		return yesNo(false)
+	}
+}
+
+func pick(option string) agentloop.Decision {
+	return agentloop.Decision{Type: "choice", Choice: option, Confidence: 1}
 }
 
 func yesNo(yes bool) agentloop.Decision {
@@ -99,12 +164,43 @@ func runBakeoff(t *testing.T, args ...string) (int, string) {
 	return code, out.String()
 }
 
+func measured(t *testing.T) (string, *standIn) {
+	t.Helper()
+	model := newStandIn(t, 0, asLabelled(t))
+	saved := filepath.Join(t.TempDir(), "answers.json")
+	if code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--out", saved); code != 0 {
+		t.Fatalf("the measured run: exit %d\n%s", code, out)
+	}
+	return saved, model
+}
+
+func TestEveryActionOfTheCasesIsAWriteTheCatalogueOffers(t *testing.T) {
+	cases, err := bakeoff.Load(bakeoff.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogue, err := api.BuildGoingAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range cases {
+		for _, change := range c.Changes() {
+			for _, name := range change {
+				if operation, held := catalogue.Named(name); !held || !operation.Writes() {
+					t.Errorf("case %d (%q) names %q, which is no write of the catalogue", i, c.Words, name)
+				}
+			}
+		}
+	}
+}
+
 func TestARunOfRightAnswersMeetsTheFloorsAndKeepsEveryAnswer(t *testing.T) {
-	model := newStandIn(t, 0, asLabelled)
+	model := newStandIn(t, 0, asLabelled(t))
 	saved := filepath.Join(t.TempDir(), "answers.json")
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--out", saved)
-	if code != 0 || !strings.Contains(out, "RESULT: meets") {
-		t.Fatalf("exit %d, want 0 with the floors met:\n%s", code, out)
+	if code != 0 || !strings.Contains(out, "RESULT: meets") || !strings.Contains(out, "right line: 137 of 137 (100.0%)") ||
+		!strings.Contains(out, "right action: 137 of 137 (100.0%)") {
+		t.Fatalf("exit %d, want 0 with every line and action right:\n%s", code, out)
 	}
 	if got := model.bearer.Load(); got != "Bearer the-decision-key" {
 		t.Errorf("the decision calls presented %q, want the key file's key as a bearer", got)
@@ -120,51 +216,138 @@ func TestARunOfRightAnswersMeetsTheFloorsAndKeepsEveryAnswer(t *testing.T) {
 	if len(kept.Answers) != bakeoff.R13Cases || kept.Model != "jev-latest" {
 		t.Fatalf("the saved run holds %d answers of %q, want %d of jev-latest", len(kept.Answers), kept.Model, bakeoff.R13Cases)
 	}
+	several := slices.IndexFunc(kept.Answers, func(a bakeoff.Answer) bool { return len(a.Operations) == 2 })
+	if several < 0 || !kept.Answers[several].Chose {
+		t.Errorf("no kept answer holds the two operations a case of two changes asks for")
+	}
+}
+
+func TestTheChoiceIsAskedOnTheCasesPage(t *testing.T) {
+	no := false
+	cases := []bakeoff.Case{
+		{Words: "close it", Context: bakeoff.Context{Path: "/issues/DEMO-12/artifacts/spec-md", Project: "DEMO", Issue: "DEMO-12", Block: "b-r3"}},
+		{Words: "close that", Context: bakeoff.Context{Issue: "DEMO-7"}},
+		{Words: "file one", Context: bakeoff.Context{Project: "SANDBOX"}},
+		{Words: "file two", Context: bakeoff.Context{Path: "/projects/DEMO/issues", Project: "DEMO"}},
+	}
+	for i := range cases {
+		cases[i].Action, cases[i].Asks = bakeoff.Action{bakeoff.ActionNone}, &no
+	}
+	data, _ := json.Marshal(cases)
+	path := filepath.Join(t.TempDir(), "cases.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := newStandIn(t, 0, asLabelled(t))
+	if code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", path); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	for _, c := range cases {
+		want := going.Page{Path: c.Context.Path, Project: c.Context.Project, Issue: c.Context.Issue, Block: c.Context.Block}.Words()
+		if said, _ := model.pages.Load(c.Words); said != want {
+			t.Errorf("the choice of operations for %q was asked on %v, want %q", c.Words, said, want)
+		}
+	}
 }
 
 func TestTheSameAnswersAgainstTenChangedLabelsReadUnderTheFloor(t *testing.T) {
-	model := newStandIn(t, 0, asLabelled)
-	dir := t.TempDir()
-	saved := filepath.Join(dir, "answers.json")
-	if code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--out", saved); code != 0 {
-		t.Fatalf("the measured run: exit %d\n%s", code, out)
-	}
+	saved, model := measured(t)
 	cases, err := bakeoff.Load(bakeoff.Files)
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed := 0
 	for i := range cases {
-		if changed < 10 && cases[i].Action == bakeoff.ActionNone {
-			cases[i].Action = "dispatch_comment"
+		if changed < 10 && cases[i].Writes() == bakeoff.WritesNone {
+			cases[i].Action = bakeoff.Action{"POST /api/v2/issues/{key}/comments"}
 			changed++
 		}
 	}
 	data, _ := json.Marshal(cases)
-	changedPath := filepath.Join(dir, "cases.json")
+	changedPath := filepath.Join(t.TempDir(), "cases.json")
 	if err := os.WriteFile(changedPath, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	calls := model.calls.Load()
 	code, out := runBakeoff(t, "--score", saved, "--cases", changedPath)
-	if code != 1 || !strings.Contains(out, "right kind of write and line: 120 of 130 (92.3%)") {
-		t.Fatalf("scored against ten changed labels: exit %d, want 1 and 120 of 130 right:\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "right line: 127 of 137 (92.7%)") || !strings.Contains(out, "right action: 127 of 137 (92.7%)") {
+		t.Fatalf("scored against ten changed labels: exit %d, want 1 and 127 of 137 lines and actions right:\n%s", code, out)
 	}
 	if model.calls.Load() != calls {
 		t.Errorf("--score called the model")
 	}
 }
 
+func TestTheSameAnswersWithEveryChangeMovedMissOnlyTheActionFloor(t *testing.T) {
+	saved, model := measured(t)
+	calls := model.calls.Load()
+	code, out := runBakeoff(t, "--score", saved, "--moved")
+	if code != 1 || !strings.Contains(out, "right line: 137 of 137 (100.0%)") || !strings.Contains(out, "right action: 71 of 137 (51.8%)") {
+		t.Fatalf("scored with every change moved: exit %d, want 1, every line right and only the 71 actions of no write or new issues:\n%s", code, out)
+	}
+	if model.calls.Load() != calls {
+		t.Errorf("--score --moved called the model")
+	}
+}
+
 func TestAModelThatReadsAllWordsAsAQuestionMissesTheLineFloor(t *testing.T) {
-	model := newStandIn(t, 0, func(c bakeoff.Case, id string) agentloop.Decision {
+	labelled := asLabelled(t)
+	model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
 		if id == question.AsksID {
 			return yesNo(true)
 		}
-		return asLabelled(c, id)
+		return labelled(c, id, offered)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
-	if code != 1 || !strings.Contains(out, "right line on top: 105 of 130") {
-		t.Fatalf("every words read as a question: exit %d, want 1 with 105 lines right:\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "right line, line on top: 112 of 137") || !strings.Contains(out, "right action: 137 of 137") {
+		t.Fatalf("every words read as a question: exit %d, want 1 with 112 lines and every action right:\n%s", code, out)
+	}
+}
+
+func TestAModelThatChoosesNoWriteMissesTheActionFloor(t *testing.T) {
+	labelled := asLabelled(t)
+	model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
+		if id == "group" {
+			return pick("nothing")
+		}
+		return labelled(c, id, offered)
+	})
+	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
+	if code != 1 || !strings.Contains(out, "right line: 137 of 137") || !strings.Contains(out, "right action: 66 of 137 (48.2%)") {
+		t.Fatalf("no write chosen: exit %d, want 1 with every line right and only the 66 actions of none:\n%s", code, out)
+	}
+}
+
+func TestAModelThatChoosesOneWriteForTwoChangesMissesTheActionFloor(t *testing.T) {
+	labelled := asLabelled(t)
+	model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
+		if id == "several" {
+			return yesNo(false)
+		}
+		return labelled(c, id, offered)
+	})
+	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
+	if code != 1 || !strings.Contains(out, "right action: 130 of 137 (94.9%)") {
+		t.Fatalf("one write for two changes: exit %d, want 1 with the 7 cases of two changes wrong:\n%s", code, out)
+	}
+}
+
+func TestAChoiceTheModelFailsIsAnUnansweredAction(t *testing.T) {
+	cases, err := bakeoff.Load(bakeoff.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(cases[:3])
+	few := filepath.Join(t.TempDir(), "cases.json")
+	if err := os.WriteFile(few, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := newStandIn(t, 0, asLabelled(t))
+	model.refuses = "group"
+	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", few)
+	if code != 1 || !strings.Contains(out, "right action: 0 of 3") || !strings.Contains(out, "right action unanswered: 3, floor 0") ||
+		!strings.Contains(out, "got the model: provider_error: 500") || !strings.Contains(out, "right line: 3 of 3") {
+		t.Fatalf("a model that fails the choice: exit %d, want 1 with every action unanswered, the model's fault named, and every line right:\n%s", code, out)
 	}
 }
 
@@ -178,17 +361,19 @@ func TestASlowModelMissesTheTimeFloor(t *testing.T) {
 	if err := os.WriteFile(few, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	model := newStandIn(t, 520*time.Millisecond, asLabelled)
+	model := newStandIn(t, 520*time.Millisecond, asLabelled(t))
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", few)
-	if code != 1 || !strings.Contains(out, "in under 500 ms: 0 of 3") || !strings.Contains(out, "unanswered: 3, floor 0") {
+	if code != 1 || !strings.Contains(out, "right line in under 500 ms: 0 of 3") || !strings.Contains(out, "right line unanswered: 3, floor 0") {
 		t.Fatalf("a model slower than 500 ms: exit %d, want 1 with none in time and all three cut off at the server's 500 ms:\n%s", code, out)
 	}
 }
 
 func TestNoKeyMeasuresNothing(t *testing.T) {
-	model := newStandIn(t, 0, asLabelled)
-	code, out := runBakeoff(t, "--endpoint", model.server.URL)
-	if code != 2 || !strings.Contains(out, "--key-file") || model.calls.Load() != 0 {
-		t.Fatalf("no key: exit %d after %d calls, want 2 and no call:\n%s", code, model.calls.Load(), out)
+	model := newStandIn(t, 0, asLabelled(t))
+	for _, args := range [][]string{{"--endpoint", model.server.URL}, {"--endpoint", model.server.URL, "--key-file", keyFile(t), "--moved"}} {
+		code, out := runBakeoff(t, args...)
+		if code != 2 || !strings.Contains(out, "--key-file") || model.calls.Load() != 0 {
+			t.Fatalf("%v: exit %d after %d calls, want 2 and no call:\n%s", args, code, model.calls.Load(), out)
+		}
 	}
 }

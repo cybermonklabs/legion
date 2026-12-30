@@ -1,9 +1,18 @@
 package bakeoff
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+)
+
+const (
+	patch    = "PATCH /api/v2/issues/{key}"
+	statuses = "POST /api/v2/issues/{key}/status-writes"
+	comment  = "POST /api/v2/issues/{key}/comments"
+	claim    = "PUT /api/v2/issues/{key}/claim"
 )
 
 func yes() *bool { v := true; return &v }
@@ -12,25 +21,84 @@ func no() *bool { v := false; return &v }
 
 func TestTheLineOnTopFollowsTheActionAndWhetherTheWordsAsk(t *testing.T) {
 	for _, row := range []struct {
-		action string
+		action Action
+		also   []Action
 		asks   *bool
 		writes string
 		line   string
 	}{
-		{"none", yes(), WritesNone, LineAsk},
-		{"none", no(), WritesNone, LineSearch},
-		{"dispatch_issue", no(), WritesCreate, LineFile},
-		{"dispatch_issue", yes(), WritesCreate, LineDo},
-		{"dispatch_comment", no(), WritesChange, LineDo},
-		{"dispatch_issue_update", yes(), WritesChange, LineDo},
+		{Action{ActionNone}, nil, yes(), WritesNone, LineAsk},
+		{Action{ActionNone}, nil, no(), WritesNone, LineSearch},
+		{Action{ActionNewIssue}, nil, no(), WritesCreate, LineFile},
+		{Action{ActionNewIssue}, nil, yes(), WritesCreate, LineDo},
+		{Action{ActionNewIssue}, []Action{{ActionNewIssue}}, no(), WritesCreate, LineFile},
+		{Action{ActionNewIssue}, []Action{{claim}}, no(), WritesChange, LineDo},
+		{Action{comment}, nil, no(), WritesChange, LineDo},
+		{Action{patch, statuses}, nil, yes(), WritesChange, LineDo},
 	} {
-		c := Case{Words: "w", Action: row.action, Asks: row.asks}
+		c := Case{Words: "w", Action: row.action, Also: row.also, Asks: row.asks}
 		if got := c.Writes(); got != row.writes {
-			t.Errorf("%s: Writes() = %q, want %q", row.action, got, row.writes)
+			t.Errorf("%v also %v: Writes() = %q, want %q", row.action, row.also, got, row.writes)
 		}
 		if got := c.Line(); got != row.line {
-			t.Errorf("%s asks=%t: Line() = %q, want %q", row.action, *row.asks, got, row.line)
+			t.Errorf("%v also %v asks=%t: Line() = %q, want %q", row.action, row.also, *row.asks, got, row.line)
 		}
+	}
+}
+
+func TestTheRightActionIsOneOperationOfEachChangeAndNothingMore(t *testing.T) {
+	none := Case{Action: Action{ActionNone}}
+	one := Case{Action: Action{patch, statuses}}
+	two := Case{Action: Action{patch, statuses}, Also: []Action{{comment}}}
+	shared := Case{Action: Action{patch, statuses}, Also: []Action{{patch}}}
+	for _, row := range []struct {
+		name   string
+		c      Case
+		chosen []string
+		right  bool
+	}{
+		{"nothing for none", none, nil, true},
+		{"a write for none", none, []string{comment}, false},
+		{"the first route of one change", one, []string{patch}, true},
+		{"the other route of one change", one, []string{statuses}, true},
+		{"nothing for one change", one, nil, false},
+		{"another write for one change", one, []string{comment}, false},
+		{"both routes of one change", one, []string{patch, statuses}, false},
+		{"one write of each change", two, []string{patch, comment}, true},
+		{"one write of each change, the other order", two, []string{comment, statuses}, true},
+		{"one of two changes", two, []string{patch}, false},
+		{"the same write twice", two, []string{comment, comment}, false},
+		{"a write more than the changes", two, []string{patch, comment, claim}, false},
+		{"routes that fit only when the second takes the first's place", shared, []string{patch, statuses}, true},
+		{"one route for two changes", shared, []string{patch, patch}, false},
+	} {
+		if got := row.c.RightAction(row.chosen); got != row.right {
+			t.Errorf("%s: RightAction(%v) = %t, want %t", row.name, row.chosen, got, row.right)
+		}
+	}
+}
+
+func TestAnActionIsOneNameOrAListOfThem(t *testing.T) {
+	cases, err := Parse([]byte(`[{"words":"a","context":{"path":"/"},"action":"PATCH /api/v2/issues/{key}","asks":false},
+		{"words":"b","context":{"path":"/"},"action":["PATCH /api/v2/issues/{key}","POST /api/v2/issues/{key}/status-writes"],"also":["POST /api/v2/issues/{key}/comments"],"asks":false}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cases[0].Action, Action{patch}) || !slices.Equal(cases[1].Action, Action{patch, statuses}) || len(cases[1].Also) != 1 {
+		t.Fatalf("read %+v", cases)
+	}
+	written, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Parse(written)
+	if err != nil || !slices.EqualFunc(again, cases, func(a, b Case) bool {
+		return slices.Equal(a.Action, b.Action) && slices.EqualFunc(a.Also, b.Also, func(x, y Action) bool { return slices.Equal(x, y) })
+	}) {
+		t.Fatalf("written as %s and read again as %+v (%v)", written, again, err)
+	}
+	if !strings.Contains(string(written), `"action":"PATCH /api/v2/issues/{key}"`) {
+		t.Errorf("one operation is written as %s, want a string", written)
 	}
 }
 
@@ -42,9 +110,12 @@ func TestTheCommittedCasesAreTheSetR13Names(t *testing.T) {
 	if len(cases) != R13Cases {
 		t.Fatalf("cases.json holds %d cases, want the %d R13 names", len(cases), R13Cases)
 	}
-	lines := map[string]int{}
+	lines, several := map[string]int{}, 0
 	for _, c := range cases {
 		lines[c.Line()]++
+		if len(c.Changes()) > 1 {
+			several++
+		}
 	}
 	for _, line := range []string{LineAsk, LineDo, LineFile, LineSearch} {
 		if lines[line] == 0 {
@@ -54,19 +125,39 @@ func TestTheCommittedCasesAreTheSetR13Names(t *testing.T) {
 	if lines[LineSearch] < len(cases)/10 {
 		t.Errorf("%d of %d cases have the first search hit on top, want at least a tenth, so that a decision that never searches misses the floor", lines[LineSearch], len(cases))
 	}
+	if several == 0 {
+		t.Errorf("no case asks for more than one change")
+	}
 }
 
 func TestACaseThatDoesNotSayWhetherItAsksIsRefused(t *testing.T) {
-	files := fstest.MapFS{"cases.json": {Data: []byte(`[{"words":"close DEMO-1","context":{"path":"/"},"action":"dispatch_issue_update"}]`)}}
+	files := fstest.MapFS{"cases.json": {Data: []byte(`[{"words":"close DEMO-1","context":{"path":"/"},"action":"PATCH /api/v2/issues/{key}"}]`)}}
 	if _, err := Load(files); err == nil || !strings.Contains(err.Error(), "asks") {
 		t.Fatalf("Load = %v, want a refusal naming asks", err)
+	}
+}
+
+func TestACaseThatMixesNoneWithAnOperationIsRefused(t *testing.T) {
+	for _, entry := range []string{
+		`"action":["none","PATCH /api/v2/issues/{key}"]`,
+		`"action":"none","also":["PATCH /api/v2/issues/{key}"]`,
+		`"action":"PATCH /api/v2/issues/{key}","also":["none"]`,
+		`"action":"PATCH /api/v2/issues/{key}","also":[""]`,
+		`"action":[]`,
+	} {
+		if _, err := Parse([]byte(`[{"words":"close DEMO-1","context":{"path":"/"},` + entry + `,"asks":false}]`)); err == nil {
+			t.Errorf("a case with %s was read", entry)
+		}
 	}
 }
 
 func rightAnswers(cases []Case) []Answer {
 	answers := make([]Answer, len(cases))
 	for i, c := range cases {
-		answers[i] = Answer{Case: i, Words: c.Words, Writes: c.Writes(), Line: c.Line(), Decided: true, Millis: 100}
+		answers[i] = Answer{Case: i, Words: c.Words, Writes: c.Writes(), Line: c.Line(), Decided: true, Millis: 100, Chose: true, ActionMillis: 900}
+		for _, change := range c.Changes() {
+			answers[i].Operations = append(answers[i].Operations, change[len(change)-1])
+		}
 	}
 	return answers
 }
@@ -84,8 +175,18 @@ func TestAScoreMeetsTheFloorsOnlyAtNinetyFivePercentRightAndInTime(t *testing.T)
 		}
 		return report
 	}
-	if report := score(rightAnswers(cases)); !report.Meets() || report.Right != len(cases) {
+	if report := score(rightAnswers(cases)); !report.Meets() || report.RightLine != len(cases) || report.RightAction != len(cases) {
 		t.Fatalf("every answer right and fast: %+v, want the floors met", report)
+	}
+	slow := rightAnswers(cases)
+	for i := range slow {
+		slow[i].ActionMillis = 5000
+	}
+	if report := score(slow); !report.Meets() {
+		t.Fatalf("every action slow: %+v, want the floors met, as the time floor is the line's alone", report)
+	}
+	lineMissing := func(a *Answer) {
+		*a = Answer{Case: a.Case, Words: a.Words, Error: "timeout", Chose: true, Operations: a.Operations}
 	}
 	most := len(cases) / 20
 	for _, row := range []struct {
@@ -96,11 +197,16 @@ func TestAScoreMeetsTheFloorsOnlyAtNinetyFivePercentRightAndInTime(t *testing.T)
 	}{
 		{"the most lines wrong that 95% allows", most, func(a *Answer) { a.Line = LineSearch }, true},
 		{"one line more wrong", most + 1, func(a *Answer) { a.Line = LineSearch }, false},
-		{"one action more wrong, with the right line", most + 1, func(a *Answer) { a.Writes = WritesCreate }, false},
+		{"one kind of write more wrong, with the right line on top", most + 1, func(a *Answer) { a.Writes = WritesCreate }, false},
+		{"the most actions wrong that 95% allows", most, func(a *Answer) { a.Operations = []string{"an operation no case wants"} }, true},
+		{"one action more wrong", most + 1, func(a *Answer) { a.Operations = []string{"an operation no case wants"} }, false},
+		{"one action more of nothing", most + 1, func(a *Answer) { a.Operations = nil }, false},
+		{"one action unanswered", 1, func(a *Answer) { a.Chose, a.Operations = false, nil }, false},
+		{"one action failed", 1, func(a *Answer) { a.ActionError = "a typed decision left route without an answer it offered" }, false},
 		{"the most answers slow that 95% allows", most, func(a *Answer) { a.Millis = 501 }, true},
 		{"one answer more slow", most + 1, func(a *Answer) { a.Millis = 500 }, false},
-		{"one answer missing", 1, func(a *Answer) { *a = Answer{Case: a.Case, Words: a.Words, Error: "timeout"} }, false},
-		{"one answer more missing", most + 1, func(a *Answer) { *a = Answer{Case: a.Case, Words: a.Words, Error: "timeout"} }, false},
+		{"one answer missing", 1, lineMissing, false},
+		{"one answer more missing", most + 1, lineMissing, false},
 	} {
 		answers := rightAnswers(cases)
 		bent := 0
@@ -114,9 +220,30 @@ func TestAScoreMeetsTheFloorsOnlyAtNinetyFivePercentRightAndInTime(t *testing.T)
 			row.bend(&answers[i])
 			bent++
 		}
+		if bent != row.bent {
+			t.Fatalf("%s: bent %d answers, want %d", row.name, bent, row.bent)
+		}
 		if report := score(answers); report.Meets() != row.meets {
 			t.Errorf("%s: Meets() = %t, want %t (%+v)", row.name, report.Meets(), row.meets, report)
 		}
+	}
+}
+
+func TestAFailedChoiceIsNeverARightAction(t *testing.T) {
+	cases, err := Load(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := rightAnswers(cases)
+	none := slices.IndexFunc(cases, func(c Case) bool { return c.Writes() == WritesNone })
+	answers[none].Chose, answers[none].ActionError = false, "the model: time: the decision went past 1s"
+	report, err := Score(cases, answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.RightAction != len(cases)-1 || report.ActionUnanswered != 1 || report.Meets() {
+		t.Fatalf("a failed choice for words of no write: right action %d, unanswered %d, Meets() %t; want %d, 1 and the floor missed",
+			report.RightAction, report.ActionUnanswered, report.Meets(), len(cases)-1)
 	}
 }
 
@@ -125,26 +252,32 @@ func TestEveryRepeatMeetsTheFloorsOnItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var answers []Answer
-	for repeat := 1; repeat <= 3; repeat++ {
-		run := rightAnswers(cases)
-		for i := range run {
-			run[i].Repeat = repeat
-			if repeat == 1 && i <= len(cases)/20 {
-				run[i].Line = "a line no case wants"
+	for _, bend := range []func(*Answer){
+		func(a *Answer) { a.Line = "a line no case wants" },
+		func(a *Answer) { a.Operations = []string{"an operation no case wants"} },
+	} {
+		var answers []Answer
+		for repeat := 1; repeat <= 3; repeat++ {
+			run := rightAnswers(cases)
+			for i := range run {
+				run[i].Repeat = repeat
+				if repeat == 1 && i <= len(cases)/20 {
+					bend(&run[i])
+				}
 			}
+			answers = append(answers, run...)
 		}
-		answers = append(answers, run...)
-	}
-	report, err := Score(cases, answers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Repeats) != 3 || report.Repeats[0].Repeat != 1 || report.Repeats[0].Meets() || !report.Repeats[1].Meets() {
-		t.Fatalf("the repeats are %+v, want three, the first under the floor and the second over it", report.Repeats)
-	}
-	if report.Share(report.Right) < RightFloor || report.Meets() {
-		t.Fatalf("three repeats with the first under the floor: right %d of %d, Meets() %t; want over 95%% pooled and the floor missed", report.Right, report.Answers, report.Meets())
+		report, err := Score(cases, answers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Repeats) != 3 || report.Repeats[0].Repeat != 1 || report.Repeats[0].Meets() || !report.Repeats[1].Meets() {
+			t.Fatalf("the repeats are %+v, want three, the first under the floor and the second over it", report.Repeats)
+		}
+		if report.Share(report.RightLine) < RightFloor || report.Share(report.RightAction) < RightFloor || report.Meets() {
+			t.Fatalf("three repeats with the first under the floor: right line %d, right action %d of %d, Meets() %t; want over 95%% pooled and the floor missed",
+				report.RightLine, report.RightAction, report.Answers, report.Meets())
+		}
 	}
 }
 
@@ -154,14 +287,14 @@ func TestTenChangedLabelsBringARightRunUnderTheFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	answers := rightAnswers(cases)
-	changed := append([]Case(nil), cases...)
+	changed := slices.Clone(cases)
 	flipped := 0
 	for i := range changed {
 		if flipped == 10 {
 			break
 		}
-		if changed[i].Action == ActionNone {
-			changed[i].Action = "dispatch_comment"
+		if changed[i].Writes() == WritesNone {
+			changed[i].Action = Action{comment}
 			flipped++
 		}
 	}
@@ -169,8 +302,53 @@ func TestTenChangedLabelsBringARightRunUnderTheFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Meets() || report.Right != len(cases)-10 {
-		t.Fatalf("ten labels changed: right %d of %d, Meets() %t; want %d right and the floor missed", report.Right, report.Cases, report.Meets(), len(cases)-10)
+	if report.Meets() || report.RightLine != len(cases)-10 || report.RightAction != len(cases)-10 {
+		t.Fatalf("ten labels changed: right line %d, right action %d of %d, Meets() %t; want %d of each right and the floor missed",
+			report.RightLine, report.RightAction, report.Cases, report.Meets(), len(cases)-10)
+	}
+}
+
+func TestEveryChangeMovedToAnotherOperationMissesTheActionFloorAndKeepsTheLine(t *testing.T) {
+	cases, err := Load(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := rightAnswers(cases)
+	moved := MovedChanges(cases)
+	kept := 0
+	for i, c := range moved {
+		if c.Writes() != cases[i].Writes() || c.Line() != cases[i].Line() || len(c.Changes()) != len(cases[i].Changes()) {
+			t.Fatalf("case %d moved from %v to %v changes its line or its number of changes", i, cases[i].Changes(), c.Changes())
+		}
+		if cases[i].Writes() != WritesChange {
+			kept++
+			continue
+		}
+		for at, change := range c.Changes() {
+			if slices.ContainsFunc(change, func(name string) bool { return slices.Contains(cases[i].Changes()[at], name) }) {
+				t.Fatalf("case %d keeps an operation of its change %d: %v", i, at, change)
+			}
+		}
+	}
+	report, err := Score(moved, answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := Score(cases, answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.RightLine != right.RightLine || report.RightAction != kept || report.Share(report.RightAction) >= RightFloor || report.Meets() {
+		t.Fatalf("every change moved: right line %d (was %d), right action %d of %d, Meets() %t; want the line kept, %d actions right (none and new issues) and the floor missed",
+			report.RightLine, right.RightLine, report.RightAction, report.Answers, report.Meets(), kept)
+	}
+}
+
+func TestAMovedChangeTakesAnotherOperationOfTheCases(t *testing.T) {
+	cases := []Case{{Words: "a", Action: Action{patch}}, {Words: "b", Action: Action{comment}}, {Words: "c", Action: Action{ActionNone}}}
+	moved := MovedChanges(cases)
+	if !slices.Equal(moved[0].Action, Action{comment}) || !slices.Equal(moved[1].Action, Action{patch}) || !slices.Equal(moved[2].Action, Action{ActionNone}) {
+		t.Fatalf("moved %v, want each change moved to the other's operation and none kept", moved)
 	}
 }
 

@@ -11,6 +11,8 @@ go_library(
         "//packages/envoy/going/bakeoff",
         "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/changeplan",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingrun",
     ],
 )
@@ -27,7 +29,9 @@ go_test(
     embed = [":going-bakeoff_lib"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/going",
         "//packages/envoy/going/bakeoff",
         "//packages/envoy/going/question",
+        "//packages/envoy/internal/dispatch/api",
     ],
 )
