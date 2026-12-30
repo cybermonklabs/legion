@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -188,7 +189,7 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	at := time.Date(2026, 11, 28, 10, 30, 0, 0, time.FixedZone("UTC+1", 3600))
 	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionWithdrawn, "Withdrawn.", actor, at, nil)
+		_, err := settleAsk(ctx, tx, service.events, artifactID, ask.ID, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn.", actor, at)))
 		return err
 	})
 
