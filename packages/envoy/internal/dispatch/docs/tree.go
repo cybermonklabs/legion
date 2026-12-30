@@ -347,12 +347,6 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 	return tree, nil
 }
 
-func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	return rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
-		return doc.TransactE(rewrite.uncounted, nil)
-	})
-}
-
 func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
 	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
@@ -369,25 +363,37 @@ func (rewrite liveRewrite) uncounted(transaction *crdt.Transaction) error {
 }
 
 func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
-	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
-	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) error {
-		var readErr error
-		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
-			return readErr
-		}
-		if !edit(live) {
-			return nil
-		}
-		if err := mayWrite(); err != nil {
-			return err
-		}
-		return write(transaction, fragment, live)
+	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) (err error) {
+		live, err = rewriteInTransactionWith(transaction, edit, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, live *pmdoc.Node) error {
+			if err := mayWrite(); err != nil {
+				return err
+			}
+			return write(transaction, fragment, live)
+		})
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return live, nil
+}
+
+func rewriteInTransaction(txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) error {
+	_, err := rewriteInTransactionWith(txn, edit, pmdoc.Update)
+	return err
+}
+
+func rewriteInTransactionWith(txn *crdt.Transaction, edit func(live *pmdoc.Node) bool, write treeWrite) (*pmdoc.Node, error) {
+	fragment := txn.GetXmlFragment(fragmentName)
+	live, err := treeOfTransaction(txn, fragment)
+	if err != nil {
+		return nil, err
+	}
+	if !edit(live) {
+		return live, nil
+	}
+	return live, write(txn, fragment, live)
 }
 
 func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {

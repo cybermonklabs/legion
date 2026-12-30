@@ -54,7 +54,7 @@ func TestASettlementFinishesWhileItsRoomsCatchUpWaitsForAConnection(t *testing.T
 				generation: service.cursorOf(service.srv.GetDoc(room)).historyGeneration(),
 				loss:       &lossCheck{},
 			}
-			service.recordPublishedLoss(write, nil)
+			service.recordPublishedLoss(write)
 			if !write.lostVerdict || len(write.lost) != 0 {
 				return fmt.Errorf("the loss check = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
 			}

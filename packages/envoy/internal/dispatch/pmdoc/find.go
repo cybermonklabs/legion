@@ -894,16 +894,11 @@ func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []
 	return matches
 }
 
-// markupCheck holds one mark of a quote against a text: a bit for each rune of the quote that carries the mark, and one for each
-// rune of the text that lacks it. The quote's mark holds at a match if no rune has both. A quote can match a text that repeats
-// itself at nearly every rune, so to read each match rune by rune would take the square of the text's length.
 type markupCheck struct {
 	carried []uint64
 	text    lackingRunes
 }
 
-// lackingRunes holds the bits of a text's runes that lack a mark, and for each word of them the first word from there on that has a
-// bit, with one entry more for the end.
 type lackingRunes struct {
 	bits []uint64
 	next []int
@@ -1483,7 +1478,7 @@ type textLocation struct {
 func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	var texts []yTextNode
 	var locations []textLocation
-	if _, err := yFragmentLocations(frag, "", 1, 0, &texts, &locations); err != nil {
+	if _, err := yFragmentLocations(frag, "", 1, 0, &texts, &locations, newStrictTexts()); err != nil {
 		return nil, err
 	}
 
@@ -1522,7 +1517,7 @@ func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 	return ranges, nil
 }
 
-func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos int, texts *[]yTextNode, locations *[]textLocation) (int, error) {
+func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos int, texts *[]yTextNode, locations *[]textLocation, strict *strictTexts) (int, error) {
 	start := pos
 	for _, child := range frag.Children() {
 		switch current := child.(type) {
@@ -1533,7 +1528,7 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 				}
 			}
 			*texts = append(*texts, yTextNode{text: current, textblock: textblock})
-			delta, err := yTextDeltaInTransaction(current)
+			delta, err := strict.deltaOf(current)
 			if err != nil {
 				return 0, err
 			}
@@ -1566,7 +1561,7 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 			if opaque {
 				innerLocations = nil
 			}
-			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, depth+1, pos+boundaryTokens(name)/2, texts, innerLocations)
+			size, err := yFragmentLocations(&current.YXmlFragment, innerBlock, depth+1, pos+boundaryTokens(name)/2, texts, innerLocations, strict)
 			if err != nil {
 				return 0, err
 			}
@@ -1595,8 +1590,9 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 		return err
 	}
 	found := false
+	strict := newStrictTexts()
 	for _, span := range spans {
-		operations, err := yTextDeltaInTransaction(span.text)
+		operations, err := strict.deltaOf(span.text)
 		if err != nil {
 			return err
 		}

@@ -27,6 +27,7 @@ var ErrTooManyElements = errors.New("document too large to store")
 type elementCount struct {
 	limit, made          int
 	nodes                int
+	standIn              int
 	linkLimit, linkBytes int
 }
 
@@ -35,12 +36,12 @@ func newElementCount(limit int) elementCount {
 }
 
 type parseCount struct {
-	write    *elementCount
-	at, last int
-	stopped  bool
-	server   int
-	parent   ast.Node
-	children int
+	write           *elementCount
+	at, last        int
+	stopped         bool
+	server, standIn int
+	parent          ast.Node
+	children        int
 }
 
 var elementCountKey = parser.NewContextKey()
@@ -49,7 +50,7 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
 	}
-	count := &parseCount{write: c, at: -1, server: server}
+	count := &parseCount{write: c, at: -1, server: server, standIn: c.standIn}
 	pc.Set(elementCountKey, count)
 	return count
 }
@@ -68,7 +69,7 @@ func (c *elementCount) tooMany(what, passing string, line int, advice string) er
 }
 
 func (p *parseCount) charge(n, offset int) bool {
-	if p.passed() || offset < p.server {
+	if p.passed() || offset < p.server || p.standIn > 0 && offset >= p.standIn {
 		return p.passed()
 	}
 	p.write.nodes += n
@@ -235,8 +236,10 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 		return
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		if p.server > 0 && nodeOffset(node) < p.server {
-			continue
+		if p.server > 0 || p.standIn > 0 {
+			if offset := nodeOffset(node); p.server > 0 && offset < p.server || p.standIn > 0 && offset >= p.standIn {
+				continue
+			}
 		}
 		if !p.write.spend(nodeWeight(node, source), 0) {
 			p.at = nodeOffset(node)

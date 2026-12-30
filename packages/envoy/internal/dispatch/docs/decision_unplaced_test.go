@@ -563,7 +563,7 @@ func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t 
 			indexedVersion: 3, indexedBlocks: indexed,
 		}
 		converted := &convertedSection{section: section}
-		err := r.planDecision(context.Background(), converted, section.body, &unplacedSection{cause: unplacedBody})
+		err := r.planDecision(&sectionFacts{}, converted, section.body, &unplacedSection{cause: unplacedBody})
 		return converted, err
 	}
 

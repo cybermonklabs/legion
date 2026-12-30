@@ -238,11 +238,12 @@ func TestACloseThatTwoInstallsOvertakeStoresWhatACloseAfterThemStores(t *testing
 	}
 }
 
-// A close whose text the installed schema refuses names the content that it read last, so a caller
-// that defers what it names closes the issue without that document.
+// A close whose text the installed schema refuses names the content that it read, which holds no edit
+// that came later. So a caller that defers what it names meets the later content once, defers that
+// too, and closes the issue without the document.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestACloseThatAnInstallRefusesNamesTheContentItReadLast(t *testing.T) {
+func TestACloseThatAnInstallRefusesNamesTheContentItRead(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
 	database := storetest.Open(t)
 	id := createDocument(t, database, "# First")
@@ -278,7 +279,11 @@ func TestACloseThatAnInstallRefusesNamesTheContentItReadLast(t *testing.T) {
 	if !errors.As(err, &failed) || !errors.Is(err, ErrDocSchema) {
 		t.Fatalf("the close answered %v after %d checks, want the document's own failure under the installed schema", err, checks)
 	}
-	if err := prepare(failed.Snapshot); err != nil {
-		t.Errorf("the close that defers the named content answered %v, want it taken", err)
+	var later *ClosePreparationError
+	if err := prepare(failed.Snapshot); !errors.As(err, &later) || later.Snapshot == failed.Snapshot {
+		t.Fatalf("the close that defers the named content answered %v, want the failure of the content with the page's edit", err)
+	}
+	if err := prepare(failed.Snapshot, later.Snapshot); err != nil {
+		t.Errorf("the close that defers both contents answered %v, want it taken", err)
 	}
 }

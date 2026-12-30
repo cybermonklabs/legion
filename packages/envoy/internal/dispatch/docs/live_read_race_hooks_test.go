@@ -180,7 +180,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		overlapping(t, func() bool {
 			before := peerApplied(service, artifactID, peer)
 			write.lostVerdict = false
-			service.recordPublishedLoss(write, nil)
+			service.recordPublishedLoss(write)
 			if !write.lostVerdict || len(write.lost) != 0 {
 				t.Fatalf("the published write's read-back = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
 			}

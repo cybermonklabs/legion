@@ -912,6 +912,10 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	if err := refuseSetMinutes(nodes, held, whole); err != nil {
 		return err
 	}
+	return refuseUncreatableElements(nodes, held)
+}
+
+func refuseUncreatableElements(nodes []*Node, held func() *Node) error {
 	manifest := active.Load()
 	if len(manifest.uncreatable) == 0 || createsStaged() {
 		return nil

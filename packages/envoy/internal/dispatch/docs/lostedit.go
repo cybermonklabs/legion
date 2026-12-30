@@ -39,12 +39,12 @@ func newLossCheck(client crdt.ClientID, since uint64, blocks []map[string]struct
 	return &lossCheck{client: client, since: since, blocks: blocks, inserted: claimed}
 }
 
-func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64 {
+func authoredClock(ctx context.Context, artifactID string, txn *crdt.Transaction) uint64 {
 	live := joinedLiveWrite(ctx, artifactID)
-	if live == nil || doc == nil {
+	if live == nil || txn == nil {
 		return 0
 	}
-	return doc.StateVector()[live.clientID]
+	return txn.StateVector()[live.clientID]
 }
 
 func recordInsertedText(
@@ -85,15 +85,9 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	if write.loss == nil {
 		return nil
 	}
-	merged, err := s.mergedSinceRead(write)
+	lost, err := s.lostSinceTheRead(write)
 	if err != nil {
 		return err
-	}
-	var lost []int
-	if merged != nil {
-		if lost, err = write.loss.lost(merged); err != nil {
-			return err
-		}
 	}
 	standing, err := roomowner.Read(ctx, s.queryFrom(ctx), room)
 	if err != nil {
@@ -104,10 +98,10 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 		s.log().Warn("dispatch: judge a lost write with the room answers received before the owner's query ended",
 			"room", room, "error", askErr)
 	}
-	if len(lost) == 0 {
-		judged := merged
-		if judged == nil {
-			judged = write.fork
+	if len(lost) == 0 && sharedAnyUpdates(answers) {
+		judged, err := s.lossJudgementDocument(write)
+		if err != nil {
+			return err
 		}
 		if lost, err = lostWithSharedUpdates(s.logger, room, write.loss, judged, answers); err != nil {
 			return err
@@ -129,45 +123,90 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 }
 
 func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, base *crdt.Doc, answers []roomAnswer) ([]int, error) {
-	var scratch *crdt.Doc
+	if check == nil || base == nil {
+		return nil, nil
+	}
+	shared := make([][]byte, 0, len(answers))
+	for _, answer := range answers {
+		if len(answer.updates) > 0 {
+			shared = append(shared, answer.updates)
+		}
+	}
+	if len(shared) == 0 {
+		return nil, nil
+	}
+	lost, applyErr, readErr := lostInState(check, base, shared)
+	if applyErr == nil {
+		return lost, readErr
+	}
+	kept := shared[:0:0]
 	for _, answer := range answers {
 		if len(answer.updates) == 0 {
 			continue
 		}
-		if scratch == nil {
-			scratch = newDocumentCopy()
-			if err := crdt.ApplyUpdateV1(scratch, crdt.EncodeStateAsUpdateV1(base, nil), nil); err != nil {
-				return nil, fmt.Errorf("copy a write's fork to judge it against the other processes' rooms: %w", err)
-			}
-		}
-		if err := crdt.ApplyUpdateV1(scratch, answer.updates, nil); err != nil {
+		next, applyErr, readErr := lostInState(check, base, append(kept, answer.updates))
+		if applyErr != nil {
 			logTo(logger).Warn("dispatch: apply another process's not-yet-stored updates to judge a write's loss; judging without them",
-				"room", room, "process", answer.process, "error", err)
+				"room", room, "process", answer.process, "error", applyErr)
+			continue
 		}
+		if readErr != nil {
+			return nil, readErr
+		}
+		kept = append(kept, answer.updates)
+		lost = next
 	}
-	if scratch == nil {
+	if len(kept) == 0 {
 		return nil, nil
 	}
-	return check.lost(scratch)
+	return lost, nil
 }
 
-func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
+func (s *Service) lostSinceTheRead(write *liveWrite) ([]int, error) {
 	live := s.residentRoomForWrite(write)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}
-	state, _, _, err := s.readPoint(write.artifactID, live)
-	if err != nil {
+	lost, applyErr, readErr := lostInState(write.loss, live, statePastTheRoom(live, write))
+	if applyErr != nil {
+		return nil, applyErr
+	}
+	return lost, readErr
+}
+
+func statePastTheRoom(live *crdt.Doc, write *liveWrite) [][]byte {
+	priors := write.priors()
+	if write.private == nil {
+		return priors
+	}
+	held := crdt.EncodeStateAsUpdateV1(write.private, live.StateVector())
+	return append([][]byte{held}, priors...)
+}
+
+func (s *Service) lossJudgementDocument(write *liveWrite) (*crdt.Doc, error) {
+	state, err := s.writeStateDocument(write)
+	if err != nil || state == nil {
 		return nil, err
 	}
-	merged := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(merged, state, nil); err != nil {
-		return nil, fmt.Errorf("read the room for the lost-write check: %w", err)
+	live := s.residentRoomForWrite(write)
+	if live == nil || !write.cold {
+		return state, nil
 	}
-	if err := crdt.ApplyUpdateV1(merged, crdt.EncodeStateAsUpdateV1(write.fork, merged.StateVector()), nil); err != nil {
-		return nil, fmt.Errorf("merge the write with the room for the lost-write check: %w", err)
+	if err := crdt.ApplyUpdateV1(state, crdt.EncodeStateAsUpdateV1(live, state.StateVector()), nil); err != nil {
+		return nil, fmt.Errorf("merge the room into the state judging a write's loss: %w", err)
 	}
-	return merged, nil
+	return state, nil
+}
+
+func lostInState(check *lossCheck, doc *crdt.Doc, priors [][]byte) (lost []int, applyErr, readErr error) {
+	if check == nil || doc == nil {
+		return nil, nil, nil
+	}
+	_, applyErr = doc.Speculate(check.client, priors, func(txn *crdt.Transaction) error {
+		lost, readErr = check.lostInFragment(txn.GetXmlFragment(fragmentName))
+		return nil
+	}, crdt.WithoutFormatCleanup())
+	return lost, applyErr, readErr
 }
 
 func (c *lossCheck) lost(doc *crdt.Doc) ([]int, error) {
@@ -181,13 +220,9 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 	if c == nil || fragment == nil {
 		return nil, nil
 	}
-	written := make(map[string]struct{}, len(c.inserted))
-	for block := range c.inserted {
-		written[block] = struct{}{}
-	}
-	held, err := pmdoc.AuthoredTextRuns(fragment, c.client, c.since, written)
+	held, err := c.held(fragment)
 	if err != nil {
-		return nil, documentSchemaError(err)
+		return nil, err
 	}
 	missing := c.inserted.Missing(held)
 	if len(missing) == 0 {

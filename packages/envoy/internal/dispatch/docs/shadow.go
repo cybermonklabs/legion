@@ -3,8 +3,12 @@ package docs
 import (
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type roomShadow struct {
@@ -16,13 +20,18 @@ type roomShadow struct {
 	repairs    []shadowRepair
 	logger     *slog.Logger
 
+	service   *Service
+	room      string
+	readBound time.Duration
+	rebuild   func() (*crdt.Doc, error)
+	renders   pmdoc.WholeRenderCount
 	mu        sync.Mutex
-	doc       *crdt.Doc
-	markdown  *string
-	installed bool
-	rendered  bool
-	repaired  int
 	released  bool
+	prefix    persistence.Version
+	parked    []byte
+	updates   [][]byte
+	replayed  int
+	measured  []shadowRepair
 }
 
 type shadowRepair struct {
@@ -30,32 +39,31 @@ type shadowRepair struct {
 	update []byte
 }
 
-func (w *liveWrite) newShadow() *roomShadow {
-	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
+func (w *liveWrite) newShadow(service *Service) *roomShadow {
+	if w.finished || len(w.updates) == 0 || !w.writesFragment || (!w.cold && w.point.cursor == nil) {
 		return nil
 	}
-	w.shadow = &roomShadow{doc: w.fork, cursor: w.point.cursor, generation: w.generation, from: w.point.seq}
-	return w.shadow
-}
-
-func (w *liveWrite) unsharedFork() bool {
-	if w.shadow == nil {
-		return true
+	prefix, updates, replayed := w.versions[0]-1, w.updates, w.replayed
+	if w.rebuilt {
+		prefix, updates, replayed = 0, w.updates[w.rebuiltAt:], max(0, w.replayed-w.rebuiltAt)
 	}
-	w.shadow.mu.Lock()
-	defer w.shadow.mu.Unlock()
-	return !w.shadow.installed
+	w.shadow = &roomShadow{
+		cursor: w.point.cursor, generation: w.generation, from: w.point.seq, service: service, room: w.artifactID,
+		readBound: shadowReadBound, prefix: prefix, parked: w.parked, updates: updates,
+		replayed: replayed, renders: w.shadowRenders(),
+	}
+	return w.shadow
 }
 
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
 	if state.released || state.failed != nil {
-		shadow.doc = nil
+		shadow.release()
 		return
 	}
 	if shadow.cursor == nil {
 		if live := s.srv.GetDoc(room); live != nil {
 			if !s.roomAtGeneration(room, live, shadow.generation) {
-				shadow.doc = nil
+				shadow.release()
 				return
 			}
 			shadow.cursor = s.cursorOf(live)
@@ -63,13 +71,10 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 			shadow.load = loading.(*roomLoad)
 		}
 		if shadow.cursor == nil && shadow.load == nil {
-			shadow.doc = nil
+			shadow.release()
 			return
 		}
 	}
-	shadow.mu.Lock()
-	shadow.installed = true
-	shadow.mu.Unlock()
 	shadow.logger = s.logger
 	state.shadow = shadow
 }
@@ -135,7 +140,8 @@ func (sh *roomShadow) release() {
 		return
 	}
 	sh.mu.Lock()
-	sh.doc, sh.markdown, sh.released = nil, nil, true
+	sh.released = true
+	sh.prefix, sh.parked, sh.updates, sh.measured = 0, nil, nil, nil
 	sh.mu.Unlock()
 }
 
@@ -179,14 +185,26 @@ type storedClass struct {
 	credit  *UpdateCredit
 }
 
-func storedClasses(room string, window shadowWindow, classes []*queuedClass) []storedClass {
+func storedClasses(read prefixRead, room string, window shadowWindow, classes []*queuedClass) []storedClass {
+	var provisional []*queuedClass
+	for _, class := range classes {
+		if window.shadow != nil && window.provisional(class.cursor, class.seq) {
+			provisional = append(provisional, class)
+		}
+	}
+	var measured []bool
+	if len(provisional) > 0 {
+		measured = window.shadow.measureBatch(read, room, provisional, window.repairs)
+	}
 	stored := make([]storedClass, len(classes))
+	next := 0
 	for index, class := range classes {
 		stored[index] = storedClass{changed: class.contentChanged, credit: class.credit}
 		if window.shadow == nil || !window.provisional(class.cursor, class.seq) {
 			continue
 		}
-		changed := window.shadow.measure(room, class, window.repairs)
+		changed := measured[next]
+		next++
 		switch {
 		case !changed:
 			stored[index] = storedClass{}
@@ -195,54 +213,4 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 		}
 	}
 	return stored
-}
-
-func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowRepair) bool {
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	if class.shadowed {
-		return class.shadowChanged
-	}
-	if sh.released {
-		return class.contentChanged
-	}
-	if !sh.rendered {
-		sh.rendered = true
-		sh.renderLocked()
-	}
-	if sh.repaired < len(repairs) && repairs[sh.repaired].seq < class.seq {
-		for sh.repaired < len(repairs) && repairs[sh.repaired].seq < class.seq {
-			sh.applyLocked(room, repairs[sh.repaired].update)
-			sh.repaired++
-		}
-		sh.renderLocked()
-	}
-	before := sh.markdown
-	sh.applyLocked(room, class.update)
-	sh.renderLocked()
-	changed := before == nil || sh.markdown == nil || *before != *sh.markdown
-	class.shadowed, class.shadowChanged = true, changed
-	return changed
-}
-
-func (sh *roomShadow) applyLocked(room string, update []byte) {
-	if sh.doc == nil {
-		return
-	}
-	if err := crdt.ApplyUpdateV1(sh.doc, update, nil); err != nil {
-		logTo(sh.logger).Error("dispatch: apply a room update to a live write's shadow; later updates it measures count as content changes", "room", room, "error", err)
-		sh.doc = nil
-	}
-}
-
-func (sh *roomShadow) renderLocked() {
-	sh.markdown = nil
-	if sh.doc == nil {
-		return
-	}
-	markdown, err := renderFragmentMarkdown(sh.doc.GetXmlFragment(fragmentName))
-	if err != nil {
-		return
-	}
-	sh.markdown = &markdown
 }

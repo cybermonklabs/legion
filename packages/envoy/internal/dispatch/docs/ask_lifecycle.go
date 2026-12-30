@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -93,17 +94,19 @@ func (s *Service) writeDocumentAskStates(
 		ask, wanted := moved[row.ID]
 		return ask, wanted
 	}
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-		if current.Node() == nil {
-			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
-			return nil
-		}
-		writes, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, current.Node(), given, stripUnindexed)
-		if err != nil || !writes.changedTree() {
-			return err
-		}
-		_, err = rewriteLive(doc, writes.repairLive)
-		return err
+	reads := newAskReads(artifactID, &owner, true)
+	err := readingAskSources(ctx, tx, func() error {
+		return s.applyLive(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) error {
+			if current.Node() == nil {
+				s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
+				return nil
+			}
+			writes, err := issueAskStateWritesOf(current.Node(), reads, given, stripUnindexed)
+			if err != nil || !writes.changedTree() {
+				return err
+			}
+			return rewriteInTransaction(txn, writes.repairLive)
+		})
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
@@ -352,21 +355,34 @@ func readIssueAskStateWrites(
 	wanted func(row asks.Ask) (asks.Ask, bool),
 	stripUnindexed bool,
 ) (settlementReconciliation, error) {
+	reads := newAskReads(artifactID, &owner, true)
+	var writes settlementReconciliation
+	err := readingAskSources(ctx, tx, func() error {
+		var err error
+		writes, err = issueAskStateWritesOf(tree, reads, wanted, stripUnindexed)
+		return err
+	})
+	return writes, err
+}
+
+func issueAskStateWritesOf(
+	tree *pmdoc.Node,
+	reads *askReads,
+	wanted func(row asks.Ask) (asks.Ask, bool),
+	stripUnindexed bool,
+) (settlementReconciliation, error) {
 	var writes settlementReconciliation
 	blocks := readableAskBlocks(tree)
 	if len(blocks) == 0 {
 		return writes, nil
 	}
-	read, err := readBlockAsks(ctx, tx, artifactID, &owner, blocks, readCopiedAskSources)
+	read, err := reads.blockAsks(blocks)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
 	rows, sources := read.rows, read.sources
 	// kept for one release: stored-ask-state
-	kept, err := shownAsks(ctx, tx, read)
-	if err != nil {
-		return settlementReconciliation{}, err
-	}
+	kept := reads.shown()
 	// kept for one release: stored-ask-state
 	shown := func(ask, row asks.Ask) asks.Ask {
 		if ask.State != row.State {
@@ -392,6 +408,151 @@ func readIssueAskStateWrites(
 		}
 	}
 	return writes, nil
+}
+
+type askReads struct {
+	artifactID string
+	owner      *artifactOwner
+	answers    bool
+	read       bool
+	rows       map[string]asks.Ask
+	sources    map[string]copiedSource
+	sought     map[string]struct{}
+	nodes      map[string]askNodeAnswer
+}
+
+func newAskReads(artifactID string, owner *artifactOwner, answers bool) *askReads {
+	return &askReads{artifactID: artifactID, owner: owner, answers: answers}
+}
+
+func (r *askReads) readRows(ctx context.Context, tx pgx.Tx) error {
+	rows, err := loadAskBlocks(ctx, tx, r.artifactID)
+	if err != nil {
+		return err
+	}
+	r.rows, r.read = rows, true
+	if !r.answers {
+		return nil
+	}
+	ids := make([]string, 0, len(rows))
+	for _, ask := range rows {
+		ids = append(ids, ask.ID)
+	}
+	r.nodes, err = askNodeAnswers(ctx, tx, ids)
+	return err
+}
+
+func (r *askReads) blockAsks(blocks []askBlock) (blockAsks, error) {
+	if !r.read {
+		return blockAsks{}, &unreadAskSources{reads: r}
+	}
+	unindexed := unindexedAskBlockIDs(blocks, r.rows)
+	for _, id := range unindexed {
+		if _, sought := r.sought[id]; !sought {
+			return blockAsks{}, &unreadAskSources{reads: r, blocks: blocks, unindexed: unindexed}
+		}
+	}
+	read := blockAsks{rows: r.rows}
+	if len(unindexed) == 0 {
+		return read, nil
+	}
+	read.owner, read.sources = r.owner, make(map[string]copiedSource, len(unindexed))
+	for _, id := range unindexed {
+		if source, copied := r.sources[id]; copied {
+			read.sources[id] = source
+		}
+	}
+	return read, nil
+}
+
+// kept for one release: stored-ask-state
+func (r *askReads) withAsk(tree *pmdoc.Node) (map[string]bool, error) {
+	read, err := r.blockAsks(readableAskBlocks(tree))
+	if err != nil {
+		return nil, err
+	}
+	withAsk := make(map[string]bool, len(read.rows)+len(read.sources))
+	for id := range read.rows {
+		withAsk[id] = true
+	}
+	for id := range read.sources {
+		withAsk[id] = true
+	}
+	return withAsk, nil
+}
+
+// kept for one release: stored-ask-state
+func (r *askReads) shown() func(asks.Ask) asks.Ask {
+	return func(ask asks.Ask) asks.Ask { return keptFromItsNode(ask, r.nodes) }
+}
+
+type unreadAskSources struct {
+	reads     *askReads
+	blocks    []askBlock
+	unindexed []string
+}
+
+func (e *unreadAskSources) Error() string {
+	return fmt.Sprintf("the asks of %d ask blocks of document %s are unread", len(e.unindexed), e.reads.artifactID)
+}
+
+func readingAskSources(ctx context.Context, tx pgx.Tx, run func() error) error {
+	for {
+		err := run()
+		var unread *unreadAskSources
+		if !errors.As(err, &unread) {
+			return err
+		}
+		if err := unread.read(ctx, tx); err != nil {
+			return err
+		}
+	}
+}
+
+func (e *unreadAskSources) read(ctx context.Context, tx pgx.Tx) error {
+	r := e.reads
+	if !r.read {
+		return r.readRows(ctx, tx)
+	}
+	if r.owner == nil {
+		owner, err := documentOwner(ctx, tx, r.artifactID)
+		if err != nil {
+			return err
+		}
+		r.owner = &owner
+	}
+	sources, err := readCopiedAskSources(ctx, tx, r.artifactID, *r.owner, e.blocks, e.unindexed)
+	if err != nil {
+		return err
+	}
+	if r.sought == nil {
+		r.sought = make(map[string]struct{}, len(e.unindexed))
+	}
+	for _, id := range e.unindexed {
+		r.sought[id] = struct{}{}
+	}
+	if r.sources == nil {
+		r.sources = make(map[string]copiedSource, len(sources))
+	}
+	var unread []string
+	for id, source := range sources {
+		r.sources[id] = source
+		if _, held := r.nodes[source.ask.ID]; !held {
+			unread = append(unread, source.ask.ID)
+		}
+	}
+	if !r.answers || len(unread) == 0 {
+		return nil
+	}
+	nodes, err := askNodeAnswers(ctx, tx, unread)
+	if err != nil {
+		return err
+	}
+	if r.nodes == nil {
+		r.nodes = make(map[string]askNodeAnswer, len(nodes))
+	}
+	maps.Copy(r.nodes, nodes)
+	return nil
 }
 
 func closedIssueAskState(row asks.Ask) (asks.Ask, bool) {

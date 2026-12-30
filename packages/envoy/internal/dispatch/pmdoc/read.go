@@ -47,28 +47,20 @@ func viewTextReader(view *crdt.ApplyView) textReader {
 }
 
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	return readValidatedDocument(frag, readUnsharedText, true)
+	return readValidatedDocument(frag, newUnsharedTexts().read, true)
 }
 
 func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, error) {
 	if txn == nil {
 		return nil, fmt.Errorf("%w: ReadInTransaction requires transaction", ErrSchema)
 	}
-	return readDocument(frag, readTextInTransaction, true)
+	return readDocument(frag, newStrictTexts().read, true)
 }
 
 type textReader func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 
 func readLiveText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return textNodesOfDelta(text.ToDelta(), copyAttrs)
-}
-
-func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-	delta, err := yTextDeltaInTransaction(text)
-	if err != nil {
-		return nil, err
-	}
-	return textNodesOfDelta(delta, copyAttrs)
 }
 
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
@@ -129,17 +121,22 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
-	served := active.Load()
-	if typ, typed := served.types[e.NodeName]; typed {
-		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
-	}
+	n := readElementNode(e.NodeName, e.GetAttributeValues(), copyAttrs)
 	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
 	if err != nil {
 		return nil, err
 	}
 	n.Children = children
 	return n, nil
+}
+
+func readElementNode(name string, raw map[string]any, copyAttrs bool) *Node {
+	n := &Node{Type: name, Attrs: decodeNodeAttrs(name, raw, true, copyAttrs)}
+	served := active.Load()
+	if typ, typed := served.types[name]; typed {
+		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
+	}
+	return n
 }
 
 func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
@@ -175,66 +172,47 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
-func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-	var out []*Node
-	current := make(crdt.Attributes)
-	var run strings.Builder
-	var runAttrs crdt.Attributes
-	attrsDirty := false
+type unsharedTexts struct {
+	walk      liveWalk
+	out       []*Node
+	node      *Node
+	run       strings.Builder
+	copyAttrs bool
+}
 
-	flush := func() error {
-		if run.Len() == 0 {
-			return nil
-		}
-		n, err := deltaTextNode(run.String(), runAttrs, copyAttrs)
-		if err != nil {
-			return err
-		}
-		out = append(out, n)
-		run.Reset()
-		runAttrs = nil
-		return nil
-	}
+func newUnsharedTexts() *unsharedTexts {
+	r := &unsharedTexts{}
+	r.walk.openTextNode = r.open
+	r.walk.textChunk = r.chunk
+	r.walk.closeTextNode = r.close
+	return r
+}
 
-	for item := yTextStart(text); item != nil; item = item.Right {
-		if item.Deleted {
-			continue
-		}
-		switch content := item.Content.(type) {
-		case *crdt.ContentString:
-			switch {
-			case run.Len() == 0:
-				runAttrs = cloneYAttributes(current)
-			case attrsDirty && !sameYTextRunAttrs(runAttrs, current):
-				if err := flush(); err != nil {
-					return nil, err
-				}
-				runAttrs = cloneYAttributes(current)
-			}
-			attrsDirty = false
-			run.WriteString(content.Str)
-		case *crdt.ContentEmbed:
-			if err := flush(); err != nil {
-				return nil, err
-			}
-			n, err := deltaTextNode(content.Val, current, copyAttrs)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, n)
-		case *crdt.ContentFormat:
-			if content.Val == nil {
-				delete(current, content.Key)
-			} else {
-				current[content.Key] = content.Val
-			}
-			attrsDirty = true
-		}
-	}
-	if err := flush(); err != nil {
+func (r *unsharedTexts) read(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+	r.out, r.copyAttrs = nil, copyAttrs
+	r.run.Reset()
+	if err := r.walk.text(text); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return r.out, nil
+}
+
+func (r *unsharedTexts) open(_ int, attrs crdt.Attributes) error {
+	var err error
+	r.node, err = deltaTextNode("", attrs, r.copyAttrs)
+	return err
+}
+
+func (r *unsharedTexts) chunk(chunk string) error {
+	r.run.WriteString(chunk)
+	return nil
+}
+
+func (r *unsharedTexts) close(int, int) error {
+	r.node.Text = r.run.String()
+	r.run.Reset()
+	r.out = append(r.out, r.node)
+	return nil
 }
 
 func sameYTextRunAttrs(a, b crdt.Attributes) bool {

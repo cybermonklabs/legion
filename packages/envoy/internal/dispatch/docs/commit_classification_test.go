@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -685,14 +684,6 @@ func identifiedFixture(t testing.TB, markdown string) *pmdoc.Node {
 		t.Fatalf("parse the fixture: %v", err)
 	}
 	return tree
-}
-
-func topBlockIDs(tree *pmdoc.Node) []string {
-	ids := make([]string, len(tree.Children))
-	for index, child := range tree.Children {
-		ids[index] = child.ID()
-	}
-	return ids
 }
 
 func storeFixture(t testing.TB, database *store.Store, artifactID string, fixture *pmdoc.Node) {
@@ -1962,23 +1953,6 @@ func installRoomHook(t *testing.T, service *Service, name string, hook func(room
 	}
 	method.Call([]reflect.Value{reflect.ValueOf(hook)})
 	testcleanup.Add(t, func() { method.Call([]reflect.Value{reflect.Zero(method.Type().In(0))}) })
-}
-
-func commitAsWaitingWriter(live *crdt.Doc, update []byte, writer chan<- uint64, done chan<- error) {
-	writer <- goroutinetest.ID()
-	done <- crdt.ApplyUpdateV1(live, update, "peer")
-}
-
-func parkedInDocumentWrite(id uint64) bool {
-	header := fmt.Sprintf("goroutine %d ", id)
-	for _, stack := range goroutinetest.Traces() {
-		if !strings.HasPrefix(stack, header) {
-			continue
-		}
-		lock := strings.Index(stack, "sync.(*RWMutex).Lock(")
-		return lock >= 0 && strings.Contains(stack[lock:], "crdt.(*Doc).transactInternal(")
-	}
-	return false
 }
 
 func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) error {

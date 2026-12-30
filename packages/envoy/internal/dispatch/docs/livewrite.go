@@ -22,7 +22,12 @@ type liveWrite struct {
 	deletes            int64
 	generation         int64
 	clientID           crdt.ClientID
-	fork               *crdt.Doc
+	private            *crdt.Doc
+	opened             bool
+	pointInside        bool
+	pointRead          bool
+	conditional        bool
+	conditionalEdit    bool
 	point              roomPoint
 	forkSeq            uint64
 	forkHold           *roomHold
@@ -30,6 +35,7 @@ type liveWrite struct {
 	rebuilt            bool
 	rebuiltAt          int
 	updates            [][]byte
+	writesFragment     bool
 	renderings         []publishedRendering
 	versions           []persistence.Version
 	flushed            *RoomFlush
@@ -37,7 +43,7 @@ type liveWrite struct {
 	tree               *pmdoc.Node
 	markdown           string
 	offsets            []pmdoc.BlockOffset
-	forkMarkdown       *string
+	pointRendering     *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
 	readTree           *pmdoc.Node
@@ -53,6 +59,25 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
+	layout             *pmdoc.Layout
+	registration       *liveWriteRegistration
+	roomNames          map[string]roomName
+	parked             []byte
+	replayed           int
+	released           bool
+	storedState        *crdt.Doc
+	storedStateCause   string
+	spec               speculation
+	touched            map[string]struct{}
+	touchedItems       map[crdt.ID]struct{}
+	touchedUnplaced    bool
+	touchedChildren    bool
+	scope              *blockWorkScope
+	wholeWork          int
+	wholeCauses        []string
+	forkTreeReads      uint64
+	loadWhole          bool
+	loadCounted        bool
 }
 
 type forkReadMark struct {
@@ -103,7 +128,11 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 }
 
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
-	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
+	write := &liveWrite{
+		artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{}),
+		registration: &liveWriteRegistration{touched: map[string]blockTouch{}},
+	}
+	write.scope = &blockWorkScope{service: s, write: write}
 	for {
 		state := s.lockState(artifactID)
 		if state.reloading {
@@ -200,124 +229,65 @@ func (s *Service) awaitEarlierWork(ctx context.Context, work string, done <-chan
 	return err
 }
 
-func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
-	var fork *crdt.Doc
-	var err error
-	switch {
-	case write.fork != nil:
-		fork = write.fork
-	case write.finished:
-		return nil, errForkReleased
-	case len(write.updates) == 0:
-		fork, err = s.readFork(ctx, write)
-	default:
-		fork, err = s.rebuildFork(ctx, write, nil)
-	}
-	if err != nil {
+func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	if err := s.openWrite(ctx, write); err != nil {
 		return nil, err
 	}
 	if err := refuseStaleContentAt(ctx, write.deletes); err != nil {
 		return nil, err
 	}
-	if s.afterForkRead != nil {
-		s.afterForkRead(write.artifactID)
+	doc, err := s.changeDocument(ctx, write)
+	if err != nil {
+		return nil, err
+	}
+	forkRead := s.afterForkRead
+	if write.forkReadInSpeculation() {
+		forkRead = nil
+	}
+	if forkRead == nil && s.checkRendering == nil {
+		return doc, nil
+	}
+	if forkRead != nil {
+		forkRead(write.artifactID)
 	}
 	if s.checkRendering != nil {
 		s.checkRendering("fork", write)
 	}
-	return fork, nil
+	return s.changeDocument(ctx, write)
+}
+
+func (s *Service) openWrite(ctx context.Context, write *liveWrite) error {
+	if write.finished || write.released {
+		return errForkReleased
+	}
+	if !write.opened {
+		if err := s.readFork(ctx, write); err != nil {
+			return err
+		}
+		write.opened = true
+	}
+	return nil
 }
 
 var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this document: the write has ended, or an operation failed after it changed the document and the document has changed since", ErrServiceUnavailable)
 
-func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][]byte) (*crdt.Doc, error) {
-	var fork *crdt.Doc
-	updates, generation := write.updates, write.generation
-	switch {
-	case write.rebuilt:
-		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
-	case write.cold:
-		var err error
-		if fork, generation, err = s.storedFork(ctx, write); err != nil {
-			return nil, err
-		}
-	default:
-		live := s.srv.GetDoc(write.artifactID)
-		if live == nil {
-			return nil, errForkReleased
-		}
-		var err error
-		if fork, _, _, err = s.forkPoint(write.artifactID, live, write.clientID, &write.point); err != nil {
-			return nil, err
-		}
-	}
-	return write.continueFork(fork, generation, updates, pending)
-}
-
-func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
-	fork, _, err := s.storedFork(ctx, write)
-	if err != nil {
-		return nil, err
-	}
-	updates := write.updates
-	if write.flushed != nil {
-		updates = make([][]byte, 0, len(write.flushed.classes)+len(write.updates))
-		for _, class := range write.flushed.classes {
-			updates = append(updates, class.update)
-		}
-		updates = append(updates, write.updates...)
-	}
-	return write.continueFork(fork, write.generation, updates, nil)
-}
-
-func (s *Service) storedFork(ctx context.Context, write *liveWrite) (*crdt.Doc, int64, error) {
-	loaded, err := s.loadForWrite(ctx, write.artifactID)
-	if err != nil {
-		if store.ClientLeft(ctx, err) {
-			return nil, 0, clientEndedLoad(ctx, err)
-		}
-		return nil, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
-	}
-	fork, err := buildFork(write.clientID, loaded.Update)
-	if err != nil {
-		return nil, 0, fmt.Errorf("fork live document: %w", err)
-	}
-	return fork, loaded.Generation, nil
-}
-
-func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates, pending [][]byte) (*crdt.Doc, error) {
-	for _, run := range [][][]byte{updates, pending} {
-		for _, update := range run {
-			if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
-				return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
-			}
-		}
-	}
-	if pending != nil {
-		crdt.WithClientID(w.clientID)(fork)
-	}
-	w.clientID = fork.ClientID()
-	w.fork, w.forkMarkdown = fork, nil
-	w.generation = generation
-	return fork, nil
-}
-
-func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+func (s *Service) readFork(ctx context.Context, write *liveWrite) error {
 	tx, _ := txFromContext(ctx)
 	if err := s.allowWriteInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}, !write.ownerClosed); err != nil {
-		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
+		return fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
 	stored, deletes, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	write.deletes = deletes
+	write.registration.readAt(deletes)
 	live, err := s.roomToForkFrom(ctx, write, stored, deletes)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if live != nil {
-		return s.warmFork(write, live)
+		return s.warmPoint(write, live)
 	}
 	return s.coldFork(ctx, write, stored, deletes)
 }
@@ -360,16 +330,26 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 	return true, nil
 }
 
-func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
+func (s *Service) warmPoint(write *liveWrite, live *crdt.Doc) error {
 	seq := write.state.creditSeq.Load()
 	if s.afterForkAuthorsTake != nil {
 		s.afterForkAuthorsTake(write.artifactID)
 	}
-	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
-	if err != nil {
-		return nil, err
+	state := s.renderingOf(live)
+	var held *layoutRendering
+	point, read, settles, err := s.atPoint(write.artifactID, live, func(at roomPoint, _ *crdt.ApplyView) {
+		if state != nil {
+			held = state.heldRendering()
+			state.registerLiveWrite(write.registration, at.seq)
+		}
+		s.commitHooks.forkPointPosition(write.artifactID)
+	})
+	if settles {
+		s.scheduleSettle(write.artifactID)
 	}
-	write.clientID = fork.ClientID()
+	if err != nil {
+		return err
+	}
 	var hold *roomHold
 	point.cursor = nil
 	if instance := s.instanceOf(live); instance != nil {
@@ -378,9 +358,9 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 	if point.cursor != nil {
 		write.generation = point.cursor.historyGeneration()
 	}
-	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkRead, write.forkMarkdown = read.mark, read.markdown
-	return fork, nil
+	write.point, write.forkSeq, write.forkHold, write.cold = point, seq, hold, false
+	write.forkRead, write.pointRendering = read.mark, held
+	return nil
 }
 
 func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded StoredLoad, err error) {
@@ -398,20 +378,26 @@ func clientEndedLoad(ctx context.Context, err error) error {
 	return err
 }
 
-func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
+func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) error {
 	document, err := s.coldDocument(ctx, write)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	live, err := s.roomToForkFrom(ctx, write, stored, deletes)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if live != nil {
-		return s.warmFork(write, live)
+		return s.warmPoint(write, live)
 	}
+	write.blockWork().loadedState(blockWorkColdLoad)
 	write.takeCold(document.Doc, document.Stamp.Version, document.Generation)
-	return document.Doc, nil
+	if live := s.residentRoomAt(write.artifactID, deletes); live != nil {
+		if rendering := s.renderingOf(live); rendering != nil {
+			live.View(func(*crdt.ApplyView) { rendering.registerLiveWrite(write.registration, rendering.seq) })
+		}
+	}
+	return nil
 }
 
 func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
@@ -455,25 +441,45 @@ func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) er
 	return editLoadError(err)
 }
 
-func (w *liveWrite) takeCold(fork *crdt.Doc, loaded, generation int64) {
-	w.clientID = fork.ClientID()
-	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
+func (w *liveWrite) takeCold(private *crdt.Doc, loaded, generation int64) {
+	w.clientID = private.ClientID()
+	w.private, w.point, w.forkSeq, w.cold = private, roomPoint{}, 0, true
+	w.forkRead, w.pointRendering = forkReadMark{}, nil
 	w.forkHold = &roomHold{loaded: loaded}
 	w.generation = generation
 }
 
+func (s *Service) foldPrivate(ctx context.Context, op *liveOperation) error {
+	write := op.write
+	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	if err != nil {
+		return editLoadError(clientEndedLoad(ctx, err))
+	}
+	folded, err := buildFork(write.clientID, loaded.Update)
+	if err != nil {
+		return fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+	}
+	write.blockWork().loadedState(blockWorkDecodeCap)
+	_, spec, err := s.speculateOperation(write, folded, func(*crdt.Transaction) error { return nil }, op.updates...)
+	if err != nil {
+		return err
+	}
+	write.private, op.doc, op.spec = folded, folded, spec
+	return nil
+}
+
 func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, error) {
-	fork, err := buildFork(crdt.NewClientID(), seed)
+	private, err := buildFork(crdt.NewClientID(), seed)
 	if err != nil {
 		return nil, fmt.Errorf("decode rebuilt document: %w", err)
 	}
-	w.clientID = fork.ClientID()
-	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
+	w.clientID = private.ClientID()
+	w.private, w.point, w.forkSeq, w.cold = private, roomPoint{}, 0, true
+	w.forkRead, w.pointRendering = forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
+	w.storedState = nil
 	w.generation = generation
-	return fork, nil
+	return private, nil
 }
 
 func forkOptions(client crdt.ClientID) []crdt.DocOption {
@@ -515,21 +521,36 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 	return foldAppended(base, w.flushed.appended(w.versions))
 }
 
-func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
-	if w.tree == nil || w.fork != fork {
+func (w *liveWrite) rendering() (renderedTree, bool) {
+	if w.tree == nil {
 		return renderedTree{}, false
 	}
 	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
 }
 
 func (w *liveWrite) releaseFork() {
-	w.fork = nil
-	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.anchorsTree = nil, "", nil, nil
+}
+
+func (w *liveWrite) abandoned(panicked bool) {
+	if len(w.updates) == 0 {
+		w.opened, w.pointInside, w.pointRead = false, false, false
+		w.point, w.forkRead, w.forkSeq, w.forkHold = roomPoint{}, forkReadMark{}, 0, nil
+		w.private, w.pointRendering, w.parked, w.storedState = nil, nil, nil, nil
+		w.releaseFork()
+		return
+	}
+	w.replayed, w.storedState = len(w.updates), nil
+	if panicked || len(w.parked) > 0 {
+		w.pointRendering = nil
+		w.releaseFork()
+	}
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
-		return s.forkLive(ctx, write)
+		write.pointRead = true
+		return s.writeDocument(ctx, write)
 	}
 	if tx, joined := txFromContext(ctx); joined {
 		if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
@@ -546,10 +567,11 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 		return nil, err
 	}
 	if fork != nil {
-		if rendering, reused := s.reuseRendering(joinedLiveWrite(ctx, artifactID), fork, "docTree"); reused {
+		write := joinedLiveWrite(ctx, artifactID)
+		if rendering, reused := s.reuseRendering(write, "docTree"); reused {
 			return rendering.tree, nil
 		}
-		valid, err := s.readForkTree(fork)
+		valid, err := s.readForkTree(ctx, write)
 		return valid.Node(), err
 	}
 	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
@@ -588,13 +610,14 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	return tree, nil
 }
 
-func (s *Service) readForkTree(fork *crdt.Doc) (pmdoc.ValidDocument, error) {
+func (s *Service) readForkTree(ctx context.Context, write *liveWrite) (pmdoc.ValidDocument, error) {
 	s.forkTrees.read.Add(1)
-	return treeOfUnshared(fork)
+	write.countForkTreeRead("ReadInTransaction")
+	return s.readWriteState(ctx, write)
 }
 
-func (s *Service) reuseRendering(write *liveWrite, fork *crdt.Doc, at string) (renderedTree, bool) {
-	rendering, ok := write.rendering(fork)
+func (s *Service) reuseRendering(write *liveWrite, at string) (renderedTree, bool) {
+	rendering, ok := write.rendering()
 	if !ok {
 		return renderedTree{}, false
 	}
@@ -630,12 +653,9 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	}()
 	s.hooks.parkAfterCommit(s.logger, write.artifactID)
 	defer s.closeShadow(write)
+	defer s.measureWindow(write)
 	if s.beforePublish != nil {
 		s.beforePublish(write)
-	}
-	var written *crdt.Doc
-	if write.cold && write.unsharedFork() {
-		written = write.fork
 	}
 	write.releaseFork()
 	held := s.roomHeld(write.artifactID)
@@ -647,7 +667,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		if len(write.updates) > 0 {
 			s.scheduleSettle(write.artifactID)
 		}
-		s.recordPublishedLoss(write, written)
+		s.recordPublishedLoss(write)
 		return
 	}
 	for index, update := range write.updates {
@@ -668,7 +688,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		}
 		return
 	}
-	s.recordPublishedLoss(write, written)
+	s.recordPublishedLoss(write)
 }
 
 func (s *Service) publishLiveUpdate(room string, generation int64, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow) error {
@@ -720,6 +740,9 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	}
 	write.finished = true
 	write.releaseFork()
+	s.endWriteRegistration(write)
+	write.private, write.pointRendering, write.parked, write.storedState = nil, nil, nil, nil
+	write.touched, write.touchedItems, write.roomNames = nil, nil, nil
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
 	write.readTree = nil

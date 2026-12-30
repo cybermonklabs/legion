@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 
 	"github.com/reearth/ygo/crdt"
@@ -66,7 +67,7 @@ func (u uploadReading) withoutImageLinksWhereTooLarge(markdown, liveMarkdown str
 	return unlinked, working()
 }
 
-func (op *liveOperation) dropImageLinks(refused error, before, after renderedTree, answered *renderedTree, working stillWorking) (previous, fitted renderedTree, err error) {
+func (op *liveOperation) dropImageLinks(ctx context.Context, s *Service, refused error, before, after renderedTree, answered *renderedTree, working stillWorking) (previous, fitted renderedTree, err error) {
 	if previous, fitted, err = fitWithoutImageLinks(refused, before, after, working); err != nil {
 		return before, after, err
 	}
@@ -77,11 +78,8 @@ func (op *liveOperation) dropImageLinks(refused error, before, after renderedTre
 	if err := working(); err != nil {
 		return before, after, err
 	}
-	fragment := op.fork.GetXmlFragment(fragmentName)
-	if _, err := op.change(func() error {
-		return op.fork.TransactE(func(txn *crdt.Transaction) error {
-			return pmdoc.UpdateDocument(txn, fragment, valid, after.tree)
-		})
+	if err := op.change(ctx, s, func(txn *crdt.Transaction) error {
+		return pmdoc.UpdateDocument(txn, txn.GetXmlFragment(fragmentName), valid, after.tree)
 	}); err != nil {
 		return before, after, err
 	}

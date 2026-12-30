@@ -38,8 +38,8 @@ func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *te
 		if write.cold {
 			t.Fatal("the transaction forked the store, not the room its browser edits")
 		}
-		if write.fork != nil || len(write.updates) == 0 {
-			t.Fatalf("after the refusal the write holds a fork = %t and %d appended updates, want no fork and the first edit's", write.fork != nil, len(write.updates))
+		if len(write.updates) == 0 || write.replayed != len(write.updates) {
+			t.Fatalf("after the refusal the write replays %d of its %d appended updates, want the first edit's update kept and replayed", write.replayed, len(write.updates))
 		}
 		editAsPeer(t, service, artifactID, replaceRun("Third.", "Third, bob."))
 		second := []model.EditOp{{Op: "replace", Find: "Second.", With: "Second, agent."}}

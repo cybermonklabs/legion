@@ -492,29 +492,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 		return nil, fmt.Errorf("begin materialize document: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	head, err := p.head(ctx, tx, room)
-	if err != nil {
-		return nil, err
-	}
-	if head == 0 {
-		return nil, persistence.ErrRoomNotFound
-	}
-	if version > head {
-		version = head
-	}
-	cuts, err := readGuardedCuts(ctx, tx, room, int64(version))
-	if err != nil {
-		return nil, err
-	}
-	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(tx, room, version, cuts), p.maxPendingItems)
-	if err != nil {
-		return nil, err
-	}
-	guarded, err := cuts.guarded()
-	if err != nil {
-		return nil, err
-	}
-	update, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
+	update, err := p.materializeAt(ctx, tx, room, version)
 	if err != nil {
 		return nil, err
 	}
@@ -522,6 +500,33 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 		return nil, fmt.Errorf("commit materialize document: %w", err)
 	}
 	return update, nil
+}
+
+func (p *PgVersioned) materializeAt(ctx context.Context, q store.Queryer, room string, version persistence.Version) ([]byte, error) {
+	head, err := p.head(ctx, q, room)
+	if err != nil {
+		return nil, err
+	}
+	if head == 0 {
+		return nil, persistence.ErrRoomNotFound
+	}
+	return p.materializeThrough(ctx, q, room, min(version, head))
+}
+
+func (p *PgVersioned) materializeThrough(ctx context.Context, q store.Queryer, room string, version persistence.Version) ([]byte, error) {
+	cuts, err := readGuardedCuts(ctx, q, room, int64(version))
+	if err != nil {
+		return nil, err
+	}
+	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(q, room, version, cuts), p.maxPendingItems)
+	if err != nil {
+		return nil, err
+	}
+	guarded, err := cuts.guarded()
+	if err != nil {
+		return nil, err
+	}
+	return stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
 }
 
 func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, state []byte) (persistence.Version, error) {

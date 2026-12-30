@@ -167,6 +167,12 @@ The three share one module, which pins their dependency versions, and one image;
   A transaction that no document hook knows hands its signals to its writer, which publishes them once the commit has returned.
   The Postgres notifications of the same changes are sent inside the transaction, because the build before hears only those.
 
+- A committed document write's shadow retains its stored prefix and updates, not a document copy.
+  Each measurement batch rebuilds that prefix once and reuses adjacent classifications' renderings.
+  A caller that already holds a transaction reads the prefix on that connection, inside a savepoint whose timeout covers the entire read and whose rollback restores the caller's timeout.
+  A shadow whose prefix was folded, replaced by another history generation or released keeps the class the room observed; it cannot reconstruct a classification from newer rows.
+  A write's loss check excludes authored text removed by its own later operations, and stages that exclusion until the operation's schema check succeeds.
+
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and runs the whole step again as often as an install overtakes it, discarding each overtaken result and its staged effects.
   The runs end, because each further run needs another install that changes the schema; once the caller's context has ended, an overtaken run answers the context's error in place of another run.
@@ -357,14 +363,18 @@ The three share one module, which pins their dependency versions, and one image;
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
 
+- An agent operation's updates keep the CRDT elements of top-level blocks it leaves unchanged, even when another block moves across them.
+  Root updates align blocks by their first ID holder and recreate moved blocks, rather than assigning another block's ID and content to an existing element a browser may be editing.
+  Missing and repeated IDs are repaired on the elements that held them, without changing the first holder.
+  Publication merges those updates with browser commits, while the stored version and its token describe only the write's read point plus its own updates.
 - `docs.LoadBeforeLock` takes a document's edit turn before loading and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
   A load error releases the turn and returns the error; a resident room needs no preload.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
-  If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
-  A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
-  Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
+  If the state a cold edit leaves would encode past the decode cap, the edit builds its copy again from the folded stored history and repeats its operation on it before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
+  A cold write reads its own copy of the document and never changes or shares it.
+  After the commit that copy gives the loss verdict only where the stored generation, head and delete count still match the write; otherwise the verdict reads the current room or stored document.
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.

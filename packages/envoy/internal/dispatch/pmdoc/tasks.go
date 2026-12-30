@@ -97,8 +97,7 @@ func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	item := nodeAtPath(out, path)
+	out, item := pathCopy(doc, path)
 	core := attrsOf[ListItemAttrs](item.Attrs.Core)
 	core.Checked = Some(checked)
 	item.Attrs.Core = core
