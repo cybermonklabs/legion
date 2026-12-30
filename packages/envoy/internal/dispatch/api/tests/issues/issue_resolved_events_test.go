@@ -499,7 +499,7 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 			return secondWrite{answer: answer}, true
 		default:
 		}
-		waiting := apitest.LockWaiters(t, database) > 0
+		waiting := apitest.LockWaiters(t, database) > 0 || database.Pool.WritersInMemoryForTest() > 0
 		return secondWrite{waiting: waiting}, waiting
 	})
 	if first.answer != nil {
