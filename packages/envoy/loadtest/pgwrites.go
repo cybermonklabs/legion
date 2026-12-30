@@ -42,7 +42,8 @@ from pg_catalog.pg_stat_database, pg_catalog.pg_stat_checkpointer where datname 
 
 func (d *pgxStatsDB) searchRecords(ctx context.Context, from, to time.Time, row func([]string) error) error {
 	rows, err := d.conn.Query(ctx, `select searched_at, source, shape, status, coalesce(http_status::text, ''), coalesce(fallback_reason, ''), total_us,
-	coalesce(embed_us::text, ''), (select coalesce(string_agg(concat_ws(' ', s->>'name', s->>'us', s->>'outcome'), ';' order by n), '')
+	coalesce(embed_us::text, ''), (select coalesce(string_agg(concat_ws(' ', s->>'name', s->>'us', s->>'outcome',
+		'asked=' || (s->'helpers'->>'asked'), 'opened=' || (s->'helpers'->>'opened')), ';' order by n), '')
 		from jsonb_array_elements(steps) with ordinality e(s, n))
 from search_records where searched_at >= $1 and searched_at < $2 order by searched_at, id`, from, to)
 	if err != nil {

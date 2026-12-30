@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-// meaningSlotsAProcess is the server's meaningSearchLimit, the searches by meaning that one Dispatch
-// process runs at once.
-const meaningSlotsAProcess = 4
+const meaningSlotsSetting = "DISPATCH_MEANING_SLOTS"
+
+// defaultMeaningSlots is how many searches by meaning a Dispatch process runs at once where its
+// environment does not set meaningSlotsSetting.
+const defaultMeaningSlots = 4
 
 const (
 	stepMeaningSlot   = "meaning_slot"
@@ -27,6 +31,7 @@ const (
 	stepStatement     = "statement"
 	stepStatementPage = "statement_page"
 	stepPostMarks     = "post_marks"
+	stepHelpers       = "statement_helpers"
 )
 
 const relatedMeaningMSColumn = "meaning_ms"
@@ -63,12 +68,19 @@ var searchStepPlaces = map[string]searchStepPlace{
 	"statement_slowest_exact": withinAnotherStep,
 	"statement_round_2":       withinAnotherStep,
 	stepStatementPage:         withinAnotherStep,
+	stepHelpers:               withinAnotherStep,
 }
 
+// slotStep is one step of a search. helpers is of stepHelpers alone, and nil where the file gives no
+// counts of it.
 type slotStep struct {
 	name, outcome string
 	us            int64
+	helpers       *searchHelpers
 }
+
+// searchHelpers are the parallel helpers that a search asked for and those that got a connection.
+type searchHelpers struct{ asked, opened int }
 
 type slotSearch struct {
 	at            time.Time
@@ -135,8 +147,8 @@ func (s slotSearch) heldUS() (us int64, unknown []string) {
 
 func micros(us int64) time.Duration { return time.Duration(us) * time.Microsecond }
 
-// parseSearchSteps reads the steps column of searchRecordsFile. A list that ends inside a step does
-// not read.
+// parseSearchSteps reads the steps column of searchRecordsFile, in the form that searchRecords
+// writes. A list that ends inside a step does not read.
 func parseSearchSteps(text string) ([]slotStep, bool) {
 	if text == "" {
 		return nil, true
@@ -144,14 +156,21 @@ func parseSearchSteps(text string) ([]slotStep, bool) {
 	var steps []slotStep
 	for entry := range strings.SplitSeq(text, ";") {
 		fields := strings.Split(entry, " ")
-		if len(fields) != 3 {
+		if len(fields) != 3 && len(fields) != 5 {
 			return nil, false
 		}
 		us, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
 			return nil, false
 		}
-		steps = append(steps, slotStep{name: fields[0], us: us, outcome: fields[2]})
+		step := slotStep{name: fields[0], us: us, outcome: fields[2]}
+		if len(fields) == 5 {
+			step.helpers = &searchHelpers{}
+			if n, err := fmt.Sscanf(fields[3]+" "+fields[4], "asked=%d opened=%d", &step.helpers.asked, &step.helpers.opened); err != nil || n != 2 {
+				return nil, false
+			}
+		}
+		steps = append(steps, step)
 	}
 	return steps, true
 }
@@ -217,7 +236,27 @@ type searchSlotReadings struct {
 	Unread       int            `json:"unread_records"`
 	Wait         slotWait       `json:"wait"`
 	Held         slotHold       `json:"held"`
+	Helpers      slotHelpers    `json:"helpers"`
 	ActiveNoWait activeSessions `json:"active_no_wait"`
+}
+
+// slotHelpers are the parallel helpers of the window's searches over the vector arms. A search counts
+// in the minute in which it began. Short counts the searches that got fewer than they asked for.
+type slotHelpers struct {
+	Unmeasured    string         `json:"unmeasured,omitempty"`
+	Searches      int            `json:"searches"`
+	Asked         int            `json:"asked"`
+	Opened        int            `json:"opened"`
+	Short         int            `json:"short_searches"`
+	ShareUnopened *float64       `json:"share_unopened"`
+	Minutes       []helperMinute `json:"minutes"`
+}
+
+type helperMinute struct {
+	Minute        time.Time `json:"minute"`
+	Asked         int       `json:"asked"`
+	Opened        int       `json:"opened"`
+	ShareUnopened *float64  `json:"share_unopened"`
 }
 
 // slotWait is the wait of the searches that asked for a slot. Seconds is over those that waited. The
@@ -233,12 +272,15 @@ type slotWait struct {
 }
 
 // slotHold is how long the searches of the window held their slots. NoStatement counts the holds
-// that end at a failed first bm25_read, which leave out the wait for the search's connection.
+// that end at a failed first bm25_read, which leave out the wait for the search's connection. Slots
+// are those of all Processes together.
 type slotHold struct {
 	Searches        int               `json:"searches"`
 	Seconds         *slotSeconds      `json:"seconds"`
 	SumS            float64           `json:"sum_s"`
-	SlotsAProcess   int               `json:"slots_a_process"`
+	Slots           int               `json:"slots"`
+	SlotsByPod      map[string]int    `json:"slots_by_pod,omitempty"`
+	SlotsFrom       string            `json:"slots_from"`
 	Processes       int               `json:"processes"`
 	WindowS         float64           `json:"window_s"`
 	ShareInUse      *float64          `json:"share_in_use"`
@@ -251,8 +293,8 @@ type slotHold struct {
 }
 
 type slotMinute struct {
-	Minute     time.Time `json:"minute"`
-	ShareInUse float64   `json:"share_in_use"`
+	Minute time.Time `json:"minute"`
+	Share  float64   `json:"share_in_use"`
 }
 
 // slotRelatedChecks are the seconds of the window's related checks in their meaning and
@@ -296,7 +338,8 @@ func searchSlotsOf(step string, stmts *stepStatements, layout *stepLayout, ws, w
 	}
 	var vain []reportWindow
 	r.Wait, vain = slotWaitOf(searches)
-	r.Held = slotHoldOf(searches, layout, ws, we)
+	r.Held = slotHoldOf(searches, slotServersOf(step, layout), ws, we)
+	r.Helpers = slotHelpersOf(searches, ws, we)
 	r.ActiveNoWait = activeSessionsOf(stmts, vain, ws, we)
 	return r
 }
@@ -329,9 +372,109 @@ func slotWaitOf(searches []slotSearch) (w slotWait, vain []reportWindow) {
 	return w, vain
 }
 
-func slotHoldOf(searches []slotSearch, layout *stepLayout, ws, we time.Time) slotHold {
-	h := slotHold{SlotsAProcess: meaningSlotsAProcess, WindowS: we.Sub(ws).Seconds(), Minutes: []slotMinute{}}
-	minutes := make([]time.Duration, (we.Sub(ws)+time.Minute-1)/time.Minute)
+type slotServers struct {
+	processes, slots int
+	byPod            map[string]int
+	from, unmeasured string
+}
+
+type slotPodList struct {
+	Items []struct {
+		Metadata struct {
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+		Spec struct {
+			Containers []struct {
+				Name string `json:"name"`
+				Env  []struct {
+					Name  string `json:"name"`
+					Value string `json:"value"`
+				} `json:"env"`
+			} `json:"containers"`
+		} `json:"spec"`
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+func servesSearches(roles []string) bool {
+	return slices.Contains(roles, "all") || slices.Contains(roles, "api")
+}
+
+// slotServersOf counts the slots of the servers that serve searches, from the environment that each
+// pod ran with at the window's start. Where no such pod is listed, each server of the layout has the
+// default.
+func slotServersOf(step string, layout *stepLayout) slotServers {
+	pods, found, err := readStepFile[slotPodList](filepath.Join(step, podsWindowStartFile), "pods at the window's start", "a pod listing", true)
+	s, set := slotServers{byPod: map[string]int{}}, 0
+	for _, p := range pods.Items {
+		if p.Metadata.Labels[dispatchRoleLabel] != "dispatch" || p.Status.Phase != "Running" {
+			continue
+		}
+		for _, c := range p.Spec.Containers {
+			if c.Name != cgroupDispatchContainer {
+				continue
+			}
+			env := map[string]string{}
+			for _, e := range c.Env {
+				env[e.Name] = strings.TrimSpace(e.Value)
+			}
+			if roles := env["DISPATCH_ROLES"]; roles != "" && !servesSearches(strings.Split(roles, ",")) {
+				continue
+			}
+			slots := defaultMeaningSlots
+			if v := env[meaningSlotsSetting]; v != "" {
+				if slots, err = strconv.Atoi(v); err != nil || slots < 1 {
+					return slotServers{unmeasured: fmt.Sprintf("the pod %s has %s %q, which is no number of slots", p.Metadata.Name, meaningSlotsSetting, v)}
+				}
+				set++
+			}
+			s.byPod[p.Metadata.Name] = slots
+			s.processes, s.slots = s.processes+1, s.slots+slots
+		}
+	}
+	switch {
+	case s.processes > 0 && set == s.processes:
+		s.from = fmt.Sprintf("%s of each serving pod in %s", meaningSlotsSetting, podsWindowStartFile)
+		return s
+	case s.processes > 0 && set == 0:
+		s.from = fmt.Sprintf("the server's default, since no serving pod in %s sets %s", podsWindowStartFile, meaningSlotsSetting)
+		return s
+	case s.processes > 0:
+		s.from = fmt.Sprintf("%s of %d of the %d serving pods in %s, and the server's default for the others", meaningSlotsSetting, set, s.processes, podsWindowStartFile)
+		return s
+	}
+	why := podsWindowStartFile + " lists no running server that serves searches"
+	switch {
+	case err != nil:
+		why = err.Error()
+	case !found:
+		why = "the step holds no " + podsWindowStartFile
+	}
+	if layout == nil {
+		return slotServers{unmeasured: why + " and no readable " + layoutFileName + ", so the number of servers is not known"}
+	}
+	for _, d := range layout.Deployments {
+		if servesSearches(d.Roles) {
+			s.processes += d.Replicas
+		}
+	}
+	if s.processes == 0 {
+		return slotServers{unmeasured: layoutFileName + " names no server of the role all or api, which serve searches"}
+	}
+	s.slots, s.from = s.processes*defaultMeaningSlots, "the server's default, since "+why
+	return s
+}
+
+// minutesOf is how many minutes the window has, its last one cut short where the window ends in it.
+func minutesOf(ws, we time.Time) int { return int((we.Sub(ws) + time.Minute - 1) / time.Minute) }
+
+func slotHoldOf(searches []slotSearch, servers slotServers, ws, we time.Time) slotHold {
+	h := slotHold{WindowS: we.Sub(ws).Seconds(), Minutes: []slotMinute{}, Processes: servers.processes, Slots: servers.slots, SlotsByPod: servers.byPod,
+		SlotsFrom: servers.from, ShareUnmeasured: servers.unmeasured}
+	minutes := make([]time.Duration, minutesOf(ws, we))
 	var holds []int64
 	var sum int64
 	for _, s := range searches {
@@ -363,24 +506,54 @@ func slotHoldOf(searches []slotSearch, layout *stepLayout, ws, we time.Time) slo
 		}
 	}
 	h.Searches, h.Seconds, h.SumS = len(holds), slotSecondsOf(holds), float64(sum)/1e6
-	if layout == nil {
-		h.ShareUnmeasured = "the step holds no readable " + layoutFileName + ", so the number of servers is not known"
+	if h.ShareUnmeasured != "" {
 		return h
 	}
-	for _, d := range layout.Deployments {
-		if slices.Contains(d.Roles, "all") || slices.Contains(d.Roles, "api") {
-			h.Processes += d.Replicas
-		}
-	}
-	if h.Processes == 0 {
-		h.ShareUnmeasured = layoutFileName + " names no server of the role all or api, which serve searches"
-		return h
-	}
-	slots := float64(h.Processes * h.SlotsAProcess)
+	slots := float64(h.Slots)
 	h.ShareInUse = new(h.SumS / (slots * h.WindowS))
 	for i, held := range minutes {
 		minute := ws.Add(time.Duration(i) * time.Minute)
-		h.Minutes = append(h.Minutes, slotMinute{Minute: minute, ShareInUse: held.Seconds() / (slots * min(time.Minute, we.Sub(minute)).Seconds())})
+		h.Minutes = append(h.Minutes, slotMinute{Minute: minute, Share: held.Seconds() / (slots * min(time.Minute, we.Sub(minute)).Seconds())})
+	}
+	return h
+}
+
+func slotHelpersOf(searches []slotSearch, ws, we time.Time) slotHelpers {
+	h := slotHelpers{Minutes: []helperMinute{}}
+	for i := range minutesOf(ws, we) {
+		h.Minutes = append(h.Minutes, helperMinute{Minute: ws.Add(time.Duration(i) * time.Minute)})
+	}
+	uncounted := 0
+	for _, s := range searches {
+		step := s.step(stepHelpers)
+		if step == nil {
+			continue
+		}
+		if step.helpers == nil {
+			uncounted++
+			continue
+		}
+		m := &h.Minutes[s.at.Sub(ws)/time.Minute]
+		m.Asked, m.Opened = m.Asked+step.helpers.asked, m.Opened+step.helpers.opened
+		h.Searches, h.Asked, h.Opened = h.Searches+1, h.Asked+step.helpers.asked, h.Opened+step.helpers.opened
+		if step.helpers.opened < step.helpers.asked {
+			h.Short++
+		}
+	}
+	switch {
+	case h.Asked > 0:
+	case h.Searches > 0:
+		return slotHelpers{Searches: h.Searches, Unmeasured: fmt.Sprintf("none of the %d searches over the vector arms asked for a helper", h.Searches)}
+	case uncounted > 0:
+		return slotHelpers{Unmeasured: fmt.Sprintf("%s holds no counts of its %d `%s` steps", searchRecordsFile, uncounted, stepHelpers)}
+	default:
+		return slotHelpers{Unmeasured: fmt.Sprintf("none of the window's %d search records holds a `%s` step: this server writes no such step", len(searches), stepHelpers)}
+	}
+	h.ShareUnopened = new(float64(h.Asked-h.Opened) / float64(h.Asked))
+	for i := range h.Minutes {
+		if m := &h.Minutes[i]; m.Asked > 0 {
+			m.ShareUnopened = new(float64(m.Asked-m.Opened) / float64(m.Asked))
+		}
 	}
 	return h
 }
@@ -471,6 +644,14 @@ func (a *pgActivityWindow) oneAMinute() *pgActivityWindow {
 	return out
 }
 
+func lowestAndHighest(minutes []slotMinute) string {
+	byShare := func(a, b slotMinute) int { return cmp.Compare(a.Share, b.Share) }
+	shown := func(m slotMinute) string {
+		return fmt.Sprintf("%.3f at %s", m.Share, m.Minute.UTC().Format("15:04:05"))
+	}
+	return fmt.Sprintf("The lowest minute is %s and the highest %s", shown(slices.MinFunc(minutes, byShare)), shown(slices.MaxFunc(minutes, byShare)))
+}
+
 func renderSearchSlotsMarkdown(b *strings.Builder, r *searchSlotReadings) {
 	if r == nil {
 		return
@@ -480,7 +661,7 @@ func renderSearchSlotsMarkdown(b *strings.Builder, r *searchSlotReadings) {
 		fmt.Fprintf(b, "Unmeasured: %s.\n", r.Unmeasured)
 		return
 	}
-	fmt.Fprintf(b, "A server has %d slots for searches by meaning.\nA search that finds none free waits for one, and answers by keywords alone if it gets none.\nThese readings decide nothing.\n\n", meaningSlotsAProcess)
+	fmt.Fprint(b, "A server runs only so many searches by meaning at once, one in each of its slots.\nA search that finds none free waits for one, and answers by keywords alone if it gets none.\nThese readings decide nothing.\n\n")
 	w, h, a := r.Wait, r.Held, r.ActiveNoWait
 	fmt.Fprintf(b, "%d searches began in the window, and %d of them asked for a slot.\n\n", r.Searches, w.Asked)
 	fmt.Fprintln(b, "| searches | count | p50 s | p95 s | p99 s | longest s |")
@@ -497,20 +678,21 @@ func renderSearchSlotsMarkdown(b *strings.Builder, r *searchSlotReadings) {
 	if h.ShareInUse == nil {
 		fmt.Fprintf(b, "Share of the slots in use: unmeasured, since %s.\nThe searches held slots for %.1f s together.\n", h.ShareUnmeasured, h.SumS)
 	} else {
-		fmt.Fprintf(b, "Share of the slots in use: %.3f, which is %.1f s held of %d servers x %d slots x %.0f s.\n", *h.ShareInUse, h.SumS, h.Processes, h.SlotsAProcess, h.WindowS)
-		low, high := h.Minutes[0], h.Minutes[0]
-		for _, m := range h.Minutes {
-			if m.ShareInUse < low.ShareInUse {
-				low = m
-			}
-			if m.ShareInUse > high.ShareInUse {
-				high = m
-			}
+		pods := slices.Sorted(maps.Keys(h.SlotsByPod))
+		differ := slices.ContainsFunc(pods, func(p string) bool { return h.SlotsByPod[p]*h.Processes != h.Slots })
+		servers := fmt.Sprintf("%d servers x %d slots", h.Processes, h.Slots/h.Processes)
+		if differ {
+			servers = fmt.Sprintf("%d servers with %d slots together", h.Processes, h.Slots)
 		}
-		shown := func(m slotMinute) string {
-			return fmt.Sprintf("%.3f at %s", m.ShareInUse, m.Minute.UTC().Format("15:04:05"))
+		fmt.Fprintf(b, "Share of the slots in use: %.3f, which is %.1f s held of %s x %.0f s.\n", *h.ShareInUse, h.SumS, servers, h.WindowS)
+		fmt.Fprintf(b, "The number of slots is %s.\n", h.SlotsFrom)
+		if differ {
+			for i, p := range pods {
+				pods[i] = fmt.Sprintf("`%s` %d", p, h.SlotsByPod[p])
+			}
+			fmt.Fprintf(b, "The servers do not have the same number of slots: %s.\n", strings.Join(pods, ", "))
 		}
-		fmt.Fprintf(b, "The lowest minute is %s and the highest %s; the first minute lacks the holds that began before it.\n", shown(low), shown(high))
+		fmt.Fprintf(b, "%s; the first minute lacks the holds that began before it.\n", lowestAndHighest(h.Minutes))
 		fmt.Fprintln(b, "The share is too low: a related-item check holds slots too, and no search record shows them.")
 	}
 	if c := h.RelatedChecks; c.SumS == nil {
@@ -535,6 +717,18 @@ func renderSearchSlotsMarkdown(b *strings.Builder, r *searchSlotReadings) {
 	}
 	if r.Unread > 0 {
 		fmt.Fprintf(b, "%d search records do not read and are left out.\n", r.Unread)
+	}
+	if p := r.Helpers; p.ShareUnopened == nil {
+		fmt.Fprintf(b, "\nParallel helpers that got no connection: unmeasured, since %s.\n", p.Unmeasured)
+	} else {
+		var minutes []slotMinute
+		for _, m := range p.Minutes {
+			if m.ShareUnopened != nil {
+				minutes = append(minutes, slotMinute{Minute: m.Minute, Share: *m.ShareUnopened})
+			}
+		}
+		fmt.Fprintf(b, "\nParallel helpers that got no connection: %.3f, which is %d of the %d that %d searches asked for, in %d of these searches.\n%s.\n",
+			*p.ShareUnopened, p.Asked-p.Opened, p.Asked, p.Searches, p.Short, lowestAndHighest(minutes))
 	}
 	if a.Unmeasured != "" {
 		fmt.Fprintf(b, "\nActive sessions with no wait: unmeasured, since %s.\n", a.Unmeasured)

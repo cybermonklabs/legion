@@ -113,6 +113,18 @@ func TestASearchsStepsGiveItsWaitAndItsHold(t *testing.T) {
 			slotRecord{shape: "meaning-every", steps: "keys 1 ok;numnode 0 ok;embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;rerank 250000 ok;statement 1000000 ok;statement_page 100000 ok;post_marks 0 ok"},
 			outcome{asked: 1, held: 1, holdS: 2.25, unknown: map[string]int{"rerank": 1}},
 		},
+		"parallel helpers, whose summed time is no step's": {
+			slotRecord{shape: "meaning-every+vectors", steps: "keys 1 ok;numnode 0 ok;embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;statement_helpers 9000000 ok asked=4 opened=3;statement 1000000 ok;statement_page 100000 ok"},
+			outcome{asked: 1, held: 1, holdS: 2},
+		},
+		"helpers of a file that keeps no counts of them": {
+			slotRecord{shape: "meaning-every+vectors", steps: "embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;statement_helpers 9000000 ok;statement 1000000 ok;statement_page 100000 ok"},
+			outcome{asked: 1, held: 1, holdS: 2},
+		},
+		"helpers cut off": {
+			slotRecord{shape: "meaning-every+vectors", steps: "embed 400000 ok;bm25_read 1000000 ok;embed_wait 0 ok;statement 1000000 ok;statement_helpers 9000000 ok asked=4"},
+			outcome{unread: 1},
+		},
 		"a step with an empty outcome": {
 			slotRecord{shape: "meaning-every", steps: "embed 0 ;bm25_read 1000000 ok;embed_wait 0 ok;statement 1000000 ok;statement_page 100000 ok;cold_dropped 0 "},
 			outcome{asked: 1, held: 1, holdS: 2},
@@ -191,13 +203,13 @@ func TestTheSlotsInUseAreTheHeldSecondsOverThoseTheServersHave(t *testing.T) {
 	layout := slotLayout(layoutDeployment{Name: "dispatch", Roles: []string{"api", "rooms"}, Replicas: 2}, layoutDeployment{Name: "dispatch-worker", Roles: []string{"worker"}, Replicas: 3})
 	r := slotReadingsFor(t, 2*time.Minute, nil, layout, records...)
 	h := r.Held
-	if r.Searches != 2 || r.Outside != 2 || h.Searches != 2 || !nearly(h.SumS, 68) || h.Processes != 2 || h.SlotsAProcess != 4 {
+	if r.Searches != 2 || r.Outside != 2 || h.Searches != 2 || !nearly(h.SumS, 68) || h.Processes != 2 || h.Slots != 8 {
 		t.Fatalf("the reading is %+v, want two searches of the window that hold 68 s, two outside it, and two serving processes of 4 slots", r)
 	}
 	if h.ShareInUse == nil || !nearly(*h.ShareInUse, 68.0/960) {
 		t.Errorf("the share in use is %v, want 68 s of 2 processes x 4 slots x 120 s", shown(h.ShareInUse))
 	}
-	if len(h.Minutes) != 2 || !h.Minutes[1].Minute.Equal(slotsFrom.Add(time.Minute)) || !nearly(h.Minutes[0].ShareInUse, 58.0/480) || !nearly(h.Minutes[1].ShareInUse, 10.0/480) {
+	if len(h.Minutes) != 2 || !h.Minutes[1].Minute.Equal(slotsFrom.Add(time.Minute)) || !nearly(h.Minutes[0].Share, 58.0/480) || !nearly(h.Minutes[1].Share, 10.0/480) {
 		t.Errorf("the minutes are %+v, want 58 s and 10 s of 480 s", h.Minutes)
 	}
 
@@ -208,6 +220,101 @@ func TestTheSlotsInUseAreTheHeldSecondsOverThoseTheServersHave(t *testing.T) {
 		h := slotReadingsFor(t, 2*time.Minute, nil, layout, records...).Held
 		if h.ShareInUse != nil || len(h.Minutes) != 0 || !strings.Contains(h.ShareUnmeasured, layoutFileName) || !nearly(h.SumS, 68) || h.Seconds == nil {
 			t.Errorf("%s gives %+v, want the holds, and the share unmeasured with the file named", name, h)
+		}
+	}
+}
+
+func slotPod(name, role, phase string, env ...string) map[string]any {
+	set := []map[string]string{{"name": "EXAMPLE", "value": "9"}}
+	for i := 0; i < len(env); i += 2 {
+		set = append(set, map[string]string{"name": env[i], "value": env[i+1]})
+	}
+	return map[string]any{"metadata": map[string]any{"name": name, "labels": map[string]string{dispatchRoleLabel: role}}, "status": map[string]any{"phase": phase},
+		"spec": map[string]any{"containers": []map[string]any{
+			{"name": "cloud-sql-proxy", "env": []map[string]string{{"name": "DISPATCH_MEANING_SLOTS", "value": "99"}}}, {"name": "envoy-dispatch", "env": set}}}}
+}
+
+// TestTheNumberOfSlotsIsWhatTheServingPodsRanWith: each pod that serves searches at the window's
+// start adds the slots of its own DISPATCH_MEANING_SLOTS, or the server's default where it sets none;
+// a worker, a pod of another role and one that has ended add none, and the report says where the
+// number is from.
+func TestTheNumberOfSlotsIsWhatTheServingPodsRanWith(t *testing.T) {
+	t.Parallel()
+	const slots, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_ROLES"
+	layout := slotLayout(layoutDeployment{Name: "dispatch", Roles: []string{"api"}, Replicas: 5})
+	record := slotRecord{shape: "meaning-every", steps: "embed 1 ok;bm25_read 1 ok;embed_wait 0 ok;statement 11999999 ok;statement_page 1 ok"}
+	for name, c := range map[string]struct {
+		pods             any
+		processes, slots int
+		says             []string
+		unmeasured       string
+	}{
+		"no pod sets it": {[]any{slotPod("a", "dispatch", "Running"), slotPod("b", "dispatch", "Running", slots, "")}, 2, 8,
+			[]string{"2 servers x 4 slots", "default", podsWindowStartFile}, ""},
+		"every pod sets it": {[]any{slotPod("a", "dispatch", "Running", slots, "6"), slotPod("b", "dispatch", "Running", slots, "6", roles, "api,rooms")}, 2, 12,
+			[]string{"2 servers x 6 slots", slots, podsWindowStartFile}, ""},
+		"the pods differ": {[]any{slotPod("a", "dispatch", "Running", slots, "2"), slotPod("b", "dispatch", "Running", slots, "8"), slotPod("c", "dispatch", "Running")}, 3, 14,
+			[]string{"3 servers with 14 slots", "`a` 2", "`b` 8", "`c` 4", "default"}, ""},
+		"pods that serve no search": {[]any{slotPod("a", "dispatch", "Running", slots, "3"), slotPod("w", "dispatch", "Running", slots, "50", roles, "worker"),
+			slotPod("n", "neighbour", "Running", slots, "50"), slotPod("gone", "dispatch", "Failed", slots, "50")}, 1, 3, []string{"1 servers x 3 slots"}, ""},
+		"no listing":               {nil, 5, 20, []string{"5 servers x 4 slots", "default", podsWindowStartFile}, ""},
+		"a listing of no server":   {[]any{slotPod("w", "dispatch", "Running", roles, "worker")}, 5, 20, []string{"default", podsWindowStartFile}, ""},
+		"a value that is no count": {[]any{slotPod("a", "dispatch", "Running", slots, "many")}, 0, 0, []string{"many"}, "many"},
+	} {
+		step := t.TempDir()
+		slotRecordsAt(t, step, record.line())
+		if c.pods != nil {
+			writeJudgeStepJSON(t, step, podsWindowStartFile, map[string]any{"items": c.pods})
+		}
+		r := searchSlotsOf(step, nil, layout, slotsFrom, slotsFrom.Add(time.Minute))
+		h := r.Held
+		if h.Processes != c.processes || h.Slots != c.slots || !strings.Contains(h.ShareUnmeasured, c.unmeasured) || (h.ShareInUse == nil) != (c.unmeasured != "") {
+			t.Errorf("%s: %d servers have %d slots and the share is %v (%s), want %d and %d", name, h.Processes, h.Slots, shown(h.ShareInUse), h.ShareUnmeasured, c.processes, c.slots)
+		}
+		if h.ShareInUse != nil && !nearly(*h.ShareInUse, 12/(float64(c.slots)*60)) {
+			t.Errorf("%s: 12 s held give a share of %v, want it of %d slots", name, *h.ShareInUse, c.slots)
+		}
+		var md strings.Builder
+		renderSearchSlotsMarkdown(&md, r)
+		for _, says := range c.says {
+			if !strings.Contains(md.String(), says) {
+				t.Errorf("%s: the report does not say %q:\n%s", name, says, md.String())
+			}
+		}
+	}
+}
+
+// TestTheHelpersThatGotNoConnectionAreCountedOverTheSearchesAndByMinute: a search that ran over the
+// vector arms says how many parallel helpers it asked for and how many got a connection, whether it
+// answered or not; a server that writes no such step leaves the reading unmeasured, never 0.
+func TestTheHelpersThatGotNoConnectionAreCountedOverTheSearchesAndByMinute(t *testing.T) {
+	t.Parallel()
+	helped := func(after time.Duration, outcome string, asked, opened int) slotRecord {
+		return slotRecord{after: after, shape: "meaning-every+vectors", steps: "embed 1 ok;bm25_read 1 ok;embed_wait 0 ok;statement_helpers 90000000 " + outcome +
+			" asked=" + strconv.Itoa(asked) + " opened=" + strconv.Itoa(opened) + ";statement 1 ok"}
+	}
+	without := slotRecord{shape: "keyword", steps: "bm25_read 1 ok;statement 1 ok"}
+	h := slotReadingsFor(t, 3*time.Minute, nil, nil, without, helped(time.Second, "ok", 4, 4), helped(2*time.Second, "timed_out", 4, 1),
+		helped(61*time.Second, "canceled", 2, 0), helped(-time.Second, "ok", 4, 0)).Helpers
+	if h.Unmeasured != "" || h.Searches != 3 || h.Asked != 10 || h.Opened != 5 || h.Short != 2 || h.ShareUnopened == nil || !nearly(*h.ShareUnopened, 0.5) {
+		t.Errorf("the helpers are %+v, want 5 of the 10 that three searches of the window asked for without a connection, in two of them", h)
+	}
+	if len(h.Minutes) != 3 || h.Minutes[0].Asked != 8 || h.Minutes[0].Opened != 5 || !nearly(*h.Minutes[0].ShareUnopened, 0.375) ||
+		h.Minutes[1].Asked != 2 || !nearly(*h.Minutes[1].ShareUnopened, 1) || h.Minutes[2].Asked != 0 || h.Minutes[2].ShareUnopened != nil {
+		t.Errorf("the helpers' minutes are %+v, want 3 of 8, 2 of 2 and none asked for", h.Minutes)
+	}
+
+	uncounted := slotRecord{shape: "meaning-every+vectors", steps: "embed 1 ok;bm25_read 1 ok;embed_wait 0 ok;statement_helpers 90000000 ok;statement 1 ok"}
+	for name, c := range map[string]struct {
+		records []slotRecord
+		why     string
+	}{
+		"a server without the step":         {[]slotRecord{without}, "writes no such step"},
+		"a file that keeps no counts":       {[]slotRecord{uncounted}, "no counts"},
+		"searches that asked for no helper": {[]slotRecord{helped(0, "ok", 0, 0)}, "asked for"},
+	} {
+		if h := slotReadingsFor(t, time.Minute, nil, nil, c.records...).Helpers; !strings.Contains(h.Unmeasured, c.why) || h.ShareUnopened != nil {
+			t.Errorf("%s gives %+v, want the helpers unmeasured, saying %q", name, h, c.why)
 		}
 	}
 }
@@ -390,8 +497,10 @@ func TestTheMinuteReadingsTakeOneSampleOfEachMinute(t *testing.T) {
 	}
 }
 
-// TestTheSlotReadingsNameWhatTheServerNames: the slots of a process are the server's own number, and
-// each step that its code can write in a search's record has its place to the slot here.
+// TestTheSlotReadingsNameWhatTheServerNames: the slots of a pod that sets none are the server's own
+// default, which its code holds as meaningSearchLimit where the number is fixed and as
+// DefaultMeaningSlots where it is a setting, and each step that its code can write in a search's
+// record has its place to the slot here.
 func TestTheSlotReadingsNameWhatTheServerNames(t *testing.T) {
 	t.Parallel()
 	files, err := gosource.ParseDir(token.NewFileSet(), apiPackageDir, gosource.AllNonTest)
@@ -411,7 +520,7 @@ func TestTheSlotReadingsNameWhatTheServerNames(t *testing.T) {
 				}
 				value, ok := spec.Values[i].(*ast.BasicLit)
 				switch {
-				case ok && name.Name == "meaningSearchLimit":
+				case ok && (name.Name == "meaningSearchLimit" || name.Name == "DefaultMeaningSlots"):
 					limit = value.Value
 				case ok && strings.HasPrefix(name.Name, "searchStep"):
 					step, err := strconv.Unquote(value.Value)
@@ -424,8 +533,8 @@ func TestTheSlotReadingsNameWhatTheServerNames(t *testing.T) {
 			return true
 		})
 	}
-	if limit != strconv.Itoa(meaningSlotsAProcess) {
-		t.Errorf("the server's meaningSearchLimit is %q, and the readings count %d slots a process", limit, meaningSlotsAProcess)
+	if limit != strconv.Itoa(defaultMeaningSlots) {
+		t.Errorf("the server's default is %q slots, and the readings count %d for a pod that sets none", limit, defaultMeaningSlots)
 	}
 	if !slices.Contains(steps, "meaning_slot") {
 		t.Fatalf("the server's steps read as %q, want meaning_slot among them", steps)
@@ -455,6 +564,8 @@ func TestTheReportShowsTheSlotReadings(t *testing.T) {
 		"the lowest minute":                      "0.000 at 11:20",
 		"the server's form":                      "statement_page",
 		"the related checks, not read":           relatedChecksFile,
+		"where the number of slots is from":      "default",
+		"the helpers, of a server without them":  "statement_helpers",
 		"the samples of a vain wait":             "| 3 |",
 	} {
 		if !strings.Contains(md, want) {

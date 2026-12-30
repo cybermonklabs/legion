@@ -752,21 +752,27 @@ A reader that finds no request line in its window fails or leaves its reading un
 
 ### Search slots
 
-A Dispatch process has 4 slots for searches by meaning.
+A Dispatch process has `DISPATCH_MEANING_SLOTS` slots for searches by meaning, 4 where its environment does not set it.
 A search that finds none free waits up to 2 s for one, then answers by keywords alone.
-*REPORT.md*'s Search slots section and *report.json*'s `search_slots` give three readings of the measured window that explain the searches that got no slot.
+*REPORT.md*'s Search slots section and *report.json*'s `search_slots` give four readings of the measured window that explain the searches that got no slot.
 They have no limit, and they decide and void nothing.
-`loadgen judge-input` reads them from *search-records.csv*, *pg-statements.json* and *layout.json*, and the section names what is missing where a reading is unmeasured.
+`loadgen judge-input` reads them from *search-records.csv*, *pg-statements.json* and *pods-window-start.json*, and the section names what is missing where a reading is unmeasured.
 
 - **The wait for a slot:** the searches that asked for a slot, the share that waited and the share that ended without one.
   The quantiles are over the searches that waited.
   A search of kinds that have no meaning index takes a slot only if one is free, and its record does not say that it found none.
 
 - **The time a search holds its slot:** the sum of the steps of its record that run in the slot, which `searchStepPlaces` (`slot_readings.go`) names.
-  The share of the slots in use is the sum over the window divided by the slots of all servers of *layout.json* that serve searches, times the window's seconds.
+  The share of the slots in use is the sum over the window divided by the slots of all servers that serve searches, times the window's seconds.
+  *pods-window-start.json* holds the environment that each of these pods ran with, and the slots of each pod are added up.
+  Where the step holds no such listing, each server of *layout.json* counts with the default, and the section says so.
   The section also gives the lowest and the highest minute.
   The share is too low, since related-item checks hold slots too and no search record shows them.
   *related-checks.json*, where the step holds it, gives the seconds of the checks that a write ran, the waits for a slot included.
+
+- **Parallel helpers that got no connection:** the share of the helpers that searches over the vector arms asked for and that got no connection, over the window and by the minute in which the search began.
+  A server that writes no `statement_helpers` step leaves it unmeasured.
+  The time of that step is the sum of the helpers' times, so it belongs to no sum of a search's steps.
 
 - **Active sessions with no wait:** the database's sessions in state active that wait for nothing, in the samples taken while a search waited for a slot in vain and in all other samples.
   Such a session can still wait for a CPU, so the count is no reading of the CPU.
