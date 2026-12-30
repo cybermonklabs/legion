@@ -266,13 +266,9 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	if err != nil {
 		return repo, nil, 0, err
 	}
-	type at struct {
-		number     int
-		head, base string
-	}
-	failed := map[at]time.Time{}
-	catchingUp := map[at]bool{}
-	var key at
+	failed := map[windowFileKey]time.Time{}
+	catchingUp := map[windowFileKey]bool{}
+	var key windowFileKey
 	var when *time.Time
 	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &when}, func() error {
 		if when == nil {
@@ -304,17 +300,14 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		if mergewindow.Ready(reviews(windowPullRequest(p), p), required, read.ApprovalCheck).Fact != mergewindow.UnreadCodeOwners {
 			group = ordinaryRest
 		}
-		if catchingUp[at{p.Head.Number, p.Head.HeadSHA, p.Head.BaseRef}] {
+		if catchingUp[windowFileKeyOf(p.Head)] {
 			group += catchUpWaiting
 		}
 		groups[group] = append(groups[group], p.Head)
 	}
-	byFailure := func(a, b PullRequestHead) int {
-		return failed[at{a.Number, a.HeadSHA, a.BaseRef}].Compare(failed[at{b.Number, b.HeadSHA, b.BaseRef}])
-	}
 	left := windowFileReads
 	for i, group := range groups {
-		slices.SortStableFunc(group, byFailure)
+		slices.SortStableFunc(group, windowFileReadOrder(failed, nil))
 		groups[i] = group[:min(left, len(group))]
 		left -= len(groups[i])
 	}
@@ -324,6 +317,23 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		heads = append(heads, groups[group]...)
 	}
 	return repo, heads, waiting, nil
+}
+
+type windowFileKey struct {
+	number     int
+	head, base string
+}
+
+func windowFileKeyOf(h PullRequestHead) windowFileKey {
+	return windowFileKey{h.Number, h.HeadSHA, h.BaseRef}
+}
+
+// windowFileReadOrder orders the pull requests of one file-read group: a head with no failed read
+// first, then the oldest failure, so a list that keeps failing does not hold back the others.
+func windowFileReadOrder(failed, read map[windowFileKey]time.Time) func(a, b PullRequestHead) int {
+	return func(a, b PullRequestHead) int {
+		return failed[windowFileKeyOf(a)].Compare(failed[windowFileKeyOf(b)])
+	}
 }
 
 func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, numbers []int, postpone *[]PullRequestHead, cost *windowPassCost) error {

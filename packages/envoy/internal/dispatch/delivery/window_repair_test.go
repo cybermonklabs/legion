@@ -589,8 +589,12 @@ func TestAnUncertainMoveLeavesAConfirmedRewritesListsToTheRegularStep(t *testing
 			t.Fatal(err)
 		}
 		defer rollbackOnItsOwnContext(ctx, tx)
-		if _, err := markWindowBaseForcePush(ctx, tx, "acme/widgets", "main", nil, uncertain); err != nil {
+		wrote, err := markWindowBaseForcePush(ctx, tx, "acme/widgets", "main", nil, uncertain)
+		if err != nil {
 			t.Fatalf("mark main moved (uncertain %t): %v", uncertain, err)
+		}
+		if !wrote {
+			t.Fatalf("the mark of main moved (uncertain %t) wrote no record", uncertain)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -605,11 +609,47 @@ func TestAnUncertainMoveLeavesAConfirmedRewritesListsToTheRegularStep(t *testing
 		t.Errorf("after a confirmed rewrite and then an uncertain move, with the catch-up allowance spent, the files of #7 and #8 were read %v times; want [2 2]: the rewrite dropped both lists", got)
 	}
 	mark(true)
+	var current int
+	if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_current_file_lists where repo = 'acme/widgets' and number in (7, 8)`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current != 0 {
+		t.Fatalf("after the second uncertain move, %d of the lists of #7 and #8 are current; want both stale", current)
+	}
 	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
 		t.Fatalf("the pass after the second uncertain move: %v", err)
 	}
 	if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 2}) {
 		t.Errorf("after a second uncertain move, with the catch-up allowance spent, the files of #7 and #8 were read %v times; want [2 2]: lists read after the rewrite wait for the allowance", got)
+	}
+}
+
+// The regular file step reads, within each group, a head whose read never failed before one whose
+// read failed, and among equal failures the list read longest ago first, a head with no list before
+// all: so a branch that is rewritten before every pass does not keep the lists of another branch
+// unread, which pull-request number order would do once more than windowFileReads heads wait.
+//
+// Fails where equal failures keep pull-request number order.
+func TestTheFileStepReadsTheListReadLongestAgoFirst(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	head := func(number int, base string) PullRequestHead {
+		return PullRequestHead{Repo: "acme/widgets", Number: number, HeadSHA: "head-" + strconv.Itoa(number), BaseRef: base}
+	}
+	heads := []PullRequestHead{head(1, "main"), head(2, "main"), head(3, "release"), head(4, "release"), head(5, "main")}
+	failed := map[windowFileKey]time.Time{windowFileKeyOf(heads[0]): at}
+	read := map[windowFileKey]time.Time{
+		windowFileKeyOf(heads[1]): at.Add(time.Hour),
+		windowFileKeyOf(heads[2]): at.Add(-time.Hour),
+		windowFileKeyOf(heads[4]): at.Add(2 * time.Hour),
+	}
+	slices.SortStableFunc(heads, windowFileReadOrder(failed, read))
+	var got []int
+	for _, h := range heads {
+		got = append(got, h.Number)
+	}
+	if want := []int{4, 3, 2, 5, 1}; !slices.Equal(got, want) {
+		t.Errorf("the file step orders the heads %v; want %v: #4 has no list, #3's list is the oldest, then #2 and #5, and #1's read failed", got, want)
 	}
 }
 
