@@ -1213,13 +1213,15 @@ func (h *harness) assertRunningSuiteReads(whole, pulls int) {
 	if got, want := h.github.count(), 2+2*whole+pulls; got != want {
 		h.t.Errorf("GitHub received %d total requests, want %d: %v", got, want, counts)
 	}
+	firstPull := true
 	for _, request := range h.github.received() {
 		if request.route != pullRoute {
 			continue
 		}
-		if request.ifNoneMatch != "" {
-			h.t.Errorf("a named pull read was conditional: %+v", request)
+		if firstPull && request.ifNoneMatch != "" {
+			h.t.Errorf("the first read of a pull request was conditional: %+v", request)
 		}
+		firstPull = false
 		if request.url != namedPullPath {
 			h.t.Errorf("the named pull read used %s, want %s", request.url, namedPullPath)
 		}
@@ -1759,6 +1761,11 @@ func TestARestartedDispatchBoundsItsRunningSuiteCurrentnessReads(t *testing.T) {
 		}
 		if got := h.listing(); !got.holds(request.Head, request.Revision) {
 			t.Fatalf("minute %d after restart: the held request changed: %+v", minute, got)
+		}
+	}
+	for i, read := range h.github.sincePath(0, namedPullPath)[:2] {
+		if read.ifNoneMatch != "" {
+			t.Errorf("initial read in process %d sent a validator: %+v", i+1, read)
 		}
 	}
 	h.noSettlement(settlements, "while the replacement process keeps the running-suite hold")

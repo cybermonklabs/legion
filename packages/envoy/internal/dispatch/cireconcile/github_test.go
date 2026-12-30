@@ -80,6 +80,7 @@ type fakeRequest struct {
 	url         string
 	route       string
 	ifNoneMatch string
+	status      int
 }
 
 const (
@@ -431,9 +432,33 @@ func commitKey(r *http.Request) string {
 	return r.PathValue("owner") + "/" + r.PathValue("repo") + "@" + r.PathValue("sha")
 }
 
+type fakeAnswer struct {
+	http.ResponseWriter
+	record func(int)
+	wrote  bool
+}
+
+func (w *fakeAnswer) recordStatus(status int) {
+	if !w.wrote {
+		w.record(status)
+		w.wrote = true
+	}
+}
+
+func (w *fakeAnswer) WriteHeader(status int) {
+	w.recordStatus(status)
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *fakeAnswer) Write(body []byte) (int, error) {
+	w.recordStatus(http.StatusOK)
+	return w.ResponseWriter.Write(body)
+}
+
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, route := f.mux.Handler(r)
 	f.mu.Lock()
+	index := len(f.requests)
 	f.requests = append(f.requests, fakeRequest{
 		method:      r.Method,
 		url:         r.URL.RequestURI(),
@@ -462,6 +487,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	delete(f.arrived, r.URL.Path)
 	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
+	w = &fakeAnswer{ResponseWriter: w, record: func(status int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.requests[index].status = status
+	}}
 	if arrived != nil {
 		arrived()
 	}

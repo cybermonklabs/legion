@@ -278,10 +278,15 @@ func (h *harness) requireProofReads(whole, pulls int) {
 			h.t.Errorf("GitHub received %d reads of %s, want %d", got, path, want)
 		}
 	}
+	seen := make(map[string]bool)
 	for _, request := range h.github.received() {
-		if request.route == pullRoute && request.ifNoneMatch != "" {
-			h.t.Errorf("proof evidence was read conditionally: %+v", request)
+		if request.route != pullRoute {
+			continue
 		}
+		if !seen[request.url] && request.ifNoneMatch != "" {
+			h.t.Errorf("the first read of a pull request was conditional: %+v", request)
+		}
+		seen[request.url] = true
 	}
 }
 

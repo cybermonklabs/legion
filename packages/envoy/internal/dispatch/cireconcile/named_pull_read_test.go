@@ -3,6 +3,8 @@ package cireconcile
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 func TestTheNamedPullReadSendsNoETag(t *testing.T) {
@@ -10,11 +12,20 @@ func TestTheNamedPullReadSendsNoETag(t *testing.T) {
 	github := newFakeGitHub(t)
 	github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	github.setPull(gitHubRepository, 7, "open", headSHA)
-	client := github.client(nil)
+	client := github.client(nil, githubapp.WithConditionalReads(githubapp.NewConditionalReads()))
 	token, err := client.RepositoryToken(t.Context(), gitHubOwner, gitHubName)
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
 	}
+	for range 2 {
+		if _, status, _, err := client.Read(t.Context(), token, namedPullPath); err != nil || status != http.StatusOK {
+			t.Fatalf("warm the shared conditional cache: status %d, error %v", status, err)
+		}
+	}
+	if requests := github.sincePath(0, namedPullPath); len(requests) != 2 || requests[1].ifNoneMatch == "" {
+		t.Fatalf("control did not reuse the shared cache: %+v", requests)
+	}
+	before := github.count()
 	r := &Reconciler{GitHub: client}
 	pull := pullHead{token: token, scope: client.TokenScope(token), owner: gitHubOwner, repo: gitHubName, number: pullNumber, sha: headSHA}
 
@@ -31,7 +42,7 @@ func TestTheNamedPullReadSendsNoETag(t *testing.T) {
 	if github.etagOf(namedPullPath) == "" {
 		t.Fatal("GitHub answered the pull request with no ETag, so no read of it could have been conditional")
 	}
-	reads := github.sincePath(0, namedPullPath)
+	reads := github.sincePath(before, namedPullPath)
 	if len(reads) != 2 {
 		t.Fatalf("GitHub received %d reads of %s, want 2", len(reads), namedPullPath)
 	}

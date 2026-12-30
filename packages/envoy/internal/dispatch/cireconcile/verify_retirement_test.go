@@ -985,3 +985,53 @@ func TestATTLOldRunningSuiteRetirementStaysStopped(t *testing.T) {
 	}
 	h.requireProofReads(1, 1)
 }
+
+func TestRunningSuiteRevalidatesOnlyAnOpenSameHeadPullResponse(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	request := h.waitForRequest(0)
+	advance := h.clockAt(h.ciClock.Now())
+	h.verifyPass()
+	etag := h.github.etagOf(namedPullPath)
+	if etag == "" {
+		t.Fatal("the first response did not supply a validator")
+	}
+	advance(30*time.Minute + time.Second)
+	h.verifyPass()
+	h.requireProofHold(request)
+
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	advance(30*time.Minute + time.Second)
+	h.verifyPass()
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+
+	logVerifyReplay(t, h.github, "through retirement", 0)
+	reads := h.github.sincePath(0, namedPullPath)
+	if len(reads) != 3 {
+		t.Fatalf("GitHub received %d named-pull GETs, want 3", len(reads))
+	}
+	for i, want := range []string{"", etag, etag} {
+		if got := reads[i].ifNoneMatch; got != want {
+			t.Errorf("GET %d sent If-None-Match %q, want %q", i+1, got, want)
+		}
+	}
+	for i, want := range []int{http.StatusOK, http.StatusNotModified, http.StatusOK} {
+		if got := reads[i].status; got != want {
+			t.Errorf("GET %d received HTTP %d, want %d", i+1, got, want)
+		}
+	}
+}
+
+func logVerifyReplay(t *testing.T, github *fakeGitHub, phase string, from int) {
+	t.Helper()
+	byRoute := make(map[string][]int)
+	for _, request := range github.received()[from:] {
+		if request.status == 0 {
+			t.Errorf("%s: no HTTP response recorded for %+v", phase, request)
+		}
+		byRoute[request.route] = append(byRoute[request.route], request.status)
+	}
+	t.Logf("replay %s: %v", phase, byRoute)
+}

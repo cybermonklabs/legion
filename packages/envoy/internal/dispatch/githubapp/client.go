@@ -1153,6 +1153,17 @@ func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64
 	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), limit: limit, raw: true})
 }
 
+// ReadConditional is Read with a caller-owned ETag for the requested URL. It bypasses the shared
+// cache and returns a 304 from that URL as received from GitHub. It follows redirects without
+// forwarding or retaining a validator from a different URL.
+func (c *Client) ReadConditional(ctx context.Context, token, path, etag string) ([]byte, int, http.Header, error) {
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token,
+		restOptions{scope: c.TokenScope(token), etag: etag, limit: responseLimit, raw: true, sameURLETag: true})
+}
+
 // ReadConditionalWithin is ReadWithin with the ETag a caller remembered from this URL's last
 // answer: it sends If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which
 // costs none of the rate limit. A 304 is a status the caller reads, with an empty body, never an

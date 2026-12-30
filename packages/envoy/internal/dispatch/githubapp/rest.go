@@ -31,6 +31,7 @@ type restOptions struct {
 	scope, accept, etag    string
 	limit                  int64
 	pastHold, raw, oneTrip bool
+	sameURLETag            bool
 	wantStatus             int
 }
 
@@ -38,11 +39,12 @@ type restCallKey struct{}
 
 type restCall struct {
 	restOptions
-	caller  context.Context
-	bounded context.Context
-	cancel  context.CancelFunc
-	request *http.Request
-	known   *rememberedHold
+	caller     context.Context
+	bounded    context.Context
+	cancel     context.CancelFunc
+	request    *http.Request
+	redirected bool
+	known      *rememberedHold
 
 	refused  *restPermitRefusal
 	answer   *restAnswer
@@ -197,12 +199,20 @@ func (c *Client) buildREST() error {
 		return response, err
 	})
 	httpClient.Transport = restTransport(func(req *http.Request) (*http.Response, error) {
-		if req.Header.Get("Authorization") != "" && !c.isAPIOrigin(req.URL) {
+		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		redirected := call != nil && call.sameURLETag && req.URL.String() != call.request.URL.String()
+		stripAuth := req.Header.Get("Authorization") != "" && !c.isAPIOrigin(req.URL)
+		if redirected || stripAuth {
 			req = req.Clone(req.Context())
+		}
+		if redirected {
+			call.redirected = true
+			req.Header.Del("If-None-Match")
+		}
+		if stripAuth {
 			req.Header.Del("Authorization")
 		}
 		response, err := shared.RoundTrip(req)
-		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		if call == nil || err != nil || call.answer == nil && call.readErr == nil {
 			return response, err
 		}
@@ -548,6 +558,12 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 		httpResponse = response.Response
 	}
 	body, status, header, err := call.result(httpResponse, buffer.Bytes(), err)
+	if call.redirected {
+		header.Del("ETag")
+		if err == nil && status == http.StatusNotModified {
+			err = errors.New("a redirected GitHub read returned HTTP 304 without the original URL's validator")
+		}
+	}
 	return body, status, header, response, err
 }
 

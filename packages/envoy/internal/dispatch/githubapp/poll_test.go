@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 type pollRequest struct {
@@ -119,6 +120,36 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 	if sent := fake.last(t); sent.sent {
 		t.Fatalf("an empty ETag sent If-None-Match: %q", sent.ifNoneMatch)
+	}
+}
+
+func TestReadConditionalKeepsItsValidatorOnTheOriginalURL(t *testing.T) {
+	t.Parallel()
+	const original, moved, etag = "/repos/acme/web/pulls/7", "/repositories/100/pulls/7", `"pull-7"`
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == original {
+			http.Redirect(w, r, githubtest.URL(r, moved), http.StatusMovedPermanently)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"number":7,"state":"closed"}`)
+	})
+
+	for _, validator := range []string{"", etag} {
+		body, status, headers, err := client.ReadConditional(t.Context(), "installation-token", original, validator)
+		if err != nil || status != http.StatusOK || string(body) != `{"number":7,"state":"closed"}` {
+			t.Errorf("redirect with validator %q returned HTTP %d, %q, %v", validator, status, body, err)
+		}
+		if sent := fake.last(t); sent.path != moved || sent.sent {
+			t.Errorf("redirect with validator %q sent %+v, want the new URL without a validator", validator, sent)
+		}
+		if got := headers.Get("ETag"); got != "" {
+			t.Errorf("redirect with validator %q returned ETag %q from the new URL", validator, got)
+		}
 	}
 }
 

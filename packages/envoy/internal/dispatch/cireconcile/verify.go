@@ -154,6 +154,8 @@ type verifyCurrentnessKey struct {
 type verifyCurrentness struct {
 	readAt  time.Time
 	retired bool
+	scope   string
+	etag    string
 }
 
 func currentnessKey(request contracts.CIVerifyRequest) verifyCurrentnessKey {
@@ -1054,8 +1056,8 @@ func (r *Reconciler) markGivenUp(ctx context.Context, request contracts.CIVerify
 	return true
 }
 
-// namedPullRead is evidence from one unconditional read of a pull request by its own number.
-// A successful read has a matching number, an open or closed state and a nonempty head SHA.
+// namedPullRead keeps the wire status. Only a 200 with a matching number, an open or closed
+// state and a nonempty head SHA provides retirement evidence.
 // readAt is set even for a failed attempt, but not when a limit or cancellation prevents it.
 type namedPullRead struct {
 	readAt time.Time
@@ -1063,6 +1065,7 @@ type namedPullRead struct {
 	status int
 	state  string
 	sha    string
+	etag   string
 }
 
 func (p namedPullRead) fields() []any {
@@ -1070,10 +1073,14 @@ func (p namedPullRead) fields() []any {
 		"pull_state", p.state, "pull_head_sha", p.sha}
 }
 
-// readNamedPull reuses the whole read's installation token, scope, counter and pacing.
-// No ETag or SHA-wide pull-request listing can supply currentness evidence. Only a 200 with
-// every required field is usable; every refusal, missing field or mismatched number is an error.
+// readNamedPull always reads GitHub's whole answer when reactivating a head.
 func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts) (evidence namedPullRead, at *stop, err error) {
+	return r.revalidateNamedPull(ctx, pull, c, "")
+}
+
+// revalidateNamedPull uses the whole read's installation token, scope, counter and pacing. The
+// validator belongs to the caller so a 304 is never replayed as a 200 by the shared cache.
+func (r *Reconciler) revalidateNamedPull(ctx context.Context, pull pullHead, c *counts, etag string) (evidence namedPullRead, at *stop, err error) {
 	if err := ctx.Err(); err != nil {
 		return evidence, nil, err
 	}
@@ -1092,13 +1099,16 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	ctx = githubapp.WithRequestObserver(ctx, func(githubapp.RequestAnswer) {
 		evidence.readAt = r.clock()
 	})
-	body, status, header, err := r.GitHub.Read(githubapp.Unconditional(ctx), pull.token, path)
+	body, status, header, err := r.GitHub.ReadConditional(ctx, pull.token, path, etag)
 	evidence.status = status
 	if at := r.stopAt(err, pull.scope); at != nil {
 		return evidence, at, nil
 	}
 	if err != nil {
 		return evidence, nil, err
+	}
+	if status == http.StatusNotModified && etag != "" {
+		return evidence, nil, nil
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, pull.repository(), path); err != nil {
 		if at := r.stopAt(err, pull.scope); at != nil {
@@ -1125,13 +1135,13 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 		(payload.State != "open" && payload.State != "closed") || payload.Head.SHA == "" {
 		return evidence, nil, errors.New("the named pull request read lacks matching number, state or head.sha")
 	}
+	evidence.etag = header.Get("ETag")
 	return evidence, nil, nil
 }
 
 // retireObsolete is reached only where a suite holds the answer (judgeSuites). It reads this
 // request's own pull request at most once each thirty minutes, including failed attempts, and
-// keeps the full verify reads unchanged. A missing or unreadable stored row, or a request with no
-// claim ID, keeps the hold.
+// keeps the hold when the stored row is absent or unreadable, or the request has no claim ID.
 // Only a 200 proving the pull closed or open at another SHA permits RetireVerify. That guarded
 // stop authorizes no publication; only Stopped or Ended permits deleting this request's revision.
 func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, pull pullHead, c *counts) (retired, goOn bool) {
@@ -1164,9 +1174,21 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	if !found {
 		return false, true
 	}
-	evidence, at, err := r.readNamedPull(ctx, pull, c)
+	var etag string
+	if pull.scope != "" && held.scope == pull.scope {
+		etag = held.etag
+	}
+	evidence, at, err := r.revalidateNamedPull(ctx, pull, c, etag)
+	openSameHead := err == nil && at == nil && evidence.status == http.StatusOK && evidence.state == "open" && evidence.sha == head.SHA
 	if !evidence.readAt.IsZero() {
 		held.readAt = evidence.readAt
+		held.scope, held.etag = pull.scope, ""
+		switch {
+		case openSameHead:
+			held.etag = evidence.etag
+		case err == nil && at == nil && evidence.status == http.StatusNotModified:
+			held.etag = etag
+		}
 		r.rememberCurrentness(key, held)
 	}
 	if at != nil {
@@ -1180,7 +1202,7 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 			append(append(fields, evidence.fields()...), "error", err)...)
 		return false, true
 	}
-	if evidence.state == "open" && evidence.sha == head.SHA {
+	if openSameHead || evidence.status == http.StatusNotModified {
 		return false, true
 	}
 	return r.finishRetirement(ctx, writer, request, fields, func(tx pgx.Tx) (bool, error) {

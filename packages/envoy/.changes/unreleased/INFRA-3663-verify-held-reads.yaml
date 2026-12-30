@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The periodic pull request check sends an ETag after it sees the pull request open at the expected commit. GitHub's 304 response uses none of the primary limit.
+time: 2026-12-30T08:02:20Z
+custom:
+  Issue: INFRA-3663
