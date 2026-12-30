@@ -3,11 +3,13 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -118,6 +120,34 @@ func TestAPassAsksDispatchNothingAboutALaunchWhoseNoticeIsNotDue(t *testing.T) {
 	rig.pass()
 	if rig.authority.asked != 2 {
 		t.Fatalf("Dispatch was asked %d times after the gap passed, want twice", rig.authority.asked)
+	}
+}
+
+func TestDispatchIsAskedEverMoreRarelyAboutALaunchThatItRefused(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]*dispatch.Error{
+		"another session holds it": {Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"},
+		"it is not current":        {Status: http.StatusConflict, Code: "TASK_LAUNCH_NOT_CURRENT"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNoticeRigOf(t)
+			rig.authority.err = refused
+			for end := rig.at.Add(10 * time.Minute); rig.at.Before(end); rig.at = rig.at.Add(taskNoticePace) {
+				rig.pass()
+			}
+			if rig.authority.asked < 2 || rig.authority.asked > 6 {
+				t.Fatalf("Dispatch was asked %d times in ten minutes, want the gaps of a notice", rig.authority.asked)
+			}
+
+			rig.authority.err = nil
+			rig.notices.shorten(rig.token)
+			rig.at = rig.at.Add(taskNoticeFirstRepeat)
+			rig.pass()
+			if len(rig.sent) != 1 {
+				t.Fatalf("the agent got %d notices half a minute after its turn ended, want one: Dispatch takes the launch again", len(rig.sent))
+			}
+		})
 	}
 }
 

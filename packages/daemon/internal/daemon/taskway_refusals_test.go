@@ -25,11 +25,28 @@ func TestAForbiddenStartTaskNamesDispatchsRefusal(t *testing.T) {
 	rig.runs.log = slog.New(slog.NewJSONHandler(logged, nil))
 	answer := rig.ask(t, startTaskGeneration, startTaskSession)
 	rig.ask(t, startTaskGeneration, startTaskSession)
-	if strings.Contains(answer.Reason, "did not answer") || !strings.Contains(answer.Reason, "refused") {
-		t.Fatalf("a final refusal was described as %+v", answer)
+	if !strings.Contains(answer.Reason, refused.Code) || !strings.Contains(answer.Reason, refused.Message) {
+		t.Fatalf("the agent hears %q, want Dispatch's code and words", answer.Reason)
+	}
+	if strings.Contains(answer.Reason, "Ask again") {
+		t.Fatalf("the agent is sent to ask about a refused launch again: %q", answer.Reason)
 	}
 	if strings.Count(logged.String(), refused.Message) != 1 {
 		t.Fatalf("Dispatch's refusal was not logged once: %s", logged.String())
+	}
+}
+
+func TestARefusedLaunchDoesNotHideTheCurrentOne(t *testing.T) {
+	t.Parallel()
+	refused := startTaskLaunchRow(mustClaimToken(t, startTaskIssue, claim.RoleImplementer), startTaskSession, startTaskGeneration)
+	current := refused
+	current.Launch, current.BindingID = 2, "binding-2"
+	rows := []store.SavedTaskLaunch{refused, current}
+	authority := &startTaskAuthority{eligible: true, current: rows,
+		errOf: map[string]error{refused.BindingID: &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}}}
+	answer := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: rows}, authority).ask(t, startTaskGeneration, startTaskSession)
+	if answer.State != shimwire.StartTaskMayStart || answer.Launch.BindingID != current.BindingID {
+		t.Fatalf("got the answer %+v, want may-start with the launch that Dispatch calls current", answer)
 	}
 }
 

@@ -152,6 +152,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
+			n.later(token, row.TaskLaunch)
 			continue
 		case err != nil:
 			return err
@@ -209,18 +210,32 @@ func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {
 	}
 }
 
+// later counts one more notice of the launch, or one more refusal of it, and lets the time to the next
+// one grow.
+func (n *taskwayNotices) later(token claim.Token, launch claim.TaskLaunch) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state, ok := n.told[token][launch]
+	if !ok {
+		return
+	}
+	state.sent++
+	if state.sent > 1 {
+		state.gap = min(state.gap*2, taskNoticeLongest)
+	}
+	state.nextAt = n.now().Add(state.gap)
+}
+
 func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row store.SavedTaskLaunch) error {
 	if n.send == nil {
 		return fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
 	}
 	n.mu.Lock()
-	state, ok := n.told[token][row.TaskLaunch]
+	_, ok := n.told[token][row.TaskLaunch]
+	n.mu.Unlock()
 	if !ok {
-		n.mu.Unlock()
 		return nil
 	}
-	n.mu.Unlock()
-
 	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
 		Attempt: row.Attempt, Launch: row.Launch})
 	if err != nil {
@@ -232,12 +247,6 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
 	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	state.sent++
-	if state.sent > 1 {
-		state.gap = min(state.gap*2, taskNoticeLongest)
-	}
-	state.nextAt = now.Add(state.gap)
+	n.later(token, row.TaskLaunch)
 	return err
 }

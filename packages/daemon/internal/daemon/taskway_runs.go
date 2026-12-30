@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -245,6 +246,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	var current store.SavedTaskLaunch
 	var text *report.SavedTaskText
 	var found bool
+	var forbidden error
 	for _, row := range open {
 		word, err := authority.TaskLaunchText(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
 		switch {
@@ -253,7 +255,8 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			continue
 		case dispatchForbidden(err):
 			refusals.note(t.logger(), row.TaskLaunch, err)
-			return wait("Dispatch refused this task launch. Ask again after its custody is corrected.")
+			forbidden = err
+			continue
 		case err != nil:
 			return wait("Dispatch did not answer about this task. Ask again.")
 		case !word.Eligible:
@@ -267,6 +270,11 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			return wait("This run holds more than one current task. Ask again.")
 		}
 		current, text, found = row, word.TaskText, true
+	}
+	if !found && forbidden != nil {
+		return wait("Dispatch refused this start of your task, and asking again does not change that. " +
+			"Tell your architect, then end your turn. You get a message when a task waits for you. The refusal: " +
+			storetext.FarSideError(forbidden.Error()))
 	}
 	if !found {
 		c, held := claimOf(token)
