@@ -419,7 +419,7 @@ func TestSays(t *testing.T) {
 	syscall.Umask(mask)
 	said["the mask of permissions"] = fmt.Sprintf("%o", mask)
 	for _, line := range strings.Split(read(t, "/proc/self/status"), "\n") {
-		if name, value, _ := strings.Cut(line, ":"); strings.HasPrefix(name, "Sig") && name != "SigQ" || strings.HasPrefix(name, "Cap") || name == "NoNewPrivs" || name == "Seccomp" {
+		if name, value, _ := strings.Cut(line, ":"); strings.HasPrefix(name, "Sig") && name != "SigQ" || strings.HasPrefix(name, "Cap") || name == "NoNewPrivs" || name == "Seccomp_filters" {
 			said[name] = value
 		}
 	}

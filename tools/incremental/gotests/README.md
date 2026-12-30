@@ -132,7 +132,7 @@ A test process gets the arguments, the variables, the directory, the open files,
 | `GOTESTS_RECORD_RAW` | It names a directory. | There the process writes what it ran. |
 | `GOTESTS_RECORD_WHOLE` | It is 1. | The process then writes what it ran before its first test, too. |
 | `LEGION_RECORD_READY` | It names a path. | A look at it tells the engine that Go has started and the tests begin. |
-| `Seccomp` in `/proc/self/status` | It is 2. | The engine's recorder watches by it. |
+| `Seccomp_filters` in `/proc/self/status` | It is one more, and `Seccomp` is 2. | The engine's recorder watches by a filter. |
 
 Three things follow for a test that shares something with others:
 
