@@ -1116,7 +1116,7 @@ func (s *Server) PrepareIssueWrite(
 			if after.artifact != "" && !call.CloseRead.inputs.basis.equal(after.basis) {
 				return IssueWriteResult{}, closeBasisChanged(key)
 			}
-			if after.artifact != "" && !call.CloseRead.inputs.equal(after) {
+			if after.artifact != "" && !call.CloseRead.inputs.equalBesideApproval(after) {
 				return IssueWriteResult{}, ErrStaleCloseChecks
 			}
 		}

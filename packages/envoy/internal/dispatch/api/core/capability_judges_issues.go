@@ -336,13 +336,9 @@ func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, e
 	if read.inputs.artifact == "" {
 		return nil, nil
 	}
-	version, err := approvedVerificationVersion(ctx, q, read.inputs.artifact)
-	if err != nil {
-		return nil, err
-	}
 	const outside = "the close's check results read GitHub-derived state (deploys, default branches, " +
 		"commit attribution and CI discovery) on the call's own pool, which only the call reads"
-	if version != 0 {
+	if version := read.inputs.approvedVersion; version != 0 {
 		checks, err := ApprovedCheckBlocks(ctx, q, read.inputs.artifact, version, "", nil)
 		if err != nil {
 			return nil, err

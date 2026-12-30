@@ -437,6 +437,41 @@ func TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch(t *testi
 	}
 }
 
+func TestAClosingPatchMayAlsoChangeTheParentOfTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, approved := range []bool{false, true} {
+		for _, joins := range []bool{true, false} {
+			t.Run(fmt.Sprintf("the Verification is approved %t, the issue gets a parent %t", approved, joins), func(t *testing.T) {
+				t.Parallel()
+				handler, database := testserver.ResultsGitHub(t, map[string]bool{apitest.CloseCheckRepo: true}, func(string, string) string { return "diverged" })
+				parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The parent").Key
+				created := apitest.CreateIssueRequest(t, handler, map[string]any{"project": "CLOSE", "title": "Closes and changes its parent"})
+				issue := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the issue", created, http.StatusCreated)).Key
+				document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)).Artifact.ID
+				if approved {
+					apitest.ApproveVersion(t, handler, document, "alice", 1)
+				}
+				testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.CloseCheckStoredMerge(t, database, issue))
+				patch := func(fields map[string]any) {
+					t.Helper()
+					apitest.RequireTaken(t, fmt.Sprintf("patch %v", fields), apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, fields, "alice"), http.StatusOK)
+				}
+				after := any(parent)
+				if !joins {
+					patch(map[string]any{"parent": parent})
+					after = nil
+				}
+
+				patch(map[string]any{"status": "done", "parent": after})
+				apitest.CloseCheckStatus(t, database, issue, "done", true)
+				if got := apitest.CountRows(t, database, `select count(*) from issues where key = $1 and parent_key is not distinct from $2`, issue, after); got != 1 {
+					t.Errorf("the close left the issue without the parent %v", after)
+				}
+			})
+		}
+	}
+}
+
 func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
@@ -968,7 +1003,7 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 	)
 	for _, test := range []struct {
 		name, held, method string
-		typed              bool
+		dryRun             bool
 	}{
 		{"a dry run has read the approval", readApproval, http.MethodPut, true},
 		{"a dry run has read the approved checks", readApproved, http.MethodPut, true},
@@ -996,7 +1031,7 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 			head := apitest.CloseCheckStoredMerge(t, database, issue)
 			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
 			changed := apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, otherWords)
-			if test.typed {
+			if test.dryRun {
 				apitest.WriteBrowserDocument(t, deps.Docs.(*docs.Service), document, changed)
 				testwait.Until(t, "the typed words to owe settlement", func() (bool, bool) {
 					owed := apitest.DocumentOwesSettlement(t, database, document)
@@ -1011,7 +1046,7 @@ func TestACloseReadsTheLiveChecksOnceTheirApprovalNoLongerApplies(t *testing.T) 
 
 			path, body := owner, map[string]any{"status": "done"}
 			if test.method == http.MethodPut {
-				path, body = apitest.IssueStatePath(issue), map[string]any{"state": "done", "dry_run": test.typed}
+				path, body = apitest.IssueStatePath(issue), map[string]any{"state": "done", "dry_run": test.dryRun}
 			}
 			held.Armed.Store(true)
 			closes := apitest.StartJSONRequest(t, testwait.Context(t), handler, test.method, path, body)
