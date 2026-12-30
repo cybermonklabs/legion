@@ -132,3 +132,5 @@ export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): R
     </div>
   );
 }
+
+export const plantedTypeErrorControl13847: number = "planted string";

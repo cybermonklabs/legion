@@ -296,3 +296,5 @@ test("stepTasks draws the plan before any run: each task, its needs, every step 
     "Needs d",
   ]);
 });
+
+export const plantedTypeErrorControl13847: number = "planted string";

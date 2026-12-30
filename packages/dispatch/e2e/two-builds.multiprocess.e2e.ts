@@ -1607,3 +1607,5 @@ test.describe(() => {
     await rollBesideRetention(browser, "b");
   });
 });
+
+export const plantedTypeErrorControl13847: number = "planted string";
