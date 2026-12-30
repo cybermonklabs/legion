@@ -49,7 +49,7 @@ func pastMiss[T any](ctx context.Context, kv KeyValue, keys string, read func() 
 }
 
 func (kv KeyValue) lists(ctx context.Context, keys string) (bool, error) {
-	ctx, cancel := kv.boundedRead(ctx)
+	ctx, cancel := kv.owner.withinBucketRead(ctx)
 	defer cancel()
 	page, err := kv.subjectsPageAt(ctx, keys, math.MaxInt32)
 	if err == nil {
@@ -59,10 +59,6 @@ func (kv KeyValue) lists(ctx context.Context, keys string) (bool, error) {
 		return false, fmt.Errorf("list the keys %s of KV bucket %s from its stream: %w", keys, kv.Bucket(), err)
 	}
 	return page.Total > 0, nil
-}
-
-func (kv KeyValue) boundedRead(ctx context.Context) (context.Context, context.CancelFunc) {
-	return kv.owner.withinBucketRead(ctx)
 }
 
 // NextFromLeader reads the first message under keys at or after revision, a deletion included, from the
@@ -77,7 +73,7 @@ func (kv KeyValue) NextFromLeader(ctx context.Context, keys string, revision uin
 }
 
 func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uint64) (nats.KeyValueEntry, error) {
-	ctx, cancel := kv.boundedRead(ctx)
+	ctx, cancel := kv.owner.withinBucketRead(ctx)
 	defer cancel()
 	prefix := subjectsPrefix(kv.Bucket())
 	request, err := json.Marshal(struct {

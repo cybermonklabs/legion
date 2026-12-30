@@ -1345,7 +1345,7 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	hold := testnats.StartReplyHold(t, url)
-	privateRead := hold.Hold("$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket)
+	laneSubscribed := hold.HoldSubscription(contracts.RoleTopicPrefix + ">")
 	exceptionSent := hold.HoldFlush(bus.ExceptionTopicPrefix)
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), hold.URL(), "reports-startup")
 	t.Cleanup(func() {
@@ -1353,8 +1353,7 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 			t.Logf("the listener's log:\n%s", listener.Output.String())
 		}
 	})
-	listener.WaitForOutput(t, `"msg":"role lane subscribed"`)
-	testwait.Receive(t, "the start's read of the private projects to be withheld", privateRead.Withheld())
+	testwait.Receive(t, "the answer to the flush after the role lane's subscription to be withheld", laneSubscribed.Withheld())
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+"OTHER."+legionclaim.RoleToken(wakeRowProject, "ACME-3", "reviewer"), "refused-while-starting")
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -1377,7 +1376,7 @@ func TestAListenerStoppedWhileItStartsNamesTheReportsItOwes(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener.Terminate(t)
-	listener.WaitExit(t, "SIGTERM while its start waits for the private projects")
+	listener.WaitExit(t, "SIGTERM while its start waits for the role lane's subscription")
 	text := listener.Output.String()
 	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("exit code = %d, want 1 (-1 is a death by the signal)", code)
