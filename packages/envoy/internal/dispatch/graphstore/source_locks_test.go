@@ -317,7 +317,6 @@ func TestAGraphWriteWaitsForAHeldTableOnlyWhereItNamesARowOfIt(t *testing.T) {
 	for _, writer := range sourceLockWriters {
 		t.Run(writer.name, func(t *testing.T) {
 			holder, release := beginHolder(t, ctx, fixture.database)
-			// Of a table whose rows can change their project: the lock function passes over one with FixedKeys, as components has.
 			if _, err := holder.Exec(ctx, `lock table handoffs in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}

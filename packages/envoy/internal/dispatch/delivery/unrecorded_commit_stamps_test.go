@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// unsettledClaims is the condition under which the stamp of a head or a delivery row leaves it to a reader of every project.
 const unsettledClaims = "t.item_claims_unread is not false"
 
-// refreshWhole also reads the commits, which a refresh leaves unread where the title names the issue. HIDE names the
-// repository, so while a word is unread nobody without HIDE sees the pull request.
 func (r *itemProtectionRig) refreshWhole(t *testing.T, fake *fakeGitHub, number int) {
 	t.Helper()
 	r.refresh(t, fake, number)
@@ -28,7 +25,6 @@ func (r *itemProtectionRig) refreshWhole(t *testing.T, fake *fakeGitHub, number 
 	}
 }
 
-// requireStored compares the rows of query, each of which is one text.
 func (r *itemProtectionRig) requireStored(t *testing.T, when, query string, want ...string) {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, query)
@@ -44,7 +40,6 @@ func (r *itemProtectionRig) requireStored(t *testing.T, when, query string, want
 	}
 }
 
-// markedAndHidden says of each pull request in table whether it holds the target of unsettled claims, and whether it holds HIDE.
 func markedAndHidden(table string) string {
 	return "select (target_project_keys @> '{" + store.EveryProjectTarget + "}')::text || ' ' || (target_project_keys @> '{HIDE}')::text from " + table +
 		" where number in (1, 5) and repo in ('acme/fresh', '" + gadgetsRepo + "')"
@@ -106,7 +101,6 @@ func TestAPullRequestIsMarkedUntilItsWordsAreRead(t *testing.T) {
 				claimMarkExec(t, rig.pool, row.insert, rig.own)
 				rig.requireStored(t, "before the settlement", markedAndHidden(row.table), fmt.Sprintf("%t false", asks))
 				rig.settle(t)
-				// Nobody has read its commits, so the mark stays beside what its title names.
 				rig.requireStored(t, "after the settlement", markedAndHidden(row.table), "true true")
 			})
 		}

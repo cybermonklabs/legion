@@ -357,8 +357,6 @@ func TestDocumentReferenceWritesLockEveryTargetBeforeTheyWrite(t *testing.T) {
 	}
 }
 
-// withoutSourceLocks is ctx for writes that take no source locks, as OmitMissingGraphSourceLocks gives it where the
-// function is missing. It leaves the function in place.
 func withoutSourceLocks(t *testing.T, ctx context.Context, database *store.Store) context.Context {
 	t.Helper()
 	var definition, drop string

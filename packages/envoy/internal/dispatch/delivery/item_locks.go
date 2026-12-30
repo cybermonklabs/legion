@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A write about a pull request takes its locks in this order and holds them until it ends:
-//   - the shared lock on delivery evidence
-//   - the lock on the head (refs.PullRequestHeadLock)
-//   - the owners of the issues that it credits
-//   - the head rows
-//   - the number that has no item, then by key the commits that no item retains
-//   - the item, the commits that it retains, the merge groups from the front, the stagings, the runs of all these
-//   - the issues, then the links, that the words of the pull request name and nobody has stored
-//   - the read holds of the head's commit, then every row that it writes, and last the change log
-
-// queueLocksAheadOfHead queues what a write of head locks between its head rows and its first write. dropped are the
-// repositories under which the write drops or moves a row of the same pull request.
 func queueLocksAheadOfHead(ctx context.Context, batch *pgx.Batch, head PullRequestHead, dropped ...string) {
 	store.QueueLockWait(batch, "lock the head rows before the item's commits", headsAheadOfHead, head.Repo, head.Number)
 	queueCommitsAheadOfHead(ctx, batch, head)
@@ -40,10 +28,6 @@ func lockAheadOfHead(ctx context.Context, tx pgx.Tx, head PullRequestHead, dropp
 	return tx.SendBatch(ctx, batch).Close()
 }
 
-// queueSourcesAheadOfHead queues the locks on the issues and links that are not stored and that the pull request names. An
-// issue that is being stored holds the lock on its key and then changes the claims that name it, so a write that has
-// changed such a claim must not ask for the key. Which of the stored words count can change with the write, so all of them
-// are read. None of them can change after that: whoever writes them holds the lock on the head.
 func queueSourcesAheadOfHead(batch *pgx.Batch, head PullRequestHead, dropped []string) {
 	var words AttributionInputs
 	if head.itemEvidence != nil {
@@ -109,8 +93,6 @@ var sourcesAheadOfHead = fmt.Sprintf(`with item as materialized (
 select pg_advisory_xact_lock_shared(%d, ordered.key) from (select distinct place, key from missing order by place, key) ordered`,
 	store.ValueLockKey("issues", "value"), store.ValueLockKey("issue_external_links", "value"), store.ValueLockNamespace)
 
-// queueCommitsAheadOfHead queues the value locks of a write of head. The write can bring two commits, its own and the one
-// that a push replaced, in statements of their own, and changes the rows about the first before it asks for the second.
 func queueCommitsAheadOfHead(ctx context.Context, batch *pgx.Batch, head PullRequestHead) {
 	commits, branches := []string{head.HeadSHA}, []string{head.HeadRef}
 	if head.Before != "" {
@@ -125,13 +107,6 @@ var commitsAheadOfHead = store.NewItemLocksSQL(
 	`select items.repo, items.number, lower(named.head_sha) as head_sha, named.head_ref, regexp_replace(lower($5::text), '\.git$', '') as read_via
 		from items cross join unnest($3::text[], $4::text[]) named(head_sha, head_ref) where named.head_sha <> ''`)
 
-// lockRowsAheadOfDeliveries takes every lock from the head rows to the runs for the pull requests of repos and numbers,
-// before the caller stores or deletes their deliveries or changes what their items are claimed by. Such a write takes the
-// change log before the change of the keys reaches the item, its commits and the runs, and the first delivery reaches
-// them too. A run without a number has the pull requests that its commit is or was the head of, and those of the merge group
-// or the staging that made the commit. The runs are the last statement, which sees those that committed while the ones
-// before it waited. No further run can be stored, since its stamp waits for the number, the item, the commit, the group or
-// the staging.
 func lockRowsAheadOfDeliveries(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
 	batch := &pgx.Batch{}
 	queueRowsAheadOfDeliveries(ctx, batch, repos, numbers)
@@ -177,8 +152,6 @@ var (
 	runsAheadOfDeliveries     = store.RunLocksSQL(movedPullRequests)
 )
 
-// lockRowsAheadOfDeploys takes the locks that the stamps of deploys take on their commits and runs, for all of them
-// before the first is stored. The deploys come in the order in which they were made, which is not that of the locks.
 func lockRowsAheadOfDeploys(ctx context.Context, tx pgx.Tx, repo string, deploys []displaymodel.Deploy) error {
 	commits, runs := make([]string, len(deploys)), make([]*int64, len(deploys))
 	for index, deploy := range deploys {

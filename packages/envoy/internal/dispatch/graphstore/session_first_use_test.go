@@ -82,8 +82,6 @@ func TestASessionsFirstUseReachesTheGraphRowsThatNameIt(t *testing.T) {
 
 	t.Run("deliveries that name two unused sessions in opposite orders both commit", func(t *testing.T) {
 		sessions := [2]string{"unused-left", "unused-right"}
-		// These deliveries write no session node: two transactions that insert the same two nodes
-		// in opposite orders deadlock on graph_nodes' primary key, whatever a first use locks.
 		name := func(tx pgx.Tx, delivery, session int) error {
 			return Write(ctx, tx, nil, []Tuple{deliveryTo(comment, sessions[session], commented+100+int64(delivery))})
 		}

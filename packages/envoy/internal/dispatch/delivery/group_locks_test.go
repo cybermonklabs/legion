@@ -23,7 +23,6 @@ import (
 func TestTwoWritesThatChangeTheSameMergeGroupsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const repo = "octo-org/octo-repo"
-	// The commit of the group behind sorts before that of the front, and one read of the queue stored both.
 	landed, front, behind, formedAgain := sha("1"), sha("9"), sha("2"), sha("5")
 	rig := func(t *testing.T, commits []string) *itemProtectionRig {
 		t.Helper()
@@ -85,7 +84,6 @@ func TestTwoWritesThatChangeTheSameMergeGroupsDoNotDeadlock(t *testing.T) {
 			}}
 		}
 	}
-	// Each push moves its pull request to an issue of its own. Two that name one issue would meet at its lock, before the groups.
 	push := func(name string, number, issue int, replaced, commit string) writer {
 		return func(r *itemProtectionRig) crossingWriter {
 			return crossingWriter{name, func(ctx context.Context, pool *store.Pool) error {
@@ -142,7 +140,6 @@ func TestTwoWritesThatChangeTheSameMergeGroupsDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// commitChecks has the CI intake store the check run of each commit in one batch, whose first message is seq.
 func commitChecks(ctx context.Context, pool *store.Pool, seq uint64, status, conclusion string, commits ...string) error {
 	const epoch = 1
 	var raws []cievents.Raw
@@ -169,8 +166,6 @@ func commitChecks(ctx context.Context, pool *store.Pool, seq uint64, status, con
 	return nil
 }
 
-// crossBehindALock holds the lock that the statement held takes until the first write waits for it, and then until the
-// second write waits for the first. It answers whether the second one did.
 func crossBehindALock(t *testing.T, pool *store.Pool, held string, first, second crossingWriter) bool {
 	t.Helper()
 	ctx := testwait.Context(t)

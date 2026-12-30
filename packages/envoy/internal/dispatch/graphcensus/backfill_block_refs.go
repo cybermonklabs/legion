@@ -116,9 +116,6 @@ const blockRefBatchTries = 5
 
 var blockRefBatchBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: time.Second}
 
-// retryBlockRefBatch tries a batch that deadlocked again. A batch locks what its references name before it takes them, and
-// a change of such an item's keys waits there. An item that is created only now has no row to lock, and its creation gives
-// its keys to the references that already name it in no order, so a batch can still deadlock with a creation.
 func retryBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {
 	for try := 1; ; try++ {
 		written, err := writeBlockRefBatch(ctx, database, batch)
@@ -199,7 +196,6 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 	return int64(len(held)), nil
 }
 
-// lockBlockRefSources locks what the batch's references and their tuples name, before the batch takes a reference.
 func lockBlockRefSources(ctx context.Context, tx pgx.Tx, batch []blockRefRow) error {
 	var inputs store.GraphSourceLockInputs
 	for _, row := range batch {

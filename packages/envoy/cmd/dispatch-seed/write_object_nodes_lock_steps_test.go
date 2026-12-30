@@ -150,7 +150,6 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	if _, err := tuples.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
 		t.Fatalf("hold the writes of graph_tuples: %v", err)
 	}
-	// A node's stamp locks its item's row for key share. A share lock lets that pass and holds each write of the table.
 	rows := &lockstep.Hold{
 		Name: "the writes of " + batch.table, Step: lockstep.StepProjection, Taken: true, Names: upper,
 		Statement: batch.firstRow,

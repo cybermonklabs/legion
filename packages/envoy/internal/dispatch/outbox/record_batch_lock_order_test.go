@@ -204,8 +204,6 @@ func TestARecordThatHoldsASessionLetsACommentByItThrough(t *testing.T) {
 
 const reachedSession = "019a1c0a-8888-7000-8000-000000000001"
 
-// sessionRecord is a batch of two published events: a comment that reached a session, and a person's mark on the agent of
-// the same session.
 type sessionRecord struct {
 	database *store.Store
 	broker   *events.Broker

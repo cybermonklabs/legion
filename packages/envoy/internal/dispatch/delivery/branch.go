@@ -399,9 +399,6 @@ const recordBranchCommit = `
 		where not branch_commits.on_branch or excluded.on_branch
 	`
 
-// recordBranchTip records the commit that a repository's default branch ends at. merge_window_repositories holds the newest
-// one alone, and passes nothing on: by this row the merge groups that stand on the commit learn that it has landed, and it
-// stays known once the branch has moved on.
 const recordBranchTip = `
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
 		select lower(repo), default_branch, $3, true, clock_timestamp() from merge_window_repositories where repo = $1 and default_branch = $2

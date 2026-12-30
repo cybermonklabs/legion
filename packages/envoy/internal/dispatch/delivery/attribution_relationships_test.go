@@ -117,7 +117,6 @@ func TestDeliveryPullRequestKeyFailureRollsBackAttribution(t *testing.T) {
 	if err := UpsertPullRequest(ctx, pool, pr); err != nil {
 		t.Fatal(err)
 	}
-	// The stamp sets the array in a before trigger, which a column list on this trigger would not see.
 	if _, err := pool.Exec(ctx, `create function refuse_relationship_key() returns trigger language plpgsql as $$
 		begin raise exception 'relationship key refused'; end $$;
 		create trigger refuse_relationship_key after update on delivery_changes

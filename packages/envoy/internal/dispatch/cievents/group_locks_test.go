@@ -65,10 +65,8 @@ func TestABatchLocksMergeGroupsInTheOrderOfTheirWriters(t *testing.T) {
 	for _, row := range []struct {
 		name, groups string
 	}{
-		// The last one was stored first and its commit sorts first, so neither tells the order.
 		{"a commit lands, which changes the group behind it and then the one behind that", `
 			($1, $2, '', 'landed', now()), ($1, $3, '', $2, now() - interval '1 minute')`},
-		// The new group has nothing in front of it, and the old one stands on the group that failed.
 		{"a pull request with a group in the old queue and one in the queue formed after a failure", `
 			($1, $4, '', 'landed', now() - interval '3 minutes'), ($1, $2, '', $4, now() - interval '2 minutes'), ($1, $3, '', 'landed', now())`},
 	} {

@@ -32,9 +32,6 @@ const (
 	RowSecurityOpen RowSecurityClass = "open"
 )
 
-// EveryProjectTarget and NobodyTarget are reserved targets, which no project's key can be (projects_key_check) and no
-// viewer may name (Prepare). A row with the first is for a reader who sees every project. Once anything is private,
-// nobody reads a row with the second.
 const (
 	EveryProjectTarget = "*"
 	NobodyTarget       = "!"

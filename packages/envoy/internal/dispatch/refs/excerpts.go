@@ -495,7 +495,6 @@ func LockReferenceTargets(ctx context.Context, tx pgx.Tx, documents ...string) e
 	return store.LockGraphSources(ctx, tx, inputs)
 }
 
-// staleExcerptsBatch keeps a batch short: a save of any of its documents waits until the batch commits.
 const staleExcerptsBatch = 25
 
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"

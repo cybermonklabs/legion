@@ -80,8 +80,6 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			byKind[d.msg.Kind] = append(byKind[d.msg.Kind], d.msg)
 		}
 	}
-	// Stamps and landing pass keys from workflow runs to checks, suites, statuses and jobs.
-	// A batch must take the whole set in that order before its first write.
 	for _, kind := range batchLockKinds(byKind) {
 		for _, handler := range registry.Handlers(kind) {
 			if handler.Lock == nil {

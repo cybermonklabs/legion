@@ -282,7 +282,6 @@ func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatemen
 		sql := strings.Join(words, " ")
 		switch strings.ToLower(words[0]) {
 		case "select", "with":
-			// It reads no row, and the bound that it puts back stands in the pass's own transaction alone.
 			if statement.SQL == store.RestoreStatementTimeout {
 				continue
 			}

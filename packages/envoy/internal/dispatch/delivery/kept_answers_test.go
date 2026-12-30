@@ -75,7 +75,6 @@ func TestAReadKeepsNoAnswerThatItWouldWaitFor(t *testing.T) {
 	})
 }
 
-// holdHeadWrite leaves the first write of a head open. The function that it returns takes the write back.
 func holdHeadWrite(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, commit string) func() {
 	t.Helper()
 	tx, err := pool.Begin(ctx)

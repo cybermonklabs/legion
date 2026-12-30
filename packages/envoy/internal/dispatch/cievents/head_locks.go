@@ -97,8 +97,6 @@ const ciCommits = `with named as materialized (
 	)
 	`
 
-// batchCommitsLock takes the lock on each commit of a batch, as the stamps of its rows do. A first head of a commit takes
-// that lock alone and then changes every stored row of the commit, so it comes before the first row.
 var batchCommitsLock = ciCommits + fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, named.key) from (
 		select distinct %s as key from commits order by key
 	) named`, store.ValueLockNamespace, store.ValueLockKey("pull_request_item_heads", "head_sha"))

@@ -18,7 +18,6 @@ func TestABatchAndAPushOfTheSameTwoCommitsDoNotDeadlock(t *testing.T) {
 		repo   = "octo-org/octo-repo"
 		number = 5
 	)
-	// The push replaces a commit that no write has stored yet.
 	const replaced, pushed = formerCommit, pushedCommit
 	for _, batchFirst := range []bool{true, false} {
 		for _, commits := range [][]string{{replaced, pushed}, {pushed, replaced}} {
@@ -37,7 +36,6 @@ func TestABatchAndAPushOfTheSameTwoCommitsDoNotDeadlock(t *testing.T) {
 				batch := crossingWriter{"the batch", func(ctx context.Context, pool *store.Pool) error {
 					return commitChecks(ctx, pool, 1, "completed", "success", commits...)
 				}}
-				// Each is held after it wrote about one commit and before it writes about the other.
 				if batchFirst {
 					runCrossing(t, pool, batch, func(sql string, args []any) bool {
 						return strings.Contains(sql, "insert into ci_check_runs (") && slices.Contains(args, any(commits[1]))
@@ -88,7 +86,6 @@ func TestABatchAndTheSettlementOfTheSameTwoCommitsDoNotDeadlock(t *testing.T) {
 			if !crossBehindALock(t, pool, fmt.Sprintf(`select 1 from ci_check_runs where head_sha = '%s' for update`, commits[1]), settles, batch) {
 				t.Fatal("the batch ended before the settlement, so the two did not cross")
 			}
-			// Nobody has read the words of this head, so a row about it is for a reader of every project.
 			want := []string{store.EveryProjectTarget, deliveryProject}
 			for _, commit := range commits {
 				var conclusion string

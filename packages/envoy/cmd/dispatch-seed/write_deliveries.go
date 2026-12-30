@@ -461,7 +461,6 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	if project != nil {
 		ask.AnchorArtifact = &model.AskAnchorArtifact{Project: *project, Slug: *slug, Name: *name, Primary: *primary}
 	}
-	// events.OpenedEventIDs calls a function that an older schema lacks.
 	if err := tx.QueryRow(ctx, `
 		select min(e.id) from events e
 		where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.payload->>'id' = $1

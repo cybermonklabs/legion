@@ -207,15 +207,10 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 }
 
 const (
-	// giveUpOnLock ends a statement of its transaction that has to wait for a lock. The least lock_timeout says so for every
-	// kind of lock, a row's included, and 0 would wait without end.
 	giveUpOnLock = `set local lock_timeout = '1ms'`
-	// waitForLocks ends giveUpOnLock before the commit, which takes one lock of the whole server for its notifications.
 	waitForLocks = `set local lock_timeout to default`
 )
 
-// keepAnswer stores what GitHub answered a read, unless another transaction holds a lock that the row needs, as the write of
-// a head holds its commit. A read waits for no writer: the next one asks GitHub again.
 func keepAnswer(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
 	return writeDiscovery(ctx, pool, func(b *store.WriteBatch) {
 		b.Queue("", giveUpOnLock)

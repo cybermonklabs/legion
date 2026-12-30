@@ -20,9 +20,6 @@ import (
 
 const keyedPullRequest = 3301
 
-// rowsAboutPullRequest stores a row in each table that takes the source rule, about pull request <number> of
-// acme/gadgets or about its head <commit>. A merge group has a commit of its own, <queued>, and so has a batch, <staged>.
-// Issue GDGT-48 is where each event of an issue stands.
 const rowsAboutPullRequest = `
 insert into delivery_pull_requests (repo, number, title, url, author, issue_key) values ('acme/gadgets', <number>, 'x', 'x', 'x', 'GDGT-48') on conflict do nothing;
 insert into ci_check_maps (repo, commit_sha, blob_sha, apps) values ('acme/gadgets', '<commit>', 'x', '{}');
@@ -115,10 +112,8 @@ func sourceRuledTables() []string {
 	})
 }
 
-// movedToProject is an issue of another project than GDGT, in the repository of the pull request, which lets a link choose it.
 const movedToProject = "NEXT-1"
 
-// staleKeys counts, by table, the rows whose stored keys are not those that their sources give them.
 func staleKeys(t *testing.T, ctx context.Context, pool *store.Pool) map[string]int {
 	t.Helper()
 	stale := map[string]int{}
@@ -144,7 +139,6 @@ func staleKeys(t *testing.T, ctx context.Context, pool *store.Pool) map[string]i
 	return stale
 }
 
-// tablesWithout are the tables with pull requests as sources whose rows all stand outside project.
 func tablesWithout(t *testing.T, ctx context.Context, pool *store.Pool, project string) []string {
 	t.Helper()
 	var without []string
@@ -170,8 +164,6 @@ func (m *everyMove) linkMoves(to string) {
 	}
 }
 
-// keyWrites are the writes that change whose pull request it is. Each finds the pull request linked by GDGT-48, with a
-// merged row where merged says so, and leaves to among the issues that claim it.
 var keyWrites = []struct {
 	name   string
 	merged bool
@@ -306,7 +298,6 @@ func TestEachWriteOfAPullRequestStampsEveryRowAboutIt(t *testing.T) {
 	})
 }
 
-// emptyStoredKeys leaves the rows about pull requests as the release before stored them.
 func emptyStoredKeys(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	const claims = "item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null"
@@ -351,7 +342,6 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
 		if _, err := tx.Exec(m.ctx, change, args...); err != nil {
 			t.Fatal(err)
 		}
-		// PostgreSQL counts here too what the connection's last transaction did, until it has flushed that.
 		if _, err := tx.Exec(m.ctx, `select pg_stat_force_next_flush()`); err != nil {
 			t.Fatal(err)
 		}
@@ -374,11 +364,6 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
 	}
 }
 
-// A row about a pull request reads its item or its commit alone. So a statement stamps it once, whatever else of the pull
-// request changes with it. Only a row with several sources that change is stamped once for each: by number, by commit, and
-// through the batch, the run (stored in two tables) and the merge group that change with the pull request.
-// stampsOf counts the updates of each table that the session has not reported yet. PostgreSQL reports at most once a second,
-// so the count can hold those of earlier transactions.
 func stampsOf(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]int {
 	t.Helper()
 	rows, err := tx.Query(ctx, `select relname, n_tup_upd from pg_stat_xact_user_tables where schemaname = 'public'`)
@@ -406,7 +391,6 @@ func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
 			_, err := tx.Exec(m.ctx, `update pull_request_heads set issue_key = $1 where repo = $2 and number = $3`, movedToProject, gadgetsRepo, keyedPullRequest)
 			return err
 		}, map[string]int{"deploys": 2, "merge_bot_merges": 2, "merge_bot_run_causes": 2, "merge_bot_staging_cancels": 3}, true},
-		// No row is about the pushed commit yet, and the rows about the replaced one keep their keys.
 		{"a push that moves nothing", func(tx pgx.Tx) error {
 			_, err := tx.Exec(m.ctx, `with replaced as (
 					insert into pull_request_former_heads (repo, number, head_sha, event_at)

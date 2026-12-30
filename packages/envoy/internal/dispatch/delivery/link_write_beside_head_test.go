@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// valueLockOnLinkReads gives the link reads a stamp's lock on the number of their pull request, which its first item takes alone.
 const valueLockOnLinkReads = `create function public.link_reads_take_the_lock() returns trigger language plpgsql as $$ begin
 		perform pg_advisory_xact_lock_shared(1397052244, hashtext('pull_request_items ' || new.repo || '#' || new.number));
 		return new;

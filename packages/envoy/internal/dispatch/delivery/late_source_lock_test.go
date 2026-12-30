@@ -15,10 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// newPullRequest has no item and no stored row yet.
 const newPullRequest = 3401
 
-// storingNewPullRequest store newPullRequest for the first time, under a title. Each settles the item in its own transaction.
 func storingNewPullRequest(title string) []crossingWriter {
 	var writes []crossingWriter
 	for _, write := range []struct{ name, statement string }{
@@ -46,7 +44,6 @@ func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
 		rows := storingRows(newPullRequest, pushedCommit)
 		for _, order := range [][2]crossingWriter{{rows, write}, {write, rows}} {
 			for _, locked := range []bool{true, false} {
-				// The log of the delivery changes has one writer at a time, which orders these two without the lock.
 				if !locked && order[1].name == "delivery_pull_requests" {
 					continue
 				}
@@ -72,7 +69,6 @@ func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
 
 const hiddenIssueKey = "HIDE-7"
 
-// creatingIssue makes hiddenIssueKey, and its project if none has it yet.
 var creatingIssue = crossingWriter{"the issue", func(ctx context.Context, pool *store.Pool) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee, owner, visibility)
@@ -125,7 +121,6 @@ func TestAPullRequestAndTheIssueThatItNamesAgree(t *testing.T) {
 
 func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 	t.Parallel()
-	// wordsRead are the words of the head as a whole read leaves them, with %s among the keys of the body's trailers.
 	const wordsRead = `update pull_request_items set own_inputs = jsonb_build_object('version', %d, 'head_sha', h.head_sha, 'base_ref', h.base_ref,
 			'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest, 'url', 'x', 'inputs',
 			'{"TitleKeys":[],"CitedIssues":[],"BranchKeys":[],"CommitKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[],"HeadRepo":"acme/gadgets","BodyTrailerKeys":[%s]}'::jsonb)
@@ -253,7 +248,6 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					// Only an issue of the pull request's repository claims it through an address.
 					if _, err := database.Pool.Exec(ctx, `update issues set repo = $1`, gadgetsRepo); err != nil {
 						t.Fatal(err)
 					}

@@ -969,8 +969,6 @@ func followHeadIssue(ctx context.Context, tx pgx.Tx, head PullRequestHead) error
 	return tx.SendBatch(ctx, batch).Close()
 }
 
-// headIssueBefore locks the head row and reads its issue. queueNext, where it is given, takes the locks that come after
-// that row in the same round trip.
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int, queueNext func(*pgx.Batch)) (*string, bool, error) {
 	var issue *string
 	stored := true

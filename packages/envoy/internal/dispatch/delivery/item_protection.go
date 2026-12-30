@@ -189,8 +189,6 @@ const itemRepositoryNames = `repository_identities as materialized (` + store.Re
 		where asked.name = $1
 	)`
 
-// itemHeadRecords is each commit that the item of a pull request holds, and each that a mark still owes it. A write that
-// does not settle its item leaves the commit in the mark alone.
 const itemHeadRecords = `(
 			select repo, number, head_sha, head_ref, read_via from pull_request_item_heads
 			union all
@@ -233,8 +231,6 @@ const itemBranchQuery = `
 	)
 	select repo, number from heading`
 
-// readItemUses classifies pulls, each by the name that pull_request_items holds, with the encoded response-only evidence
-// of HeadAnswers.itemArgs where there is any.
 func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, projects []string, everyProject, open bool, evidence []byte) ([]PullRequestItemUse, error) {
 	if len(pulls) == 0 {
 		return nil, nil

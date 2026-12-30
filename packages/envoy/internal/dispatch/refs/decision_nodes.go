@@ -97,8 +97,6 @@ type heldTie struct {
 	asserted     bool
 }
 
-// decider is whom a decision's tie points at, and the actor they decided as where that is known: a reader sees the tie by the
-// project of that actor's credential, and the version that states the tie can have another first author.
 type decider struct {
 	target Target
 	actor  *model.Actor

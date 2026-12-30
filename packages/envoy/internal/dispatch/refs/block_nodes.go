@@ -624,8 +624,6 @@ func (b BlockIndexing) appendReferenceSourceLocks(inputs *store.GraphSourceLockI
 	return nil
 }
 
-// queueBlockRefs deletes the links the version dropped and proposes to its insert only the ones that do not stand with
-// the same types (unheldReference says why, and why both compare with `not in`).
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	var inputs store.GraphSourceLockInputs
 	if err := b.appendReferenceSourceLocks(&inputs); err != nil {

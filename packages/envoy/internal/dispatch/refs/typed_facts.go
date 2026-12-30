@@ -111,8 +111,6 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 	return nil
 }
 
-// decide names who made the decision id. An actor that is not the decider signed the tie as the first author of a version,
-// which says nothing of the project the decider worked for.
 func (f *TypedFacts) decide(id string, by Target, actor *model.Actor) {
 	if actor != nil {
 		if kind, author, _ := graphstore.AuthorOf(*actor); by != (Target{Kind: kind, ID: author}) {

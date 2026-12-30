@@ -13,18 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// foundByCommitAlone are the tables whose rows find their pull requests by a commit alone. A deploy also has its run, and a
-// merge group the number in its branch.
 var foundByCommitAlone = []string{
 	"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites", "ci_commit_statuses",
 	"ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads",
 }
 
-// needsHead is each table whose foreign key keeps its row from being stored before the head of its pull request.
 var needsHead = []string{"pull_request_former_heads", "merge_bot_pull_request_claims"}
 
-// storingRows stores a row in each table about a pull request and a commit, in one transaction. It leaves out the rows
-// that would themselves tell an item of either, and those of needsHead.
 func storingRows(number int, commit string) crossingWriter {
 	return crossingWriter{"the rows", func(ctx context.Context, pool *store.Pool) error {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -41,7 +36,6 @@ func storingRows(number int, commit string) crossingWriter {
 	}}
 }
 
-// withoutRows empties each table that takes the source rule and holds no pull request itself, and is their names.
 func (m *everyMove) withoutRows() []string {
 	m.t.Helper()
 	sources := []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads", "delivery_pull_requests"}

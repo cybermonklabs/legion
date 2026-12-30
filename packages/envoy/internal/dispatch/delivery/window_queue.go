@@ -226,8 +226,6 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			return read, err
 		}
 	}
-	// A group that has ended stays. The rows of the group behind it and its own CI rows take their pull requests from it, and a
-	// run asked for again writes such rows at any later time. Without it they could show those of a hidden project.
 	if everyHead {
 		const left = `repo = $1 and destroyed_at is null and not (head_sha = any($2::text[])) and received_at < $3::timestamptz - interval '1 hour'`
 		if err := store.ExecLockWait(ctx, tx, `select 1 from `+store.MergeGroupsFromTheFront(`(select repo, head_sha from merge_window_merge_groups where `+left+`)`)+` c

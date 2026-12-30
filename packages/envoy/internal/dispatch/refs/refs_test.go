@@ -860,7 +860,6 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 	}
 }
 
-// citingTexts is a document and a comment whose paragraphs each cite one issue.
 type citingTexts struct {
 	tx                pgx.Tx
 	document, comment string
@@ -883,8 +882,6 @@ func createCitingTexts(t *testing.T, tx pgx.Tx, issue string) citingTexts {
 	return citingTexts{tx: tx, document: document, comment: createReferenceComment(t, tx, issue)}
 }
 
-// save writes a version of both texts, whose paragraph b<n> cites the issue of the nth number, and hands each of its
-// four writes to write by name.
 func (c citingTexts) save(t *testing.T, version int, issues []int, write func(name string, queue func() error)) {
 	t.Helper()
 	ctx, origins := context.Background(), text.NewOrigins("https://dispatch.example")
@@ -955,7 +952,6 @@ func numbersTo(count int) []int {
 	return numbers
 }
 
-// interceptedBatches hands each batch to before and then sends it.
 type interceptedBatches struct {
 	pgx.Tx
 	before func(*pgx.Batch)
@@ -1083,8 +1079,6 @@ func TestATextThatDropsItsLinksHoldsNone(t *testing.T) {
 	}
 }
 
-// rowsReadBySeventhRun is the number of rows that the plan nodes of statement's seventh run on tx's connection read. By
-// then Postgres has chosen between the generic plan of a prepared statement and a plan for its arguments.
 func rowsReadBySeventhRun(t *testing.T, tx pgx.Tx, statement string, args []any) (read float64) {
 	t.Helper()
 	ctx := context.Background()
@@ -1185,7 +1179,6 @@ func TestTheSeventhEditOnAConnectionComparesNoPairs(t *testing.T) {
 	createCitedIssues(t, tx, cited+1)
 	texts := createCitingTexts(t, tx, "CORE-1")
 	texts.save(t, 1, numbersTo(cited), written(t))
-	// Most texts hold one link, which is what a generic plan expects of the text it reads.
 	for _, statement := range []string{
 		`set local session_replication_role = replica`,
 		`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)

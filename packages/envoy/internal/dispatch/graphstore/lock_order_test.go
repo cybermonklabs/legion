@@ -598,8 +598,6 @@ func runningStatement(t *testing.T, ctx context.Context, database *store.Store, 
 	return strings.ToLower(whitespaceRun.ReplaceAllString(query, " "))
 }
 
-// tablesLocked names each table backend pid holds a lock on, and once more as "<table> written" where the lock is one
-// that a write of its rows takes: a source of a later step's rows is locked for key share before the node rows.
 func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid uint32) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `

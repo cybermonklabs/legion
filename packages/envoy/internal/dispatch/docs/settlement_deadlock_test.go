@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deadlockTheNextLinkWrite ends the next statement that writes a document's links as Postgres ends a deadlock. The count of
-// tries is a sequence, which a rollback leaves as it is.
 func deadlockTheNextLinkWrite(t *testing.T, ctx context.Context, database *store.Store) (tries func() int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `

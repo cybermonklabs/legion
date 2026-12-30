@@ -53,8 +53,6 @@ func newLockedRig(t *testing.T, state lockedState) *lockedRig {
 	return r
 }
 
-// lockedWrite is a write about the pull request. While between is locked, the write has taken one of its locks and waits
-// for the next.
 type lockedWrite struct {
 	name, between string
 	run           func(context.Context, *lockedRig, *store.Pool) error
@@ -107,7 +105,6 @@ func deliveryOf(number int, issue string) func(context.Context, *lockedRig, *sto
 	}
 }
 
-// keys is what each stored row about the pull request belongs to.
 func (r *lockedRig) keys(t *testing.T) string {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `
@@ -210,7 +207,6 @@ func TestADeliveryAndTheRunsOfItsMergeGroupsDoNotDeadlock(t *testing.T) {
 			return UpsertRun(ctx, pool, runOf(r, run+1))
 		}}
 		others := []lockedWrite{jobs, first}
-		// A delivery changes no key of the group on its landed commit, so it reaches no run of that group and does not meet its jobs.
 		if !joined.has {
 			others = []lockedWrite{first}
 		}
@@ -385,7 +381,6 @@ func TestADeployRecorderAndTheWritesAboutItsRunsDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const completedLast, completedFirst = int64(401), int64(402)
 	pushed := strings.Repeat("e", 40)
-	// A run names the pull request by its number, or has one of its two commits.
 	deployRun := func(r *lockedRig, id int64, named bool) DeliveryRun {
 		done := firstSourceMerged.Add(time.Duration(500-id) * time.Minute)
 		commits := map[int64]string{completedLast: r.stored.HeadSHA, completedFirst: pushed}

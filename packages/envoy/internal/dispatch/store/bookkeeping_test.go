@@ -126,8 +126,6 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 	}
 }
 
-// databaseFunctions gives the class of each function of public as db holds it, whoever made it. A function that writes
-// bookkeeping tables alone keeps the class Bookkeeping.
 func databaseFunctions(t *testing.T, db *Store) map[string]sqlclass.Class {
 	t.Helper()
 	var definitions string

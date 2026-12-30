@@ -160,7 +160,6 @@ func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan e
 	return uint32(pid), done
 }
 
-// seedLockWrites leaves RowShareLock out: a node's stamp locks its item's row for key share before the item is written.
 func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

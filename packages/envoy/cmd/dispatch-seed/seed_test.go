@@ -108,8 +108,6 @@ const dropBeforeSearchTable = `
 	              document_search_items_queue, artifact_versions_search_items_queue cascade;
 	drop table search_items_queue, search_items`
 
-// seedDoesWithout are names that the schema before the version form lacks and that no seed of it needs: the seed reads
-// the catalogue and sends that schema another statement, and it makes each project's meaning_vectors_p_ partition itself.
 var seedDoesWithout = []string{
 	"artifact_version_forms", "artifact_version_search", "artifact_version_text", "artifact_versions_copied",
 	"dispatch_lock_graph_inputs", "meaning_vectors_p_",

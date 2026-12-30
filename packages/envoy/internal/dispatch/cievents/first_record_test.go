@@ -69,7 +69,6 @@ func TestTheFirstRecordOfAHeadAndABatchOfItsRowsDoNotDeadlock(t *testing.T) {
 func crossWithTheFirstRecord(t *testing.T, kind ciRowKind, inserts, ordered bool) {
 	t.Helper()
 	w, ctx, sha := newWorld(t), testwait.Context(t), headSHA(1)
-	// The second row stands first in the table, so a write that takes no order reaches it first.
 	applyEach(t, w.pool, kind.message(t, 2, sha, 2), kind.message(t, 1, sha, 1))
 	messages := []Message{kind.message(t, 1, sha, 11), kind.message(t, 2, sha, 12)}
 	if inserts {
