@@ -67,10 +67,17 @@ func only(t *testing.T, files map[string]string) *host {
 // run does both edits, each in a project of its own, beside each other and beside other tests.
 func (d doubt) run(t *testing.T) {
 	t.Parallel()
-	for _, way := range []struct {
+	type way struct {
 		name string
 		edit func(*host)
-	}{{"sees", d.sees}, {"misses", d.miss}} {
+	}
+	ways, most := []way{{"sees", d.sees}, {"misses", d.miss}}, 6
+	if d.alone == failsAlone {
+		// No edit is needed. A record can be behind a keep from the second round on, and an answer of the plug-in that the
+		// engine kept, from the third.
+		ways, most = []way{{"fails", nil}}, 3
+	}
+	for _, way := range ways {
 		t.Run(way.name, func(t *testing.T) {
 			t.Parallel()
 			h := only(t, d.files)
@@ -94,7 +101,7 @@ func (d doubt) run(t *testing.T) {
 				}
 			}
 			held, rounds := false, 0
-			for ; !held && rounds < 6; rounds++ {
+			for ; !held && rounds < most; rounds++ {
 				held = settled()
 			}
 			if d.alone == failsAlone {
@@ -269,8 +276,6 @@ func TestDoubtASwitchThatAnotherTestTurnsOn(t *testing.T) {
 		},
 		alone: failsAlone,
 		test:  "TestSecond",
-		sees:  editing("on.go", "on = true", "on = false"),
-		miss:  editing("on_test.go", "{ Enable() }", "{}"),
 	}.run(t)
 }
 
@@ -311,8 +316,6 @@ func TestDoubtTheEnvironmentThatAnotherTestSets(t *testing.T) {
 		},
 		alone: failsAlone,
 		test:  "TestSecond",
-		sees:  editing("mode.go", "return os", "return \"not \" + os"),
-		miss:  editing("mode.go", "\"one\"", "\"two\""),
 	}.run(t)
 }
 
@@ -325,8 +328,6 @@ func TestDoubtAStateOfTheStandardLibraryThatAnotherTestSets(t *testing.T) {
 		},
 		alone: failsAlone,
 		test:  "TestSecond",
-		sees:  editing("prefix.go", "return log", "return \"not \" + log"),
-		miss:  editing("prefix.go", "\"one\"", "\"two\""),
 	}.run(t)
 }
 
@@ -340,8 +341,6 @@ func TestDoubtTheDirectoryThatAnotherTestChangesTo(t *testing.T) {
 		},
 		alone: failsAlone,
 		test:  "TestSecond",
-		sees:  writing("a/x.txt", "other"),
-		miss:  editing("dir.go", "os.Chdir(\"a\")", "os.Chdir(\"b\")"),
 	}.run(t)
 }
 
@@ -355,8 +354,6 @@ func TestDoubtATemporaryFileThatAnotherTestWrites(t *testing.T) {
 		},
 		alone: failsAlone,
 		test:  "TestSecond",
-		sees:  editing("temp.go", "return string(data)", "return \"not \" + string(data)"),
-		miss:  editing("temp.go", "[]byte(\"one\")", "[]byte(\"two\")"),
 	}.run(t)
 }
 
