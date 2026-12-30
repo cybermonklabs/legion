@@ -162,12 +162,8 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			handler(w, r)
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
 		viewed := r
-		if err := s.projectScopeRefusal(r.Context(), q, tie, caller.Credential, func(context.Context) (model.Viewer, error) {
+		if err := s.projectScopeRefusal(r.Context(), s.Database(), tie, caller.Credential, func(context.Context) (model.Viewer, error) {
 			viewed = core.RequestWithViewer(viewed, caller)
 			return s.RequestViewer(viewed.Context())
 		}, &mounted, r); err != nil {

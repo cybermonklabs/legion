@@ -68,42 +68,52 @@ type refsCensusClient struct {
 	limiter *rate.Limiter
 }
 
-const refsCensusUsage = "usage: loadgen refs-census ordinary --draws FILE [--n 2000] --dispatch URL --token-file FILE --out FILE [--rate 2]\n" +
-	"       loadgen refs-census largest --candidates FILE --dispatch URL --token-file FILE --out FILE [--rate 2]\n"
+const refsCensusSynopsis = "ordinary --draws FILE [--n 2000] --dispatch URL --token-file FILE --out FILE [--rate 2]\n" +
+	"       loadgen refs-census largest --candidates FILE --dispatch URL --token-file FILE --out FILE [--rate 2]"
+
+const refsCensusHelp = `ordinary samples the inbound-reference counts of --n nodes. Each line of --draws is
+"<kind><TAB><live row count><TAB><dispatch:// address>", with the kind's total repeated on each of its
+lines, in the order of the MD5 of the database row's id, for every kind with live rows. Each kind
+gets its share of --n; a 400 or 404 takes the kind's next draw. --out holds the sample count, the
+count with no edges, percentiles and the maximum; <out>.report.json the reader and the attempts by
+kind and status.
+
+largest finds the twenty nodes with the most inbound references. --candidates starts with
+"# unlisted_upper_bound<TAB><bound>", then holds "<upper bound><TAB><dispatch:// address>" lines, whose
+bounds apply to the route's full inbound edge counts. It reads in descending bound order until the
+twentieth total proves the rest smaller, and fails where the bounds do not prove it. --out holds the
+twenty; <out>.addresses.json their addresses.
+
+Both make one request at a time and retry a 5xx or a transport failure up to three times; one that
+still fails leaves the census incomplete. Never commit the inputs or <out>.*.json: they hold
+addresses or the reader's identity.`
 
 func runRefsCensus(args []string) (err error) {
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprint(os.Stderr, refsCensusUsage)
-		return nil
+	var mode string
+	if len(args) > 0 && (args[0] == "ordinary" || args[0] == "largest") {
+		mode, args = args[0], args[1:]
 	}
-	if len(args) == 0 || (args[0] != "ordinary" && args[0] != "largest") {
-		return errors.New(strings.TrimSpace(refsCensusUsage))
-	}
-	mode := args[0]
-	fs := flag.NewFlagSet("refs-census "+mode, flag.ContinueOnError)
-	fs.Usage = func() { _, _ = fmt.Fprint(fs.Output(), refsCensusUsage) }
+	fs := newCommandFlagSet("refs-census", flag.ContinueOnError)
 	base := fs.String("dispatch", "", "Dispatch base URL")
 	tokenFile := fs.String("token-file", "", "file holding the Dispatch bearer")
 	out := fs.String("out", "", "output JSON file")
 	perSecond := fs.Float64("rate", 2, "maximum requests per second, including retries")
 	var input string
 	var n int
-	if mode == "ordinary" {
-		fs.StringVar(&input, "draws", "", "ordered draws TSV")
-		fs.IntVar(&n, "n", 2000, "number of targets that must answer 200")
-	} else {
-		fs.StringVar(&input, "candidates", "", "candidate bounds TSV")
+	if mode != "largest" {
+		fs.StringVar(&input, "draws", "", "ordinary: ordered draws TSV")
+		fs.IntVar(&n, "n", 2000, "ordinary: number of targets that must answer 200")
+	}
+	if mode != "ordinary" {
+		fs.StringVar(&input, "candidates", "", "largest: candidate bounds TSV")
 	}
 	var removed removedFlag
 	removed.register(fs, "token", "-token-file")
-	if err := parseArgs(fs, args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *base == "" || *tokenFile == "" || *out == "" || input == "" {
-		return errors.New(strings.TrimSpace(refsCensusUsage))
+	if mode == "" || fs.NArg() != 0 || *base == "" || *tokenFile == "" || *out == "" || input == "" {
+		return errors.New("usage: loadgen refs-census " + refsCensusSynopsis)
 	}
 	if *perSecond <= 0 || !finite(*perSecond) || (mode == "ordinary" && n <= 0) {
 		return errors.New("--rate and --n must be positive")
