@@ -354,7 +354,7 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 		{v2, "artifact.restored"},
 	} {
 		appended := apitest.DispatchRequest(t, handler, http.MethodPost, call.path,
-			map[string]any{"type": call.eventType, "payload": map[string]any{"n": 1}}, "alice")
+			map[string]any{"type": call.eventType, "payload": map[string]any{"artifact": map[string]any{"name": "gone.md"}}}, "alice")
 		if appended.Code != http.StatusCreated {
 			t.Fatalf("append %s at %s answered %d %s, want 201", call.eventType, call.path, appended.Code, appended.Body.String())
 		}
@@ -368,9 +368,9 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 		if read.Type != "artifact.removed" && read.Type != "artifact.restored" {
 			continue
 		}
-		var payload struct{ N int }
-		if err := json.Unmarshal(read.Payload, &payload); err != nil || payload.N != 1 {
-			t.Fatalf("the issue's event %s holds %s, want {\"n\":1}", read.Type, read.Payload)
+		var payload model.ArtifactRemovalEventPayload
+		if err := json.Unmarshal(read.Payload, &payload); err != nil || payload.Artifact.Name != "gone.md" {
+			t.Fatalf("the issue's event %s holds %s, want the artifact gone.md", read.Type, read.Payload)
 		}
 		seen[read.Type]++
 	}
@@ -380,14 +380,19 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	for _, refused := range []struct {
 		what, path, eventType, code string
 		status                      int
+		payload                     any
 	}{
-		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", "artifact.removed", "ISSUE_NOT_FOUND", http.StatusNotFound},
-		{"a body with no type", v1, "", "INVALID_BODY", http.StatusBadRequest},
-		{"an unknown type", v2, "test.unknown_type", "INVALID_BODY", http.StatusBadRequest},
+		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", "artifact.removed", "ISSUE_NOT_FOUND", http.StatusNotFound, nil},
+		{"a body with no type", v1, "", "INVALID_BODY", http.StatusBadRequest, nil},
+		{"an unknown type", v2, "test.unknown_type", "INVALID_BODY", http.StatusBadRequest, nil},
+		{"a payload that is not the type's", v1, "artifact.removed", "INVALID_BODY", http.StatusBadRequest, map[string]any{"artifact": "gone.md"}},
 	} {
 		body := map[string]any{}
 		if refused.eventType != "" {
 			body["type"] = refused.eventType
+		}
+		if refused.payload != nil {
+			body["payload"] = refused.payload
 		}
 		answer := apitest.DispatchRequest(t, handler, http.MethodPost, refused.path, body, "alice")
 		code, _ := testserver.RefusalOf(t, answer)
