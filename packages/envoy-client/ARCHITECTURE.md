@@ -118,7 +118,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 An actor carries out what `step` (`role.ts`) says, and `step` joins two parts: the lease (who holds the role) and the hand-over (what the host has of its mail).
 Three parts know nothing of a role, so that session mail can use them as they are.
 The row (`row.ts`) alone decides which item the host gets next and when: 16 open at most, in the order that its caller names, and again 5 seconds after a "not now".
-After a "not now" a role's row gives nothing for those 5 seconds, and a session's row gives what stands before the item that was put off.
+It can pause in two ways after a "not now", one for each kind of mail.
+A role's row gives nothing for those 5 seconds, and a session's row gives what stands before the item that was put off.
 In a session each item waits out the 5 seconds of its own "not now", and no answer to another item makes them longer.
 It then comes again once nothing behind it is open, so the host never has an earlier message start beside a later one that it still has.
 The loop (`actor.ts`) decides nothing: it takes one event at a time, carries out the acts in order, holds one timer and drops the requests that nobody waits for any more.

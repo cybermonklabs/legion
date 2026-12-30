@@ -124,13 +124,21 @@ export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
 
 /** While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. */
 export function idle(before: Pace, now: number): Pace {
-  const { wait, blockedAt } = before;
-  if (wait === undefined || blockedAt !== undefined) return before;
+  const { wait, ...rest } = before;
+  if (wait === undefined) return before;
+  if (rest.blockedAt !== undefined) return rest;
   if (isDue(wait, now)) return {};
   const { until } = wait;
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
+}
+
+/** Something asks again for a call that the service refuses: its silence begins now. */
+export function wanted(before: Pace, now: number): Pace {
+  return before.blockedAt === undefined || before.wait !== undefined
+    ? before
+    : { ...before, wait: { since: now, missingSince: now, tries: 0, until: now } };
 }
 
 /** The service has closed the lane for a time. */

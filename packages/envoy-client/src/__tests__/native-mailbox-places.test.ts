@@ -201,7 +201,7 @@ test("LV7: two tries of a read that named no mailbox bring pages of two, though 
   const two = answer({ ...second, state: one }, [copy(1, "x")], 1, { store: "m2" });
   expect(two).toMatchObject({ kind: "stale", copies: [] });
   const again = wanted(two.state, free);
-  expect(again).toEqual({ after: new Map() });
+  expect(again).toEqual({ why: "mailbox", after: new Map() });
   expect(answer(ask(two.state), [copy(1, "x")], 1, { store: "m2" }).state.store).toBe("m2");
 });
 
@@ -211,7 +211,7 @@ test("LV7: a mailbox that one page named is still asked for after another page h
   const named = answer({ ...first, state: second.state }, [], 0, { store: "m2" }).state;
   const moved = answer({ ...second, state: named }, [copy(1, "x")], 1, { store: "m3" }).state;
   expect(moved.store).toBe("m3");
-  expect(wanted(moved, free)).toEqual({ after: new Map() });
+  expect(wanted(moved, free)).toEqual({ why: "mailbox", after: new Map() });
   for (const store of ["m2", "m3"]) {
     const settled = answer(ask(moved), [], 1, { store }).state;
     expect([settled.store, settled.otherStores]).toEqual([store, undefined]);
@@ -227,7 +227,7 @@ test("LV7: the second try of a read that named no mailbox asks once more for a t
   const third = answer({ ...second, state: moved }, [copy(1, "x")], 1, { store: "m3" });
   expect(third).toMatchObject({ kind: "stale", copies: [] });
   const again = wanted(third.state, free);
-  expect(again).toEqual({ after: new Map() });
+  expect(again).toEqual({ why: "mailbox", after: new Map() });
   expect(answer(ask(third.state), [], 0, { store: "m3" }).state.store).toBe("m3");
   const left = answer({ ...second, state: moved }, [copy(1, "x")], 1, { store: "m1" });
   expect(wanted(left.state, free)).toBeUndefined();
@@ -311,7 +311,7 @@ describe("rule 3: after a recovery one read goes, although nothing is unread", (
     expect(wanted(idle(), free)).toBeUndefined();
     let state = outdateReads(idle());
     const after = new Map([["s", 1n]]);
-    expect(wanted(state, free)).toEqual({ mailbox_id: "m1", after });
+    expect(wanted(state, free)).toEqual({ why: "recovery", mailbox_id: "m1", after });
     state = answer(ask(state), [], 1).state;
     expect(wanted(state, free)).toBeUndefined();
   });
@@ -416,8 +416,10 @@ test("rule 5: a lower answered place is the service's, and no receipt names it a
   expect(standingPlace(complete(state, "m1", true))).toEqual(spot(40));
 });
 
-test("LV7: a page of another mailbox than its read named gives nothing and asks once more", () => {
+test("a page of another mailbox than its read named cannot be read: nothing of it counts", () => {
   const late = answer(ask({ ...ready(), reach: 41n }), [copy(1, "x")], 1, { store: "m2" });
-  expect(late).toMatchObject({ kind: "stale", copies: [] });
-  expect(wanted(late.state, free)).toEqual({ after: new Map() });
+  expect(late).toMatchObject({ kind: "unreadable", copies: [] });
+  const { pages, reads, tries, ...left } = late.state;
+  expect(left).toEqual(expect.objectContaining({ store: "m1", number: spot(40), reach: 41n }));
+  expect(wanted(late.state, free)?.mailbox_id).toBe("m1");
 });

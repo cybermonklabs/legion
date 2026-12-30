@@ -17,7 +17,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
-import { type Mailbox, type ReadCall, type ReceiptCall, TRY_MS } from "./mailbox";
+import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
@@ -78,6 +78,7 @@ export type SessionEvent =
       readonly kind: "live-unreadable";
       readonly mailbox?: { readonly id: string; readonly seq: bigint };
       readonly own: boolean;
+      readonly connection?: number;
     }
   | { readonly kind: "answer"; readonly call: number; readonly answer: SessionAnswer }
   | { readonly kind: "malformed"; readonly call: number }
@@ -164,7 +165,7 @@ export interface Session {
     readonly live: number;
     readonly page: number;
     readonly dropped: number;
-    readonly reads: Readonly<Record<string, number>>;
+    readonly reads: Readonly<Partial<Record<ReadReason, number>>>;
   };
   readonly movedAt?: number;
   readonly hostPause?: number;

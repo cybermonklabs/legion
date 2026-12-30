@@ -64,7 +64,7 @@ describe("rule 2: each word about a mailbox that was left asks for a read that g
     run.names("m2");
     const read = run.asks();
     run.hears(copy(1, "a"), "m1");
-    expect(run.isAnswered(early, [], 0, { mailbox_id: "m3" }).kind).toBe("stale");
+    expect(run.isAnswered(early, [], 0, { mailbox_id: "m3" }).kind).toBe("unreadable");
     expect(run.isAnswered(read, [], 0, { mailbox_id: "m3" }).kind).toBe("page");
     expect(run.isReadDue()).toBe(true);
     run.reads([], 0, { mailbox_id: "m3" });
