@@ -3,6 +3,20 @@
 Read this when you write or review code that decides which `pr.<n>.checks` settlement of one commit is current.
 Use the Legion daemon's implementation as the reference: `CompareAttemptSets`, `ClassifySettlement`, `EffectiveOutcome` and `ApplySettlement` in `packages/daemon/internal/classify` of cybermonklabs/legion.
 
+## Wait for a head
+
+Use the repository spelling from GitHub when calling `legion gh wait-ci`.
+The timeout defaults to 10 minutes and accepts up to 24 hours.
+The Envoy credential can expire first.
+Exit 0 means the checks settled, including failures.
+Exit 3 reports cancelled checks with their settlement.
+Exit 4 means the wait reached its deadline.
+A deadline, an expired credential or a delivery error leaves the result unknown.
+
+`merged: true` means the wait combined events. Read the check results from the response.
+`base_settlement` holds the selected base event's `generation` and `snapshot`.
+The tie break below applies to published events only.
+
 ## What a settlement carries
 
 A later settlement can carry `superseded_settlement: "true"`. An exact copy can arrive. Apply the ordering below either way.
