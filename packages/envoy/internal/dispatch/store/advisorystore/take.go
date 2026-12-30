@@ -333,6 +333,11 @@ func LockProcessRegistry() Take {
 
 func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "", BuildAnnounceKey) }
 
+// TryBuildAnnounceSession tries the announcement publisher's session lock.
+func TryBuildAnnounceSession() Take {
+	return take(&BuildAnnounce, Tried, Session, "", BuildAnnounceKey)
+}
+
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
 
 func LockClickHouseMigration() Take {

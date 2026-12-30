@@ -380,7 +380,7 @@ func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, arti
 	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, false, readCopiedAskSources, oweIssueCopies)
 }
 
-type oweCopySources func(context.Context, pgx.Tx, *blockWriteReads, ...documentAsks) ([]string, error)
+type oweCopySources func(context.Context, pgx.Tx, ...documentAsks) ([]string, error)
 
 func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
 	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
@@ -569,7 +569,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		}
 		reconciled.retracted = append(reconciled.retracted, ask)
 	}
-	reconciled.owedCopies, err = oweCopies(ctx, tx, nil, documentAsks{
+	reconciled.owedCopies, err = oweCopies(ctx, tx, documentAsks{
 		artifactID: artifactID, owner: owner, asks: reconciled.retracted,
 	})
 	if err != nil {

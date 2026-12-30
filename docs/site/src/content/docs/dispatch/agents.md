@@ -232,7 +232,8 @@ Each send gets a row above the broadcast box: `Queued`, `Sending to N…`, `Sent
 draft**, which puts the message and the selection back in the box. Once
 Dispatch has made the broadcast, its row says so at once, and then how its delivery stands:
 `Sent to N agents — delivering to N agents…` while recipients are still being reached, then
-`— delivered`, or `— not delivered to N` when some could not be.
+`Sent to N agents` alone, with `— not delivered to N agents` when some could not be reached. `Sent`
+says that Dispatch handed the message over, not that an agent has read it.
 
 A broadcast is sent the same way as a message to one agent: under one key, tried again until
 Dispatch confirms it, so it is made once however many tries reach Dispatch, and kept through a
@@ -404,6 +405,10 @@ If a different row holds focus, it keeps focus.
   message could not reach the session, it says no answer came, and the row keeps the values the
   session last reported; an answer that arrives later replaces that line. No answer does not mean
   the switch was not applied: if it runs late, the row shows the result.
+- If the session took the switch as a turn and Dispatch stored a failure for it before the send's
+  receipt, the line reads that the message was accepted as a turn and that the attempt failed,
+  with the stored reason where Dispatch holds one, and a later reply of the session replaces that
+  line.
 - While a switch waits for its answer, **Send** is disabled, so your next message from this page
   reaches the session after the switch. The pickers are held and look disabled: they keep focus,
   and the arrow keys still move their choice, but nothing switches until the answer comes; then
@@ -506,6 +511,25 @@ If a different row holds focus, it keeps focus.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
+
+- A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
+  The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.
+  A message kept for a role that no session holds reads **Kept for** that role instead, until one hour after Dispatch tried to deliver it.
+
+- A message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation.
+  The line also goes once the session's stored reply answers the message.
+  The page that sent it shows this line.
+  Another page shows it only while the conversation is live there and the rows it has loaded reach back to a minute before Dispatch stored the message.
+  Those rows count only for an Oh My Pi conversation that has not switched branches, and after `/clear` only the rows written since the clear count.
+  The same rule holds for the page that sent it after a reload, or after you left the conversation for more than 30 seconds.
+  If the session is no longer in the live session list, the line says that Dispatch does not know whether the agent read the message.
+  On the page that sent it, or on a page whose loaded rows count as above, it adds that sending it again may run it twice, with **Send again**.
+  If the session accepted the message and then answered with an error, the line shows that answer.
+  If Dispatch stored a failure for the accepted message before it stored the send's receipt, the live view and the Inbox note read that the message was accepted as a turn and that the attempt failed, with the stored reason where Dispatch holds one, and the message's card reads **Failed** with that reason, or with `delivery failed` where Dispatch holds none.
+  The delivery record does not name who stored that reason, so these lines do not name the session as its author.
+  If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, every page says so, with the same warning and **Send again**.
+  Each of these lines goes while a loaded row of the conversation carries the message, and stays gone in a tab that has shown such a row.
+
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored
