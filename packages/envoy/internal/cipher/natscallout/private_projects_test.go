@@ -12,22 +12,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func dispatchAnswer(machineID string) natsgrant.Permissions {
-	grant := natsgrant.Dispatch(machineID)
+	grant := natsgrant.Dispatch(machineID, natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
 	return grant
 }
 
 func listenerAnswer(machineID string) natsgrant.Permissions {
-	grant := natsgrant.Listener(machineID)
+	grant := natsgrant.Listener(machineID, natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	return grant
 }
 
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
-	grant := natsgrant.WebhookListener(machineID)
+	grant := natsgrant.WebhookListener(machineID, natslayout.StoreAccountWords())
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
 	return grant
 }
@@ -63,9 +64,9 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 		calls      []string
 		reachesAll bool
 	}{
-		{config.NATSDispatch, natsgrant.Dispatch("m"), dispatchAnswer("m"), natsgrant.PrivateProjectsWrite(), true},
-		{config.NATSListener, natsgrant.Listener("m"), listenerAnswer("m"), natsgrant.PrivateProjectsRead(), false},
-		{config.NATSWebhookListener, natsgrant.WebhookListener("m"), webhookListenerAnswer("m"), natsgrant.PrivateProjectsRead(), false},
+		{config.NATSDispatch, natsgrant.Dispatch("m", natslayout.StoreAccountWords()), dispatchAnswer("m"), natsgrant.PrivateProjectsWrite(), true},
+		{config.NATSListener, natsgrant.Listener("m", natslayout.StoreAccountWords()), listenerAnswer("m"), natsgrant.PrivateProjectsRead(), false},
+		{config.NATSWebhookListener, natsgrant.WebhookListener("m", natslayout.StoreAccountWords()), webhookListenerAnswer("m"), natsgrant.PrivateProjectsRead(), false},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			t.Parallel()

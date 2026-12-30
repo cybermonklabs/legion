@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -60,7 +61,7 @@ func grantRules(allow, deny []string) string {
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	seed, public := testnats.User(t)
-	listener := natsgrant.FamilyDeny(natsgrant.Listener("wake-listener"), natsgrant.FamilyGrantListener)
+	listener := natsgrant.FamilyDeny(natsgrant.Listener("wake-listener", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	server, _ := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [
