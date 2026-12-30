@@ -170,7 +170,8 @@ func Example() {
 }
 
 // A look at a package is mostly go commands that wait for files, so the looks that one request needs go beside each other. Here the
-// looks at two packages each wait until the other one has begun. The first look goes alone: it finds out what the others share.
+// looks at two packages each wait until the other one has begun. The first look of all goes alone, since it finds out what the others
+// share, so it is over before.
 func TestPackagesAreLookedAtBesideEachOther(t *testing.T) {
 	goCommand, err := exec.LookPath("go")
 	if err != nil {
@@ -203,7 +204,10 @@ exec '`+goCommand+`' "$@"
 `)
 	p := &plugin{root: root, keep: keep, last: map[string]*analysed{}, looking: map[string]*sync.Mutex{}, analysing: make(chan struct{}, 2)}
 	a := answering{plugin: p, ctx: context.Background(), got: map[string]*analysed{}}
-	if err := a.getAll(names); err != nil {
+	if _, err := a.get(names[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.getAll(names[1:]); err != nil {
 		t.Fatal(err)
 	}
 	if got := slices.Sorted(maps.Keys(a.got)); !slices.Equal(got, names) {

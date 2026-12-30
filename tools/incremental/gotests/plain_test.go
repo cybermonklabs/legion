@@ -198,6 +198,17 @@ func TestWithoutARecordNothingIsAnalysed(t *testing.T) {
 	run("what each test uses changed", true, 4, -1, "ran ran ran ran")
 }
 
+// ends gives how the engine says that each unit ended, without its reasons.
+func ends(lines []string) []string {
+	short := make([]string, len(lines))
+	for i, line := range lines {
+		words := strings.Fields(line)
+		short[i] = strings.TrimSuffix(strings.Join(words[:min(3, len(words))], " "), ":")
+	}
+	slices.Sort(short)
+	return short
+}
+
 // go test says of a package that it does not build, and goes on with the others.
 func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
 	engine := program(t)
@@ -205,9 +216,8 @@ func TestAPackageThatDoesNotBuildFailsAlone(t *testing.T) {
 	h.write("b/p.go", "package b\n\nimport \"example.com/project/step\"\n\nvar text string = step.Size()\n")
 	h.blind = true
 	lines, said, err := h.try("run", engine, t.TempDir())
-	slices.Sort(lines)
 	want := []string{"failed example.com/project/b TestStep", "ran example.com/project/a TestStep", "ran example.com/project/c TestStep"}
-	if err == nil || !slices.Equal(lines, want) {
+	if err == nil || !slices.Equal(ends(lines), want) {
 		t.Errorf("the engine says %q and ends with %v, want %q and a failure\n%s", lines, err, want, said)
 	}
 	if got := strings.Count(said, "cannot use step.Size()"); got != 1 {
@@ -223,7 +233,8 @@ func TestNoTestIsKeptWhereNobodyKnowsWhatIsInTheBinary(t *testing.T) {
 	run := func(what string, want ...string) {
 		t.Helper()
 		lines, said, err := h.try("run", engine, store)
-		if err != nil || !slices.Equal(lines, want) {
+		slices.Sort(want)
+		if err != nil || !slices.Equal(ends(lines), want) {
 			t.Errorf("%s: the engine says %q and ends with %v, want %q\n%s", what, lines, err, want, said)
 		}
 	}

@@ -217,26 +217,33 @@ func (a *analysed) holds(ctx context.Context, root string) bool {
 }
 
 // isOlderThan says whether nothing that the analysis looked at has changed from this time until the analysis ended.
-func (a *analysed) isOlderThan(at time.Time) bool {
-	for _, s := range a.stamps {
+func (a *analysed) isOlderThan(at time.Time) bool { return a.stamps != nil && areOlder(a.stamps, at) }
+
+func areOlder(stamps map[string]stamp, at time.Time) bool {
+	for _, s := range stamps {
 		if !s.changed.Before(at.Add(-tick)) {
 			return false
 		}
 	}
-	return a.stamps != nil
+	return true
 }
 
 // same says whether a new analysis finds what a found. It is for the time between an analysis and the end of a
 // build, where the times of the files cannot tell: one was written just before, or not all of them are known.
 //
-// An edit that was taken back before the build ended is not seen here, since the new analysis finds the same. The engine
-// notices it: the build is an own answer that changed while the test ran (TestAnEditThatIsTakenBackWhileTheTestIsBuilt).
-func (a *analysed) same(ctx context.Context, root, keep string, f flags) (bool, error) {
+// The build can have read an edit that was taken back before it ended, and a new analysis finds the same then. So nothing may have
+// changed since the build began. That is a time, or zero where nothing was built after the analysis.
+func (a *analysed) same(ctx context.Context, root, keep string, f flags, began time.Time) (bool, error) {
 	if a.holds(ctx, root) {
 		return true, nil
 	}
 	now, err := analyse(ctx, root, a.Name, keep, f, nil)
-	return err == nil && now.Digest() == a.Digest(), err
+	if err != nil || now.Digest() != a.Digest() {
+		return false, err
+	}
+	// The build does not read git's list of files, which changes with each commit.
+	read := slices.DeleteFunc(slices.Clone(now.rests), func(q question) bool { return q.kind == "own" })
+	return began.IsZero() || areOlder(stamps(ctx, root, read), began), nil
 }
 
 // stamp is what the file system says of a file without its content, and is empty where there is none. The
@@ -423,6 +430,12 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[
 	}
 	if strings.Contains(settings["GOFLAGS"], "-modfile") {
 		complete = "GOFLAGS names a module file of its own, which is not listed"
+		if _, file, ok := strings.Cut(settings["GOFLAGS"], "-modfile="); ok {
+			if file, _, _ = strings.Cut(file, " "); !filepath.IsAbs(file) {
+				file = filepath.Join(root, file)
+			}
+			add("file", file)
+		}
 	}
 	add("file", filepath.Join(settings["GOROOT"], "VERSION"))
 	add("file", filepath.Join(settings["GOROOT"], "go.env"))

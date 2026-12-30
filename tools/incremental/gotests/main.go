@@ -392,7 +392,9 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	defer done()
 	// Not before builtOf, or the binary of this package could go and be built again, and not after the build, which needs the room.
 	p.leaveTaken(taken)
+	var began time.Time
 	if !at.holds(b) {
+		began = time.Now()
 		if err := at.build(b, func(work string) (binary string, err error) {
 			err = p.inPlace(func() (err error) {
 				binary, err = build(ctx, b, p.rewriter, p.root, work, p.flags)
@@ -409,7 +411,7 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 	if err != nil {
 		return nil, err
 	}
-	if same, err := b.same(ctx, p.root, p.keep, p.flags); err != nil {
+	if same, err := b.same(ctx, p.root, p.keep, p.flags, began); err != nil {
 		return nil, err
 	} else if !same {
 		changed = "a file that the binary is built from can have changed while it was built"

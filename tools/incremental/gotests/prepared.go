@@ -96,6 +96,7 @@ func prepare(args []string) error {
 	if err := os.Mkdir(work, 0o755); err != nil {
 		return err
 	}
+	began := time.Now()
 	built, err := build(context.Background(), b, program, root, work, f)
 	if err != nil {
 		return err
@@ -104,7 +105,7 @@ func prepare(args []string) error {
 	// at the sources after this.
 	same := b.holds(context.Background(), root)
 	if b.complete != true {
-		if same, err = b.same(context.Background(), root, *keep, f); err != nil {
+		if same, err = b.same(context.Background(), root, *keep, f, began); err != nil {
 			return err
 		}
 	}
