@@ -388,13 +388,12 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 }
 
 // A take-over under a steady flow to four sessions: the active pod is SIGKILLed just after a
-// renewal of the lease, so the standby's term starts a whole lease after the kill, and every
-// message reaches its session within the take-over bound of 15 s of its publish, or of the kill
-// for one published before it. Each message published after the kill reaches its session once,
-// every message reaches it in the order it was published, and none is lost. The standby dials
-// through a proxy that passes every request, as in the row that loses one
-// (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so the two differ only in
-// that lost answer.
+// renewal of the lease, so the standby's term starts a whole lease after the kill, and the flow
+// runs on through the kill. Every message reaches its session within the take-over bound of 15 s
+// of its publish, exactly once over a quiet window after the last, and in the order it was
+// published, and none is lost. The standby dials through a proxy that passes every request, as in
+// the row that loses one (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so
+// the two differ only in that lost answer.
 func TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish.
 	mpTakeoverUnderAFlow(t, false)
@@ -403,7 +402,7 @@ func TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s(t *testing.T) {
 // The take-over of TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s with the first read of
 // the machine's durable by the standby lost, as when the NATS server that would answer it goes down
 // with the active pod's node: the standby's proxy keeps that CONSUMER.INFO from the server and drops
-// it. Every message still reaches its session within 15 s of its publish, or of the kill. It
+// it. Every message still reaches its session once, in order and within 15 s of its publish. It
 // catches a take-over whose read of the durable sends its request once and waits out its 10 s
 // bound and a poll before it sends it again: the standby is active about 16 s after the kill, and
 // the messages published first come later than 15 s.
@@ -445,7 +444,6 @@ func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
 		return reads
 	}
 	mpAwaitAfterRenewal(t, publisher, 0)
-	stop()
 	var lost *testnats.Withheld
 	if loseFirstRead {
 		lost = link.Withhold(read, "")
@@ -453,7 +451,6 @@ func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
 	}
 	standing := len(readsOf(time.Time{}))
 	killed := a.kill(t)
-	stop = publisher.every(100*time.Millisecond, sessions...)
 	if lost != nil {
 		select {
 		case <-lost.Held():
@@ -461,7 +458,11 @@ func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
 			t.Fatalf("%s sent no read of the machine's durable within %s of the kill", b.instance, mpHardBound)
 		}
 		lost.Drop()
-		t.Logf("%s's first read of the machine's durable, %s after the kill, was dropped", b.instance, readsOf(killed)[0])
+		dropped := readsOf(killed)
+		if len(dropped) == 0 {
+			t.Fatalf("%s's dropped read of the machine's durable came before the kill, want the first read after it", b.instance)
+		}
+		t.Logf("%s's first read of the machine's durable, %s after the kill, was dropped", b.instance, dropped[0])
 	}
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
 	publisher.awaitPublishedThrough(t, time.Now().Add(3*time.Second))
@@ -469,11 +470,10 @@ func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
 
 	t.Logf("%s read the machine's durable %d times while it stood by, and at %v after the kill", b.instance, standing, readsOf(killed))
 	messages := publisher.all()
-	after := publisher.since(killed)
 	serving.awaitAll(t, messages, mpHardBound+5*time.Second)
-	serving.requireWithin(t, messages, mpHardBound, killed)
+	serving.requireWithin(t, messages, mpHardBound, time.Time{})
 	serving.requireOrder(t, messages)
-	serving.requireOnce(t, after)
+	serving.requireOnceFor(t, messages, mpQuiet)
 	serving.requireKnown(t, messages)
 	if reads := readsOf(killed); loseFirstRead && len(reads) < 2 {
 		t.Fatalf("%s read the machine's durable at %v after the kill, want the dropped read and at least one after it", b.instance, reads)
