@@ -63,7 +63,7 @@ func TestACopyAtItsRoomNamesItsFirstSubjectAfterEachOfTwoReplacements(t *testing
 
 			messages, first := []contracts.Envelope{whole, small}, map[string]*natsgo.RawStreamMsg{}
 			for _, item := range messages {
-				answer := client.WindowUntil(nil).PublishStoredAsync(row.on, item, row.msgID(item))
+				answer := client.WindowUntil(nil).PublishStoredAsync(row.on, item, row.msgID(item), bus.Keep{})
 				if err := testwait.Receive(t, "the stream's answer to Dispatch's send of "+item.EventID, answer); err != nil {
 					t.Fatalf("store %s on %s: %v", item.EventID, row.on, err)
 				}

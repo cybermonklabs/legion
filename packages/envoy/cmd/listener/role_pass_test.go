@@ -1228,10 +1228,10 @@ func TestAHandOverIsCountedOnItsOwnPathUnderItsCaller(t *testing.T) {
 	}{
 		{"an event, which Dispatch's outbox counts", passOf(t, passDispatch(), event), http.StatusAccepted, nil},
 		{"that event under a wrong id", altered(passDispatch(), event, "another-id"), http.StatusBadRequest, nil},
-		{"a post that Dispatch keeps again", altered(passDispatch(), post, bus.KeptAttemptMsgID(post.DedupeKey, passRole, 2)), http.StatusAccepted, nil},
+		{"a post that Dispatch keeps again", altered(passDispatch(), post, bus.RolePublicationID(post.DedupeKey, passRole, 2)), http.StatusAccepted, nil},
 		{"a post under a wrong id", altered(passDispatch(), post, "another-id"), http.StatusBadRequest, []string{dispatchs}},
 		{"an event that no outbox sends", passOf(t, passDispatch(), words), http.StatusBadRequest, []string{dispatchs}},
-		{"that event under the id of a later attempt", altered(passDispatch(), words, bus.KeptAttemptMsgID(words.DedupeKey, passRole, 2)), http.StatusBadRequest, []string{dispatchs}},
+		{"that event under the id of a later attempt", altered(passDispatch(), words, bus.RolePublicationID(words.DedupeKey, passRole, 2)), http.StatusBadRequest, []string{dispatchs}},
 		{"a session's message under a wrong id", altered(passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "refused-"+id.New(), "refused"), "another-id"),
 			http.StatusBadRequest, []string{"role_service " + passRole + " session " + passSender}},
 		{"a message to no role", passOf(t, passDispatch(), elsewhere), http.StatusBadRequest, nil},

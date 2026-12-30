@@ -246,6 +246,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
