@@ -347,11 +347,11 @@ test("a choice's detail is drawn after its words, and its radio is named by both
           ...SORT,
           options: [
             {
-              detail: (
-                <span data-testid="detail">
-                  3 · <span className="text-red-700">1 failing</span>
-                </span>
-              ),
+              detail: {
+                preset: "verification",
+                room: "min-w-20",
+                signal: { count: 3, flag: { count: 1, word: "failing", words: "failing" } },
+              },
               label: "Verification",
               value: "verification",
             },

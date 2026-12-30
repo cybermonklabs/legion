@@ -34,8 +34,9 @@ export function IssueTabs({
         onBeforeTabChange={onBeforeTabChange}
         onSelect={(tab) => navigate(buildIssuePath({ key: issueKey, kind: tab }))}
         tabs={issueTabs(artifactCount, threads, waiting)}
-        trailing={toolbar}
-      />
+      >
+        {toolbar}
+      </Tabs>
     </div>
   );
 }
