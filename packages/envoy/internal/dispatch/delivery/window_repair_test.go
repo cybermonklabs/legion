@@ -526,6 +526,52 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 	}
 }
 
+// A base rewrite that GitHub proves, where the repair pass finds the base moved with no push event,
+// drops the base's file lists as a confirmed rewrite, so the regular file step reads them again, as
+// it does after a push whose event says it was forced. Only a move nobody can judge waits for the
+// catch-up allowance. The allowance is spent before the pass, and the files of #7 and #8 are still
+// read again in that pass.
+//
+// Fails where a proven rewrite counts as uncertain: both lists wait up to an hour for the allowance,
+// and a busy repository's lists for several hours.
+func TestARewriteGitHubProvesIsReadPastASpentCatchUpAllowance(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, comparison string
+		lost             bool
+	}{
+		{name: "a force push", comparison: "diverged"},
+		{name: "an old base GitHub no longer holds", comparison: "gone", lost: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := codeOwnersRepairRig(t)
+			ctx := t.Context()
+			if _, err := r.pool.Exec(ctx, `
+				insert into merge_window_file_bootstrap_budget (singleton, used, last_admitted_at) values (true, $1, clock_timestamp())
+				on conflict (singleton) do update set used = excluded.used, last_admitted_at = excluded.last_admitted_at`, windowFileBootstrapRequests); err != nil {
+				t.Fatal(err)
+			}
+			g.mu.Lock()
+			g.base, g.comparison, g.lostCommits = "base-2", row.comparison, row.lost
+			g.mu.Unlock()
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+				t.Fatalf("the pass that finds the base rewritten: %v", err)
+			}
+			var records int
+			var uncertain bool
+			if err := r.pool.QueryRow(ctx, `select count(*), coalesce(bool_or(uncertain), false) from merge_window_base_force_pushes
+				where repo = 'acme/widgets'`).Scan(&records, &uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 2}) || records != 1 || uncertain {
+				t.Errorf("with the catch-up allowance spent, the files of #7 and #8 were read %v times and %d force pushes are recorded (uncertain %t); want [2 2] and one confirmed rewrite",
+					got, records, uncertain)
+			}
+		})
+	}
+}
+
 func moveSevenTo(t *testing.T, r *WindowReconcile, g *codeOwnersGitHub, head string) {
 	t.Helper()
 	g.mu.Lock()

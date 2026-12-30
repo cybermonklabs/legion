@@ -275,6 +275,14 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			if sha, marked, owed, _, kept, current := state(); sha != wantBase || marked != 1 || owed != 0 || !kept || current {
 				t.Fatalf("after the first repair pass: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want %q, the force push's record, which the repair writes, none owed, and #9's list kept but read again", sha, marked, owed, kept, current, wantBase)
 			}
+			var uncertain bool
+			if err := pool.QueryRow(ctx, `select uncertain from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = $1`,
+				row.branch).Scan(&uncertain); err != nil {
+				t.Fatal(err)
+			}
+			if uncertain {
+				t.Errorf("the repair pass recorded the parked push of %s as an uncertain move, want a confirmed rewrite: its event said it was forced", row.branch)
+			}
 		})
 	}
 }
