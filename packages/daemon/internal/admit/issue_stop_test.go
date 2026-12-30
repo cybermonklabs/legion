@@ -67,7 +67,7 @@ func seedStopTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig 
 func (r *ownerRig) personMove(key, status string, labelled bool) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 1
+	seq := r.nextSeq(key)
 	r.applyEvent(fmt.Sprintf("%s-%d-%s-labelled-%t", key, seq, status, labelled), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo,
 		Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
 		HandedOver: labelled, PersonActor: "smoke", StatusChanged: status != recorded.DispatchStatus})
@@ -325,10 +325,9 @@ func TestAStopFromAnotherProjectHoldsAMemberItsArchitectParkedWithoutASecondLeav
 		return count
 	}
 	left := notices()
-	if result, err := applyRankedFact(t, t.Context(), rig.pool, "dispatch", "stop-of-another-project",
-		intake.StopReached{Issue: ownerGrandchild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 3}, rig.engine, rig.admission); err != nil || result.Refusal != nil {
-		t.Fatalf("deliver the stop of OTHER-1 to %s: refusal %+v, error %v", ownerGrandchild, result.Refusal, err)
-	}
+	// Dispatch's notice of OTHER-1's stop is an event in the member's own log, which the issue worker
+	// applies (ownerRig.deliverNotice).
+	rig.deliverNotice(ownerGrandchild, "OTHER-1", 3)
 	if got := issue(t, rig.pool, ownerGrandchild); got.StoppedBy != "OTHER-1" || got.Phase != phase.Done || got.Status != "backlog" || notices() != left {
 		t.Fatalf("%s after the stop of OTHER-1 stands at %s/%s stopped by %q with %d notices of its leave; want it held by OTHER-1 where its architect "+
 			"parked it, with the %d notices of that one leave", ownerGrandchild, got.Phase, got.Status, got.StoppedBy, notices(), left)
