@@ -758,7 +758,7 @@ export const pageComposer = {
     ask: "border-page-question bg-page-question text-page-paper",
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
-  controls: "flex flex-none flex-wrap items-center gap-[5px]",
+  controls: "flex max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
   field:
     "my-px block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
@@ -766,7 +766,7 @@ export const pageComposer = {
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted any-pointer-coarse:mb-1.5",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:not-any-pointer-coarse:mb-1 any-pointer-coarse:mb-3 md:any-pointer-coarse:mb-4",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
 } as const;
 

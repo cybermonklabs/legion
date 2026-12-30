@@ -140,10 +140,10 @@ export function MessageBox({
       }}
     >
       {}
-      <div className="flex min-w-0 items-end gap-2">
+      <div className="flex min-w-0 flex-wrap items-end gap-2">
         <textarea
           aria-label={label}
-          className={pageComposer.field}
+          className={`${pageComposer.field} basis-16!`}
           {...heldField(held)}
           onChange={(event) => writeBody(event.target.value)}
           onKeyDown={(event) => {
@@ -181,7 +181,7 @@ export function MessageBox({
       ) : null}
       {write.isError && !sending ? (
         <p
-          className={`flex flex-wrap items-center gap-2 text-sm xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-y-4 ${pageFailedText}`}
+          className={`flex flex-wrap items-center gap-2 text-sm any-pointer-coarse:mt-1 xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-y-4 ${pageFailedText}`}
           role="alert"
         >
           {write.error instanceof ApiError ? (
