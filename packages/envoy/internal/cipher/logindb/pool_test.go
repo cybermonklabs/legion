@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -226,6 +227,40 @@ func TestAPoolWhoseConnectionsWentSilentIsWholeAgainBeforeTheFirstSignIn(t *test
 	require.EqualValues(t, 3, pool.Stat().IdleConns(), "the open connections once the pool is prepared")
 	require.EqualValues(t, 6, pool.Stat().NewConnsCount(), "the connections that the pool opened, of which 3 went silent")
 	requirePrepared(t, pool, "that took the place of a silent one")
+}
+
+func TestAPoolWhoseConnectionsWentSilentWhileTheyOpenedIsWholeBeforeTheFirstSignIn(t *testing.T) {
+	t.Parallel()
+	address, err := url.Parse(storetest.URL(t))
+	require.NoError(t, err)
+	query := address.Query()
+	query.Del("connect_timeout")
+	address.RawQuery = query.Encode()
+	require.NoError(t, open(t, address.String()).Migrate(t.Context()))
+	var silence atomic.Bool
+	silence.Store(true)
+	var halfOpen atomic.Int32
+	relay, _ := relayed(t, address.String(), func() func([]byte) bool {
+		silent := silence.Load()
+		return func([]byte) bool {
+			if silent {
+				halfOpen.Add(1)
+			}
+			return !silent
+		}
+	}, func() {})
+	broker, err := store.New(t.Context(), setting, relay)
+	require.NoError(t, err)
+	t.Cleanup(broker.Close)
+	login := logindb.In(broker, "broker_test")
+	pool := pathPool(t, login, 3)
+	testwait.Until(t, "the pool's 3 connections to be half open", func() (int32, bool) { return halfOpen.Load(), halfOpen.Load() == 3 })
+	silence.Store(false)
+
+	testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "the half-open connections to give their places up", func() bool { return pool.Stat().ConstructingConns() == 0 })
+	login.PreparePools(t.Context())
+	require.EqualValues(t, 3, pool.Stat().IdleConns(), "the open connections once the pool is prepared")
+	requirePrepared(t, pool, "that took the place of a half-open one")
 }
 
 func TestAPoolServesWhileAnotherOneIsStillPrepared(t *testing.T) {

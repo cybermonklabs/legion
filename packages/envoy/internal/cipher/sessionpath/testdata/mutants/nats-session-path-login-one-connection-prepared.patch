@@ -3,7 +3,7 @@
 # must fail: TestAPoolKeepsAConnectionFromBeforeTheTablesAreMade
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -187,7 +187,13 @@
+@@ -193,7 +193,13 @@
  	left := make([]error, len(taken))
  	var preparing sync.WaitGroup
  	for i := range taken {

@@ -3,7 +3,7 @@
 # must fail: TestTheTablesStandInTheOneSchemaOfTheAddress
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -293,7 +293,7 @@
+@@ -299,7 +299,7 @@
  		}
  	}
  	switch {

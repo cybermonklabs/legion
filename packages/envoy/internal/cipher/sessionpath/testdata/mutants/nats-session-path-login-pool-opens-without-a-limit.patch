@@ -1,0 +1,16 @@
+# nats-session-path-login-pool-opens-without-a-limit: a connection to the auth service's own database that goes silent while it opens keeps its place in the pool for a minute, so a copy that starts then says that it is ready and refuses the sessions.
+# package: ./internal/cipher/logindb/
+# must fail: TestAPoolWhoseConnectionsWentSilentWhileTheyOpenedIsWholeBeforeTheFirstSignIn
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -154,9 +154,7 @@
+ 		}
+ 		return nil
+ 	}
+-	if config.ConnConfig.ConnectTimeout <= 0 {
+-		config.ConnConfig.ConnectTimeout = openingLimit
+-	}
++	_ = openingLimit
+ 	d.mu.Lock()
+ 	defer d.mu.Unlock()
+ 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
