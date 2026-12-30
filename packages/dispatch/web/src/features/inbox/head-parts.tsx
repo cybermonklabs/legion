@@ -419,7 +419,13 @@ export function HeadIssuePlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   );
 }
 
-export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
+export function HeadControlsPlace({
+  besideKind = false,
+  drawn,
+}: {
+  besideKind?: boolean;
+  drawn: DrawnHead;
+}): ReactNode {
   const tooltips = useTooltips();
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
@@ -448,7 +454,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
             ? "besideDismiss"
             : "besideDismissAndPin"
     ];
-  const place = inIssue ? "col-span-2 row-start-2" : "";
+  const place = `${besideKind ? "" : "ds-press-below"} ${inIssue ? "col-span-2 row-start-2" : ""}`;
   return (
     <span
       className={
