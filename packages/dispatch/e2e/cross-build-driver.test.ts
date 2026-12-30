@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -123,17 +123,25 @@ test("a zero exit without reading the stack cannot pass", async () => {
 test("a failing stack interrupts and reaps the waiting browser command", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
   const pidFile = join(temporary, "browser-pid");
+  // writeFileSync creates the file before it writes, so write a temporary name and rename it.
   const waiting = `
-    require("node:fs").writeFileSync(process.argv[1], String(process.pid));
+    const fs = require("node:fs");
+    fs.writeFileSync(process.argv[1] + ".part", String(process.pid));
+    fs.renameSync(process.argv[1] + ".part", process.argv[1]);
     process.on("message", () => {});
     process.send("dispatch-cross-build-stack");
   `;
+  const readPid = async (): Promise<number> => {
+    const text = await readFile(pidFile, "utf8").catch(() => "");
+    return /^[1-9][0-9]*$/.test(text) ? Number(text) : 0;
+  };
   try {
     const status = await runWithPrivateStack(
       ["node", "-e", waiting, pidFile],
       async (signal) => {
         const limit = Date.now() + 3_000;
-        while (!(await stat(pidFile).catch(() => undefined))) {
+        // The failure below stops the child at once, so wait for its pid, not only its file.
+        while ((await readPid()) === 0) {
           if (Date.now() >= limit || signal.aborted) throw new Error("browser did not start first");
           await sleep(10);
         }
@@ -144,7 +152,7 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
       }
     );
     expect(status).toBe(1);
-    const pid = Number(await Bun.file(pidFile).text());
+    const pid = await readPid();
     expect(pid).toBeGreaterThan(0);
     expect(() => process.kill(pid, 0)).toThrow();
   } finally {
