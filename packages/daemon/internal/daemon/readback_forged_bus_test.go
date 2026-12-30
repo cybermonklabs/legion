@@ -22,6 +22,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	for _, key := range []string{approved, sequenced, copied, stored, other} {
 		r.gatedRoot(key, "spec-"+key, 1)
 	}
+	r.serveStoredHistory(approved, sequenced, copied, stored, other)
 	r.waitingOnAsk(asked, "ask-"+asked)
 	r.boot(func(o *overrides) {
 		o.editIntakeSpec = func(spec *intake.ConsumerSpec) {
