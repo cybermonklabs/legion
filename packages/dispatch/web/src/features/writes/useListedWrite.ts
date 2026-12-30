@@ -5,6 +5,7 @@ import type { WriteBounds, WriteRequest } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { endAfterRead, readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
+import { EarlierTryKeptError } from "./keyed-write";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Write } from "./write-store";
 
@@ -34,6 +35,16 @@ export interface ListedWrite {
 }
 
 type RefusedWrite = Extract<Write, { readonly status: "refused" }>;
+
+type PressAgain = "pressAnew" | "retry";
+
+interface KeptTry {
+  readonly error: EarlierTryKeptError;
+  readonly how: PressAgain;
+  readonly row: RefusedWrite;
+  readonly shown: number | undefined;
+  readonly shownRefusal: Error | undefined;
+}
 
 function newestRefused(rows: readonly Write[]): RefusedWrite | undefined {
   return rows
@@ -87,6 +98,7 @@ export function useListedWrite<TList, D = null, K = D>({
   const latestReadThrough = useRef(readThrough);
   latestReadThrough.current = readThrough;
   const pressOut = useRef<() => void>(undefined);
+  const [kept, setKept] = useState<KeptTry>();
   useEffect(() => {
     const endPress = () => {
       const end = pressOut.current;
@@ -101,6 +113,7 @@ export function useListedWrite<TList, D = null, K = D>({
           last?.of === subject && last.joined > joined ? last : { joined, of: subject }
         );
       }
+      setKept((last) => (last?.row.id === outcome.write.id ? undefined : last));
       const end = endPress();
       if (outcome.kind === "discarded") return end?.();
       const reread = latestReadThrough.current(outcome.readBack, end);
@@ -115,10 +128,23 @@ export function useListedWrite<TList, D = null, K = D>({
     };
   }, [subject, writes]);
 
-  const again = (refused: RefusedWrite, how: "pressAnew" | "retry") => {
+  const again = (refused: RefusedWrite, how: PressAgain) => {
     const reader = pressOfWrite();
     pressOut.current = pressWriteOut(reader);
-    writes[how](refused.id, reader);
+    if (writes[how](refused.id, reader)) {
+      setKept(undefined);
+      return;
+    }
+    const end = pressOut.current;
+    pressOut.current = undefined;
+    end?.();
+    setKept({
+      error: new EarlierTryKeptError(),
+      how,
+      row: refused,
+      shown: shown?.id,
+      shownRefusal: shown?.refusal,
+    });
   };
   const refusedOf = (agent: string) =>
     subject === undefined
@@ -133,7 +159,11 @@ export function useListedWrite<TList, D = null, K = D>({
   const older = newest !== undefined && newest.joined < since;
   const shown = older ? undefined : newest;
   const drawn = out ?? shown;
-  const error = isPending ? null : (shown?.refusal ?? null);
+  const keptNow =
+    kept !== undefined && kept.shown === shown?.id && kept.shownRefusal === shown?.refusal
+      ? kept
+      : undefined;
+  const error = isPending ? null : (keptNow?.error ?? shown?.refusal ?? null);
   return {
     error,
     isError: error !== null,
@@ -142,12 +172,14 @@ export function useListedWrite<TList, D = null, K = D>({
       if (list === undefined) return;
       const refused = refusedOf(sessionId);
       if (refused !== undefined) return again(refused, "pressAnew");
+      setKept(undefined);
       pressedIn.current = subject;
       pressOut.current = pressWriteOut(pressOfWrite());
       press.mutate({ list, sessionId });
     },
     retry: () => {
-      if (shown !== undefined) again(shown, "retry");
+      if (keptNow !== undefined) again(keptNow.row, keptNow.how);
+      else if (shown !== undefined) again(shown, "retry");
     },
     submittedAt: shown?.pressedAt ?? 0,
     variables: settling

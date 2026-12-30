@@ -1,14 +1,11 @@
-import {
-  DASHBOARD_ENTRY_CHUNK_PATTERN,
-  DISPATCH_WEB_BUILD_HEADER,
-} from "@legion/contracts/dispatch-api-limits";
+import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { runningBuild } from "../../api/build";
+import { runningEntry } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
+import { requireBuildReload, subscribeReload } from "../../api/event-compatibility";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
 import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -32,7 +29,7 @@ interface Navigation {
 }
 
 async function deploymentChanged(): Promise<boolean> {
-  const running = runningBuild();
+  const running = runningEntry();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
   try {
@@ -41,6 +38,12 @@ async function deploymentChanged(): Promise<boolean> {
       ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
+    if (response.status === 410) {
+      body = await response.text();
+      const { code } = JSON.parse(body) as { code?: unknown };
+      if (code === "BUILD_RETIRED") requireBuildReload();
+      return false;
+    }
     if (response.status !== 200) {
       return false;
     }
@@ -53,9 +56,7 @@ async function deploymentChanged(): Promise<boolean> {
     return false;
   }
   const [newest] = live;
-  return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
-  );
+  return typeof newest === "string" && running !== "" && newest !== running;
 }
 
 let leavingPage = false;

@@ -1,11 +1,12 @@
 import { hashKey, type MutationKey, useMutation } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
+import { EarlierTryKeptError } from "../writes/keyed-write";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
@@ -70,7 +71,16 @@ export function useComposerSend(
     retry: false,
   });
   const preparation = useMutation(preparationOptions);
+  const [kept, setKept] = useState<
+    { readonly error: EarlierTryKeptError; readonly id: number | undefined } | undefined
+  >(undefined);
   const held = useHeldSend(key, composeAddress);
+  const refusedHeld = held?.status === "refused" ? held : undefined;
+  const keptNow = kept !== undefined && refusedHeld?.id === kept.id ? kept.error : undefined;
+  const prepared =
+    preparation.error instanceof EarlierTryKeptError && refusedHeld === undefined
+      ? null
+      : preparation.error;
   const preparingFocus = useKeyedMutationState({
     filters: { mutationKey: preparationKey, status: "pending" },
     select: (mutation) => (mutation.state.variables as PreparingSend | undefined)?.focus,
@@ -92,6 +102,7 @@ export function useComposerSend(
     carry: (from, to) => store.carry(key, from, to),
     discard: () => {
       if (preparation.error !== null) preparation.reset();
+      setKept(undefined);
       store.discard(key);
     },
     held,
@@ -99,14 +110,24 @@ export function useComposerSend(
     keep: (draft) => store.keep(key, draft),
     preparingFocus,
     readHeld,
-    refusal: preparation.error ?? (held?.status === "refused" ? held.refusal : undefined),
-    retry: () => store.retry(key),
+    refusal: prepared ?? keptNow ?? refusedHeld?.refusal,
+    retry: () => {
+      setKept(
+        store.retry(key) ? undefined : { error: new EarlierTryKeptError(), id: refusedHeld?.id }
+      );
+    },
     send: (build, visibleDraft, prepare) => {
       if (store.sendingNow(key) || pending.sendingNow()) return;
+      setKept(undefined);
       const request = build(store.get(key, composeAddress));
       if (prepare === undefined) {
         if (preparation.error !== null) preparation.reset();
-        store.send(key, request, visibleDraft);
+        try {
+          store.send(key, request, visibleDraft);
+        } catch (error) {
+          if (!(error instanceof EarlierTryKeptError)) throw error;
+          setKept({ error, id: refusedHeld?.id });
+        }
       } else {
         preparation.mutate({
           focus: pressOfWrite(),

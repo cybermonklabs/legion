@@ -102,9 +102,10 @@ type RouteDecl struct {
 
 	DeploysScope bool
 
-	ProjectOf        ProjectPathForAPI
-	TargetsPathIssue bool
-	SendsOnLaterPost bool
+	ProjectOf            ProjectPathForAPI
+	TargetsPathIssue     bool
+	SendsOnLaterPost     bool
+	AllowRetiredComposer bool
 
 	CreatesCredential bool
 

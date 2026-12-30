@@ -321,6 +321,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 			}
 		})
 	}
+	apitest.RegisterTestDashboard(t, tour.Database)
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
 		step, stepped := first[name]
 		if !stepped {

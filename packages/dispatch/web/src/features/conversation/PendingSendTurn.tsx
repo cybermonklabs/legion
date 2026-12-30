@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { apiErrorMessage } from "../../api/client";
 import { armHeldClick } from "../../components/held-press";
 import { ROW_MARKER } from "../../components/row-marker";
@@ -14,7 +14,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { EARLIER_TRY_KEPT_TEXT, KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
 import type { SessionSends } from "./useSessionSends";
 
@@ -59,19 +59,22 @@ export function PendingSendStatus({
   held: HeldSend;
   sends: Pick<SessionSends, "discard" | "retry" | "stop">;
 }): ReactNode {
+  const [kept, setKept] = useState<{ readonly id: number; readonly refusal: unknown }>();
   return (
     <div className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1">
       {held.status === "refused" ? (
         <>
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">
-            {held.refusal instanceof SendStoppedError
-              ? held.refusal.message
-              : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
+            {kept?.id === held.id && kept.refusal === held.refusal
+              ? EARLIER_TRY_KEPT_TEXT
+              : held.refusal instanceof SendStoppedError
+                ? held.refusal.message
+                : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
           </p>
           <Button
             onClick={(event) => {
               armHeldClick(event);
-              sends.retry(held);
+              setKept(sends.retry(held) ? undefined : { id: held.id, refusal: held.refusal });
             }}
             variant="secondary-compact"
           >

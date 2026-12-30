@@ -2,6 +2,10 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+  DISPATCH_MESSAGE_SOURCE_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
+import {
   type MutationKey,
   onlineManager,
   QueryClient,
@@ -19,7 +23,8 @@ import {
   pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
-import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
+import { ApiError, api, apiErrorMessage, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
@@ -28,14 +33,18 @@ import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
+  EarlierTryKeptError,
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import { editBlocks } from "./block-spans";
 import {
+  composeSendKey,
   type HeldSend,
   type HeldSendOutcome,
   type HeldSends,
@@ -45,6 +54,7 @@ import {
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
 import { type SentRequest, saveCommentEdit } from "./send-request";
+import { useComposerSend } from "./useComposerSend";
 import { type SessionSends, useSessionSends } from "./useSessionSends";
 
 beforeAll(async () => {
@@ -127,6 +137,38 @@ test("one send per composer name: out refuses another, refused gives way", async
     expect(createComment).toHaveBeenCalledTimes(2);
   } finally {
     createComment.mockRestore();
+  }
+});
+
+test("Inbox Compose keeps the refused draft if its replacement cannot be kept", async () => {
+  const tab = keptTab();
+  const { held } = heldOf(tab);
+  const name = composeSendKey("draft", "planner-session");
+  const key = keyMinted(Date.now());
+  const landing = Promise.withResolvers<Message>();
+  const send = spyOn(api, "createAgentMessage")
+    .mockRejectedValueOnce(verdict)
+    .mockReturnValueOnce(landing.promise);
+  try {
+    expect(held.send(name, { ...agentSend, sendKey: key })).toBe(true);
+    await waitFor(() => expect(held.get(name)?.status).toBe("refused"));
+    const original = tab.kept(key);
+    expect(original).toMatchObject({ detail: { draft: { draft: { body: "Status please" } } } });
+    const refusal = spyOn(tab.storage, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    });
+    try {
+      expect(held.send(name, { ...agentSend, sendKey: keyMinted(Date.now() + 1) })).toBe(true);
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(tab.kept(key)).toEqual(original);
+      landing.resolve(sentMessage);
+      await waitFor(() => expect(tab.kept(key)).toBeUndefined());
+    } finally {
+      refusal.mockRestore();
+    }
+  } finally {
+    send.mockRestore();
+    tab.close();
   }
 });
 
@@ -263,6 +305,112 @@ test("a refusal survives a reload with the draft written over it, until it is di
     expect(tab.kept("send-1")).toBeUndefined();
   } finally {
     createAgentMessage.mockRestore();
+    tab.close();
+  }
+});
+
+test("a Live View Send that reads BUILD_RETIRED resumes under its original key after reload", async () => {
+  const tab = keptTab();
+  const mutationKey: MutationKey = ["agent-live", "planner-session"];
+  const key = keyMinted(Date.now());
+  const attempts: unknown[] = [];
+  const before = heldOf(tab).held;
+  function response(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const headers = new Headers(init?.headers);
+    attempts.push({
+      body: init?.body,
+      key: headers.get("Idempotency-Key"),
+      method: init?.method,
+      path: input,
+      source: headers.get(DISPATCH_MESSAGE_SOURCE_HEADER),
+    });
+    return Promise.resolve(
+      attempts.length === 1
+        ? Response.json({ code: "BUILD_RETIRED", error: "Reload this page" }, { status: 410 })
+        : Response.json(sentMessage, { status: 201 })
+    );
+  }
+  response.preconnect = () => {};
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(response);
+  try {
+    expect(
+      before.send(mutationKey, {
+        ...agentSend,
+        messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+        sendKey: key,
+      })
+    ).toBe(true);
+    await waitFor(() => expect(before.get(mutationKey)?.status).toBe("refused"));
+    expect(tab.kept(key)).toMatchObject({
+      state: { refusal: { code: "BUILD_RETIRED", status: 410 }, status: "refused" },
+    });
+
+    const { writes } = heldOf(tab);
+    writes.resume("alice");
+    await waitFor(() => expect(tab.kept(key)).toBeUndefined());
+    const posted = {
+      body: JSON.stringify({ body: "Status please", delivery: "steer" }),
+      key,
+      method: "POST",
+      path: "/api/v1/agents/planner-session/messages",
+      source: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    };
+    expect(attempts).toEqual([posted, posted]);
+  } finally {
+    fetch.mockRestore();
+    tab.close();
+  }
+});
+
+test("Inbox Compose keeps checking an unconfirmed retirement refusal under its original key", async () => {
+  const tab = keptTab();
+  const { held } = heldOf(tab);
+  const name = composeSendKey("draft", "planner-session");
+  const posts: {
+    key: string | null;
+    body: BodyInit | null | undefined;
+    path: RequestInfo | URL;
+  }[] = [];
+  function response(path: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    if (init?.method !== "POST") return Promise.resolve(Response.json({}));
+    posts.push({ body: init.body, key: new Headers(init.headers).get("Idempotency-Key"), path });
+    if (posts.length === 1) return Promise.reject(new TypeError("Failed to fetch"));
+    if (posts.length <= 3) {
+      return Promise.resolve(
+        Response.json({ code: "BUILD_RETIRED", error: "Reload this page" }, { status: 410 })
+      );
+    }
+    return Promise.resolve(Response.json(sentMessage, { status: 201 }));
+  }
+  response.preconnect = () => {};
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(response);
+  try {
+    await onFakeClock(async () => {
+      const key = keyMinted(Date.now());
+      expect(held.send(name, { ...agentSend, sendKey: key })).toBe(true);
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS * 2);
+      await settle();
+      for (const offset of [1, 2]) {
+        expect(tab.kept(key)).toMatchObject({
+          state: { refusal: { code: "BUILD_RETIRED" }, status: "refused" },
+          unseen: "under-key",
+        });
+        expect(held.send(name, { ...agentSend, sendKey: keyMinted(Date.now() + offset) })).toBe(
+          true
+        );
+        await settle();
+      }
+      const post = {
+        body: JSON.stringify({ body: "Status please", delivery: "steer" }),
+        key,
+        path: "/api/v1/agents/planner-session/messages",
+      };
+      expect(posts).toEqual([post, post, post, post]);
+      expect(tab.kept(key)).toBeUndefined();
+    });
+  } finally {
+    fetch.mockRestore();
     tab.close();
   }
 });
@@ -727,7 +875,7 @@ test("unknown outcome: a message past its deadline says on its turn that it is s
   await onFakeClock(async () => {
     const { createAgentMessage } = messagesAnswered(down);
     const { held } = heldOf();
-    const sends = { discard: () => {}, retry: () => {}, stop: () => void held.stop(agentKey) };
+    const sends = { discard: () => {}, retry: () => true, stop: () => void held.stop(agentKey) };
     try {
       held.send(agentKey, agentSend);
       await pastTheDeadline();
@@ -802,7 +950,7 @@ test("nothing went out: a message a reload interrupted while it waited its turn 
       draft: { body: "And then this", replacement: "" },
       sendKey: "send-waiting",
     };
-    const sends = { discard: () => {}, retry: () => {}, stop: () => {} };
+    const sends = { discard: () => {}, retry: () => true, stop: () => {} };
     try {
       const before = heldOf(tab).held;
       before.send(agentKey, agentSend);
@@ -848,7 +996,7 @@ test("a send held for a sign-out in another tab says so, and goes on once releas
       new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("Failed to fetch"))
     );
     const { held, writes } = heldOf();
-    const sends = { discard: () => {}, retry: () => {}, stop: () => {} };
+    const sends = { discard: () => {}, retry: () => true, stop: () => {} };
     try {
       held.send(agentKey, agentSend);
       await settle();
@@ -891,7 +1039,7 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
       }
     );
     const { held } = heldOf();
-    const sends = { discard: () => {}, retry: () => {}, stop: () => {} };
+    const sends = { discard: () => {}, retry: () => true, stop: () => {} };
     try {
       held.send(agentKey, {
         ...agentSend,
@@ -982,7 +1130,324 @@ test("a send re-pressed under its key sends nothing under it after a reload", as
       const { kept, refused, sentAfterTheWait } = await waitingOutTheKey(reload);
       expect(sentAfterTheWait).toBe(0);
       expect(refused?.status === "refused" && refused.refusal).toBeInstanceOf(SendExpiredError);
-      expect(kept).toMatchObject({ carried: "POST", request: null, sent: false });
+      expect(kept).toMatchObject({
+        carried: "POST",
+        request: { body: { body: "Status please", delivery: "steer" } },
+        sent: true,
+      });
     }
   });
+});
+
+const newText: SentRequest = { ...agentSend, draft: { body: "New text", replacement: "" } };
+
+test.each([
+  ["recorded", false],
+  ["refused", true],
+] as const)(
+  "a new compose Send in place of a refused message whose close is %s goes out only once that message is retired, and otherwise keeps it and refuses the press",
+  async (_how, refuse) => {
+    const tab = keptTab();
+    const { held, writes } = heldOf(tab);
+    const name = composeSendKey("draft", "planner-session");
+    const bodies: string[] = [];
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      (_session, input) => {
+        bodies.push(input.body);
+        return bodies.length === 1
+          ? Promise.reject(verdict)
+          : Promise.withResolvers<Message>().promise;
+      }
+    );
+    try {
+      expect(held.send(name, { ...agentSend, sendKey: keyMinted(Date.now()) })).toBe(true);
+      await waitFor(() => expect(held.get(name)?.status).toBe("refused"));
+      tab.ledger.refuseCloses = refuse;
+      const next = { ...newText, sendKey: keyMinted(Date.now() + 1) };
+      if (refuse) expect(() => held.send(name, next)).toThrow(EarlierTryKeptError);
+      else expect(held.send(name, next)).toBe(true);
+      await waitFor(() => expect(bodies).toHaveLength(refuse ? 1 : 2));
+      await new Promise((done) => setTimeout(done, 0));
+      expect({
+        bodies,
+        held: { body: held.get(name)?.draft.draft.body, status: held.get(name)?.status },
+        rows: writes.rows().length,
+      }).toEqual(
+        refuse
+          ? {
+              bodies: ["Status please"],
+              held: { body: "Status please", status: "refused" },
+              rows: 1,
+            }
+          : {
+              bodies: ["Status please", "New text"],
+              held: { body: "New text", status: "sending" },
+              rows: 1,
+            }
+      );
+    } finally {
+      createAgentMessage.mockRestore();
+      writes.clear();
+      tab.close();
+    }
+  }
+);
+
+test("a composer whose new Send cannot retire the refused message shows that the earlier try is kept, and sends nothing new", async () => {
+  const client = signedIn();
+  const name = composeSendKey("draft", "planner-session");
+  const bodies: string[] = [];
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (_session, input) => {
+      bodies.push(input.body);
+      return bodies.length === 1
+        ? Promise.reject(verdict)
+        : Promise.withResolvers<Message>().promise;
+    }
+  );
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const composer = renderHook(
+    () => useComposerSend(name, { landed: () => {}, refused: () => {} }),
+    { wrapper }
+  );
+  let restore = () => {};
+  try {
+    act(() =>
+      composer.result.current.send(() => ({ ...agentSend, sendKey: keyMinted(Date.now()) }))
+    );
+    await waitFor(() => expect(heldSends(client).get(name)?.status).toBe("refused"));
+    restore = installRefusingCloses();
+    act(() =>
+      composer.result.current.send(() => ({ ...newText, sendKey: keyMinted(Date.now() + 1) }))
+    );
+    const refusal = composer.result.current.refusal;
+    expect(refusal).toBeInstanceOf(EarlierTryKeptError);
+    expect(apiErrorMessage(refusal, "Could not send.")).toBe(EARLIER_TRY_KEPT_TEXT);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(bodies).toEqual(["Status please"]);
+    expect(heldSends(client).get(name)?.draft.draft.body).toBe("Status please");
+  } finally {
+    restore();
+    composer.unmount();
+    createAgentMessage.mockRestore();
+    writesOf(client).clear();
+  }
+});
+
+test("a session's single-flight send whose earlier try cannot be retired sends nothing new and keeps the earlier try, and the press does not throw", async () => {
+  const client = signedIn();
+  const bodies: string[] = [];
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (_session, input) => {
+      bodies.push(input.body);
+      return bodies.length === 1
+        ? Promise.reject(verdict)
+        : Promise.withResolvers<Message>().promise;
+    }
+  );
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const sends = renderHook(() => useSessionSends("planner-session"), { wrapper });
+  const name: MutationKey = ["agent-live", "planner-session", "send-again", "turn-1"];
+  let restore = () => {};
+  try {
+    act(() => sends.result.current.send(name, "Again", "steer", undefined, { singleFlight: true }));
+    await waitFor(() => expect(heldSends(client).get(name)?.status).toBe("refused"));
+    restore = installRefusingCloses();
+    act(() => sends.result.current.send(name, "Again", "steer", undefined, { singleFlight: true }));
+    await new Promise((done) => setTimeout(done, 0));
+    expect(bodies).toEqual(["Again"]);
+    expect(heldSends(client).get(name)?.status).toBe("refused");
+  } finally {
+    restore();
+    sends.unmount();
+    createAgentMessage.mockRestore();
+    writesOf(client).clear();
+  }
+});
+
+test("a new compose Send in place of a refused message records each close once, so a refusal of a second close of the same key cannot drop the new text", async () => {
+  const tab = keptTab();
+  const { held, writes } = heldOf(tab);
+  const name = composeSendKey("draft", "planner-session");
+  const bodies: string[] = [];
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (_session, input) => {
+      bodies.push(input.body);
+      return bodies.length === 1
+        ? Promise.reject(verdict)
+        : Promise.withResolvers<Message>().promise;
+    }
+  );
+  const close = tab.ledger.close.bind(tab.ledger);
+  const closes: string[] = [];
+  try {
+    expect(held.send(name, { ...agentSend, sendKey: keyMinted(Date.now()) })).toBe(true);
+    await waitFor(() => expect(held.get(name)?.status).toBe("refused"));
+    tab.ledger.close = (key, now) => {
+      closes.push(key);
+      return closes.filter((each) => each === key).length === 1 && close(key, now);
+    };
+    expect(held.send(name, { ...newText, sendKey: keyMinted(Date.now() + 1) })).toBe(true);
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect({
+      bodies,
+      closedTwice: closes.filter((key, index) => closes.indexOf(key) !== index),
+      held: held.get(name)?.draft.draft.body,
+    }).toEqual({ bodies: ["Status please", "New text"], closedTwice: [], held: "New text" });
+  } finally {
+    createAgentMessage.mockRestore();
+    writes.clear();
+    tab.close();
+  }
+});
+
+test.each([
+  ["recorded", false],
+  ["refused", true],
+] as const)(
+  "a refused turn's Retry whose earlier try's close is %s sends the turn again only once that try is retired, and otherwise says on the turn that the earlier try is kept",
+  async (_how, refuse) => {
+    const tab = keptTab();
+    const { held, writes } = heldOf(tab);
+    const bodies: string[] = [];
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      (_session, input) => {
+        bodies.push(input.body);
+        return bodies.length === 1
+          ? Promise.reject(verdict)
+          : Promise.withResolvers<Message>().promise;
+      }
+    );
+    let thrown: unknown;
+    const sends = {
+      discard: () => {},
+      retry: (pressed: HeldSend) => {
+        try {
+          return held.retry(pressed.mutationKey);
+        } catch (error) {
+          thrown = error;
+          return true;
+        }
+      },
+      stop: () => {},
+    };
+    try {
+      expect(held.send(agentKey, agentSend)).toBe(true);
+      await waitFor(() => expect(held.get(agentKey)?.status).toBe("refused"));
+      tab.ledger.refuseCloses = refuse;
+      const turn = heldTurn(held.get(agentKey) as HeldSend, sends);
+      try {
+        act(() => turn.getByRole("button", { name: "Retry" }).click());
+        await waitFor(() =>
+          expect(thrown !== undefined || bodies.length === (refuse ? 1 : 2)).toBe(true)
+        );
+        await new Promise((done) => setTimeout(done, 0));
+        expect({
+          bodies: bodies.length,
+          kept: turn.queryByText(EARLIER_TRY_KEPT_TEXT) !== null,
+          status: held.get(agentKey)?.status,
+          thrown,
+        }).toEqual(
+          refuse
+            ? { bodies: 1, kept: true, status: "refused", thrown: undefined }
+            : { bodies: 2, kept: false, status: "sending", thrown: undefined }
+        );
+      } finally {
+        turn.unmount();
+      }
+    } finally {
+      createAgentMessage.mockRestore();
+      writes.clear();
+      tab.close();
+    }
+  }
+);
+
+test("a composer's Retry that cannot retire the earlier try says so, and the words go once that earlier try is gone", async () => {
+  const client = signedIn();
+  const name = composeSendKey("draft", "planner-session");
+  const bodies: string[] = [];
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (_session, input) => {
+      bodies.push(input.body);
+      return Promise.reject(verdict);
+    }
+  );
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const composer = renderHook(
+    () => useComposerSend(name, { landed: () => {}, refused: () => {} }),
+    { wrapper }
+  );
+  let restore = () => {};
+  try {
+    act(() =>
+      composer.result.current.send(() => ({ ...agentSend, sendKey: keyMinted(Date.now()) }))
+    );
+    await waitFor(() => expect(heldSends(client).get(name)?.status).toBe("refused"));
+    restore = installRefusingCloses();
+    act(() => composer.result.current.retry());
+    expect(composer.result.current.refusal).toBeInstanceOf(EarlierTryKeptError);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(bodies).toEqual(["Status please"]);
+    restore();
+    restore = () => {};
+    act(() => heldSends(client).discard(name));
+    await waitFor(() => expect(heldSends(client).get(name)).toBeUndefined());
+    expect(composer.result.current.refusal).toBeUndefined();
+  } finally {
+    restore();
+    composer.unmount();
+    createAgentMessage.mockRestore();
+    writesOf(client).clear();
+  }
+});
+
+test("a composer's prepared Send that cannot retire the earlier try says so, and the words go once that earlier try is gone", async () => {
+  const client = signedIn();
+  const name = composeSendKey("draft", "planner-session");
+  const bodies: string[] = [];
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    (_session, input) => {
+      bodies.push(input.body);
+      return Promise.reject(verdict);
+    }
+  );
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const composer = renderHook(
+    () => useComposerSend(name, { landed: () => {}, refused: () => {} }),
+    { wrapper }
+  );
+  let restore = () => {};
+  try {
+    act(() =>
+      composer.result.current.send(() => ({ ...agentSend, sendKey: keyMinted(Date.now()) }))
+    );
+    await waitFor(() => expect(heldSends(client).get(name)?.status).toBe("refused"));
+    restore = installRefusingCloses();
+    act(() =>
+      composer.result.current.send(
+        () => ({ ...newText, sendKey: keyMinted(Date.now() + 1) }),
+        undefined,
+        async (prepared) => prepared
+      )
+    );
+    await waitFor(() =>
+      expect(composer.result.current.refusal).toBeInstanceOf(EarlierTryKeptError)
+    );
+    expect(bodies).toEqual(["Status please"]);
+    restore();
+    restore = () => {};
+    act(() => heldSends(client).discard(name));
+    await waitFor(() => expect(heldSends(client).get(name)).toBeUndefined());
+    expect(composer.result.current.refusal).toBeUndefined();
+  } finally {
+    restore();
+    composer.unmount();
+    createAgentMessage.mockRestore();
+    writesOf(client).clear();
+  }
 });

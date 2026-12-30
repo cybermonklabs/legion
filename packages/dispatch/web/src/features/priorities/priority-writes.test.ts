@@ -10,6 +10,7 @@ import { prioritiesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { PatchPriorityInput, Priorities, Priority } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { replayLedgerIdle } from "../writes/replay-ledger";
 import { ofKind, type Write, writesOf } from "../writes/write-store";
 import type { WriteAnswer } from "./field-arrival";
 import {
@@ -164,11 +165,12 @@ function pageWrites(shown: readonly string[] = [], Client: typeof QueryClient = 
     others.push(other);
     return other;
   };
-  const reloaded = () => {
+  const reloaded = async () => {
     const after = newClient();
     restores.push(() => after.clear());
     const store = writesOf(after);
     act(() => store.resume("alice"));
+    await act(() => replayLedgerIdle());
     return { after, store };
   };
   return {
@@ -202,9 +204,9 @@ function pageWrites(shown: readonly string[] = [], Client: typeof QueryClient = 
         await settle();
       });
     },
-    reload: () => reloaded().store,
-    reloadShowing: (ids: readonly string[]) => {
-      const { after, store } = reloaded();
+    reload: async () => (await reloaded()).store,
+    reloadShowing: async (ids: readonly string[]) => {
+      const { after, store } = await reloaded();
       return { page: drawAnother(ids, after), store };
     },
     rename: (title: string, from: string, on = from, id = "p1"): Promise<WriteAnswer> => {
@@ -547,7 +549,7 @@ test("a stopped write that a newer landed write made on its text carries is kept
     await answer(1, false);
   });
   expect(sessionStorage.getItem(`dispatch.write:${key}`)).toBeNull();
-  const after = reload();
+  const after = await reload();
   await turns();
   expect(after.rows()).toEqual([]);
   expect(sentCount()).toBe(2);
@@ -597,7 +599,7 @@ test("a stopped write made after one the reader retried, ahead of it after a rel
     act(() => writes.retry(first?.id ?? 0));
     expect(await sentAt(2)).toEqual({ expected: { title: "Old" }, title: "OldY" });
     undraw();
-    const after = reload();
+    const after = await reload();
     expect(after.rows()).toMatchObject([
       { detail: { text: "Old" }, key: last?.key, status: "refused" },
       { detail: { text: "OldY" }, key: first?.key },
@@ -631,7 +633,7 @@ test("a stopped write retried after a newer one made on it, behind it after a re
     expect(await sentAt(2)).toEqual({ expected: { title: "Old" }, title: "A" });
     await stopLate(2);
     undraw();
-    const after = reload();
+    const after = await reload();
     const [first, second] = after.rows();
     expect(after.rows()).toMatchObject([
       { detail: { text: "B" }, key: newer?.key, status: "refused" },
@@ -721,7 +723,7 @@ test("a write made after a reload is made after every write the reload took up, 
     })
   );
   undraw();
-  const { page, store } = reloadShowing(SHOWS_P1);
+  const { page, store } = await reloadShowing(SHOWS_P1);
   act(() => {
     void page.result.current.rename("p1", "B", "Old", "Old", "Rename the priority");
   });
@@ -777,7 +779,7 @@ test("a stopped write that a newer landed write over another person's text does 
   expect(JSON.parse(sessionStorage.getItem(`dispatch.write:${key}`) ?? "null")).toMatchObject({
     detail: { expected: "Old", text: "A" },
   });
-  const after = reload();
+  const after = await reload();
   await turns();
   const [line] = after.rows();
   expect(after.rows()).toMatchObject([
@@ -830,7 +832,7 @@ test("a stopped write a reload takes up stays once a newer write made on the ser
     key = (await stopLate(0))?.key ?? "";
   });
   undraw();
-  const { page, store } = reloadShowing(SHOWS_P1);
+  const { page, store } = await reloadShowing(SHOWS_P1);
   const [line] = store.rows();
   expect(store.rows()).toMatchObject([
     { detail: { expected: "Old", made: { on: "Old" }, text: "A" }, status: "refused" },

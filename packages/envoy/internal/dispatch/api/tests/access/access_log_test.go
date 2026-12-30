@@ -120,6 +120,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
+	apitest.RegisterTestDashboard(t, database)
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
@@ -298,7 +299,10 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	logged, logger := apitest.ServerLog()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Logger: logger})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, Logger: logger, DashboardEntry: apitest.CurrentPageBuild,
+	})
+	apitest.RegisterTestDashboard(t, database)
 	issue := testserver.CreateTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
 	const agentPath = "/api/v1/agents/s1/messages"
@@ -323,7 +327,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 			before := len(apitest.AccessLines(t, logged))
 			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				r.Header.Set("User-Agent", "Mozilla/5.0")
-				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-ask.js")
+				r.Header.Set(contracts.DispatchWebBuildHeader, apitest.CurrentPageBuild)
 				if row.source != "" {
 					r.Header.Set("Dispatch-Message-Source", row.source)
 				}
@@ -368,7 +372,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 				}
 			}
 			apitest.Carries(t, line, "method=POST", "route=/api/v1/agents/{session_id}/messages", "path="+agentPath,
-				"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-ask.js", "status=201",
+				"caller_kind=user", "user_agent=Mozilla/5.0", "web_build="+apitest.CurrentPageBuild, "status=201",
 				"dispatch_message_id="+message.ID)
 			if row.wantSource {
 				apitest.Carries(t, line, "message_source=live-view")

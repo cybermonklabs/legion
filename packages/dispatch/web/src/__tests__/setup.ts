@@ -23,6 +23,7 @@ import { resetRowReferenceReadings } from "../features/issue-page/row-references
 import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetQuotes } from "../features/threads/quote-reply";
+import { resetReplayLedger } from "../features/writes/replay-ledger";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
@@ -140,6 +141,7 @@ afterEach(() => {
   madeStores.clear();
 });
 afterEach(resetWriteStorage);
+afterEach(resetReplayLedger);
 afterEach(resetPinState);
 afterEach(resetReachability);
 afterEach(resetKnownSessions);

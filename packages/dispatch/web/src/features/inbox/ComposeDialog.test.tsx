@@ -10,7 +10,11 @@ import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
-import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import {
+  keptTab,
+  reloadKeepingWrites,
+  sameKeyRetryWords,
+} from "../../__tests__/kept-sends-harness";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -29,6 +33,7 @@ import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+import { signedIn } from "../conversation/held-sends-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
@@ -2216,7 +2221,10 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
     throw down;
   });
   const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
-  const dialog = renderDialog();
+  const tab = keptTab();
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: tab.storage });
+  const dialog = renderDialog([planner, reviewer, builder], signedIn());
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
@@ -2258,10 +2266,31 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
     await write(user, "Comment", original);
     expect(field).toBeVisible();
     expect(field).toHaveValue(original);
-    send.mockResolvedValueOnce(message(planner.session_id, "Keep the original request.", []));
+    const editedKey = send.mock.calls[editedAt]?.[1].key ?? "";
+    const keptOriginal = tab.kept(first[1].key);
+    const keptEdit = tab.kept(editedKey);
+    expect(keptOriginal).toMatchObject({
+      request: { body: first[0].body, method: first[0].method, path: first[0].path },
+    });
+    expect(keptEdit).toMatchObject({ detail: { draft: { draft: { body: edited } } } });
+    const reply = Promise.withResolvers<Message>();
+    send.mockReturnValueOnce(reply.promise);
     const retriedAt = send.mock.calls.length;
-    await user.click(pane.getByRole("button", { name: "Send" }));
-    await tick(0);
+    const storage = spyOn(tab.storage, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage is full", "QuotaExceededError");
+    });
+    try {
+      await user.click(pane.getByRole("button", { name: "Send" }));
+      await tick(0);
+      expect(tab.kept(first[1].key)).toEqual(keptOriginal);
+      expect(tab.kept(editedKey)).toEqual(keptEdit);
+    } finally {
+      storage.mockRestore();
+    }
+    await act(async () =>
+      reply.resolve(message(planner.session_id, "Keep the original request.", []))
+    );
+    expect(tab.kept(editedKey)).toBeUndefined();
     expect(send.mock.calls[retriedAt]?.[0]).toEqual(first[0]);
     expect(send.mock.calls[retriedAt]?.[1].key).toBe(first[1].key);
 
@@ -2272,6 +2301,10 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
   } finally {
     session?.unmount();
     dialog.restore();
+    resetWriteStorage();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+    tab.close();
     realClock();
     getMessageThread.mockRestore();
     send.mockRestore();

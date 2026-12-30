@@ -73,15 +73,20 @@ export async function fileNewIssue(
     return filed(criterion);
   }
   const target = `session:${settings.session}`;
-  const route = await writeOnto(
-    writes,
-    `its route to the session ${settings.session}`,
-    `${issue.key} to ${settings.session}`,
-    "PATCH",
-    (bounds) => api.patchIssue(issue.key, { route: target }, bounds)
-  );
-  if (route !== undefined || !firstMessage) {
-    return filed(route);
+  const what = `its route to the session ${settings.session}`;
+  let routed: Issue | null;
+  try {
+    routed = await press(writes, `${issue.key} to ${settings.session}`, "PATCH", (bounds) =>
+      api.patchIssue(issue.key, { search_route: settings.session }, bounds)
+    );
+  } catch (error) {
+    return filed({ ...unconfirmedWrite(error, "the write did not reach Dispatch."), what });
+  }
+  if (routed?.route !== target) {
+    return filed({ kind: "refused", refusal: "Dispatch left the issue route unchanged.", what });
+  }
+  if (!firstMessage) {
+    return filed();
   }
   try {
     const message = await press(writes, `The first message on ${issue.key}`, "POST", (bounds) =>

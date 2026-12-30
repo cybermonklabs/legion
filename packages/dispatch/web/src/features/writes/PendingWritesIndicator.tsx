@@ -7,6 +7,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 
 import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
@@ -43,7 +44,7 @@ import {
   type Write,
   writeDraft,
 } from "./write-store";
-import { DISCARD_LABEL } from "./write-words";
+import { DISCARD_LABEL, EARLIER_TRY_KEPT_TEXT } from "./write-words";
 
 function checkingEdit(row: Write): ComposerSend | undefined {
   const detail = ofKind(row, composerSend)?.detail;
@@ -212,6 +213,7 @@ export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
   const panel = usePanelFocusReturn();
+  const [kept, setKept] = useState<{ readonly id: number; readonly refusal: Error }>();
   if (rows.length === 0) return null;
   const out = rows.filter(
     (row) =>
@@ -271,17 +273,28 @@ export function PendingWritesIndicator(): ReactNode {
                   {row.status === "refused" ? (
                     <>
                       <span className={`min-w-0 flex-1 ${dangerText}`}>
-                        {checking !== undefined
-                          ? notHeld
-                            ? KEPT_EDIT_WORDS.notHeldInPending
-                            : checkFailure(row.refusal)
-                          : conflict === undefined
-                            ? refusedLine(row, row.refusal)
-                            : `${conflict}: ${row.label}`}
+                        {kept?.id === row.id && kept.refusal === row.refusal
+                          ? EARLIER_TRY_KEPT_TEXT
+                          : checking !== undefined
+                            ? notHeld
+                              ? KEPT_EDIT_WORDS.notHeldInPending
+                              : checkFailure(row.refusal)
+                            : conflict === undefined
+                              ? refusedLine(row, row.refusal)
+                              : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
-                        <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
+                      {conflict === undefined && !notHeld && row.draftOnly === undefined ? (
+                        <Button
+                          onClick={() =>
+                            setKept(
+                              writes.retry(row.id)
+                                ? undefined
+                                : { id: row.id, refusal: row.refusal }
+                            )
+                          }
+                          variant="secondary-compact"
+                        >
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>
                       ) : null}

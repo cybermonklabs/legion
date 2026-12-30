@@ -5,6 +5,7 @@ import type { AgentMessageSource } from "../../api/client";
 import { beginNamedPress, recordSendPress, registerNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { TIMING_MARK } from "../../lib/timing-contract";
+import { EarlierTryKeptError } from "../writes/keyed-write";
 import { type HeldSend, useHeldSends, useHeldSendsTo, useSessionSendLandings } from "./held-sends";
 
 export interface SessionSends {
@@ -16,7 +17,7 @@ export interface SessionSends {
     press?: Event,
     options?: { readonly messageSource?: AgentMessageSource; readonly singleFlight?: boolean }
   ) => void;
-  readonly retry: (held: HeldSend) => void;
+  readonly retry: (held: HeldSend) => boolean;
   readonly discard: (held: HeldSend) => void;
   readonly stop: (held: HeldSend) => void;
 }
@@ -24,7 +25,7 @@ export interface SessionSends {
 export const NO_SESSION_SENDS: SessionSends = {
   discard: () => {},
   pending: [],
-  retry: () => {},
+  retry: () => true,
   send: () => {},
   stop: () => {},
 };
@@ -42,19 +43,23 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
       const sendKey = newSendKey();
       recordSendPress(sessionId, sendKey, press?.timeStamp);
       registerNamedWrite(sendKey, beginNamedPress(TIMING_MARK.liveSend, press));
-      store.send(options?.singleFlight === true ? name : [...name, sendKey], {
-        anchor: undefined,
-        ask: { multiple: false, options: [], urgency: "med" },
-        draft: { body, replacement: "" },
-        edit: undefined,
-        kind: "comment",
-        messageSource: options?.messageSource,
-        owner: { kind: "session", sessionId },
-        pickedDelivery: delivery,
-        plainDelivery: delivery,
-        replyTo: null,
-        sendKey,
-      });
+      try {
+        store.send(options?.singleFlight === true ? name : [...name, sendKey], {
+          anchor: undefined,
+          ask: { multiple: false, options: [], urgency: "med" },
+          draft: { body, replacement: "" },
+          edit: undefined,
+          kind: "comment",
+          messageSource: options?.messageSource,
+          owner: { kind: "session", sessionId },
+          pickedDelivery: delivery,
+          plainDelivery: delivery,
+          replyTo: null,
+          sendKey,
+        });
+      } catch (error) {
+        if (!(error instanceof EarlierTryKeptError)) throw error;
+      }
     },
     stop: (held) => void store.stop(held.mutationKey),
   };
