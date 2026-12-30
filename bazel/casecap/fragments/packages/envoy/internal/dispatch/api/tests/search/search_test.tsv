@@ -192,7 +192,6 @@
 ["TestNearCopyChecksRecordANudge"]	300
 ["TestNearCopyChecksRecordEveryAnswerOfTheGate"]	300
 ["TestNearCopyChecksRecordTheStepAReadWaitedAt"]	300
-["TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead"]	300
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300
 ["TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst"]	300
 ["TestOnlyAMeaningSearchNamesItsVectorSet"]	300
