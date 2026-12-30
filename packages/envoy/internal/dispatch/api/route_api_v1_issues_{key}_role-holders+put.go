@@ -15,13 +15,14 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: fmt.Sprintf("Publish the session that holds each role of the issue. An authorized Legion daemon must use a broker token with legion-status that proves its session. "+
 		"A daemon from another project must use a token that also names its own project. An unauthorized actor is 403 ROLE_HOLDER_FORBIDDEN. "+
 		"A credential that does not prove the authorized daemon session is 403 ROLE_HOLDER_NOT_PROVEN, even on replay and regardless of proven_sessions. "+
-		"The body is the whole set; [] clears all holders. Roles are architect, planner, implementer, tester, reviewer, merger, or roles defined by the issue plan. "+
-		"A role matches ^[a-z][a-z0-9-]{0,31}$ and cannot be controller. A session cannot exceed %d bytes. An invalid role or session, duplicate role or session, or missing holders returns 400 INVALID_ROLE_HOLDER. "+
+		"The body is {holders, expected_revision?}, the whole set; [] clears all holders. Roles are architect, planner, implementer, tester, reviewer, merger, or roles defined by the issue plan. "+
+		"A role matches ^[a-z][a-z0-9-]{0,31}$ and cannot be controller. A session cannot exceed %d bytes. An invalid role or session, duplicate role or session, missing holders or an expected_revision below 0 returns 400 INVALID_ROLE_HOLDER. "+
 		"An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer. A closed issue accepts the write. The replacement holds the issue's owner lock, so concurrent writes never mix their sets. "+
+		"expected_revision, optional, is the revision of the set the write replaces, as a read answered it: where the stored set is at another revision the write is 409 ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes at once that name one revision and each change the pairs, one is stored and the other refused; a write that names none replaces the set whatever its revision. "+
 		"An unchanged pair keeps its recorded_at. A change appends issue.role_holders_changed with {key, holders, previous_holders}; an unchanged set appends no event. "+
-		"Returns 200 {issue, holders}, each holder {role, session, recorded_at}, in workflow order for Legion's roles and name order for other roles."+
+		"Returns 200 {issue, holders, revision}, each holder {role, session, recorded_at}, in workflow order for Legion's roles and name order for other roles, and "+issueRoleHolderRevisionText+"."+
 		"\n\n"+
-		"The request is {holders: [{role, session}], actor}. Every holder must name its role and session.\n\n"+
+		"The request is {holders: [{role, session}], expected_revision?, actor}. Every holder must name its role and session.\n\n"+
 		"A session ID is at most %[1]d bytes. It cannot contain whitespace, a control character, a backtick or "+
 		"any of /?#<>\"'[]|.\n\n"+
 		"The role-holder change event and the replacement set commit in the same transaction.\n\n"+
