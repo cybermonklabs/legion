@@ -281,6 +281,7 @@ describe("rights", () => {
   test("A12: a denied wish on our handed-back lease neither spins nor becomes pending", async () => {
     for (const word of ["want", "take"] as const) {
       const bench = await held();
+      const epoch = epochOf(bench);
       void bench.program.mail.release(REVIEWER, "hand_back");
       await bench.run(1);
       bench.program.signInAgain(rightsTo("OPS"));
@@ -290,7 +291,7 @@ describe("rights", () => {
       expect(bench.asked("claim", "read")).toEqual(
         word === "want"
           ? ["claim reviewer soft", "read reviewer"]
-          : ["read reviewer", "claim reviewer hard", "read reviewer"]
+          : ["read reviewer", `claim reviewer hard seen ${epoch}`, "read reviewer"]
       );
       expect(bench.hears()).toEqual(["reviewer not-allowed"]);
     }
