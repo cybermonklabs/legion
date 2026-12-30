@@ -89,6 +89,7 @@ type options struct {
 	baselineHold  string
 	stackWait     time.Duration
 	watchInterval time.Duration
+	scalarCycle   time.Duration
 	databaseURL   string
 	adminURL      string
 	databaseName  string
@@ -115,6 +116,7 @@ func run(args []string) int {
 	fs.StringVar(&o.baselineHold, "baseline-holder", "", "the scalar holder built from the baseline's source")
 	fs.DurationVar(&o.stackWait, "stack-wait", 10*time.Minute, "how long to wait for brokers.json")
 	fs.DurationVar(&o.watchInterval, "watch-interval", 0, "airlock: the candidate broker's watch interval, which the WebSocket rows phase each revocation on")
+	fs.DurationVar(&o.scalarCycle, "scalar-cycle", defaultScalarCycle, "tenfold: how long after a token's last validation its next one is scheduled, 8s or 6s (REVOCATION_CHECK_SCALAR_SECONDS)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -129,6 +131,10 @@ func run(args []string) int {
 	}
 	if o.mode == "airlock" && o.watchInterval <= 0 {
 		fmt.Fprintln(os.Stderr, "revocation-probe: airlock mode requires --watch-interval, the broker's watch interval")
+		return 2
+	}
+	if checkScheduled[o.scalarCycle] == 0 {
+		fmt.Fprintf(os.Stderr, "revocation-probe: --scalar-cycle %s is neither 8s nor 6s\n", o.scalarCycle)
 		return 2
 	}
 	if o.mode == "production" {

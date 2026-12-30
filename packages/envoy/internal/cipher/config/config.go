@@ -56,6 +56,26 @@ import (
 
 type Config struct {
 	PolicyConfiguration policy.Configuration
+	// BROKER_REQUESTER_PLACEMENTS: the role of each box and pod that a person's sessions run on,
+	// whitespace-separated <role>=box=<account> and <role>=pod=<issuer>=<subject> entries. The
+	// account is the Google service account of the box that the person signed in on. The issuer
+	// and the subject are those of the pod's Kubernetes service account token. For example:
+	// engineering=box=example-box@example-project.iam.gserviceaccount.com
+	// engineering=pod=https://cluster.example.com/oidc=system:serviceaccount:example-ns:example-session
+	//
+	// A secret whose source is tagged requester-role is served only to a person's session on a box
+	// or pod with that role; every other request for it is refused, whomever else its policy
+	// admits. A role can stand in several entries.
+	//
+	// Unset or blank, no box or pod has a role, so every request for a secret with that tag is
+	// refused. The broker refuses to start on an entry of neither form; a role that is not 1 to 64
+	// lowercase letters, digits and hyphens, or that starts or ends with a hyphen; an account that
+	// is no user-managed Google service account, or is a project's default one; an issuer that is
+	// no http or https URL, or that holds a user name, a password, a query or a fragment; a subject
+	// that is no Kubernetes service account's; and an account, or an issuer and subject, that two
+	// entries name.
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -486,11 +506,11 @@ type Config struct {
 	AirlockTestResolve map[string]netip.Addr
 	ProxyTestDialPorts map[netip.Addr]uint16
 	// BROKER_AIRLOCK_TEST_KEEP_VALUES: with it true, the airlock proxy keeps a grant's values
-	// across the reread of one of its names and past the five-minute margin before a minted
-	// token's expiry, rather than reading and minting again. It is the negative control of the
-	// check that both halves belong to. For the broker's local stack alone: a production
-	// start, one whose store (BROKER_SECRETS_STORE) is no development store, is refused naming
-	// it.
+	// across the reread of one of its names, past the five-minute margin before a minted
+	// token's expiry and past the ten minutes it holds a stored value, rather than reading and
+	// minting again. It is the negative control of the check those belong to. For the broker's
+	// local stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no
+	// development store, is refused naming it.
 	AirlockTestKeepValues bool
 	// BROKER_AIRLOCK_TEST_NO_KIND: with it true, the airlock proxy reads every rules entry as
 	// having no kind, so an azure entry's exchange and an aws entry's signing are off and each
@@ -1050,8 +1070,9 @@ type Config struct {
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
-	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Needs
-	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
+	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Leave it set for 72 hours
+	// after BROKER_ENVOY_WAKE_LANE is set, so the notices first sent through the listener are sent
+	// again there. Needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount
 	// token, read afresh at each call (ciphertoken.AccountToken), which the broker presents to
@@ -1061,18 +1082,26 @@ type Config struct {
 	EnvoyAccountTokenFile string
 	// BROKER_ENVOY_WAKE_LANE: brokerwake, the one value it takes, has the broker publish each such
 	// notice itself, on notifications.envoy.brokerwake.<session>, in place of a send through
-	// BROKER_ENVOY_URL. Set it only where the hub's notification stream stores that lane and the
-	// hub lets the broker's account publish there: the broker cannot look at the stream, and a
-	// notice that no stream stores is sent again until it is 72 hours old and then given up. Unset,
+	// BROKER_ENVOY_URL. Set it only where every listener of the stack puts that subject in the
+	// filter of each session's consumer, the hub's notification stream stores the lane and the hub
+	// lets the broker's account publish there. The broker can look at none of these. Under an older
+	// listener a notice counts as sent and no session gets it, and one that no stream stores is sent
+	// again until it is 72 hours old and then given up. Unset,
 	// each notice goes through BROKER_ENVOY_URL. A notice keeps the way it was first sent, so a
 	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeOnLane bool
 	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
-	// the hub's audience (BROKER_NATS_K8S_AUDIENCE), read afresh at each login, with which it
-	// connects to BROKER_NATS_URLS as the user service to publish on the lane that
-	// BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is cleared, so the
-	// notices first published on the lane are sent again there. Needs BROKER_NATS_URLS.
+	// the hub's audience (BROKER_NATS_K8S_AUDIENCE of the broker that answers the hub's logins),
+	// read afresh at each login, with which it connects to the hub as the user service to publish
+	// on the lane that BROKER_ENVOY_WAKE_LANE names. Leave it and BROKER_ENVOY_WAKE_NATS_URLS as they
+	// are for 72 hours after that setting is cleared, so the notices first published on the lane are
+	// sent again there. Needs BROKER_ENVOY_WAKE_NATS_URLS or BROKER_NATS_URLS.
 	EnvoyWakeTokenFile string
+	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
+	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
+	// that service neither on nor off. A URL that carries user info, a query or a fragment refuses
+	// the start. Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
@@ -2012,6 +2041,61 @@ func parseAPIAccounts(setting, value string, identities boot.Settings) ([]apiAcc
 		entries = append(entries, entry)
 	}
 	return entries, nil
+}
+
+const requesterPlacementsSetting = "BROKER_REQUESTER_PLACEMENTS"
+
+func (cfg *Config) loadRequesterPlacements(raw string) error {
+	entries := strings.Fields(raw)
+	if len(entries) == 0 {
+		return nil
+	}
+	cfg.BoxRequesterRoles = map[identity.Account]string{}
+	cfg.PodRequesterRoles = map[[2]string]string{}
+	form := func() error {
+		return fmt.Errorf("%s takes space-separated role=box=account or role=pod=issuer-url=service-account-subject entries", requesterPlacementsSetting)
+	}
+	for _, entry := range entries {
+		parts := strings.SplitN(entry, "=", 3)
+		if len(parts) != 3 || !policy.ValidRequesterRole(parts[0]) {
+			return form()
+		}
+		role, kind, address := parts[0], parts[1], parts[2]
+		switch kind {
+		case "box":
+			if err := google.AccountRefusal(requesterPlacementsSetting, entry, address); err != nil {
+				return err
+			}
+			account := identity.Account{Kind: google.Kind, Address: address}
+			if _, duplicate := cfg.BoxRequesterRoles[account]; duplicate {
+				return fmt.Errorf("%s gives one box account more than one mapping", requesterPlacementsSetting)
+			}
+			cfg.BoxRequesterRoles[account] = role
+		case "pod":
+			separator := strings.LastIndexByte(address, '=')
+			if separator < 0 {
+				return form()
+			}
+			issuer, subject := address[:separator], address[separator+1:]
+			if err := httpURLSetting(requesterPlacementsSetting, issuer); err != nil {
+				return err
+			}
+			if err := oidc.IssuerRefusal(requesterPlacementsSetting, issuer); err != nil {
+				return err
+			}
+			if _, err := boot.ParseServiceAccount(requesterPlacementsSetting, entry, subject); err != nil {
+				return err
+			}
+			pair := [2]string{issuer, subject}
+			if _, duplicate := cfg.PodRequesterRoles[pair]; duplicate {
+				return fmt.Errorf("%s gives one Pod issuer and subject pair more than one mapping", requesterPlacementsSetting)
+			}
+			cfg.PodRequesterRoles[pair] = role
+		default:
+			return form()
+		}
+	}
+	return nil
 }
 
 func ParseAccount(setting, text, account string) (identity.Account, error) {
@@ -3045,6 +3129,9 @@ func Load(getenv func(string) string) (Config, error) {
 		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
+	if err := cfg.loadRequesterPlacements(getenv(requesterPlacementsSetting)); err != nil {
+		return Config{}, err
+	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
 	var testSwitchErr error
@@ -3327,8 +3414,16 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
 	}
-	if cfg.EnvoyWakeTokenFile != "" && !cfg.NATS.Enabled() {
-		return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+	if cfg.EnvoyWakeURLs, err = parseHubURLs("BROKER_ENVOY_WAKE_NATS_URLS", getenv("BROKER_ENVOY_WAKE_NATS_URLS"), "BROKER_ENVOY_WAKE_TOKEN_FILE"); err != nil {
+		return Config{}, err
+	}
+	if cfg.EnvoyWakeURLs != nil && cfg.EnvoyWakeTokenFile == "" {
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_NATS_URLS needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+	}
+	if cfg.EnvoyWakeURLs == nil && cfg.EnvoyWakeTokenFile != "" {
+		if cfg.EnvoyWakeURLs = cfg.NATS.URLs; cfg.EnvoyWakeURLs == nil {
+			return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_ENVOY_WAKE_NATS_URLS, or BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+		}
 	}
 	switch lane := strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_LANE")); {
 	case lane == "":
