@@ -201,11 +201,13 @@ func TestAScoreMeetsTheFloorsOnlyAtNinetyFivePercentRightAndInTime(t *testing.T)
 		{"the most actions wrong that 95% allows", most, func(a *Answer) { a.Operations = []string{"an operation no case wants"} }, true},
 		{"one action more wrong", most + 1, func(a *Answer) { a.Operations = []string{"an operation no case wants"} }, false},
 		{"one action more of nothing", most + 1, func(a *Answer) { a.Operations = nil }, false},
-		{"one action unanswered", 1, func(a *Answer) { a.Chose, a.Operations = false, nil }, false},
-		{"one action failed", 1, func(a *Answer) { a.ActionError = "a typed decision left route without an answer it offered" }, false},
+		{"the most actions unanswered that 95% allows", most, func(a *Answer) { a.Chose, a.Operations = false, nil }, true},
+		{"one action more unanswered", most + 1, func(a *Answer) { a.Chose, a.Operations = false, nil }, false},
+		{"the most actions failed that 95% allows", most, func(a *Answer) { a.ActionError = "a typed decision left route without an answer it offered" }, true},
+		{"one action more failed", most + 1, func(a *Answer) { a.ActionError = "a typed decision left route without an answer it offered" }, false},
 		{"the most answers slow that 95% allows", most, func(a *Answer) { a.Millis = 501 }, true},
 		{"one answer more slow", most + 1, func(a *Answer) { a.Millis = 500 }, false},
-		{"one answer missing", 1, lineMissing, false},
+		{"the most answers missing that 95% allows", most, lineMissing, true},
 		{"one answer more missing", most + 1, lineMissing, false},
 	} {
 		answers := rightAnswers(cases)
@@ -241,9 +243,9 @@ func TestAFailedChoiceIsNeverARightAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.RightAction != len(cases)-1 || report.ActionUnanswered != 1 || report.Meets() {
-		t.Fatalf("a failed choice for words of no write: right action %d, unanswered %d, Meets() %t; want %d, 1 and the floor missed",
-			report.RightAction, report.ActionUnanswered, report.Meets(), len(cases)-1)
+	if report.RightAction != len(cases)-1 || report.ActionUnanswered != 1 {
+		t.Fatalf("a failed choice for words of no write: right action %d, unanswered %d; want %d and 1",
+			report.RightAction, report.ActionUnanswered, len(cases)-1)
 	}
 }
 

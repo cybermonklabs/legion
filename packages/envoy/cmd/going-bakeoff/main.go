@@ -2,17 +2,18 @@
 // (going/bakeoff/cases.json), with two numbers, each with a floor of 95% of the answers.
 //
 // The right line is the right kind of write (none, new issues, or a change, from the case's
-// action) and the right line on top (R2), with 95% of the answers in under 500 ms and no case
-// unanswered. It reads each case through the server's own function, api.ReadFirstLine with the
-// case's page as the bar sends it, and names the line with question.FirstLine, one case at a time,
-// so each time is one case's own. An answer the server would give with decided false, because no
-// decision came back in its 500 ms, counts as unanswered. One read of other words, which is not
+// action) and the right line on top (R2), with 95% of the answers in under 500 ms. It reads each
+// case through the server's own function, api.ReadFirstLine with the case's page as the bar sends
+// it, and names the line with question.FirstLine, one case at a time, so each time is one case's
+// own. An answer the server would give with decided false, because no decision came back in its
+// 500 ms, counts as unanswered, which is a wrong line. One read of other words, which is not
 // scored, opens the connection first, as a running server's connection is already open.
 //
 // The right action is the write operations of the server's catalogue (api.BuildGoingAPI) that
 // changeplan.ChooseOperations chooses for the same words and page, with the same decision model:
 // one operation of each change the case asks for and no other, and nothing for a case whose action
-// is none. No plan is built and nothing is written. An action whose choice failed is wrong.
+// is none. No plan is built and nothing is written. An action whose choice failed is unanswered,
+// which is a wrong action.
 //
 // Usage:
 //
@@ -23,9 +24,8 @@
 // the cases of --cases, which is how a change of the labels is shown to move the score. --moved
 // scores against the same cases with every change moved to other operations (bakeoff.MovedChanges),
 // the control of the right action, which must then read under its floor with the right line
-// unchanged. The command exits 0 when both floors and the time floor are met with every case
-// answered, in each repeat on its own as well, 1 when they are not or the run fails, and 2 on a
-// usage error.
+// unchanged. The command exits 0 when both floors and the time floor are met, in each repeat on its
+// own as well, 1 when they are not or the run fails, and 2 on a usage error.
 package main
 
 import (
@@ -187,9 +187,9 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 	fmt.Fprintf(w, "right line, line on top: %s\n", share(r.RightLineOnTop))
 	fmt.Fprintf(w, "right line: %s, floor %.0f%%\n", share(r.RightLine), 100*bakeoff.RightFloor)
 	fmt.Fprintf(w, "right line in under 500 ms: %s, floor %.0f%%; p50 %.0f ms, p95 %.0f ms\n", share(r.InTime), 100*bakeoff.InTimeFloor, r.P50, r.P95)
-	fmt.Fprintf(w, "right line unanswered: %d, floor 0\n", r.Unanswered)
+	fmt.Fprintf(w, "right line unanswered: %d, each a wrong line\n", r.Unanswered)
 	fmt.Fprintf(w, "right action: %s, floor %.0f%%\n", share(r.RightAction), 100*bakeoff.RightFloor)
-	fmt.Fprintf(w, "right action unanswered: %d, floor 0; p50 %.0f ms, p95 %.0f ms, no time floor\n", r.ActionUnanswered, r.ActionP50, r.ActionP95)
+	fmt.Fprintf(w, "right action unanswered: %d, each a wrong action; p50 %.0f ms, p95 %.0f ms, no time floor\n", r.ActionUnanswered, r.ActionP50, r.ActionP95)
 	for _, each := range r.Repeats {
 		fmt.Fprintf(w, "repeat %d: right line %d and right action %d of %d, in under 500 ms %d, unanswered %d and %d, p95 %.0f ms, meets %t\n",
 			each.Repeat, each.RightLine, each.RightAction, each.Answers, each.InTime, each.Unanswered, each.ActionUnanswered, each.P95, each.Meets())

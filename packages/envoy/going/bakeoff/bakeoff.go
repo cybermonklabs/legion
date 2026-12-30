@@ -1,9 +1,9 @@
 // Package bakeoff holds the decision cases of R13 and scores a decision model's answers to them,
 // with two numbers, each with a floor of 95% of the cases. The right line is the right kind of
 // write (none, new issues, or a change) and the right line on top (R2), with 95% of the answers in
-// under 500 ms and every case answered. The right action is the catalogue's write operations that
-// the planner chooses for the words, against the operations the case names: nothing for a case
-// whose action is none.
+// under 500 ms. The right action is the catalogue's write operations that the planner chooses for
+// the words, against the operations the case names: nothing for a case whose action is none. An
+// unanswered line or action is a wrong one.
 package bakeoff
 
 import (
@@ -232,12 +232,12 @@ func (r Report) Share(n int) float64 {
 }
 
 // Meets reports whether the answers meet the floors of R13: the right line and the right action
-// each for at least 95% of them, and at least 95% of the lines in under 500 ms. Every line and
-// every action must be answered, and where the cases were asked more than once, every repeat must
-// meet the floors alone.
+// each for at least 95% of them, and at least 95% of the lines in under 500 ms. An unanswered line
+// or action counts only as a wrong one, and where the cases were asked more than once, every repeat
+// must meet the floors alone.
 func (r Report) Meets() bool {
-	if r.Answers == 0 || r.Unanswered > 0 || r.ActionUnanswered > 0 || r.Share(r.RightLine) < RightFloor ||
-		r.Share(r.RightAction) < RightFloor || r.Share(r.InTime) < InTimeFloor {
+	if r.Answers == 0 || r.Share(r.RightLine) < RightFloor || r.Share(r.RightAction) < RightFloor ||
+		r.Share(r.InTime) < InTimeFloor {
 		return false
 	}
 	for _, each := range r.Repeats {

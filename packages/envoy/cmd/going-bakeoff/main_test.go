@@ -345,7 +345,7 @@ func TestAChoiceTheModelFailsIsAnUnansweredAction(t *testing.T) {
 	model := newStandIn(t, 0, asLabelled(t))
 	model.refuses = "group"
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", few)
-	if code != 1 || !strings.Contains(out, "right action: 0 of 3") || !strings.Contains(out, "right action unanswered: 3, floor 0") ||
+	if code != 1 || !strings.Contains(out, "right action: 0 of 3") || !strings.Contains(out, "right action unanswered: 3, each a wrong action") ||
 		!strings.Contains(out, "got the model: provider_error: 500") || !strings.Contains(out, "right line: 3 of 3") {
 		t.Fatalf("a model that fails the choice: exit %d, want 1 with every action unanswered, the model's fault named, and every line right:\n%s", code, out)
 	}
@@ -363,7 +363,7 @@ func TestASlowModelMissesTheTimeFloor(t *testing.T) {
 	}
 	model := newStandIn(t, 520*time.Millisecond, asLabelled(t))
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", few)
-	if code != 1 || !strings.Contains(out, "right line in under 500 ms: 0 of 3") || !strings.Contains(out, "right line unanswered: 3, floor 0") {
+	if code != 1 || !strings.Contains(out, "right line in under 500 ms: 0 of 3") || !strings.Contains(out, "right line unanswered: 3, each a wrong line") {
 		t.Fatalf("a model slower than 500 ms: exit %d, want 1 with none in time and all three cut off at the server's 500 ms:\n%s", code, out)
 	}
 }
