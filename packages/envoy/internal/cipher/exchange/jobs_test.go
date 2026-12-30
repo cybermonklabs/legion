@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,6 +157,53 @@ func TestPodAnswersAJobAccountAsItsOwnService(t *testing.T) {
 				t.Fatalf("decide(a pod's trade, %s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
 		})
+	}
+}
+
+func TestAJobAccountOfSeveralSessionsTradesForTheOneItNames(t *testing.T) {
+	const receiver, sender, watcher = "example-probe", "example-probe:sender=1", "example-probe,native"
+	set, err := build([]kubernetes.AccountEntry{
+		{Account: jobAccount, Job: jobList(t, publicJobs), Session: receiver + ">" + sender + ">" + watcher},
+		{Account: fixedJobAccount, Job: jobList(t, project), Session: jobPodSession},
+	}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("NewSet: %v", err)
+	}
+	trade := func(session string) (exchange.Claims, error) {
+		return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(jobAccount, podUID), Session: session})
+	}
+	for _, session := range []string{receiver, sender, watcher} {
+		want := exchange.Claims{Session: session, Service: jobAccount, Scope: exchange.ProjectScopePublic, Projects: []string{privA, privB}, Job: true, Principal: jobPrincipal}
+		if claims, err := trade(session); err != nil || !reflect.DeepEqual(claims, want) {
+			t.Errorf("decide(a pod's trade for %s) = %+v, %v; want %+v", session, claims, err, want)
+		}
+	}
+	for _, c := range []struct {
+		name, session string
+		want          error
+	}{
+		{"a name the list does not hold", "example-probe-other", exchange.ErrSessionMismatch},
+		{"a name another entry fixes", jobPodSession, exchange.ErrSessionMismatch},
+		{"the whole list as one name", receiver + ">" + sender + ">" + watcher, exchange.ErrSessionMismatch},
+		{"no name", "", exchange.ErrSessionNotChosen},
+	} {
+		claims, err := trade(c.session)
+		if !errors.Is(err, c.want) {
+			t.Errorf("decide(a pod's trade naming %s) = %+v, %v; want %v", c.name, claims, err, c.want)
+			continue
+		}
+		for _, listed := range []string{receiver, sender, watcher} {
+			if !strings.Contains(err.Error(), listed) {
+				t.Errorf("the refusal of a trade naming %s reads %q, which does not name the session %s it may ask for", c.name, err, listed)
+			}
+		}
+	}
+	wantReserved := []exchange.Reservation{
+		{Session: receiver, Principal: jobPrincipal}, {Session: sender, Principal: jobPrincipal},
+		{Session: watcher, Principal: jobPrincipal}, {Session: jobPodSession, Principal: fixedJobPrincipal},
+	}
+	if got := set.Reservations(); !slices.Equal(got, wantReserved) {
+		t.Errorf("Reservations = %+v, want %+v: each name of the list is held for its account", got, wantReserved)
 	}
 }
 

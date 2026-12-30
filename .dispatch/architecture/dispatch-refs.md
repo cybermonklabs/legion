@@ -12,5 +12,6 @@ depends_on:
   dispatch-store: build
   dispatch-text: build
   dispatch-versions: build
+  envoy: build
 paths: [packages/envoy/internal/dispatch/refs]
 ---

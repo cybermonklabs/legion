@@ -27,37 +27,78 @@
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	150	no repair named yet
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
-//packages/envoy/internal/dispatch/api:api_no_database_test	TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_no_database_test	TestTheEarlyStopPrintsWhatWholeTextJudgingPrints	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_round_trips_at_a_cut_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_47
-//packages/envoy/internal/dispatch/api:api_round_trips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_46
-//packages/envoy/internal/dispatch/api:api_round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
-//packages/envoy/internal/dispatch/api:api_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityListAnswersAsTheMergeBaseAnswers	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageAnswersAsTheGeneralListing	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAProjectionRowCommitsOnlyWithItsNode	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestPerKindMeaningWalksKeepExactSortReach	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerHoldsAHiddenViewerOnEveryRow	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTour	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	no repair named yet
+//packages/envoy/internal/dispatch/api/tests/access:access_cases_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_access_cases_test
+//packages/envoy/internal/dispatch/api/tests/access:access_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test
+//packages/envoy/internal/dispatch/api/tests/access:access_test	TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne
+//packages/envoy/internal/dispatch/api/tests/access:access_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne
+//packages/envoy/internal/dispatch/api/tests/access:access_test	TestTheMountedServerHoldsAHiddenViewerOnEveryRow	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTheMountedServerHoldsAHiddenViewerOnEveryRow
+//packages/envoy/internal/dispatch/api/tests/access:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_no_database_test
+//packages/envoy/internal/dispatch/api/tests/asks:asks_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_5
+//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_32
+//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord	300	moved from //packages/envoy/internal/dispatch/api:api_no_database_test TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord
+//packages/envoy/internal/dispatch/api/tests/checks:no_database_test	TestTheEarlyStopPrintsWhatWholeTextJudgingPrints	300	moved from //packages/envoy/internal/dispatch/api:api_no_database_test TestTheEarlyStopPrintsWhatWholeTextJudgingPrints
+//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_8
+//packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_33
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_11
+//packages/envoy/internal/dispatch/api/tests/documents:documents_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_12
+//packages/envoy/internal/dispatch/api/tests/documents:documents_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	300	moved from //packages/envoy/internal/dispatch/api:api_test TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText
+//packages/envoy/internal/dispatch/api/tests/documents:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_35
+//packages/envoy/internal/dispatch/api/tests/github:github_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_14
+//packages/envoy/internal/dispatch/api/tests/going:going_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_15
+//packages/envoy/internal/dispatch/api/tests/going:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_36
+//packages/envoy/internal/dispatch/api/tests/graph:graph_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_16
+//packages/envoy/internal/dispatch/api/tests/inbox:inbox_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_17
+//packages/envoy/internal/dispatch/api/tests/issues:alone_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_alone_test
+//packages/envoy/internal/dispatch/api/tests/issues:cut_bounds_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_cut_bounds_test
+//packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_dispatch_cli_test
+//packages/envoy/internal/dispatch/api/tests/issues:issue_list_stream_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_issue_list_stream_test
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_18
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestAPriorityListAnswersAsTheMergeBaseAnswers	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPriorityListAnswersAsTheMergeBaseAnswers
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestAPriorityPageAnswersAsTheGeneralListing	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPriorityPageAnswersAsTheGeneralListing
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestAProjectionRowCommitsOnlyWithItsNode	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAProjectionRowCommitsOnlyWithItsNode
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAnAgentsReopenOfAClosedChildIsRefused
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	moved from //packages/envoy/internal/dispatch/api:api_test TestNoListingRequestReadsMoreOnTheGenericPlan
+//packages/envoy/internal/dispatch/api/tests/issues:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_38
+//packages/envoy/internal/dispatch/api/tests/issues:norace_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_norace_test
+//packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_pg_stat_test
+//packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_21
+//packages/envoy/internal/dispatch/api/tests/legion:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_39
+//packages/envoy/internal/dispatch/api/tests/plain:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_40
+//packages/envoy/internal/dispatch/api/tests/plain:norace_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_44
+//packages/envoy/internal/dispatch/api/tests/plain:plain_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_23
+//packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/asks:no_database_test
+//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/delivery:no_database_test
+//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_posts_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/inbox:no_database_test
+//packages/envoy/internal/dispatch/api/tests/rest:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_41
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_24
+//packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_at_a_cut_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_47
+//packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_46
+//packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
+//packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_26
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTour
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTourRefusalsAreListedOnTheirOperations
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_27
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTheMountedServerAnswersEachReadOnlyTokenByItsClass
+//packages/envoy/internal/dispatch/api/tests/search:access_plan_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_access_plan_test
+//packages/envoy/internal/dispatch/api/tests/search:no_database_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_43
+//packages/envoy/internal/dispatch/api/tests/search:search_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_29
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	300	moved from //packages/envoy/internal/dispatch/api:api_test TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	300	moved from //packages/envoy/internal/dispatch/api:api_test TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEverySearchStatementReadsEachGrowingTableThroughAnIndex
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	300	moved from //packages/envoy/internal/dispatch/api:api_test TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestPerKindMeaningWalksKeepExactSortReach	300	moved from //packages/envoy/internal/dispatch/api:api_test TestPerKindMeaningWalksKeepExactSortReach
+//packages/envoy/internal/dispatch/api/tests/search:search_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	moved from //packages/envoy/internal/dispatch/api:api_test TestSearchAnswersMainsRowsOrderTotalAndReachable
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet

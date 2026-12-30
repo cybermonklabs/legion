@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A task whose prompt a person's abort dropped before Oh My Pi started it counts no failed send.
+    Oh My Pi reports such a prompt as `aborted` with no turn run, which happens when the prompt waited
+    behind a run the agent had started itself. The daemon keeps the task, unread, and sends it again.
+    It no longer counts the drop towards the `worker-stalled` notice to the issue's architect.
+time: 2026-12-28T21:00:29Z
+custom:
+    Issue: INFRA-8499

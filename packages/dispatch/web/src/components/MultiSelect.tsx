@@ -1,9 +1,10 @@
-import { Listbox } from "@legion/design/ui";
+import { Listbox, scrollToShow, shownSpan } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -20,7 +21,7 @@ import {
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
-import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
+import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
@@ -398,12 +399,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     opened.among = drawn;
     if (rows.includes(opened.value)) showOption(opened.value);
   });
+  const showOnResize = useEffectEvent(showOption);
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;
     const kept = opening.current;
     if (!open || kept === null || head === null || box === null) return;
-    const resized = new ResizeObserver(() => showOption(kept.value));
+    const resized = new ResizeObserver(() => showOnResize(kept.value));
     resized.observe(box);
     kept.resized = resized;
     const moved = () => letGo(opening);

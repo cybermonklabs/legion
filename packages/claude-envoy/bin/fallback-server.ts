@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { closeSync, constants as fsConstants, openSync, realpathSync } from "node:fs"
 import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { platform } from "node:os"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -274,6 +275,7 @@ try {
           driving: false,
           delivery: { consumer: true, epoch: topicTracker.epoch },
           plugin: { name: "envoy-fallback", version: "1.0.0" },
+          transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
         })
         registered = true
         break

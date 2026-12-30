@@ -167,9 +167,7 @@ jobs:
           {
             printf '## Before you apply\n\n'
             printf 'Run `pulumi preview`: it shows whether the apply replaces the instance of the AWS event store. '
-            printf 'A replacement stops every read of the store for some minutes, and so does a rollback that replaces the instance again. '
-            printf 'See [how a replacement goes](https://github.com/%s/blob/%s/packages/envoy/infra/docs/aws-event-store.md#replacing-the-instance-and-removing-the-store).\n\n' \
-              "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            printf 'A replacement stops every read of the store for some minutes, and so does a rollback that replaces the instance again.\n\n'
             printf 'The notes of the `legion-envoy-v` releases say what else changes for an operator. [This search](https://github.com/%s/releases?q=legion-envoy) lists the newest ones among those of other packages.\n\n' \
               "$GITHUB_REPOSITORY"
             if [ "$HAS_NOTES" = true ]; then

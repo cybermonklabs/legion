@@ -3,9 +3,9 @@
 # must fail: TestAMigrationThatIsCutIsMadeWholeByTheNext
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -81,7 +81,7 @@
- // migrations until the server has ended the first one's connection: at the latest idleInTransaction after
- // the last statement that came over it.
+@@ -82,7 +82,7 @@
+ // migrations until the server has ended the first one's connection: on a database that Open opened, at the
+ // latest idleInTransaction after the last statement that came over it.
  func (d *Database) Migrate(ctx context.Context) error {
 -	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
 +	if err := d.store.MigrateSet(context.WithoutCancel(ctx), Migrations()); err != nil {
