@@ -13,6 +13,7 @@ import { ACTION_BOUND_MS } from "../../../components/focus-place";
 import { WriteBoundError } from "../../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
 import { goingBounds } from "../going-store";
+import { owesStop, stopOwed } from "./run-store";
 
 export interface RowSource {
   readonly field?: string;
@@ -70,15 +71,18 @@ export function startChangeRun(
   { context, continues, key, line, words }: NewRun,
   login: string | undefined
 ): Promise<{ readonly id: string }> {
-  return api.send(
-    writeRequest(
-      "post",
-      "/api/v2/going-runs",
-      {},
-      { context, line, words, ...(continues === undefined ? {} : { continues }) }
-    ),
-    { ...goingBounds(login), key }
-  );
+  const start = (): Promise<{ readonly id: string }> =>
+    api.send(
+      writeRequest(
+        "post",
+        "/api/v2/going-runs",
+        {},
+        { context, line, words, ...(continues === undefined ? {} : { continues }) }
+      ),
+      { ...goingBounds(login), key }
+    );
+  if (continues === undefined || !stopOwed(continues)) return start();
+  return stopChangeRun(continues, login).then(start);
 }
 
 export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeRun> {
@@ -99,9 +103,18 @@ export async function stopChangeRun(id: string, login: string | undefined): Prom
   try {
     await stop();
   } catch (error) {
-    if (isRefusal(error)) throw error;
-    await stop();
+    if (isRefusal(error)) {
+      owesStop(id, true);
+      throw error;
+    }
+    try {
+      await stop();
+    } catch (again) {
+      owesStop(id, true);
+      throw again;
+    }
   }
+  owesStop(id, false);
 }
 
 function boundedPress<T>(

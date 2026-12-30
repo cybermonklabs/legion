@@ -1,0 +1,267 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { act, screen, within } from "@testing-library/react";
+
+import { realClock, tick } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import {
+  ASKED,
+  type Bar,
+  box,
+  flush,
+  openBar,
+  planSeen,
+  runOf,
+  runView,
+  startRun,
+  typeWords,
+  wordsOf,
+  writes,
+} from "./plan-bar-fixture";
+import { runEnded } from "./run-api";
+import { resetKeptRun } from "./run-store";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  realClock();
+  resetKeptRun();
+});
+
+const STARTS = "POST /api/v2/going-runs";
+const STATE = "/api/v2/going-runs/run-1/state";
+const WAITING = "set DEMO-16 to P2 as well";
+const NOT_ENDED = "wait for the run to end or stop it before following up";
+
+interface StopLine {
+  down: boolean;
+  hold: Promise<void> | undefined;
+}
+
+function started(bar: Bar): string[] {
+  return writes(bar, "POST", "/api/v2/going-runs").map(wordsOf);
+}
+
+function startsOf(bar: Bar): (body: unknown) => unknown {
+  const starts = bar.answers.get(STARTS);
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  return starts;
+}
+
+function refuseWhileRunning(bar: Bar): void {
+  const starts = startsOf(bar);
+  bar.answers.set(STARTS, (body: unknown) => {
+    const continues = Reflect.get(body as object, "continues");
+    if (typeof continues === "string" && !runEnded(runOf(bar, continues).state)) {
+      throw new ApiError(409, { code: "GOING_RUN_NOT_ENDED", error: NOT_ENDED });
+    }
+    return starts(body);
+  });
+}
+
+function holdFirstStart(bar: Bar): () => void {
+  const starts = startsOf(bar);
+  const held = Promise.withResolvers<void>();
+  let posts = 0;
+  bar.answers.set(STARTS, async (body: unknown) => {
+    posts += 1;
+    if (posts === 1) await held.promise;
+    return starts(body);
+  });
+  return () => held.resolve();
+}
+
+function stopLine(bar: Bar): StopLine {
+  const line: StopLine = { down: false, hold: undefined };
+  bar.answers.set(`PUT ${STATE}`, async () => {
+    if (line.hold !== undefined) await line.hold;
+    if (line.down) throw new TypeError("Failed to fetch");
+    const stopped = {
+      ...runOf(bar, "run-1"),
+      state: "stopped" as const,
+      stop_reason: "STOPPED: its person stopped it",
+    };
+    bar.runs.set("run-1", stopped);
+    return stopped;
+  });
+  return line;
+}
+
+async function press(name: string): Promise<void> {
+  const scope = screen.queryByTestId("plan-run") ?? document.body;
+  const found =
+    within(scope).queryByRole("button", { name }) ?? screen.getByRole("button", { name });
+  await act(async () => found.click());
+  await flush();
+}
+
+async function send(bar: Bar, words: string): Promise<void> {
+  await typeWords(bar, words);
+  await bar.user.keyboard("{Enter}");
+  await flush();
+}
+
+async function settle(release: () => void): Promise<void> {
+  await act(async () => release());
+  await flush();
+  await tick(300, 50);
+}
+
+test("Continue after a stop whose calls failed sends that stop again before it continues the run", async () => {
+  const bar = openBar();
+  refuseWhileRunning(bar);
+  const stop = stopLine(bar);
+  stop.down = true;
+  const release = holdFirstStart(bar);
+  try {
+    await send(bar, ASKED);
+    await press("Stop");
+    await send(bar, WAITING);
+    await press("Stop");
+    await settle(release);
+    expect(writes(bar, "PUT", STATE)).toHaveLength(2);
+    expect(started(bar)).toEqual([ASKED]);
+    stop.down = false;
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    await act(async () => within(end).getByRole("button", { name: "Continue" }).click());
+    await flush();
+    await tick(300, 50);
+    expect(writes(bar, "PUT", STATE)).toHaveLength(3);
+    expect(writes(bar, "POST", "/api/v2/going-runs").at(-1)).toEqual(
+      expect.objectContaining({ continues: "run-1", words: WAITING })
+    );
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+    expect(runView().textContent).not.toContain(NOT_ENDED);
+    expect(runOf(bar, "run-2").words).toBe(WAITING);
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("words sent after a Stop that failed stop the run once more, then continue it", async () => {
+  const bar = openBar();
+  refuseWhileRunning(bar);
+  const stop = stopLine(bar);
+  try {
+    await startRun(bar);
+    stop.down = true;
+    await press("Stop");
+    expect(writes(bar, "PUT", STATE)).toHaveLength(2);
+    stop.down = false;
+    await send(bar, WAITING);
+    await tick(300, 50);
+    expect(writes(bar, "PUT", STATE)).toHaveLength(3);
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+    expect(runOf(bar, "run-2").words).toBe(WAITING);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Escape while a follow-up waits for the run's stop closes the card, and the follow-up is never sent", async () => {
+  const bar = openBar();
+  const stop = stopLine(bar);
+  const held = Promise.withResolvers<void>();
+  try {
+    await startRun(bar);
+    stop.hold = held.promise;
+    await send(bar, WAITING);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    await settle(() => held.resolve());
+    expect(started(bar)).toEqual([ASKED]);
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+test("closing the bar while a follow-up waits for the run's stop never sends the follow-up", async () => {
+  const bar = openBar();
+  const stop = stopLine(bar);
+  const held = Promise.withResolvers<void>();
+  try {
+    await startRun(bar);
+    stop.hold = held.promise;
+    await send(bar, WAITING);
+    bar.reopen();
+    await flush();
+    await settle(() => held.resolve());
+    expect(started(bar)).toEqual([ASKED]);
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+test("Stop while a follow-up waits for the run's stop sends no follow-up and gives its words back to the box", async () => {
+  const bar = openBar();
+  const stop = stopLine(bar);
+  const held = Promise.withResolvers<void>();
+  try {
+    await startRun(bar);
+    stop.hold = held.promise;
+    await send(bar, WAITING);
+    await press("Stop");
+    await settle(() => held.resolve());
+    expect(started(bar)).toEqual([ASKED]);
+    expect(box().value).toBe(WAITING);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+test("a request lost on another card is never named on this card", async () => {
+  const bar = openBar();
+  const starts = startsOf(bar);
+  const other = "set DEMO-40 to P1";
+  const later = "set DEMO-41 to P1 too";
+  const lost = Promise.withResolvers<void>();
+  bar.answers.set(STARTS, async (body: unknown) => {
+    if (wordsOf(body) === other) {
+      await lost.promise;
+      throw new TypeError("Failed to fetch");
+    }
+    return starts(body);
+  });
+  try {
+    await planSeen(bar);
+    bar.reopen();
+    await flush();
+    await send(bar, other);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    await bar.user.clear(box());
+    await flush();
+    await act(async () =>
+      within(screen.getByTestId("kept-run")).getByRole("button", { name: "Open" }).click()
+    );
+    await flush();
+    await settle(() => lost.resolve());
+    await send(bar, later);
+    await tick(300, 50);
+    expect(started(bar)).toEqual([ASKED, other, later]);
+    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
+    expect(runView().textContent).not.toContain(other);
+  } finally {
+    lost.resolve();
+    bar.restore();
+  }
+});

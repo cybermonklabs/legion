@@ -63,7 +63,19 @@ export function forgetRun(id: string): void {
   if (kept.some((run) => run.id === id)) told(kept.filter((run) => run.id !== id));
 }
 
+const stopsOwed = new Set<string>();
+
+export function stopOwed(id: string): boolean {
+  return stopsOwed.has(id);
+}
+
+export function owesStop(id: string, owed: boolean): void {
+  if (owed) stopsOwed.add(id);
+  else stopsOwed.delete(id);
+}
+
 export function resetKeptRun(): void {
   choices = new Map();
+  stopsOwed.clear();
   told(NONE);
 }
