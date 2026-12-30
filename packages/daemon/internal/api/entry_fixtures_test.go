@@ -772,29 +772,38 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 	return at
 }
 
-func preserveHistoricalOptionalKeys(before contractRecords, at *contractRecords, fixture entryFixture) {
-	prior := make(map[AnswerID][]string, len(before.Records))
-	for _, record := range before.Records {
-		prior[record.Answer] = record.KeyPaths
+func preserveHistoricalAnswers(before contractRecords, at *contractRecords, entry numberedFixture) error {
+	entry.fixture = entryFixture{Answers: entry.fixture.Answers}
+	composed, err := composeEntries(before, []numberedFixture{entry})
+	if err != nil {
+		return err
 	}
-	changes := make(map[AnswerID]answerChange, len(fixture.Answers))
-	for _, change := range fixture.Answers {
-		changes[change.Answer] = change
+	current := make(map[AnswerID]int, len(at.Records))
+	for i, record := range at.Records {
+		current[record.Answer] = i
 	}
-	for i := range at.Records {
-		record := &at.Records[i]
-		change := changes[record.Answer]
-		if change.Change == changeRemove {
+	retired := make(map[AnswerID]bool)
+	for _, answer := range Answers() {
+		retired[answer.ID] = answerRetired(answer)
+	}
+	for _, historical := range composed[0].Records {
+		index, present := current[historical.Answer]
+		if !present {
+			if retired[historical.Answer] {
+				at.Records = append(at.Records, historical)
+			}
 			continue
 		}
+		record := &at.Records[index]
 		paths := setOf(record.KeyPaths)
-		for _, path := range slices.Concat(prior[record.Answer], change.AddKeyPaths) {
-			if optionalKeyNoLongerWritten(record.Answer, path) && !slices.Contains(change.RemoveKeyPaths, path) {
+		for _, path := range historical.KeyPaths {
+			if optionalKeyNoLongerWritten(record.Answer, path) {
 				paths[path] = true
 			}
 		}
 		record.KeyPaths = slices.Sorted(maps.Keys(paths))
 	}
+	return nil
 }
 
 //nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
@@ -863,7 +872,10 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 			}
 			at := servedRecordsAt(entry.Number, served, walked, upTo.answers, upTo.enumeratedFields)
 			if present && i < len(entries)-1 {
-				preserveHistoricalOptionalKeys(before, &at, fixture)
+				archived := numberedFixture{name: name, number: entry.Number, fixture: fixture}
+				if err := preserveHistoricalAnswers(before, &at, archived); err != nil {
+					return err
+				}
 			}
 			changes, given := requests[entry.ID]
 			switch {
