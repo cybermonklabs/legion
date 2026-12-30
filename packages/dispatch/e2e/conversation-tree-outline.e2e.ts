@@ -308,7 +308,33 @@ async function rowTops(page: Page): Promise<Record<string, number>> {
   );
 }
 
-async function openPickUnder(page: Page, width: number, height: number, above = 0, rules = 1) {
+async function listBeside(field: Locator): Promise<string> {
+  return field.evaluate((line) => {
+    const list = document.querySelector('[data-ref-picker-float] [role="listbox"]');
+    if (list === null) return "no list";
+    const at = line.getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    const where = `list ${box.top}..${box.bottom}, line ${at.top}..${at.bottom}`;
+    const inWindow =
+      box.left >= 0 &&
+      box.right <= window.innerWidth &&
+      box.top >= 0 &&
+      box.bottom <= window.innerHeight;
+    if (!inWindow) return `out of the window: ${where}`;
+    if (box.bottom <= at.top && box.bottom >= at.top - 8) return "above";
+    if (box.top >= at.bottom && box.top <= at.bottom + 8) return "under";
+    return `apart from the line: ${where}`;
+  });
+}
+
+async function openPickUnder(
+  page: Page,
+  width: number,
+  height: number,
+  above = 0,
+  rules = 1,
+  word = "lease"
+) {
   await page.setViewportSize({ height, width });
   const key = await newIssue(`A list over the rows at ${width} px`);
   for (let at = 0; at < above; at += 1) {
@@ -316,7 +342,7 @@ async function openPickUnder(page: Page, width: number, height: number, above = 
   }
   const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
   for (let at = 1; at < rules; at += 1) {
-    await propose(key, `dispatch://${key}/comment/${post}`, `A lease runs out, the ${at} way.`);
+    await propose(key, `dispatch://${key}/comment/${post}`, `A ${word} runs out, the ${at} way.`);
   }
   const rule = await propose(
     key,
@@ -342,28 +368,20 @@ for (const [width, height] of [
   [1440, 900],
 ] as const) {
   // SLOW(>=2s): one page load; a line written under a requirement, with the [[ list opened in it.
-  test(`tree-pick-float at ${width} px: the [[ list stands over the rows below the line, moves none of them, and stays in the window`, async ({
+  test(`tree-pick-float at ${width} px: the [[ list stands over the rows beside the line, above or under it, moves none of them, and stays in the window`, async ({
     page,
   }) => {
     const field = await openPickUnder(page, width, height);
     await field.pressSequentially("It follows ");
     const before = await rowTops(page);
     await field.pressSequentially("[[lease");
-    const list = page.getByRole("listbox");
-    await expect(list).toBeVisible();
-    expect(await rowTops(page), "no row moved when the list opened").toEqual(before);
-    const box = await list.boundingBox();
-    const room = page.viewportSize();
-    expect(box, "the list is drawn").not.toBeNull();
-    if (box === null || room === null) return;
-    expect(box.x, "the list's left edge stands in the window").toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width, "and its right edge").toBeLessThanOrEqual(room.width);
-    expect(box.y, "and its top").toBeGreaterThanOrEqual(0);
-    expect(box.y + box.height, "and its foot").toBeLessThanOrEqual(room.height);
-    const at = await field.boundingBox();
-    expect(at === null ? -1 : box.y, "it stands under the line").toBeGreaterThanOrEqual(
-      at === null ? 0 : at.y + at.height
+    await expect(page.getByRole("option"), "the one requirement that holds the word").toHaveCount(
+      1
     );
+    await expect
+      .poll(() => listBeside(field), "the list stands against the line, above or under it")
+      .toMatch(/^(above|under)$/);
+    expect(await rowTops(page), "no row moved when the list opened").toEqual(before);
   });
 }
 
@@ -391,6 +409,38 @@ test("tree-pick-float-above: where the window has no room under the line, the [[
   if (box === null || now === null) return;
   expect(box.y, "the list's top stands in the window").toBeGreaterThanOrEqual(0);
   expect(box.y + box.height, "the list stands above the line").toBeLessThanOrEqual(now.y);
+});
+
+// SLOW(>=2s): one page load; a line near the window's foot, with a long [[ list opened in it and then narrowed to one row.
+test("tree-pick-float-keeps-side: a [[ list that stands above the line for want of room under it stays above it when its rows narrow to one that would fit under it", async ({
+  page,
+}) => {
+  const field = await openPickUnder(page, 800, 600, 20, 5, "lead");
+  const at = await field.boundingBox();
+  expect(at, "the line is drawn").not.toBeNull();
+  if (at === null) return;
+  await page.evaluate((by) => window.scrollBy(0, by), at.y + at.height - (600 - 100));
+  const before = await rowTops(page);
+  const fitsUnder = () =>
+    field.evaluate((line) => {
+      const list = document.querySelector('[data-ref-picker-float] [role="listbox"]');
+      const height = list?.getBoundingClientRect().height ?? Number.POSITIVE_INFINITY;
+      return line.getBoundingClientRect().bottom + 4 + height <= window.innerHeight - 4;
+    });
+  await field.pressSequentially("[[lea");
+  const options = page.getByRole("option");
+  await expect
+    .poll(() => options.count(), "every requirement that holds the letters")
+    .toBeGreaterThanOrEqual(5);
+  await expect.poll(() => listBeside(field), "the long list stands above the line").toBe("above");
+  expect(await fitsUnder(), "the long list has no room under the line").toBe(false);
+  await field.pressSequentially("se");
+  await expect(options, "the one requirement that holds the word").toHaveCount(1);
+  await expect
+    .poll(() => listBeside(field), "the narrowed list stays above the line")
+    .toBe("above");
+  expect(await fitsUnder(), "the narrowed list would fit under the line").toBe(true);
+  expect(await rowTops(page), "no row moved while the list stood open").toEqual(before);
 });
 
 // SLOW(>=2s): one page load; a check written under a requirement, with a Fails when of three lines.

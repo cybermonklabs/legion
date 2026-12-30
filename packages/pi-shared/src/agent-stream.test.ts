@@ -1230,6 +1230,7 @@ describe("the session this publisher serves", () => {
       expect(publisher.replay(next)).toEqual({
         earlier: null,
         frames: [],
+        seq: 1_000_003,
         session_id: next,
         transcriptSources: { kind: "none" },
         unwatchedThrough: notice.seq,

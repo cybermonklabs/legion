@@ -1,0 +1,14 @@
+# nats-hub-file-labels-unchecked: a declared pod whose labels do not fit the StatefulSet's selector counts as one that the status counts.
+# package: ./infra/hubfile/
+# must fail: TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn/other_labels
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -110,7 +110,7 @@
+ 			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
+ 		case outside:
+ 			return nil, fmt.Errorf("the StatefulSet %s/%s does not declare %s, and this server still has a pod, so the declared servers are not the whole hub", namespace, statefulSet, name)
+-		case !metav1.IsControlledBy(pod, hub) || !selector.Matches(labels.Set(pod.Labels)):
++		case !metav1.IsControlledBy(pod, hub) || !selector.Matches(labels.Set(hub.Spec.Selector.MatchLabels)):
+ 			return nil, fmt.Errorf("the StatefulSet %s/%s does not count the pod %s, whose owner or labels are others, so its status does not tell which pods it has", namespace, statefulSet, name)
+ 		}
+ 		if files[name], err = r.file(ctx, pod.Spec, pod.Annotations); err != nil {
