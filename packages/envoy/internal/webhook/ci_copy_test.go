@@ -578,6 +578,138 @@ func TestACutCheckRunCopyFitsWhereTheWholeCopyFits(t *testing.T) {
 	}
 }
 
+// A session that follows a CI delivery reads GitHub's whole body, as before copies held only the
+// fields Dispatch reads; a delivery nobody follows is stored as those fields.
+func TestACIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
+	t.Parallel()
+	const event, copyStream = "merge_group", "ENVOY_CI_COPIES"
+	body := githubFixtureBody(t, "recorded/legion-merge_group-checks_requested.json")
+	var sent struct {
+		MergeGroup struct {
+			HeadSHA string `json:"head_sha"`
+		} `json:"merge_group"`
+	}
+	if err := json.Unmarshal(body, &sent); err != nil || len(sent.MergeGroup.HeadSHA) != 40 {
+		t.Fatalf("the fixture names no merge_group.head_sha: %q, %v", sent.MergeGroup.HeadSHA, err)
+	}
+	for _, row := range []struct {
+		name     string
+		followed bool
+	}{{"a registered follower", true}, {"no follower", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			follows := func(context.Context, string) (bool, error) { return row.followed, nil }
+			var epoch int64
+			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil),
+				WithCISessionFollowers(follows), WithCIFollowerView(func(string) bool { return row.followed }))
+			epoch = addCopyStream(t, rig.js, 12*time.Hour)
+			delivery := uuid.NewString()
+			if rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+				t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+			}
+			copies := rig.streamMessages(t, copyStream)
+			if len(copies) != 1 {
+				t.Fatalf("stored %d copies, want one", len(copies))
+			}
+			stored := envelopeOf(t, copies[0]).Payload
+			var read struct {
+				MergeGroup *struct {
+					HeadSHA string `json:"head_sha"`
+				} `json:"merge_group"`
+			}
+			if err := json.Unmarshal([]byte(stored), &read); err != nil {
+				t.Fatal(err)
+			}
+			var references []string
+			for _, subject := range rig.notificationSubjects(t) {
+				if contracts.IsGithubCIKindSubject(subject) {
+					references = append(references, subject)
+				}
+			}
+			if row.followed {
+				if stored != string(body) || read.MergeGroup == nil || read.MergeGroup.HeadSHA != sent.MergeGroup.HeadSHA {
+					t.Fatalf("the followed copy holds %d bytes, want GitHub's whole %d-byte body with merge_group.head_sha %s", len(stored), len(body), sent.MergeGroup.HeadSHA)
+				}
+				if len(references) != 2 {
+					t.Fatalf("the follower is owed a reference and a receipt, the notification stream holds %v", references)
+				}
+				return
+			}
+			if stored != projectedCopy(t, event, body) || read.MergeGroup != nil {
+				t.Fatalf("a copy nobody follows must hold only the fields Dispatch reads, got %s", stored)
+			}
+			if len(references) != 0 {
+				t.Fatalf("no follower, but the notification stream holds %v", references)
+			}
+		})
+	}
+}
+
+// A full stream that refuses the fields of a copy is answered as it was when the listener stored
+// the whole body: the whole body is stored, or its marker where the whole body is past the payload
+// limit, and only a refusal of that is a 503, whose redelivery GitHub would be asked for.
+func TestAFullStreamStoresWhatTheWholeBodyWouldHaveStored(t *testing.T) {
+	t.Parallel()
+	const event, stream, payloadCap = "check_run", "ENVOY_CI_COPIES", 16 << 10
+	body := []byte(`{"action":"completed","repository":{"id":900,"full_name":"acme/widgets"},"check_run":{"id":123,"head_sha":"` +
+		strings.Repeat("a", 40) + `","status":"completed","conclusion":"success","output":{"summary":"` + strings.Repeat("<", 2001) +
+		`","text":"` + strings.Repeat("x", 8<<10) + `"}}}`)
+	for _, row := range []struct {
+		name    string
+		connect []bus.ConnectOption
+		marker  bool
+	}{
+		{"a whole body past the payload limit", []bus.ConnectOption{bus.WithMaxPayloadCap(payloadCap)}, true},
+		{"a whole body within the payload limit", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var epoch int64
+			rig := newCILaneRigWith(t, testnats.URL(t), row.connect, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)),
+				WithCILane(nil, nil), WithCISessionFollowers(nil))
+			info, err := rig.js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"envoy.ci.copies.>"}, Discard: nats.DiscardNew,
+				Storage: nats.FileStorage, MaxBytes: 4 << 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			epoch = bus.StreamEpoch(info.Created)
+			var fields map[string]any
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			input := contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: fields, EventID: uuid.NewString(), TraceID: uuid.NewString()}
+			whole, _ := contracts.GithubCICopy(input, body)
+			whole.Topic = contracts.GitHubCICopyReferenceStreamSubject(whole.Topic)
+			projected := whole
+			projected.Payload = projectedCopy(t, event, body)
+			if err := rig.client.TooLargeToPublish(whole); errors.Is(err, bus.ErrTooLarge) != row.marker {
+				t.Fatalf("control: the whole body's size check = %v, want too large %t", err, row.marker)
+			}
+			if _, err := rig.client.PublishStoredEachWithin(t.Context(), projected, stream, "control-fields", nil); !errors.Is(err, bus.ErrStreamFull) {
+				t.Fatalf("control: the stream must refuse the fields as full: %v", err)
+			}
+
+			delivery := uuid.NewString()
+			rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp)
+			copies := rig.streamMessages(t, stream)
+			if !row.marker {
+				if rec.Code != http.StatusServiceUnavailable || len(copies) != 0 {
+					t.Fatalf("a full stream refuses the whole body too: HTTP %d and %d stored copies, want 503 and none", rec.Code, len(copies))
+				}
+				return
+			}
+			if rec.Code != http.StatusOK || len(copies) != 1 {
+				t.Fatalf("HTTP %d and %d stored copies, want 200 and the whole body's marker: %s", rec.Code, len(copies), rec.Body.String())
+			}
+			var marker contracts.GithubCIMarker
+			item := envelopeOf(t, copies[0])
+			if err := json.Unmarshal([]byte(item.Payload), &marker); err != nil || marker.BodyOmitted == "" || marker.BodyBytes != len(body) || item.SourceEventID != delivery {
+				t.Fatalf("stored %q for %q, want the marker of the %d-byte body of %q: %v", item.Payload, item.SourceEventID, len(body), delivery, err)
+			}
+		})
+	}
+}
+
 func TestMeasureStoredCICopyExamples(t *testing.T) {
 	t.Parallel()
 	const copyStream, receiptStream = "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"

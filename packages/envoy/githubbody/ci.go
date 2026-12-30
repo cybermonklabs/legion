@@ -42,10 +42,10 @@ func UnmarshalCI(raw []byte, shape any) error {
 type OutputText string
 
 // The CI copy shapes: each holds exactly the fields Dispatch's copy intake (package cievents)
-// reads of its kind's webhook body, and is what the intake decodes. The listener stores a copy as
-// its shape's projection (ProjectCICopy), so a field the intake does not read is not stored, and
-// a field it reads cannot be left out. Action is the copy subject's token, which the intake reads
-// again when it replays a parked copy.
+// reads of its kind's webhook body, and is what the intake decodes. The listener stores a copy that
+// no session follows as its shape's projection (ProjectCICopy), so a field the intake does not read
+// is not stored, and a field it reads cannot be left out. Action is the copy subject's token, which
+// the intake reads again when it replays a parked copy.
 
 // CheckRunEvent is a check_run delivery's copy.
 type CheckRunEvent struct {
@@ -160,8 +160,8 @@ type StatusEvent struct {
 }
 
 // RoutedEvent is the copy of a merge_group delivery and of a pull_request enqueued or dequeued
-// one, which the intake does not apply: the action and the repository a session follower's copy is
-// routed by.
+// one, which the intake does not apply: the action and the repository the copy subject and the
+// session relay are named by. A session that follows such a delivery reads its whole body instead.
 type RoutedEvent struct {
 	Action     Member[string]          `json:"action"`
 	Repository Member[NamedRepository] `json:"repository"`
@@ -218,11 +218,12 @@ type CIApp struct {
 // ErrNoCICopyShape names an event of which GitHub's lane carries no CI copy.
 var ErrNoCICopyShape = errors.New("no CI copy shape for the event")
 
-// ProjectCICopy is the copy the listener stores of a CI delivery of event: the fields of raw, a
-// validated webhook body, that event's shape holds, each value as GitHub sent it, but a check run
-// output's text cut as OutputText says. A member counts only under the name its shape writes, in
-// that letter case, as the copy subject's router reads it: a body that names "state" twice in two
-// cases would otherwise store both under one name, and a reader of the last would read the other.
+// ProjectCICopy is the copy the listener stores of a CI delivery of event that no session
+// follows: the fields of raw, a validated webhook body, that event's shape holds, each value as
+// GitHub sent it, but a check run output's text cut as OutputText says. A member counts only under
+// the name its shape writes, in that letter case, as the copy subject's router reads it: a body
+// that names "state" twice in two cases would otherwise store both under one name, and a reader
+// of the last would read the other.
 func ProjectCICopy(event string, raw []byte) (string, error) {
 	shape, ok := ciCopyProjections[event]
 	if !ok {

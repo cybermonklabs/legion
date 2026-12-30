@@ -337,6 +337,30 @@ func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bo
 	return false, nil
 }
 
+// Interested reports whether an interest of any machine matches one of subjects in the registry's
+// own view, as CaughtUpInterest matches them, but with no read of the hub and no wait for the view
+// to catch up. A view that cannot serve answers true.
+func (r *Registry) Interested(subjects ...string) bool {
+	if r.Servable() != nil {
+		return true
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.index == nil {
+		return true
+	}
+	for _, subject := range subjects {
+		matched := false
+		if subject != "" {
+			r.index.matchAllMachines(subject, func(string) { matched = true })
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Registry) List() ([]Interest, error) {
 	return r.ListMatching("")
 }

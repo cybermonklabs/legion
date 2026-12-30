@@ -28,6 +28,7 @@ type githubOptions struct {
 	readCICopyEpoch    func(context.Context) (int64, error)
 	ciCopyRefreshing   *atomic.Bool
 	ciSessionFollowers func(context.Context, string) (bool, error)
+	ciFollowerView     func(string) bool
 	ciCopySizes        map[string][2]*metrics.HistogramSeries
 	statusApp          string
 	mergeState         MergeStateObserver

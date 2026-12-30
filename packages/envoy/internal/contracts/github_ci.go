@@ -379,9 +379,10 @@ func GithubCICopyDedupeKey(delivery string) string {
 }
 
 // GithubCICopy is the copy GitHub's lane carries of one delivery of a CI event, and whether the
-// delivery has one (githubCICopyToken). Its payload is body: the listener stores the fields of the
-// signed body that Dispatch reads (githubbody.ProjectCICopy), and Dispatch reads a whole body the
-// same way. Its dedupe key distinguishes it from the normalized envelope of the same delivery.
+// delivery has one (githubCICopyToken). Its payload is body: the listener stores the signed body
+// whole where a session follows the delivery, and otherwise the fields of it that Dispatch reads
+// (githubbody.ProjectCICopy), which Dispatch reads as it reads a whole body. Its dedupe key
+// distinguishes it from the normalized envelope of the same delivery.
 func GithubCICopy(input GithubEnvelopeInput, body []byte) (Envelope, bool) {
 	token := githubCICopyToken(input.Event, input.Body)
 	if token == "" {

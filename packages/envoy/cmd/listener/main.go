@@ -489,7 +489,7 @@ func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 	if !github.CICopies {
 		return webhook.CICopiesEnvVar + " unset: no copy of a CI delivery is published on GitHub's lane", nil
 	}
-	line := webhook.CICopiesEnvVar + "=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
+	line := webhook.CICopiesEnvVar + "=on: a copy of each CI delivery, the fields Dispatch reads or the whole body where a ci follower matches it, is also published on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
 	if app := github.MergeWindowAppID; app != "" {
 		return line + "; a status only when the merge window's App, status_app_id, delivered it", []slog.Attr{slog.String("status_app_id", app)}
 	}
@@ -514,6 +514,13 @@ func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Pu
 		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, copyOpts...))
 	}
 	gate.open(routes)
+}
+
+// ciFollowerView answers whether a ci follower matches a CI delivery's subject, or its former
+// name, as the caught-up lookup the webhook gives session references matches them, from the
+// registry's own view: the webhook stores the whole body for such a delivery, and adds no read.
+func ciFollowerView(registry *store.Registry, renames ghrename.Renames) func(string) bool {
+	return func(subject string) bool { return registry.Interested(subject, renames.FormerTopic(subject)) }
 }
 
 func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], machineID string, logger *logging.Logger, listeningAt time.Time) {
@@ -1101,7 +1108,7 @@ func main() {
 		epoch := openCICopyEpoch(starting, client, logger, copyStaleAnswers)
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, subject, renames.FormerTopic(subject))
-		}, webhook.WithCICopies(true, epoch.Load, epoch.Read))
+		}, webhook.WithCICopies(true, epoch.Load, epoch.Read), webhook.WithCIFollowerView(ciFollowerView(registry, renames)))
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 

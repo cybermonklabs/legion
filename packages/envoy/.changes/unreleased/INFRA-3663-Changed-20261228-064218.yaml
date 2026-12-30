@@ -5,9 +5,12 @@ body: |-
   the whole body (`githubbody.ProjectCICopy`). A check run's `output.title` and `output.summary`
   keep their JSON spelling when cut after 2,000 characters other than U+0000.
   The copy leaves out `output.text`. Dispatch matches member names exactly in both projected
-  copies and retained whole bodies. A session's `ci` follower receives the same field-only copy.
-  The listener still builds the receipt from the whole body. `ci-webhook-replay verify` checks
-  `copy_sha256` for projected copies and uses `sha256` for saved runs that lack `copy_sha256`.
+  copies and retained whole bodies. A delivery that a registered `ci` follower matches, in the
+  listener's own registry view, is still stored whole, so the follower receives GitHub's whole
+  body. When a full stream refuses the members, the listener stores the whole body or its marker,
+  as before. The listener still builds the receipt from the whole body. `ci-webhook-replay verify`
+  checks `copy_sha256` for projected copies and uses `sha256` for saved runs that lack
+  `copy_sha256`.
 time: 2026-12-28T06:42:18Z
 custom:
   Issue: INFRA-3663

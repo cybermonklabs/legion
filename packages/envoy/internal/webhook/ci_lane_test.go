@@ -40,7 +40,12 @@ func newCILaneRig(t *testing.T, change func(*nats.StreamConfig), extra ...GitHub
 
 func newCILaneRigOn(t *testing.T, url string, change func(*nats.StreamConfig), extra ...GitHubOption) *ciLaneRig {
 	t.Helper()
-	client, err := connectOwningStream(t, []string{url}, bus.WithReplicas(1))
+	return newCILaneRigWith(t, url, nil, change, extra...)
+}
+
+func newCILaneRigWith(t *testing.T, url string, connect []bus.ConnectOption, change func(*nats.StreamConfig), extra ...GitHubOption) *ciLaneRig {
+	t.Helper()
+	client, err := connectOwningStream(t, []string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, connect...)...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
