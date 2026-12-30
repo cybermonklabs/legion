@@ -1,0 +1,2 @@
+v2 problem v2 SCOPES_ON_DENIAL 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#scopes_on_denial","title":"Bad Request","status":400,"detail":"m","code":"SCOPES_ON_DENIAL","error":"m"}
+v2 v2 SCOPES_ON_DENIAL 400, v1 none	400	application/json	{}	{"code":"SCOPES_ON_DENIAL","error":"m"}

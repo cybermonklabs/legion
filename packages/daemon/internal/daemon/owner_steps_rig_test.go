@@ -215,10 +215,10 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
 	}
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
-		stands = string(r.d.state().Issues[r.key].Phase)
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", r.d.stateMeets(func(s api.State) bool {
+		stands = string(s.Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
-	})
+	}))
 	return phase.Phase(stands)
 }
 

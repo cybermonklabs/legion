@@ -44,7 +44,7 @@ type StatusChangeAnswer struct {
 
 type StatusChangeEntry struct {
 	Key             string       `json:"key"`
-	Status          string       `json:"status"`
+	Status          string       `json:"status" closedset:"issue_status"`
 	Parent          *string      `json:"parent"`
 	PreviousLastSeq int          `json:"previous_last_seq"`
 	Issue           *model.Issue `json:"issue,omitempty"`
@@ -71,15 +71,15 @@ type StatusChangeConflict struct {
 type StatusChange struct {
 	Status string `json:"-" dispatch:"private"`
 	statusChangeOptions
-	DryRun      bool            `json:"-" dispatch:"private"`
-	ExpectedSeq *int64          `json:"-" dispatch:"private"`
-	CloseEdit   *CloseBasisEdit `json:"-" dispatch:"private"`
+	DryRun      bool   `json:"-" dispatch:"private"`
+	ExpectedSeq *int64 `json:"-" dispatch:"private"`
+	closeEdit   *CloseBasisEdit
 }
 
 func ParseStatusChange(input StatusChangeInput) (StatusChange, error) {
 	status := strings.TrimSpace(input.Status)
 	if status == "" {
-		return StatusChange{}, Errorf(apicode.StatusChangeInput, "status is required")
+		return StatusChange{}, InputErrorf("status", apicode.StatusChangeInput, "status is required")
 	}
 	if !model.IsIssueStatus(status) {
 		return StatusChange{}, Errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")
@@ -100,7 +100,7 @@ func ParseStatusChange(input StatusChangeInput) (StatusChange, error) {
 		},
 		DryRun:      input.DryRun,
 		ExpectedSeq: input.ExpectedSeq,
-		CloseEdit:   edit,
+		closeEdit:   edit,
 	}, nil
 }
 
@@ -108,6 +108,7 @@ type StatusChangeStep struct {
 	IssueWriteStep `dispatch:"private"`
 	Option         string `json:"-" dispatch:"private"`
 	LastSeq        int    `json:"-" dispatch:"private"`
+	ProvenSessions bool   `json:"-" dispatch:"private"`
 }
 
 type StatusChangeRead struct {

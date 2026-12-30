@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
@@ -38,6 +38,14 @@ const eventFrom = `
 	left join artifacts ar on ar.id = e.artifact_id`
 
 const EventSelect = eventColumns + eventFrom
+
+// EventLogSelect is EventSelect with the access that chose each recorded plan, in
+// access.VisibilityArgument's form. The statement names that access record_visibility.
+const EventLogSelect = eventColumns + `, case when e.type = '` + model.PlanRecordedEventType + `' then (select arg from record_visibility) end` + eventFrom
+
+// NoRecordVisibility begins a statement of EventLogSelect that holds no workflow record to its
+// reader's access.
+const NoRecordVisibility = `with record_visibility as (select null::jsonb as arg) `
 
 func ParseEventListOptions(r *http.Request) (EventListOptions, error) {
 	query := r.URL.Query()
@@ -166,31 +174,71 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
+	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
+func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
+	if err != nil {
+		return nil, err
+	}
+	for index := range events {
+		if events[index].Payload, err = EventAnswerPayload(events[index]); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
+}
+
+func EventAnswerPayload(event model.Event) (any, error) {
+	stored, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return event.Payload, nil
+	}
+	payload, err := contracts.WithoutReferenceProjects(stored)
+	if err != nil {
+		return nil, fmt.Errorf("answer event %d: %w", event.ID, err)
+	}
+	return payload, nil
+}
+
+// EventsAfterIDSQL is a statement for ReadEventLog: the events after $1 through $2 that condition
+// passes, at most $3 of them. prefix begins it with the query record_visibility.
 func EventsAfterIDSQL(prefix, condition string) string {
-	return `with picked as materialized (` + prefix + `
+	return prefix + `, picked as materialized (
 		select e.id from events e
 		where e.id > $1 and e.id <= $2` + condition + `
 		order by e.id limit $3
-	) ` + EventSelect + `
+	) ` + EventLogSelect + `
 		where e.id = any(array(select id from picked))
 		order by e.id
 	`
 }
 
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.ReadEventRows(ctx, who, EventsAfterIDSQL("", `
+	return s.ReadEventLog(ctx, who, EventsAfterIDSQL(NoRecordVisibility, `
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
 		after, through, limit, afterAt)
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, false, query, arguments...)
+	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
 }
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+// ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
+// the page's recorded plans also decides what their reader sees of them.
+func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+}
+
+type eventRows int
+
+const (
+	plainEventRows eventRows = iota
+	scopedEventRows
+	eventLogRows
+)
+
+func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -202,6 +250,8 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	var actor, payload []byte
 	var scope, askScope *string
 	var quotesAsk bool
+	var planAccess []byte
+	var planViewer *model.Viewer
 	destinations := []any{
 		&event.ID,
 		&event.IssueKey,
@@ -214,8 +264,11 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		&event.CreatedAt,
 		&payload,
 	}
-	if scoped {
+	switch kind {
+	case scopedEventRows:
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
+	case eventLogRows:
+		destinations = append(destinations, &planAccess)
 	}
 	for rows.Next() {
 		event = model.Event{}
@@ -223,11 +276,18 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
-		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
+		if _, ofPost := eventSourceKinds[event.Type]; kind == scopedEventRows && ofPost {
 			event.Scope = model.ScopeNamed(scope)
 		}
 		if quotesAsk {
 			event.QuotedAskScope = model.ScopeNamed(askScope)
+		}
+		if planAccess != nil && planViewer == nil {
+			viewer, err := access.ArgumentViewer(planAccess)
+			if err != nil {
+				return nil, err
+			}
+			planViewer = &viewer
 		}
 		events = append(events, event)
 		actors = append(actors, actor)
@@ -249,8 +309,11 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
-		if err := s.projectEventPage(ctx, events, viewer); err != nil {
+	if viewer, held := ViewerFrom(ctx); held {
+		if planViewer == nil {
+			planViewer = &viewer
+		}
+		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
 			return nil, err
 		}
 	}
@@ -389,7 +452,7 @@ type decodedAskEventPayload struct {
 }
 
 func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
-	asks := []model.Ask{}
+	shells := []asks.Ask{}
 	payloads := []decodedAskEventPayload{}
 	for index := range events {
 		if !askEventKinds[events[index].Type] {
@@ -416,22 +479,22 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 		if err != nil {
 			return err
 		}
-		asks = append(asks, shell)
+		shells = append(shells, shell)
 		payloads = append(payloads, decodedAskEventPayload{event: &events[index], payload: payload})
 	}
-	askPointers := make([]*model.Ask, len(asks))
-	for index := range asks {
-		askPointers[index] = &asks[index]
+	pointers := make([]*asks.Ask, len(shells))
+	for index := range shells {
+		pointers[index] = &shells[index]
 	}
-	if err := loadAskDetails(ctx, s.Deps.Store.Pool, who, askPointers); err != nil {
+	if err := s.AskReads().Describe(ctx, who, pointers); err != nil {
 		return err
 	}
 	for index := range payloads {
-		payloads[index].payload["opened_event_id"] = *asks[index].OpenedEventID
-		if count := asks[index].ReferencedByCount; count != nil {
+		payloads[index].payload["opened_event_id"] = *shells[index].OpenedEventID
+		if count := shells[index].ReferencedByCount; count != nil {
 			payloads[index].payload[model.ReferencedByCountKey] = *count
 		}
-		attachAskEventPartIDs(payloads[index].payload, asks[index])
+		attachAskEventPartIDs(payloads[index].payload, shells[index])
 	}
 	if err := s.attachAskDocumentArtifacts(ctx, payloads); err != nil {
 		return err
@@ -446,18 +509,18 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-func askEventShell(askID string, raw json.RawMessage) (model.Ask, error) {
+func askEventShell(askID string, raw json.RawMessage) (asks.Ask, error) {
 	var shell struct {
 		Options []model.AskOption `json:"options"`
 		Answer  *model.AskAnswer  `json:"answer"`
 	}
 	if err := json.Unmarshal(raw, &shell); err != nil {
-		return model.Ask{}, fmt.Errorf("decode the options and answer of ask %s: %w", askID, err)
+		return asks.Ask{}, fmt.Errorf("decode the options and answer of ask %s: %w", askID, err)
 	}
-	return model.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
+	return asks.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
 }
 
-func attachAskEventPartIDs(payload map[string]any, ask model.Ask) {
+func attachAskEventPartIDs(payload map[string]any, ask asks.Ask) {
 	if ask.Revision > 0 {
 		payload["revision"] = ask.Revision
 	}
@@ -520,51 +583,19 @@ func (s *Server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads [
 	for askID := range payloads {
 		askIDs = append(askIDs, askID)
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `
-		select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
-			pa.project_key, pa.slug, pa.name, pa.is_primary
-		from asks a
-		left join artifacts aa on aa.id = `+inboxsql.AskAnchorArtifactID+`
-		left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid
-		where a.id::text = any($1)
-	`, askIDs)
+	named, err := asks.NamedDocumentsUnchecked(ctx, s.Deps.Store.Pool, askIDs)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	anchorArtifacts := make(map[string]model.AskAnchorArtifact, len(payloads))
-	approvalArtifacts := make(map[string]model.AskAnchorArtifact, len(payloads))
-	for rows.Next() {
-		var askID string
-		var anchor, approval nullableAskArtifactRef
-		if err := rows.Scan(
-			&askID,
-			&anchor.project, &anchor.slug, &anchor.name, &anchor.primary,
-			&approval.project, &approval.slug, &approval.name, &approval.primary,
-		); err != nil {
-			return err
-		}
-		if artifact := anchor.artifact(); artifact != nil {
-			anchorArtifacts[askID] = *artifact
-		}
-		if artifact := approval.artifact(); artifact != nil {
-			approvalArtifacts[askID] = *artifact
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
 	for askID, asks := range payloads {
-		anchorArtifact, anchorFound := anchorArtifacts[askID]
-		approvalArtifact, approvalFound := approvalArtifacts[askID]
 		for _, ask := range asks {
 			delete(ask.payload, "anchor_artifact")
 			delete(ask.payload, "approval_artifact")
-			if anchorFound {
-				ask.payload["anchor_artifact"] = anchorArtifact
+			if anchor := named[askID].Anchor; anchor != nil {
+				ask.payload["anchor_artifact"] = *anchor
 			}
-			if approvalFound {
-				ask.payload["approval_artifact"] = approvalArtifact
+			if request := named[askID].Request; request != nil {
+				ask.payload["approval_artifact"] = *request
 			}
 		}
 	}

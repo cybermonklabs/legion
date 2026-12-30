@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -19,7 +20,7 @@ type AdmittedIssueClose struct {
 
 func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *issueCloseRequest {
 	ctx := r.Context()
-	if HidesIssue(ctx, key) {
+	if access.HidesIssue(ctx, key) {
 		WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return nil
 	}
@@ -46,7 +47,8 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 		return nil
 	}
 	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), Expected: *input.ExpectedRevision,
-		actor: closeActorOf(writer.Actor), sees: CloseSight(ctx)}
+		actor: closeActorOf(writer.Actor), sees: CloseSight(ctx),
+		byToken: writer.Credential != nil && writer.Credential.TokenID != ""}
 	if input.Reason != nil {
 		request.reason = *input.Reason
 		if strings.TrimSpace(request.reason) == "" || strings.ContainsRune(request.reason, 0) {
@@ -55,7 +57,7 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 		}
 	}
 	request.parentOnly = request.reason != "" || (!writer.ProvesProjectDaemon(project) && !writer.Credential.IsPerson())
-	held, found, err := readCloseRecord(ctx, pool, key, request.requestID)
+	held, found, err := request.readHeld(ctx, pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -153,7 +154,7 @@ func TestNewestReviewAsApprovalReadsTheOrderTheReviewsCommittedIn(t *testing.T) 
 	}
 }
 
-func newestApprovalOf(t *testing.T, database *store.Store, artifactID string, version int) *core.SupersededApprovalForTest {
+func newestApprovalOf(t *testing.T, database *store.Store, artifactID string, version int) *displaymodel.SupersededApproval {
 	t.Helper()
 	approval, err := core.NewestReviewAsApprovalForTest(context.Background(), database.Pool, artifactID, version)
 	if err != nil {
@@ -188,8 +189,8 @@ func TestProjectDocumentEditAdviceCarriesTheApprovalItSuperseded(t *testing.T) {
 	}
 	var raw struct {
 		Advice struct {
-			DecisionBlocksAdded *int                            `json:"decision_blocks_added"`
-			SupersededApproval  *core.SupersededApprovalForTest `json:"superseded_approval"`
+			DecisionBlocksAdded *int                             `json:"decision_blocks_added"`
+			SupersededApproval  *displaymodel.SupersededApproval `json:"superseded_approval"`
 		} `json:"advice"`
 	}
 	if err := json.Unmarshal(edited.Body.Bytes(), &raw); err != nil {

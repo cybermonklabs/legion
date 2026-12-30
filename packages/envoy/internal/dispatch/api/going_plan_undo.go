@@ -22,8 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
-	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
+func (s *server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.SignedRunGrant(w, r, core.CallerRule{Kind: core.CallerSignInPersonForAPI}); !ok {
+		return false
+	}
+	if _, ok := parseGoingRunID(w, r); !ok {
+		return false
+	}
+	return requireAbsentReversalBody(w, r)
 }
 
 func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -350,12 +356,15 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if err == nil {
 				return line, true, nil
 			}
-			var apiRefusal *core.ApiError
+			var apiRefusal *apicode.Refused
 			if !errors.As(err, &apiRefusal) || apiRefusal.Code != apicode.IssueChanged {
 				refused = err
 			}
 		} else {
-			answer := s.ServeGoingWrite(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			answer, err := s.ServeGoingReversal(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			if err != nil {
+				return line, false, err
+			}
 			code := core.GoingAnswerCode(answer)
 			switch {
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:

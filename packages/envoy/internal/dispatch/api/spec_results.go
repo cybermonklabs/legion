@@ -154,14 +154,14 @@ func validSpecCheckResultInput(input specCheckResultInput, body []byte) error {
 	return nil
 }
 
-func githubReadRefusal(err error, what, why string, notShown, unreadable apicode.Code) *core.ApiError {
+func githubReadRefusal(err error, what, why string, notShown, unreadable apicode.Code) *apicode.Refused {
 	if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		return core.Errorf(notShown, "GitHub refuses Dispatch the read of %s, %s: the result is refused, and a write again is refused the same: %v", what, why, err)
 	}
 	return githubUnanswered(what, unreadable, err)
 }
 
-func githubUnanswered(what string, code apicode.Code, err error) *core.ApiError {
+func githubUnanswered(what string, code apicode.Code, err error) *apicode.Refused {
 	return core.Errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again: %v", what, err)
 }
 

@@ -52,7 +52,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] team_run",
+    "advances.[] after artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] responds_to team_run under",
     "references to other records",
   ],
   [
@@ -220,7 +220,10 @@ const SCOPED_BODY = [
       ],
       ["plan_group tasks.[].workspace", "state or routing tags"],
       ["tasks.[].repository", "references to code, deployments or attachments"],
-      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"]
+      [
+        "tasks.[].attesters.[].task",
+        "the id of a plan task that attests another, a task identifier",
+      ]
     ),
   },
   {
@@ -481,6 +484,14 @@ const SCOPED_BODY = [
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
+    match: routes([["POST", "/api/v2/me/capability-checks"]]),
+    fields: exclusions(["command", "the command a read-only capability check judges"]),
+    maps: exclusions([
+      "targets policy",
+      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
+    ]),
+  },
+  {
     match: routes([
       ["PUT", "/api/v1/settings/new-issue"],
       ["PUT", "/api/v2/settings/new-issue"],
@@ -544,6 +555,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/artifacts/_test/room-faults"],
+      ["PUT", "/api/v2/_test/artifacts/room-faults"],
+    ]),
+    fields: exclusions([
+      "drop_legacy.[] drop_received.[] drop_sent.[] hold.[]",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
       ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
     ]),
@@ -570,6 +591,21 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
+    fields: exclusions(
+      ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
+      [
+        "ops.[].node ops.[].under ops.[].after ops.[].serves.[] ops.[].informed_by.[]",
+        "references to other records (the node, its source, the requirements a check serves and what informed a requirement)",
+      ],
+      ["ops.[].revision", "write precondition, not the replacement"],
+      [
+        under("ops.[].fields", "procedure removes subject surface when"),
+        "state or routing tags (a check's enum and true-or-false fields)",
+      ]
     ),
   },
   {
@@ -717,8 +753,9 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields } of SCOPED_BODY) {
-    const reason = fields.get(field) ?? fields.get(mapValue);
+  for (const { match, fields, maps } of SCOPED_BODY) {
+    const reason =
+      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }
