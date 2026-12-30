@@ -162,8 +162,13 @@ func TestAFrozenTransactionIdSeedFailsItsAssertion(t *testing.T) {
 
 // guardedFile is a crafted file in the form of 20261130131125_pull_request_texts.up.sql's guard: a
 // function that answers why the database is refused, one that raises that answer, its select and
-// its drop. It refuses a database whose bytea_output is not hex.
-const guardedFile = `create function bytea_refusal() returns text language sql stable as $$ select case when current_setting('bytea_output') <> 'hex' then 'dispatch-test: bytea_output is ' || current_setting('bytea_output') || ', not hex' end $$;
+// its drop. It refuses a database that sets bytea_output to anything but hex. It reads the database's
+// own setting, since the store sets bytea_output on each of its connections (sessionSettings).
+const guardedFile = `create function bytea_refusal() returns text language sql stable as $$
+  select 'dispatch-test: bytea_output is ' || split_part(setting, '=', 2) || ', not hex'
+  from pg_db_role_setting s cross join unnest(s.setconfig) setting
+  where s.setdatabase = (select oid from pg_database where datname = current_database()) and s.setrole = 0
+    and starts_with(setting, 'bytea_output=') and setting <> 'bytea_output=hex' $$;
 create function bytea_refuse() returns void language plpgsql as $guard$
 declare
   refusal text := bytea_refusal();

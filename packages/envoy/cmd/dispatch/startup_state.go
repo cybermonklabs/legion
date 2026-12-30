@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -48,10 +50,16 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals     context.Context
-	stopSignals context.CancelFunc
-	ctx         context.Context
-	cancel      context.CancelFunc
+	signals      context.Context
+	stopSignals  context.CancelFunc
+	lines        eventline.StopWindow
+	grace        time.Duration
+	marks        []eventline.Option
+	holdLines    bool
+	serveFailure bool
+	holdStop     bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -66,10 +74,12 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsClient     *bus.Client
-	presence       *streamPresence
-	agentStream    agentstream.Source
-	agentPublisher api.AgentPublisher
+	natsClient       *bus.Client
+	replyPath        *bus.ReplyPath
+	outboxLaneWindow int
+	presence         *streamPresence
+	agentStream      agentstream.Source
+	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store
 	mergeWindow               []string
@@ -91,11 +101,12 @@ type startupState struct {
 	identityCache          *identity.Cache
 	broker                 *events.Broker
 	documentService        *docs.Service
-	specForm               api.SpecForm
+	specForm               core.SpecForm
 	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder
+	keepWarm               *embed.AzureClient
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
@@ -110,9 +121,10 @@ type startupState struct {
 	outboxPublisher *outbox.Outbox
 	outboxStopped   <-chan struct{}
 
-	listenerHub *pglisten.Hub
-	wakes       startupWakes
-	registered  atomic.Pointer[processes.Registration]
+	listenerHub             *pglisten.Hub
+	wakes                   startupWakes
+	privateProjectsCompared <-chan error
+	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
@@ -131,6 +143,7 @@ type startupState struct {
 	waitCounts       func()
 	waitPush         func()
 	waitShares       func()
+	waitKeepWarm     func()
 	waitCancel       func()
 	waitMergeReads   func()
 	stopGitHubRate   func()

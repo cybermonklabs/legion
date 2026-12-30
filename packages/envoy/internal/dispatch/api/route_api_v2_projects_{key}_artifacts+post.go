@@ -2,27 +2,29 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var routePostProjectsKeyArtifacts = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/projects/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Upload a project document or file, which no issue holds; its events are its own. " +
-			artifactUploadText + " " + artifactUploadPreconditionText + " " + artifactUploadAnswerText + " " +
-			artifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
+			core.ArtifactUploadText + " " + core.ArtifactUploadPreconditionText + " " + core.ArtifactUploadAnswerText + " " +
+			core.ArtifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
 			"not exist.",
-		Handler:  s.uploadProjectArtifactV2,
-		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
-		Shape: routeShape{
-			Status: http.StatusCreated, Response: artifactUploadV2{}, Advice: documentWriteAdvice{},
-			Refusals: uploadPreconditionRefusalAnswers(),
+		Handler:  (&server{Server: s}).uploadProjectArtifactV2,
+		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: core.JsonArtifactUpload{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: core.ArtifactUploadV2{}, Advice: core.DocumentWriteAdvice{},
+			Refusals: core.UploadPreconditionRefusalAnswers(),
 		},
-		Scope: scopeProject, ProjectOf: projectPathProject,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		WritesContent: true,
-		Replay:        replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
-		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal, documentDeletedRefusal,
-			earlierPageRefusedRefusal, deletedSinceReadRefusal)...),
+		Replay:        core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
+		Refusals: core.DocumentContentRefusals(core.UploadBodyRefusals(core.ProjectMissingRefusal, core.DocumentPreconditionRefusal, core.DocumentDeletedRefusal,
+			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal)...),
 	}
 })

@@ -1,0 +1,26 @@
+# nats-session-path-holder-first-stays: whoever stands behind a session's first token stays there, so a person who signs in after the machine is not known as its person.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAPersonTakesThePlaceOfAServiceBehindASession/a-person-after-the-machine
+# must fail: TestAPersonTakesThePlaceOfAServiceBehindASession/the-machine-again-after-the-person
+--- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
++++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
+@@ -83,7 +83,7 @@
+ }
+ 
+ func takesThePlaceOf(holder, stored string) bool {
+-	return holder != "" && (stored == "" || strings.HasPrefix(stored, "service:") && strings.HasPrefix(holder, "person:"))
++	return holder != "" && (stored == "" || strings.HasPrefix(stored, "service:") && strings.HasPrefix(holder, "none:"))
+ }
+ 
+ // ReplacesLimit is how many names of replaced sessions count, the newest ones.
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -204,7 +204,7 @@
+ 
+ func (s Store) updateNote() string {
+ 	return `update ` + s.table("session_paths") + ` set
+-			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
++			holder = coalesce(holder, nullif($3, '')),
+ 			programs = coalesce($4, programs),
+ 			actor = actor or $5,
+ 			used_at = case when $6 and used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else used_at end

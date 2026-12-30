@@ -260,6 +260,7 @@ func BenchmarkDurableNeedsDeliveryCIAndPR(b *testing.B) {
 	cfg := listenerDeliveryHandlerConfig{
 		registry: deps.registry, sessions: deps.sessions, machineID: "bench-machine",
 		followedWakes: &followedWakeMemo{}, now: func() time.Time { return now },
+		undecided: newUndecidedMessages(&firstReadiness{}),
 	}
 	ci := "notifications.github.acme.widgets.ci.workflow_job.completed"
 	pr := "notifications.github.acme.widgets.pr.7"

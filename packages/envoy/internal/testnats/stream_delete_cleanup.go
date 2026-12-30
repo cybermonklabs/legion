@@ -3,32 +3,19 @@
 package testnats
 
 import (
-	"bytes"
-	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func AwaitStreamDeleteCleanups(t testing.TB) {
 	t.Helper()
-	buf := make([]byte, 1<<20)
-	awaitStreamDeleteCleanups(t, func() []byte {
-		for {
-			n := runtime.Stack(buf, true)
-			if n < len(buf) {
-				return buf[:n]
-			}
-			buf = make([]byte, 2*len(buf))
-		}
-	})
-}
-
-func awaitStreamDeleteCleanups(t testing.TB, dump func() []byte) {
-	t.Helper()
 	starters := requireKnownServer(t).streamCleanups
 	testwait.Until(t, "no goroutine of a nats-server stream delete to be running", func() (int, bool) {
-		running, hasServerFrame := streamDeleteCleanups(dump(), starters)
+		running, hasServerFrame := streamDeleteCleanups(goroutinetest.Traces(), starters)
 		if !hasServerFrame {
 			t.Fatalf("the goroutines of this process hold no frame of nats-server (%s), so they cannot show a stream delete's", serverFrame)
 		}
@@ -36,9 +23,14 @@ func awaitStreamDeleteCleanups(t testing.TB, dump func() []byte) {
 	})
 }
 
-func streamDeleteCleanups(dump []byte, starters []string) (running int, hasServerFrame bool) {
-	for _, starter := range starters {
-		running += bytes.Count(dump, []byte("created by "+serverFrame+starter+" in goroutine "))
+func streamDeleteCleanups(traces, starters []string) (running int, hasServerFrame bool) {
+	for _, trace := range traces {
+		hasServerFrame = hasServerFrame || strings.Contains(trace, serverFrame)
+		if slices.ContainsFunc(starters, func(starter string) bool {
+			return strings.Contains(trace, "created by "+serverFrame+starter+" in goroutine ")
+		}) {
+			running++
+		}
 	}
-	return running, bytes.Contains(dump, []byte(serverFrame))
+	return running, hasServerFrame
 }

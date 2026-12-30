@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -64,14 +63,24 @@ func TestAHandoffIsAcknowledgedOnlyOnceTheLoopRecordedIt(t *testing.T) {
 
 	var got Handoff
 	var raw []byte
-	second := first.deliveredAgain(2)
-	if !deliverHandoff(context.Background(), second, run, func(_ context.Context, h Handoff, published []byte) (bool, error) {
+	recorded := func(_ context.Context, h Handoff, published []byte) (bool, error) {
 		got, raw = h, published
 		return false, nil
-	}) {
+	}
+	accept := refuseFailureDeletes(t, pool)
+	second := first.deliveredAgain(2)
+	if deliverHandoff(context.Background(), second, run, recorded) {
+		t.Fatal("a hand-off left its consumer while the store kept its open failure")
+	}
+	if acks, terms, naks := second.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+		t.Fatalf("a hand-off whose open failure the store kept asked %d acks, %d terms and naks %v, want one nak", acks, terms, naks)
+	}
+	accept()
+	third := first.deliveredAgain(3)
+	if !deliverHandoff(context.Background(), third, run, recorded) {
 		t.Fatal("a hand-off the loop recorded did not leave its consumer")
 	}
-	if acks, terms, naks := second.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
+	if acks, terms, naks := third.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
 		t.Fatalf("a recorded hand-off asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
 	}
 	if got.TargetSession != "ses_tester" || got.Envelope.SourceSession != "ses_asker" || string(raw) != string(data) {
@@ -236,7 +245,7 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	requireLogLine(t, logs, "level=ERROR", "intake: a message was given up", "consumer="+consumer, "delivered=21 ", "reason=bound")
 
-	records := Records{Pool: pool, Spec: run.spec, Repositories: func() []ghrepo.Repository { return nil }}
+	records := Records{Pool: pool, Spec: run.spec}
 	off, err := NewGiveUps(records)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
@@ -284,7 +293,7 @@ func TestAReplayedHandoffTheLoopDropsClosesAsNoFact(t *testing.T) {
 		t.Fatalf("a dropped hand-off asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
 	}
 
-	records := Records{Pool: pool, Spec: run.spec, Repositories: func() []ghrepo.Repository { return nil }}
+	records := Records{Pool: pool, Spec: run.spec}
 	for _, tc := range []struct {
 		seq     uint64
 		dropped bool

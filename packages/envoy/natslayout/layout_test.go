@@ -44,6 +44,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_refusals":           "STORE",
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
+	"KV_envoy_privacy_answer":     "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -54,7 +55,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_session_positions":  "STORE",
 	"KV_envoy_context_records":    "STORE",
 	"KV_envoy_session_marks":      "STORE",
-	"KV_envoy_session_ends":       "STORE",
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
@@ -1097,6 +1097,7 @@ var writerFamilyRows = []struct {
 	family, stream string
 	writers        []string
 }{
+	{"notifications.envoy.brokerwake.*", "ENVOY_NOTIFICATIONS", []string{"BROKER_WAKE"}},
 	{"notifications.envoy.mailbox.session.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
 	{"notifications.envoy.mailbox.fence.>", "ENVOY_MAILBOXES", []string{"FANOUT"}},
 	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
@@ -1438,23 +1439,17 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 	}
 }
 
-func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
+func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
+	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
 	first := declared(t, StepFirstHold, Inputs{})
-	contained := declared(t, StepContainment, Inputs{})
-	for _, bucket := range []string{"envoy_session_marks", "envoy_session_ends"} {
-		t.Run(bucket, func(t *testing.T) {
-			t.Parallel()
-			stream := "KV_" + bucket
-			require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-			for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
-				require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
-			}
-			services, streams := importsReaching(t, contained, "CLIENTS", stream, "$KV."+bucket+".>")
-			require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
-			require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
-		})
+	require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
+	for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
+		require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
 	}
+	services, streams := importsReaching(t, declared(t, StepContainment, Inputs{}), "CLIENTS", stream, "$KV."+bucket+".>")
+	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
+	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
 }
 
 func storeCalls(stream string) []string {
