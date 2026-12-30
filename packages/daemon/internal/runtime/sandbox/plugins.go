@@ -91,8 +91,13 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
     || { echo %s; exit 1; }
   node -e %s %s/node_modules/@sjawhar/pi-legion/package.json %d || exit $?
   envoy=%s/node_modules/@sjawhar/pi-envoy
-  if ! [ -f "$envoy/dist/dispatch.js" ] && ! [ -f "$envoy/../pi-dispatch/bin/dispatch" ]; then
-    echo "legion plugins: the installed generation has neither pi-envoy/dist/dispatch.js nor pi-dispatch/bin/dispatch; install @sjawhar/pi-dispatch beside the pair" 1>&2
+  dispatch="$envoy/../pi-dispatch"
+  if [ -f "$envoy/dist/dispatch.js" ]; then
+    :
+  elif [ -x "$dispatch/bin/dispatch" ] && [ -f "$dispatch/dist/dispatch.js" ]; then
+    :
+  else
+    echo "legion plugins: the installed generation has neither pi-envoy/dist/dispatch.js nor an executable pi-dispatch/bin/dispatch with its dist/dispatch.js bundle; install @sjawhar/pi-dispatch beside the pair" 1>&2
     exit 1
   fi
 ) 1>&2

@@ -1120,6 +1120,59 @@ func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
 
+func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("no node in this environment: the install's contract check runs on it")
+	}
+	plugins := testPlugins()
+	plugins.PiDispatch = "9.5.0"
+	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	for name, tc := range map[string]struct {
+		// extra lines appended to the fake bun after it writes the manifest
+		extra   string
+		refused bool
+	}{
+		"historical pair with pi-envoy/dist/dispatch.js": {
+			extra: "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n",
+		},
+		"valid trio with executable forwarder and its bundle": {
+			extra: "mkdir -p node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
+		},
+		"non-executable forwarder without pi-envoy bundle": {
+			extra:   "mkdir -p node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
+			refused: true,
+		},
+		"executable forwarder without its bundle": {
+			extra:   "mkdir -p node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n",
+			refused: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\n" + tc.extra
+			if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			agentLog := filepath.Join(dir, "agent.log")
+			got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins, nil, recorder(agentLog, "agent-stdout"))
+			_, err := os.Stat(agentLog)
+			agentRan := err == nil
+			if !tc.refused {
+				if got.exit != 0 || !agentRan {
+					t.Fatalf("over a valid dispatch layout the wrapper exited %d and the agent ran: %v, want 0 and the agent started:\n%s",
+						got.exit, agentRan, got.stderr)
+				}
+				return
+			}
+			if got.exit == 0 || agentRan {
+				t.Fatalf("the guard accepted an invalid dispatch layout (exit %d, agent ran %v), want a refusal:\n%s",
+					got.exit, agentRan, got.stderr)
+			}
+		})
+	}
+}
+
 func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 	t.Parallel()
 	withDispatch := testPlugins()
