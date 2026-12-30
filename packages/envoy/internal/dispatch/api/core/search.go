@@ -1821,9 +1821,6 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	return response, nil
 }
 
-// sendInOneTrip sends a batch on a search's transaction in one round trip. At a past time nothing
-// has told the connection the types of a statement's parameters, so a JSON argument goes as text:
-// as bytes it would go as bytea.
 func (s *Server) sendInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		for _, queued := range batch.QueuedQueries {
@@ -1837,9 +1834,6 @@ func (s *Server) sendInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch)
 	return s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch)
 }
 
-// queryAtACut sends the statement of a search at a past time in one round trip with its bound. Its
-// text holds the time, so no connection has it prepared, and a round trip that asks for its
-// parameters first would have PostgreSQL parse it twice.
 func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
 	batch := &pgx.Batch{}
 	batch.Queue(store.StatementTimeoutSetting(bound))

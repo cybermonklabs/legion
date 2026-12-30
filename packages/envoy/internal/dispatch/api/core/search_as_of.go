@@ -570,8 +570,6 @@ var searchAskBlocksMovedStatement = `select k.id::text from ` + askrows.Judged(a
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-// asksAtTheCut is what no read gives of a page's asks as they stood at a past time: the asks whose
-// block's document changed since, and those whose wording then is not known.
 type asksAtTheCut struct{ moved, wordingUnknown map[string]bool }
 
 func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *asksAtTheCut {
@@ -591,10 +589,6 @@ func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *asksAtThe
 	return read
 }
 
-// leaveOut leaves out of a page the link of each ask whose block's document changed since the time,
-// and the text of each whose wording then is not known. asks are the page's asks that the reads
-// after it found. Any other is an ask of a project that the reader lost while the search ran, so
-// neither is known of it and both are left out.
 func (r *asksAtTheCut) leaveOut(ctx context.Context, results []displaymodel.SearchResult, asks []string, trees bool) {
 	for index, result := range results {
 		if result.Kind != "ask" {
