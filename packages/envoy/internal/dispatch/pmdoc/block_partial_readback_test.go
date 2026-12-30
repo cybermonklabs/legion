@@ -139,7 +139,7 @@ func TestPartialStoredReadbackKeepsStampedAndStaleSpreadVerdicts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want, err := RefuseMisreadStored(before, previous, after, markdown)
+	want, err := RefuseMisreadStored(before, previous, after, markdown, nil)
 	if err != nil || want.Refusal != nil || len(want.Excused) == 0 {
 		t.Fatalf("whole fixture verdict %+v, %v", want, err)
 	}
@@ -181,7 +181,7 @@ func TestPartialStoredReadbackIncludesUnreadCarriedAttribute(t *testing.T) {
 	if !ok || !now.HoldsDocumentTotals() {
 		t.Fatalf("splice=%t cause=%q", ok, cause)
 	}
-	want, err := RefuseMisreadStored(before, previous, after, markdown)
+	want, err := RefuseMisreadStored(before, previous, after, markdown, nil)
 	if err != nil || want.Refusal != nil || len(want.Excused) != 1 || want.Excused[0].Block != before.Children[0].ID() {
 		t.Fatalf("whole fixture verdict %+v, %v", want, err)
 	}
@@ -217,7 +217,7 @@ func TestPartialSpliceCarriesStampedUnreadMisreadIdentity(t *testing.T) {
 	if !ok || !now.HoldsDocumentTotals() {
 		t.Fatalf("splice=%t cause=%q", ok, cause)
 	}
-	want, err := RefuseMisreadStored(before, previous, after, markdown)
+	want, err := RefuseMisreadStored(before, previous, after, markdown, nil)
 	if err != nil || want.Refusal != nil || len(want.Excused) != 1 {
 		t.Fatalf("whole fixture verdict %+v, %v", want, err)
 	}
@@ -245,7 +245,7 @@ func TestPartialAgreementNormalizesChangedListLikeWhole(t *testing.T) {
 	item := after.Children[0].Children[1]
 	item.Children[0].Children[0].Text = "changed"
 	setListSpread(item, Some(true))
-	want := AgreeWithReadBack(before, after, 0, 0, false)
+	want := AgreeWithReadBack(before, after, 0, 0, false, nil)
 	if want.Equal(after) {
 		t.Fatal("the fixture needs spread normalization")
 	}

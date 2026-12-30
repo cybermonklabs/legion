@@ -305,7 +305,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 			continue
 		}
 		if r.repair(node, block.BlockID, repair(check)) {
-			r.events = append(r.events, settlementEvent{event: documentOwnerEvent(owner, artifactID, "block.invalid", actor, model.BlockInvalidEventPayload{
+			r.events = append(r.events, settlementEvent{event: documentOwnerEvent(model.BlockInvalid, owner, artifactID, actor, model.BlockInvalidEventPayload{
 				BlockID:     block.BlockID,
 				Reason:      rule,
 				DisturbedBy: actor,

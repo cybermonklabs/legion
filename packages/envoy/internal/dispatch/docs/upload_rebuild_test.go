@@ -215,7 +215,8 @@ func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testin
 // A rebuild whose record is refused leaves the write no loss claim of an earlier operation, since
 // the rebuilt history holds that operation's text under another client. The write joins with
 // joinAtOnce because RebuildTx takes the stored head alone, and under Join the earlier operation's
-// update is not stored before the commit.
+// update is not stored before the commit. It names the write's copy as folded, since a cold copy at
+// the cap is folded, and its structs are counted again, before the rebuild.
 func TestARebuildRefusedAtItsRecordKeepsNoLossClaimOnTheReplacedHistory(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -252,6 +253,7 @@ func TestARebuildRefusedAtItsRecordKeepsNoLossClaimOnTheReplacedHistory(t *testi
 				t.Fatalf("read the write's document: %v", err)
 			}
 			op.capRebuild = row.kind
+			op.write.cold = false
 			op.spec = speculation{structs: maxUpdateItems + 1}
 			roomFails := func(cause error) {
 				op.write.state.mu.Lock()

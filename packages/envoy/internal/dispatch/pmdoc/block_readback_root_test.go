@@ -12,7 +12,7 @@ func TestTouchedReadbackLeavesDocumentAttributesToTheWholeCheck(t *testing.T) {
 	if from.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), runs) {
 		t.Fatal("changed document attributes were accepted from block records")
 	}
-	if err := RefuseMisreadWrite(before, after); err == nil {
+	if err := RefuseMisreadWrite(before, after, nil); err == nil {
 		t.Fatal("the fixture needs the whole check's document-attribute refusal")
 	}
 	compareBlockReadback(t, before, after, runs)

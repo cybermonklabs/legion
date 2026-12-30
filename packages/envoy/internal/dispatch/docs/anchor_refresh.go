@@ -279,10 +279,8 @@ func commentRefreshEvent(
 	if payload.Comment.Anchor != nil {
 		payload.Comment.Anchor.Quote, payload.Comment.Anchor.Orphaned = anchor.refreshed.Quote, anchor.refreshed.Orphaned
 	}
-	event := model.Event{
-		IssueKey: payload.IssueKey, ArtifactID: payload.ArtifactID,
-		Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,
-	}
+	event := model.CommentAnchorRefreshed.New(
+		model.Event{IssueKey: payload.IssueKey, ArtifactID: payload.ArtifactID}, actor, payload)
 	return func() (model.Event, error) { return event, nil }, nil
 }
 

@@ -1,0 +1,14 @@
+{
+  "type": "subscription.remove_requested",
+  "payload": {
+    "session_id": "subscriber-session",
+    "by": {
+      "kind": "user",
+      "id": "alice"
+    },
+    "topics": [
+      "notifications.dispatch.issue.ACME-1.>"
+    ],
+    "pending": true
+  }
+}

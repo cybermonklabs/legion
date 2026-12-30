@@ -20,7 +20,7 @@ func TestTouchedReadbackLeavesAMeasurementLimitToTheWholeCheck(t *testing.T) {
 				edited.Children = append(edited.Children, hardBreak, &Node{Type: "text", Text: "a"})
 			}
 			after := replaceBlocks(before, map[int]*Node{1: edited})
-			if err := RefuseMisreadWrite(before, after); err != nil {
+			if err := RefuseMisreadWrite(before, after, nil); err != nil {
 				t.Fatalf("the whole check refused the fixture: %v", err)
 			}
 			if got := layout.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), changedRuns(2, []int{1})); got != row.decided {

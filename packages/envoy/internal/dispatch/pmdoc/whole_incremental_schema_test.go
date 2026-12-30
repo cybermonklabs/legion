@@ -1,10 +1,14 @@
 package pmdoc
 
-import "github.com/reearth/ygo/crdt"
+import (
+	"context"
+
+	"github.com/reearth/ygo/crdt"
+)
 
 func paritySchemaTransaction(doc **crdt.Doc, answer *parityAnswer, mint func() func() string, mid func(), edit func(*crdt.Transaction, *crdt.YXmlFragment) (keep bool, err error)) (kept bool, err error) {
 	injected := false
-	made, _, err := UnderOneSchema(func(Schema) (*crdt.Doc, error) {
+	made, _, err := UnderOneSchema(context.Background(), func(Schema) (*crdt.Doc, error) {
 		*answer = parityAnswer{}
 		SetBlockIDGenerator(mint())
 		edited := crdt.New(crdt.WithClientID((*doc).ClientID()))

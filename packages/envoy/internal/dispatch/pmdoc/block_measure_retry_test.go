@@ -44,7 +44,7 @@ func TestMeasuredReadbackDiscardsAnOvertakenSchemaStep(t *testing.T) {
 				if cause != "" {
 					t.Fatalf("ordinary edit's stored verdict is undecided: %s", cause)
 				}
-				if whole, err := RefuseMisreadStored(before, prior, after, markdown); err != nil || !reflect.DeepEqual(stored, whole) {
+				if whole, err := RefuseMisreadStored(before, prior, after, markdown, nil); err != nil || !reflect.DeepEqual(stored, whole) {
 					t.Fatalf("stored verdict %+v, whole %+v, %v", stored, whole, err)
 				}
 				step := measuredSchemaStep{

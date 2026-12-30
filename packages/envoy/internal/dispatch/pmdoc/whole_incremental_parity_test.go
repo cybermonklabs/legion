@@ -543,7 +543,7 @@ func wholeParityEdit(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFra
 	if err != nil {
 		return nil, false, err
 	}
-	if want.verdict = parityError(RefuseMisreadWrite(before, after)); want.verdict != "" {
+	if want.verdict = parityError(RefuseMisreadWrite(before, after, nil)); want.verdict != "" {
 		return nil, false, nil
 	}
 	valid, err := ValidateDocument(after, "UpdateDocument")
@@ -558,7 +558,7 @@ func wholeParityEdit(t *testing.T, txn *crdt.Transaction, fragment *crdt.YXmlFra
 	}
 	previous, _, _ := measuredReadbackLayout(t, before)
 	markdown, offsets, layout := measuredReadbackLayout(t, stored)
-	verdict, err := RefuseMisreadStored(before, previous, stored, markdown)
+	verdict, err := RefuseMisreadStored(before, previous, stored, markdown, nil)
 	if err != nil {
 		return stored, false, err
 	}
@@ -597,7 +597,7 @@ func incrementalParityEdit(t *testing.T, txn *crdt.Transaction, fragment *crdt.Y
 		if err != nil {
 			return made, did, false, err
 		}
-		if got.verdict = parityError(RefuseMisreadWrite(before, after)); got.verdict != "" {
+		if got.verdict = parityError(RefuseMisreadWrite(before, after, nil)); got.verdict != "" {
 			return made, did, false, nil
 		}
 	}
@@ -626,7 +626,7 @@ func incrementalParityEdit(t *testing.T, txn *crdt.Transaction, fragment *crdt.Y
 		if err != nil {
 			return made, did, false, err
 		}
-		if verdict, err = RefuseMisreadStored(before, side.markdown, after, made.markdown); err != nil {
+		if verdict, err = RefuseMisreadStored(before, side.markdown, after, made.markdown, nil); err != nil {
 			return made, did, false, err
 		}
 	}

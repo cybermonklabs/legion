@@ -28,11 +28,11 @@ func compareBlockReadback(t *testing.T, before, after *Node, runs []BlockRun) {
 	t.Helper()
 	previous, offsets, from := measuredReadbackLayout(t, before)
 	markdown, _, now := measuredReadbackLayout(t, after)
-	wantWrite := RefuseMisreadWrite(before, after)
+	wantWrite := RefuseMisreadWrite(before, after, nil)
 	if from.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), runs) && wantWrite != nil {
 		t.Fatalf("the blocks accepted a write the whole check refuses: %v", wantWrite)
 	}
-	want, err := RefuseMisreadStored(before, previous, after, markdown)
+	want, err := RefuseMisreadStored(before, previous, after, markdown, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func BenchmarkTouchedBlockReadback(b *testing.B) {
 			b.Run("whole", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					if err := RefuseMisreadWrite(before, after); err != nil {
+					if err := RefuseMisreadWrite(before, after, nil); err != nil {
 						b.Fatal(err)
 					}
 				}

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -34,7 +35,7 @@ func TestAnEditOfADocumentThatRendersNoTextAnswersWarmAsCold(t *testing.T) {
 				return []model.EditOp{{Op: "move", Block: id, Before: "start"}}
 			}, ""},
 			{"retype the block to a callout", func(id string) []model.EditOp {
-				return []model.EditOp{{Op: "retype", Block: id, Type: "callout", Attributes: map[string]any{"kind": "warning", "title": "Retyped"}}}
+				return []model.EditOp{{Op: "retype", Block: id, Type: "callout", Attributes: model.EditAttributes{"kind": json.RawMessage(`"warning"`), "title": json.RawMessage(`"Retyped"`)}}}
 			}, ":::callout"},
 		} {
 			for _, room := range []string{"cold", "warm"} {

@@ -50,13 +50,13 @@ func TestEditedReadbackDispatchMatchesWholeOnCorpus(t *testing.T) {
 			runs := []pmdoc.BlockRun{{Edit: pmdoc.BlockKept, Blocks: len(before.Children)}, {Edit: pmdoc.BlockInserted, Blocks: len(appended.Children)}}
 			if from.WriteReadsBackFromBlocks(pmdoc.WholeDocument(before), pmdoc.WholeDocument(after), runs) {
 				writes++
-				if err := pmdoc.RefuseMisreadWrite(before, after); err != nil {
+				if err := pmdoc.RefuseMisreadWrite(before, after, nil); err != nil {
 					t.Fatalf("the blocks accepted a write the whole check refuses: %v", err)
 				}
 			}
 			if stored, cause := now.StoredVerdictFromBlocks(from, pmdoc.WholeDocument(before), pmdoc.WholeDocument(after)); cause == "" {
 				verdicts++
-				whole, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+				whole, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown, nil)
 				if err != nil || fmt.Sprint(stored.Refusal) != fmt.Sprint(whole.Refusal) || stored.Block != whole.Block || !slices.Equal(stored.Excused, whole.Excused) {
 					t.Fatalf("stored verdict %+v; whole %+v, %v", stored, whole, err)
 				}

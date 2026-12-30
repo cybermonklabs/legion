@@ -803,7 +803,7 @@ func (s *Service) runMargin(ctx context.Context, op *liveOperation, markID strin
 	if outsideSchema != nil {
 		return renderedTree{}, outsideSchema
 	}
-	if err := margin.refusal(); err != nil {
+	if err := refuseGrowth(growth{margin: margin, unchanged: true}); err != nil {
 		return renderedTree{}, err
 	}
 	return rendered, nil
@@ -2321,7 +2321,7 @@ func (s *Service) judgeBatch(ctx context.Context, artifactID string, write *batc
 			}
 			done := batch.write.wholeRenderAt("RefuseMisreadStored", write.cause)
 			batch.write.countWholeRender()
-			verdict, err = pmdoc.RefuseMisreadStored(before, write.before, after, write.written.markdown)
+			verdict, err = pmdoc.RefuseMisreadStored(before, write.before, after, write.written.markdown, batch.kept)
 			done()
 			if err != nil {
 				return err
@@ -3604,7 +3604,7 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, token, s.stillWorkingIn(ctx))
+	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, nil, token, s.stillWorkingIn(ctx))
 	if err != nil {
 		return "", "", "", err
 	}

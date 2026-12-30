@@ -507,7 +507,8 @@ func TestAnUnsentSettlementCommitKeepsTheBrowserUpdateOwed(t *testing.T) {
 	live := service.srv.GetDoc(artifactID)
 	cursor := service.cursorOf(live)
 	held := cursor.heldThrough()
-	_, point, _, err := service.treePoint(artifactID, live)
+	var source *versionState
+	_, point, _, err := service.treePointSource(artifactID, live, &source)
 	if err != nil {
 		t.Fatalf("read the browser update's settlement point: %v", err)
 	}

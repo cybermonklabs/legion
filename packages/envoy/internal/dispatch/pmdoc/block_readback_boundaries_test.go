@@ -71,7 +71,7 @@ func TestTouchedStoredReadbackExcusesAnUnchangedStaleSpread(t *testing.T) {
 	previous, _, from := measuredReadbackLayout(t, before)
 	after := &Node{Type: "doc", Children: append(slices.Clone(before.Children), paragraph("new"))}
 	markdown, _, now := measuredReadbackLayout(t, after)
-	whole, err := RefuseMisreadStored(before, previous, after, markdown)
+	whole, err := RefuseMisreadStored(before, previous, after, markdown, nil)
 	if err != nil || whole.Refusal != nil || len(whole.Excused) == 0 {
 		t.Fatalf("fixture needs an excused old difference: %+v, %v", whole, err)
 	}
