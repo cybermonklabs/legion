@@ -76,8 +76,7 @@ var finishingFreshCalls = []freshCall{
 		return err
 	}},
 	{"UpdateFilter", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
-		_, err := consumers.UpdateFilter(ctx, session, filters)
-		return err
+		return consumers.UpdateFilter(ctx, session, filters)
 	}},
 	{"RestartAtFloor", func(ctx context.Context, consumers *SessionConsumers, session string, filters []string, _ *jetstream.ConsumerInfo) error {
 		_, err := consumers.RestartAtFloor(ctx, session, filters)

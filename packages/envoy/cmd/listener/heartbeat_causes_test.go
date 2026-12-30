@@ -806,7 +806,7 @@ func testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T, refused
 	url := testnats.URL(t)
 	stall := startSubjectStallRelay(t, url)
 	relayClock := clocktest.New(time.Now())
-	c := newCauseCaseOn(t, url, causeRigConfig{relayClock: relayClock, deliveryURL: stall.relayed}, heartbeatWireSubject)
+	c := newCauseCaseOn(t, url, causeRigConfig{relayClock: relayClock, clientURL: stall.relayed}, heartbeatWireSubject)
 	s := newCauseSession(t, "restart_start", "notifications.team.restart-start")
 	c.keep(t, s)
 	old := c.a.startSeq(t, s.id)

@@ -386,12 +386,17 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 	return sel, nil
 }
 
-func (s *SessionConsumers) freshFilterTarget(ctx context.Context, sessionID string, subjects []string) (name string, filters []string, info *jetstream.ConsumerInfo, err error) {
-	if filters, err = freshTarget(sessionID, subjects); err != nil {
-		return "", nil, nil, err
+func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+	filters, err := freshTarget(sessionID, subjects)
+	if err != nil {
+		return err
 	}
 	sel, err := s.freshCurrent(ctx, sessionID)
-	return sel.Record.Current, filters, sel.Info, err
+	if err != nil {
+		return err
+	}
+	_, err = s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
+	return err
 }
 
 func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {
@@ -427,11 +432,8 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // (SessionConsumerStart.PriorDelivered), and reports Redeliver where that predecessor had delivered
 // messages awaiting an acknowledgement, which the replacement delivers again. A current Step 0
 // published for an open operation is the fixed mode's create at the start a failed restart left
-// pending: no prior consumer and no Redeliver. The stream is read after either. Its start is answered
-// where that read finds the stream it names, and where the read fails; it is an UnconfirmedCreateError
-// where the read finds another stream, or one with no identity. A candidate the server already held
-// names no stream, so the restart that adopts it is always one, whether or not it could give the
-// consumer its filter, and the next restart keeps the consumer.
+// pending: no prior consumer and no Redeliver. A candidate the server already held names no
+// stream, and a restart that could not give it its filter is an UnconfirmedCreateError.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -448,11 +450,14 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
+		if sel.Unsettled {
+			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerUnsettled, sessionID)
+		}
 		if sel.Record.Current == "" || sel.Missing {
 			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerNotFound, sessionID)
 		}
 		if sel.Created {
-			return s.publishedOnItsStream(ctx, sel, result, filters, nil)
+			return s.publishedOver(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
 		startSeq, cause := ackFloor(info)+1, s.recreateBeforeKeep(info, filters, drops)
@@ -483,16 +488,16 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, filters))
-		return s.publishedOnItsStream(ctx, replaced, result, filters, info)
+		return s.publishedOver(ctx, replaced, result, filters, info)
 	}
 }
 
-func (s *SessionConsumers) publishedOnItsStream(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
+func (s *SessionConsumers) publishedOver(ctx context.Context, sel consumernames.Selection, result SessionConsumerStart, filters []string, prior *jetstream.ConsumerInfo) (SessionConsumerStart, error) {
 	start, err := s.published(ctx, sel, result, filters)
 	if err != nil {
 		return SessionConsumerStart{}, unconfirmedCreate(start, prior, err)
 	}
-	return s.confirmCreated(ctx, start, prior)
+	return start.replacing(prior), nil
 }
 
 func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string, subjects []string, info *jetstream.ConsumerInfo) (SessionConsumerStart, bool, error) {

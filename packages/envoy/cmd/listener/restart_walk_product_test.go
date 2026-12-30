@@ -70,7 +70,7 @@ func (p *walkProduct) disturbs() []string {
 	switch {
 	case p.kept:
 		return []string{"the listener did not forget every session"}
-	case seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.latest[walkStill] != p.still || !looks.listStands(walkStill, "", time.Time{}):
+	case seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.latest[walkStill] != p.still || looks.callEnded(walkStill):
 		return []string{"another session's looks changed"}
 	}
 	return nil
@@ -157,12 +157,7 @@ func (p *walkProduct) lists() { p.release = p.relays.looks.holdCalls() }
 
 func (p *walkProduct) dropsList() { p.release() }
 
-func (p *walkProduct) listIsTrue(listed *walkConsumer) bool {
-	if listed == nil {
-		return p.relays.looks.listStands(walkSessionID, "", time.Time{})
-	}
-	return p.relays.looks.listStands(walkSessionID, listed.name, listed.created)
-}
+func (p *walkProduct) called() bool { return p.relays.looks.callEnded(walkSessionID) }
 
 func (p *walkProduct) runs(previous *relayRun, id string) *relayRun {
 	next := &relayRun{id: id, sessionID: walkSessionID, cancel: func(error) {}}
@@ -238,11 +233,7 @@ func (p *walkProduct) joins(before walkEntry) {
 
 func (p *walkProduct) slowEnds(a walkAnswer) {
 	p.steps(a)
-	look := consumerLook{by: lookRegistration, steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerCreateSent}}}
-	if a.given {
-		look.start = p.start(a)
-	}
-	p.relays.looks.calls(walkSessionID, look)
+	p.relays.looks.calls(walkSessionID)
 }
 
 func (p *walkProduct) repairs(a walkAnswer, by consumerLooker) {

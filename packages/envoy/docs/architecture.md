@@ -1207,13 +1207,14 @@ So each of them comes again and counts a receipt and `done` a second time: the r
 Only fixed names have it.
 Both classify copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`, and after a restart that found its stream replaced, so does one at or below the old consumer's position.
 No boundary from another stream classifies a new stream's messages, and no other prior-delivered position does.
-A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create.
-Where that read finds another stream than the start names, or one with no identity, the restart starts no pull and is retried (`bus.UnconfirmedCreateError`), as it is where a consumer it adopted could not be given its filter, so messages of a stream made again between the restart's plan and its create are not counted under the old stream's identity, where a done sequence would fold them and hold back their role receipts.
-The restart is then needed, because that consumer starts at a sequence of the old stream, and each message that another listener's session has taken from it and not yet confirmed is sent once more.
-The read is a check and no binding: it says nothing of a stream made again after it was answered.
-It takes at most a second, and where it is refused or gets no answer, a start that names a stream goes on as it is.
-Another listener's session can have taken messages from the new consumer meanwhile, and one more restart would have each of them that it has not yet confirmed sent again.
-The start of a consumer that the restart adopted names no stream, so that restart is retried whatever the read answers.
+A consumer is created by the stream's name, so it stands on the stream that is there, also where that one replaced the stream that the restart had read.
+So once a restart has created a consumer and set its filter, the relay reads the stream once more, for at most a second (`bus.Client.OnItsStream`).
+Where that read finds another stream than the start names, and the start lies within it, the start takes that stream's identity and sequences, and the delivered position of the consumer before counts no more, so the new stream's messages are not counted under the old one's identity, where a done sequence would fold them and hold back their role receipts.
+Where the start lies past that stream's end, the consumer would pass over the stream's first messages, so the relay starts no pull and restarts once more (`bus.UnconfirmedCreateError`), from the first of them.
+If the new stream grows up to that start within the second before that restart, messages that another session has taken can come a second time.
+A start that names no stream, as that of a consumer that the restart adopted, and a stream with no identity lead to one more restart too, as does a filter that a restart could not give a consumer it adopted.
+The read is a check and no binding: it says nothing of a stream made again after it was answered, and a stream that is newer than the consumer leaves the start as it is.
+So does a read that is refused or gets no answer: another listener's session can be working on a message that it took from the new consumer meanwhile, and one more restart would have that message sent again.
 The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart, invalidates the registration and checks the filter against the stored row, and the relay's next start takes its boundary and its gap from that create (`relayLooks`).
 That check writes nothing where the row has not changed since the restart read it, so a filter an adopted consumer was not given is written by the next start that keeps it, before its pull.
 It has what is left of the restart's time, and at least a second where the restart succeeded or ended with a `bus.UnconfirmedCreateError` (`relaySettleLeast`).
@@ -1891,6 +1892,7 @@ A restart that had not found the consumer gone, deletes it itself and then fails
 `envoy_session_consumer_missing_total` counts each session that enters the gauge.
 
 A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+With fresh names a restart that finds the named consumer gone reads the session's record once more, for the count alone: where another process has changed the record so that it no longer says that the session has none, or where that read fails, the relay looks again in the same way and counts no find (`bus.ErrSessionConsumerUnsettled`).
 Another listener's restart may have deleted the consumer and not made it again yet.
 An older build's listener does so in the first roll to this build, when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
 A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until its receive term ends (`judgeReconnect` keeps the term, and `probe` accepts it).
@@ -1905,14 +1907,11 @@ A consumer is known by its creation time.
 A listener relays a session from the first bind of its receive term until that term ends, while the session's entry names consumer delivery on its machine and the listener does not run with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, whether or not a relay of the session runs.
 
 It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads.
-The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only where no call of this listener for the session ended since the list began, or the last of them found exactly the listed consumer, by its name and its creation time.
-A delete always makes the start read again, and a call whose read of the consumer failed counts as none.
+The one read made without that lock is the list of the binding's gain.
 
 - each start of its relay, at the consumer that the start read and at the one it ends on;
-  the first start after the binding's gain takes the consumer from the gain's list, or reads it again (`consumerLooks.listStands`);
-  the start reads the consumer again where a registration that this listener serves makes the session's consumer around the gain, before the list with the answer to its create still open, or after the list;
-  the answer to a create stays open longer for a session with a long filter list;
-  each message that another listener's session has taken and not yet confirmed is then sent once more, at most as many as a session can hold (`SessionConsumerMaxAckPending`): nothing is lost, and nothing comes again after it was confirmed;
+  the first start after the binding's gain takes the consumer from the gain's list, and where a call of this listener on the session's consumer ended since that list began, it reads the consumer once more, for at most a second, since that call can have made it again (`bus.SessionConsumers.OnTheConsumerNow`);
+  that read gives the start its facts and leads to no other restart, which would have a message sent again that another listener's session is working on, so where it fails the start goes on from the list, and is no look;
 
 - a start of its relay that finds no consumer;
 

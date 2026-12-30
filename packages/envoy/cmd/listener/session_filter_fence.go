@@ -389,8 +389,8 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	steps, err := m.consumers.UpdateFilter(ctx, sessionID, filter)
-	m.looks.calls(sessionID, consumerLook{steps: steps})
+	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	m.looks.calls(sessionID)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
 	}

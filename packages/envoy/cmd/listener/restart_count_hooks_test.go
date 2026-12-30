@@ -924,6 +924,44 @@ func TestARestartThatFindsTheConsumerAgainCountsNoSessionWithoutOne(t *testing.T
 	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
 }
 
+// With fresh names, the consumer is gone, and another listener makes it again while the relay reads it,
+// and its session works on a message. The relay looks again after its wait: it leaves that consumer
+// alone, and counts no session without one. Controls: a restart that goes on with the new consumer at
+// once has the message sent again, and one that takes every find of none for a session without a
+// consumer puts it in the gauge.
+func TestARestartLooksAgainWhereAnotherListenerMakesTheConsumerThatItReads(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFresh)
+	filters, consumers, other := r.info(t).Config.FilterSubjects, r.deps.consumers.consumers, r.otherProcess(t, consumernames.ModeFresh)
+	missing := seriesValue(t, r.met, consumerMissingMetric)
+	r.vanishes(t)
+	var made time.Time
+	consumers.SetInfoFault(func(string) error {
+		consumers.SetInfoFault(nil)
+		start, err := other.Ensure(testwait.Context(t), landedCreateSession, filters, 0)
+		if err != nil || !start.Created {
+			t.Errorf("the plant did not take: the other listener's consumer = %+v, %v", start, err)
+		}
+		made = start.CreatedAt
+		r.leavesMessage(t)
+		return nil
+	})
+	if first := r.restart(t); first.pull != nil || first.outcome != relayMissing {
+		t.Fatalf("the restart = %+v, want no pull and another look", first)
+	}
+	if info := r.info(t); !info.Created.Equal(made) || info.NumAckPending != 1 {
+		t.Errorf("after the restart the consumer of %s has %d unconfirmed messages, want the other listener's of %s with 1", info.Created, info.NumAckPending, made)
+	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
+	if next := r.restart(t); next.pull == nil || !next.start.CreatedAt.Equal(made) {
+		t.Fatalf("the next look = %+v, want a pull on the consumer of %s", next, made)
+	}
+	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing})
+	if got, want := r.since(t), map[string]float64{metrics.Other: 1}; !maps.Equal(got, want) {
+		t.Errorf("%s counted %v, want %v, for a consumer that another listener made", consumerRestartsMetric, got, want)
+	}
+}
+
 // A session in the gauge has a consumer again as soon as a restart finds one, also where that restart
 // then fails. Control: a relay that takes a session out only at a restart which succeeds leaves the
 // gauge at 1.

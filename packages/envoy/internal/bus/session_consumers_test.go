@@ -688,7 +688,6 @@ type madeAgainRig struct {
 	consumers *SessionConsumers
 	armed     atomic.Bool
 	sends     atomic.Int32
-	atRead    bool
 	onSend    func()
 }
 
@@ -703,7 +702,7 @@ func newMadeAgainRig(t *testing.T, mode consumernames.Mode) *madeAgainRig {
 		}
 	}
 	consumers, err := ConnectSessionConsumers([]string{r.uri}, 0, nil, answered(t, WithConsumerNames(mode), withBeforeRequestSend(func() {
-		if r.armed.Load() && r.sends.Add(1) > 1 && (!r.atRead || r.readsStream()) && r.armed.CompareAndSwap(true, false) {
+		if r.armed.Load() && r.sends.Add(1) > 1 && r.armed.CompareAndSwap(true, false) {
 			r.onSend()
 		}
 	}))...)
@@ -743,17 +742,22 @@ func (r *madeAgainRig) onceBeforeCreate(do func()) {
 	})
 }
 
-func (r *madeAgainRig) readsStream() bool {
-	r.consumers.streamMu.Lock()
-	defer r.consumers.streamMu.Unlock()
-	return r.consumers.streamReading
-}
-
-func (r *madeAgainRig) afterCreate(atRead bool, do func()) {
+func (r *madeAgainRig) afterCreate(do func()) {
 	r.onceBeforeCreate(func() {
-		r.atRead, r.onSend = atRead, do
+		r.onSend = do
 		r.armed.Store(true)
 	})
+}
+
+func (r *madeAgainRig) restarts(ctx context.Context, session string, filters []string, between func()) (SessionConsumerStart, error) {
+	start, err := r.consumers.RestartAtFloor(ctx, session, filters)
+	if err != nil {
+		return start, err
+	}
+	if between != nil {
+		between()
+	}
+	return r.consumers.client.OnItsStream(ctx, start)
 }
 
 func (r *madeAgainRig) nameStream(t *testing.T, id string) {
@@ -822,107 +826,28 @@ func (r *madeAgainRig) leavePullWaiting(t *testing.T, session, name string) {
 	awaitWaiting(t, r.consumers, session, 1)
 }
 
-// The steps of a filter write end with the consumer that it found, as the answer to its update names it
-// where it sent one. A write whose read of the consumer fails has no step. Control: a write that reads
-// only its own read ends with the consumer that is gone.
-func TestTheStepsOfAFilterWriteEndWithTheConsumerItFound(t *testing.T) {
-	t.Parallel()
-	const (
-		unchanged = "the filter is set already"
-		changed   = "the filter changes"
-		unread    = "the read of the consumer fails"
-		missing   = "the consumer is gone"
-		replaced  = "another process makes the consumer again before the update"
-	)
-	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		rows := []string{unchanged, changed, unread, missing}
-		if mode == consumernames.ModeFixed {
-			rows = append(rows, replaced)
-		}
-		for _, row := range rows {
-			t.Run(fmt.Sprintf("names %s, %s", mode, row), func(t *testing.T) {
-				t.Parallel()
-				r := newMadeAgainRig(t, mode)
-				const session = "ses_filter_steps"
-				filters := []string{contracts.LegacyAgentSubject(session)}
-				r.awaiting(t, session, 0)
-				ctx := testwait.Context(t)
-				found, err := r.consumers.Info(ctx, session)
-				if err != nil {
-					t.Fatalf("read the session's consumer: %v", err)
-				}
-				deletes := func() {
-					if err := r.owner.JS().DeleteConsumer(Stream, found.Name); err != nil {
-						t.Errorf("delete the session's consumer: %v", err)
-					}
-				}
-				var wantErr error
-				switch row {
-				case changed:
-					filters = append(filters, "notifications.team.filter-steps")
-				case unread:
-					wantErr = errors.New("the read got no answer")
-					r.consumers.SetInfoFault(func(string) error { return wantErr })
-				case missing:
-					wantErr = ErrSessionConsumerNotFound
-					deletes()
-				case replaced:
-					filters = append(filters, "notifications.team.filter-steps")
-					r.consumers.SetUpdateFault(func(name string) error {
-						r.consumers.SetUpdateFault(nil)
-						deletes()
-						made, err := r.consumers.upsert(ctx, name, found.Config, "create")
-						if err != nil || made.Created.Equal(found.Created) {
-							t.Errorf("the plant did not take: the other process's consumer = %+v, %v", made, err)
-							return err
-						}
-						found = made
-						return nil
-					})
-				}
-				steps, err := r.consumers.UpdateFilter(ctx, session, filters)
-				if !errors.Is(err, wantErr) {
-					t.Fatalf("UpdateFilter = %v, want %v", err, wantErr)
-				}
-				if row == unread {
-					if len(steps) != 0 {
-						t.Errorf("the write that read nothing has the steps %+v, want none", steps)
-					}
-					return
-				}
-				want := SessionConsumerStep{Kind: ConsumerFound, Name: found.Name, CreatedAt: found.Created}
-				if row == missing {
-					want = SessionConsumerStep{Kind: ConsumerMissing}
-				}
-				if len(steps) == 0 {
-					t.Fatalf("the write has no step, want the last to be %+v", want)
-				}
-				if last := steps[len(steps)-1]; last.Kind != want.Kind || last.Name != want.Name || !last.CreatedAt.Equal(want.CreatedAt) {
-					t.Errorf("the steps of the write are %+v, want the last to be %+v", steps, want)
-				}
-			})
-		}
-	}
-}
-
 // A consumer is created by the stream's name, so a stream made again after a restart planned its
-// consumer takes that consumer. The restart then fails, rather than answer the old stream's
-// identity for the new stream's messages. So does one that finds no identity after the create, and one
-// that adopts a consumer whose create it had no answer to or no record of, whose start names no
-// stream. The next restart answers the stream the consumer stands on. Control: a stream that stands is
-// answered at once, and so is the planned one where the read of the identity after the create fails.
+// consumer takes that consumer. The start then names that stream, with nothing that the old consumer
+// had delivered, where it lies within it. Past its end the start is refused, and the next restart begins
+// at that stream's first message. A start that names no stream is refused too, as that of an adopted
+// consumer is, whose create had no answer or left no record, and so is one that finds a stream with no
+// identity. Controls: a stream that stands, a read of it that fails and a stream that is newer than the
+// consumer leave the start as it is.
 func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 	t.Parallel()
 	const (
 		stands   = "the stream stands"
-		replaced = "the stream is made again before the create"
 		unread   = "the read after the create fails"
+		newer    = "the stream is made again after the create"
+		within   = "the stream is made again before the create, and the start lies within it"
+		past     = "the stream is made again before the create, and the start lies past its end"
 		nameless = "the stream names no identity"
+		renamed  = "the stream loses its identity after the create"
 		adopted  = "the create's answer is lost, and its consumer is adopted"
 		unnamed  = "the record of the created consumer is lost, and the next restart adopts it"
 	)
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		rows := []string{stands, replaced, unread, nameless}
+		rows := []string{stands, unread, newer, within, past, nameless, renamed}
 		if mode == consumernames.ModeFresh {
 			rows = append(rows, adopted, unnamed)
 		}
@@ -931,24 +856,36 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 				t.Parallel()
 				r := newMadeAgainRig(t, mode)
 				const session = "ses_made_again"
-				filters := []string{contracts.LegacyAgentSubject(session)}
-				_, held := r.awaiting(t, session, 0)
+				agent := contracts.LegacyAgentSubject(session)
+				filters, acked := []string{agent}, 0
+				if row == past {
+					acked = 3
+				}
+				_, held := r.awaiting(t, session, acked)
 				planned := streamIDOf(t, r.consumers)
 				ctx, cancel := context.WithCancel(testwait.Context(t))
 				defer cancel()
+				var between func()
 				want := error(nil)
 				switch row {
-				case nameless:
-					want = ErrNoStreamID
-					r.nameStream(t, "")
-				case replaced:
+				case unread:
+					between = cancel
+				case newer:
+					between = func() { r.replaceStream(t) }
+				case within:
+					r.onceBeforeCreate(func() { r.replaceStream(t) })
+				case past:
 					want = ErrStreamUnconfirmed
 					r.onceBeforeCreate(func() { r.replaceStream(t) })
-				case unread:
-					r.afterCreate(true, cancel)
+				case nameless:
+					want = ErrStreamUnconfirmed
+					r.nameStream(t, "")
+				case renamed:
+					want = ErrNoStreamID
+					between = func() { r.nameStream(t, "") }
 				case unnamed:
 					want = context.Canceled
-					r.afterCreate(false, cancel)
+					r.afterCreate(cancel)
 				case adopted:
 					want = ErrStreamUnconfirmed
 					r.consumers.SetCreateFault(func(name string) error {
@@ -959,10 +896,24 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 						return errors.New("the create's answer was lost")
 					})
 				}
-				start, err := r.consumers.RestartAtFloor(ctx, session, filters)
+				start, err := r.restarts(ctx, session, filters, between)
+				if row == nameless || row == renamed {
+					r.nameStream(t, planned)
+				}
+				now := streamIDOf(t, r.consumers)
+				if (now != planned) != (row == newer || row == within || row == past) {
+					t.Fatalf("the plant did not take: the stream is %s, and the restart planned on %s", now, planned)
+				}
 				if want == nil {
-					if err != nil || start.StreamID != planned || !start.Created || !start.Redeliver || start.PriorSent != 1 || (ctx.Err() != nil) != (row == unread) {
-						t.Fatalf("the restart = %+v, %v; want a consumer created on %s, with what the one before had sent", start, err, planned)
+					named, delivered := planned, held
+					if row == within {
+						named, delivered = now, start.AckFloor
+					}
+					if err != nil || start.StreamID != named || !start.Created || !start.Redeliver || start.StartSeq != held || start.PriorSent != 1 || start.PriorDelivered != delivered || start.Gap {
+						t.Fatalf("the restart = %+v, %v; want a consumer created at %d on %s, after one that had sent one message, up to %d", start, err, held, named, delivered)
+					}
+					if position := start.ExpiryPosition(); position.StreamID != named || position.Start != held || position.Floor != held-1 {
+						t.Errorf("the relay judges expired mail from %+v, want the new consumer's start %d on %s", position, held, named)
 					}
 					return
 				}
@@ -972,20 +923,19 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 				if created := new(UnconfirmedCreateError); row != unnamed && (!errors.As(err, &created) || !created.Start.Created || !created.Start.Redeliver || created.Start.PriorSent != 1) {
 					t.Errorf("the restart's error is %#v, want the start of the consumer it created again, with what the one before had sent", err)
 				}
-				if row == nameless {
-					r.nameStream(t, planned)
-				}
-				now := streamIDOf(t, r.consumers)
-				if (now != planned) != (row == replaced) {
-					t.Fatalf("the plant did not take: the stream is %s, and the restart planned on %s", now, planned)
-				}
 				if row == unnamed {
-					if start, err = r.consumers.RestartAtFloor(testwait.Context(t), session, filters); !errors.Is(err, ErrStreamUnconfirmed) || differ(start, SessionConsumerStart{}) {
+					if start, err = r.restarts(testwait.Context(t), session, filters, nil); !errors.Is(err, ErrStreamUnconfirmed) || differ(start, SessionConsumerStart{}) {
 						t.Fatalf("the restart that adopts the consumer = %+v, %v; want no start and %v", start, err, ErrStreamUnconfirmed)
 					}
 				}
-				if start, err = r.consumers.RestartAtFloor(testwait.Context(t), session, filters); err != nil || start.StreamID != now {
-					t.Fatalf("the next restart = %+v, %v; want a start on %s", start, err, now)
+				first := held
+				if row == past {
+					if first = publishStored(t, r.owner, agent, "first"); first >= held {
+						t.Fatalf("the plant did not take: the new stream's first message is %d, want one below the old start %d", first, held)
+					}
+				}
+				if start, err = r.restarts(testwait.Context(t), session, filters, nil); err != nil || start.StreamID != now || start.StartSeq != first {
+					t.Fatalf("the next restart = %+v, %v; want a start at %d on %s", start, err, first, now)
 				}
 			})
 		}
@@ -1001,10 +951,9 @@ func TestACreatedConsumerLostWithItsStreamLeavesNoStartForTheNewStream(t *testin
 	r := newMadeAgainRig(t, consumernames.ModeFixed)
 	agent := contracts.LegacyAgentSubject(session)
 	_, held := r.awaiting(t, session, acked)
-	r.afterCreate(true, func() { r.replaceStream(t) })
 	ctx := testwait.Context(t)
-	if start, err := r.consumers.RestartAtFloor(ctx, session, []string{agent}); !errors.Is(err, ErrStreamUnconfirmed) {
-		t.Fatalf("the restart = %+v, %v; want ErrStreamUnconfirmed", start, err)
+	if start, err := r.restarts(ctx, session, []string{agent}, func() { r.replaceStream(t) }); err != nil || !start.Created {
+		t.Fatalf("the restart = %+v, %v; want one that creates the consumer", start, err)
 	}
 	first := publishStored(t, r.owner, agent, "first")
 	for range acked {
@@ -1064,7 +1013,7 @@ func TestOnlyARestartsCreateReadsTheStreamAgain(t *testing.T) {
 	restart := func(created bool) func() {
 		return func() {
 			t.Helper()
-			if start, err := r.consumers.RestartAtFloor(testwait.Context(t), session, []string{agent}); err != nil || start.Created != created {
+			if start, err := r.restarts(testwait.Context(t), session, []string{agent}, nil); err != nil || start.Created != created {
 				t.Fatalf("the restart = %+v, %v; want one that creates its consumer: %t", start, err, created)
 			}
 		}
@@ -1285,10 +1234,7 @@ func TestAPlanTheConsumerStillShowsIsSentWhileAnEarlierUpdateIsUnanswered(t *tes
 			sent := relay.Sent()
 			return sent, sent == 1
 		})
-	}, func(call context.Context) error {
-		_, err := consumers.UpdateFilter(call, session, twoFollows[1:])
-		return err
-	})
+	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows[1:]) })
 
 	land := sync.OnceFunc(func() {
 		unhold()
@@ -1330,7 +1276,7 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 			_, err := consumers.Info(ctx, session)
 			return err
 		}},
-		{"filter", func(session string) error { _, err := consumers.UpdateFilter(ctx, session, twoFollows); return err }},
+		{"filter", func(session string) error { return consumers.UpdateFilter(ctx, session, twoFollows) }},
 		{"restart", func(session string) error {
 			_, err := consumers.RestartAtFloor(ctx, session, twoFollows)
 			return err
@@ -1371,10 +1317,7 @@ func TestAnUpdateOverAnUnansweredOneIsInPlaceOnceTheConsumerShowsIt(t *testing.T
 	held := hold.Hold(consumerAPI("CREATE", name))
 	giveUpUpdate(t, fake, func() {
 		testwait.Receive(t, "the server's answer to the update to be withheld", held.Withheld())
-	}, func(call context.Context) error {
-		_, err := consumers.UpdateFilter(call, session, twoFollows)
-		return err
-	})
+	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows) })
 	hold.Release()
 
 	calls := spyOnConsumerCalls(t, owner.Connection())
@@ -1823,7 +1766,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	if msg := next(t, pull); msg.StreamSeq != after {
 		t.Fatalf("next message = %d %q, want %d (stored after the follow)", msg.StreamSeq, msg.Data, after)
 	}
-	if err := madeAgainOnceBack(ctx, func() error { _, err := consumers.UpdateFilter(ctx, session, []string{agent}); return err }); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, session, []string{agent}) }); err != nil {
 		t.Fatalf("update filter: %v", err)
 	}
 	var info *jetstream.ConsumerInfo
@@ -1844,7 +1787,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	if !slices.Equal(info.Config.FilterSubjects, want) {
 		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms and the session's other own subjects, %q", info.Config.FilterSubjects, agent, want)
 	}
-	if err := madeAgainOnceBack(ctx, func() error { _, err := consumers.UpdateFilter(ctx, "ses_missing", []string{agent}); return err }); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, "ses_missing", []string{agent}) }); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
 	}
 }
@@ -1871,7 +1814,7 @@ func TestAFilterChangeReportsPatternsThatLoseCoverage(t *testing.T) {
 			consumers.SetNarrowed(func(_ string, dropped []string, _ bool) {
 				reports = append(reports, slices.Clone(dropped))
 			})
-			if _, err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
+			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
 				t.Fatalf("change the filters: %v", err)
 			}
 			switch {

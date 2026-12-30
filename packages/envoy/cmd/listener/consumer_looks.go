@@ -70,19 +70,6 @@ func (l consumerLook) relayID() string {
 	return l.relay.id
 }
 
-func (l consumerLook) called() (found calledConsumer, learned bool) {
-	switch {
-	case l.by == lookDelete || l.pauses:
-		return calledConsumer{}, true
-	case !l.start.CreatedAt.IsZero():
-		return calledConsumer{name: l.start.Name, created: l.start.CreatedAt}, true
-	case len(l.steps) == 0:
-		return calledConsumer{}, false
-	}
-	last := l.steps[len(l.steps)-1]
-	return calledConsumer{name: last.Name, created: last.CreatedAt}, true
-}
-
 type begunReplacement struct {
 	reason, relayID, runID string
 	replaces               time.Time
@@ -276,16 +263,7 @@ type consumerLooks struct {
 	seen      map[string]*consumerSeen
 	latest    map[string]*relayLooks
 	holds     int
-	called    map[string]calledConsumer
-}
-
-type calledConsumer struct {
-	name    string
-	created time.Time
-}
-
-func (c calledConsumer) is(name string, created time.Time) bool {
-	return !created.IsZero() && c.name == name && c.created.Equal(created)
+	called    map[string]struct{}
 }
 
 func (l *consumerLooks) seenLocked(sessionID string, look consumerLook) (seen *consumerSeen, finds bool) {
@@ -325,7 +303,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calledLocked(sessionID, look)
+	l.calledLocked(sessionID)
 	if l.onLook != nil {
 		l.onLook(look)
 	}
@@ -568,7 +546,7 @@ func (l *consumerLooks) holdCalls() (release func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.holds++; l.called == nil {
-		l.called = map[string]calledConsumer{}
+		l.called = map[string]struct{}{}
 	}
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
@@ -579,24 +557,24 @@ func (l *consumerLooks) holdCalls() (release func()) {
 	})
 }
 
-func (l *consumerLooks) calledLocked(sessionID string, look consumerLook) {
-	if found, learned := look.called(); learned && l.called != nil {
-		l.called[sessionID] = found
+func (l *consumerLooks) calledLocked(sessionID string) {
+	if l.called != nil {
+		l.called[sessionID] = struct{}{}
 	}
 }
 
-func (l *consumerLooks) calls(sessionID string, look consumerLook) {
+func (l *consumerLooks) calls(sessionID string) {
 	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.calledLocked(sessionID, look)
+	l.calledLocked(sessionID)
 }
 
-func (l *consumerLooks) listStands(sessionID, name string, created time.Time) bool {
+func (l *consumerLooks) callEnded(sessionID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	found, called := l.called[sessionID]
-	return !called || found.is(name, created)
+	_, ended := l.called[sessionID]
+	return ended
 }

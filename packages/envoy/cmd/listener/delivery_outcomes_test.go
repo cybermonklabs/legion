@@ -698,7 +698,7 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 	url := testnats.URL(t)
 	stall := startSubjectStallRelay(t, url)
-	rig := outcomeRigOver(relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, url), stall.relayed), url, relayPauseFirst, relayPauseMax, nil))
+	rig := outcomeRigOver(relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, stall.relayed), url), url, relayPauseFirst, relayPauseMax, nil))
 	rig.deps.consumers.consumerCounts = newSessionConsumerCounts(rig.met)
 	_, logged := withRelayLog(t, rig)
 	rig.relays.setOwned(true)
@@ -737,6 +737,8 @@ func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 }
 
 var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+
+var leaderlessConsumerAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 
 var anotherStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2001-01-01T00:00:00Z","config":{"metadata":{"` + bus.StreamIDMetadataKey + `":"another-stream"}},"state":{"first_seq":1,"last_seq":1}}`)
 

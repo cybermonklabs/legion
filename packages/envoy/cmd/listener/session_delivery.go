@@ -1150,7 +1150,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	}
 	m.createsMu.Lock()
 	creating.landed, creating.err, creating.unconfirmed = landed, err, unconfirmed
-	m.looks.calls(sessionID, consumerLook{by: lookRegistration, steps: creating.steps, start: landed})
+	m.looks.calls(sessionID)
 	detached := creating.detached
 	if detached {
 		delete(m.creates, sessionID)

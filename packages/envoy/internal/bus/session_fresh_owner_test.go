@@ -51,8 +51,7 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	for name, call := range map[string]func() error{
 		"Ensure": func() error { _, err := consumers.Ensure(ctx, forger, forgerSubjects, 0); return err },
 		"UpdateFilter": func() error {
-			_, err := consumers.UpdateFilter(ctx, forger, forgerSubjects)
-			return err
+			return consumers.UpdateFilter(ctx, forger, forgerSubjects)
 		},
 		"RestartAtFloor": func() error { _, err := consumers.RestartAtFloor(ctx, forger, forgerSubjects); return err },
 		"Info":           func() error { _, err := consumers.Info(ctx, forger); return err },

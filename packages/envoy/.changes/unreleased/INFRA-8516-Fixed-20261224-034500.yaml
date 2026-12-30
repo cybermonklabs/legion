@@ -114,9 +114,10 @@ body: |-
   the server refuses, so the alert `envoy_session_without_consumer` fires for it. A session leaves
   that gauge once a restart finds its consumer, also where the restart then fails.
   With fresh consumer names, a relay whose consumer another process replaces between two of its
-  reads takes the new consumer, and no longer pauses as if the session had none. With fixed names, a
-  restart that keeps a session's consumer goes on with the one that another process made again
-  under the same name meanwhile, so a message that the session completed is not counted twice.
+  reads looks again for the new one, and no longer counts the session as one without a consumer.
+  With fixed names, a restart that keeps a session's consumer goes on with the one that another
+  process made again under the same name meanwhile, so a message that the session completed is not
+  counted twice.
   The first frame after a consumer is created below the stream's first message carries `Envoy-Gap`
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the
