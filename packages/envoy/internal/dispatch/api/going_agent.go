@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -412,13 +413,14 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	var err error
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
-		reason := refusal.Reason
-		if reason == "" {
-			reason = refusal.Code
+		reason, known := goingEndReason(refusal.Reason)
+		if !known {
+			reason, _ = goingEndReason(refusal.Code)
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
-		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code})
+		reason, _ := goingEndReason(refusal.Code)
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: reason})
 	case agentwire.CodeSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
 	default:
@@ -483,11 +485,42 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 
 func goingFramesValid(frames []agentwire.Frame) bool {
 	for _, frame := range frames {
-		if frame.Name == "" || !json.Valid(frame.Data) {
+		if !goingrun.WorkerFrame(frame.Name) || !json.Valid(frame.Data) {
 			return false
 		}
 	}
 	return true
+}
+
+var goingEndWords = map[string]string{
+	agentwire.CodeCallFailed:       "the agent could not finish this run",
+	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
+	agentwire.CodeCallBudget:       "this run made every model call it may make",
+	agentwire.CodeTimeBudget:       "this run used all the time it may work",
+	agentwire.CodeGrantEnded:       "this run no longer holds the credential it acts with",
+	agentwire.CodeWriteNotApproved: "a change this run would write is no longer approved",
+	goingModelCallTime:             "the model did not answer in time",
+	goingModelRefused:              "the model refused to plan this change",
+	goingModelContentFilter:        "the model's content filter stopped this change",
+	goingModelFailed:               "the model call failed",
+	goingAgentKilled:               "the work on this run stopped",
+}
+
+func goingEndReason(code string) (string, bool) {
+	switch code {
+	case "":
+		return "", true
+	case goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded:
+		return goingGrantEnded{Reason: code}.Error(), true
+	}
+	if strings.HasPrefix(code, goingNewIssueNotFiled+": ") {
+		return code, true
+	}
+	words, known := goingEndWords[code]
+	if !known {
+		return "", false
+	}
+	return code + ": " + words, true
 }
 
 func goingFrames(frames []agentwire.Frame) []goingrun.Frame {
@@ -514,8 +547,12 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
+	reason, known := goingEndReason(req.Reason)
+	if !known {
+		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a reason Dispatch writes, or none")
+	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: req.Reason, Offers: req.Offers, Issue: req.Issue,
+		State: req.State, Reason: reason, Offers: req.Offers, Issue: req.Issue,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})

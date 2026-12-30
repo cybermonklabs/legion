@@ -114,7 +114,12 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
-	hides, err := reader.namesHidden(r.Context(), "", said)
+	written, err := goingRowWords(plan.Rows)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	hides, err := reader.namesHidden(r.Context(), "", append(said, written...))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
