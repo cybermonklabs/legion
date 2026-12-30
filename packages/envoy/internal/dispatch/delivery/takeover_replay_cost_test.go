@@ -188,6 +188,9 @@ func replayCostGitHub(t *testing.T, completed func() bool) *fakeGitHub {
 			"created_at": stamp, "run_started_at": stamp, "updated_at": stamp,
 			"repository": map[string]any{"full_name": "acme/widgets"}, "referenced_workflows": []any{},
 		}
+		if id == replayFinalMoved {
+			run["run_attempt"] = 2
+		}
 		if completed() || id == replayChecksShort {
 			run["status"], run["conclusion"] = "completed", "success"
 		}
@@ -434,8 +437,12 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		"state": "open", "draft": "false", "body_truncated": "true", "updated_at": "2026-12-28T03:00:00Z",
 	}
 	workflowAt := func(path string, run int64, action string) string {
+		attempt := "1"
+		if run == replayFinalMoved {
+			attempt = "2"
+		}
 		return replayPayload(t, map[string]string{"kind": "workflow", "action": action, "repo": deliveryRepo,
-			"path": path, "run_id": strconv.FormatInt(run, 10), "run_attempt": "1"})
+			"path": path, "run_id": strconv.FormatInt(run, 10), "run_attempt": attempt})
 	}
 	workflow := func(path string, run int64) string { return workflowAt(path, run, "in_progress") }
 	destroyed := mergeGroupFields(deliveryRepo, "destroyed", "h2")
@@ -585,10 +592,8 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	}}, ListedAfterEnd(&checksAttempt)); err != nil {
 		t.Fatalf("store the final jobs of run %d: %v", replayChecksRun, err)
 	}
-	// A re-run of the second final run: attempt 2 is stored completed with its final jobs, as its
-	// completed delivery writes them, with no delivery id. The replay of attempt 1's in-progress
-	// delivery, which read attempt 1 in progress and wrote its run receipt and no row, finds the jobs
-	// final for a later attempt (trackedRun.finalFor).
+	// The rerun's in-progress event names attempt 2. Store its completion and final jobs before
+	// takeover so the replay finds terminal rows for the named attempt.
 	movedAttempt, movedStart := 2, started.Add(2*time.Hour)
 	movedDone := movedStart.Add(time.Hour)
 	if err := UpsertRun(ctx, pool, DeliveryRun{
@@ -608,11 +613,10 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	var movedStored, movedFinal int
 	if err := pool.QueryRow(ctx, `select coalesce(run_attempt, 0), coalesce(jobs_final_attempt, -1) from delivery_runs where repo = $1 and run_id = $2`,
 		deliveryRepo, replayFinalMoved).Scan(&movedStored, &movedFinal); err != nil || movedStored != 2 || movedFinal != 2 {
-		t.Fatalf("control: run %d holds attempt %d with final jobs for attempt %d (%v); want attempt 2 with its final jobs, so its replay tests the final jobs of a later attempt",
+		t.Fatalf("control: run %d holds attempt %d with final jobs for attempt %d (%v); want attempt 2 with its final jobs",
 			replayFinalMoved, movedStored, movedFinal, err)
 	}
-	// The in-progress deliveries of the two final runs wrote their runs' receipts (effectRun) and no
-	// jobs, so their replay rests on the final jobs the store holds (trackedRun.finalFor).
+	// The in-progress deliveries of the two final runs hold run receipts only.
 	var runReceipts, jobsReceipts int
 	if err := pool.QueryRow(ctx, `select count(*) filter (where effect in ($1, 'run deploy')),
 		count(*) filter (where effect in ($2, 'run_jobs deploy'))
