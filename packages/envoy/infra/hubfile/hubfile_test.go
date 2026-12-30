@@ -36,7 +36,7 @@ const (
 type cluster struct {
 	t       *testing.T
 	objects map[string]any
-	later   map[string]any
+	hubFrom map[string]*appsv1.StatefulSet
 	refused string
 	calls   []string
 }
@@ -45,8 +45,11 @@ func (c *cluster) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	c.calls = append(c.calls, r.Method+" "+r.URL.Path)
 	out.Header().Set("Content-Type", "application/json")
 	object, held := c.objects[r.URL.Path]
-	if next, changes := c.later[r.URL.Path]; changes {
-		c.objects[r.URL.Path] = next
+	if hub, changes := c.hubFrom[r.URL.Path]; changes {
+		delete(c.objects, hubPath)
+		if hub != nil {
+			c.objects[hubPath] = *hub
+		}
 	}
 	if r.URL.Path == c.refused {
 		object = forbidden("the test refuses this read")
@@ -97,9 +100,13 @@ func (c *cluster) hubWithStatus(template corev1.PodTemplateSpec, first, replicas
 	}
 }
 
+func podPath(ordinal int) string {
+	return fmt.Sprintf("/api/v1/namespaces/%s/pods/%s-%d", namespace, statefulSet, ordinal)
+}
+
 func (c *cluster) pod(ordinal int, template corev1.PodTemplateSpec) {
 	name := fmt.Sprintf("%s-%d", statefulSet, ordinal)
-	c.objects["/api/v1/namespaces/"+namespace+"/pods/"+name] = corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: template.Annotations}, Spec: template.Spec}
+	c.objects[podPath(ordinal)] = corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: template.Annotations}, Spec: template.Spec}
 }
 
 func templateOf(annotations map[string]string, config corev1.VolumeSource) corev1.PodTemplateSpec {
@@ -302,12 +309,25 @@ func TestAHubThatChangesBetweenTheReadsIsNotPassedOver(t *testing.T) {
 			hub := held.DeepCopy()
 			hub.ResourceVersion = "a later one"
 			row.change(hub)
-			c.later = map[string]any{hubPath: *hub}
+			c.hubFrom = map[string]*appsv1.StatefulSet{podPath(3): hub}
 			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
 			require.Empty(t, files)
 			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet+" changed while its pods were read")
 		})
 	}
+}
+
+// A second read that fails does not show that the hub stayed as it was.
+func TestAHubThatCannotBeReadAgainIsNotPassedOver(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t)
+	c.hub(flatTemplate(), 0, 1)
+	c.pod(0, flatTemplate())
+	c.hubFrom = map[string]*appsv1.StatefulSet{podPath(0): nil}
+	files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
+	require.Empty(t, files)
+	require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet)
+	require.ErrorContains(t, err, hubPath+" is not here")
 }
 
 // The legacy-subjects gate gives the same name to the same text, and its test holds the same line.
