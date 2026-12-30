@@ -166,11 +166,12 @@ func TestLoginLevelLoopAnswersWhatALeftQueueHolds(t *testing.T) {
 }
 
 // TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost holds the subscription out of what nats.go
-// sends again on its next connection.
+// sends again on its next connection. The client waits an hour before it dials again: a server of another
+// test can take the port that this one leaves, and a short wait would reach it.
 func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
+	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url, nats.MaxReconnects(-1), nats.ReconnectWait(time.Hour))
 	sub, err := hub.Subscribe(natslevel.Queue(1))
 	require.NoError(t, err)
 	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
