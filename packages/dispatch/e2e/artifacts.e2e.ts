@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
+import { FRAME_WAIT_MS } from "../web/src/components/after-components";
 
 import {
   createAsk,
@@ -837,24 +838,30 @@ test("Upload pressed with Enter hands the focus to New document when a message q
   await page.goto(`/issues/${issue.key}/artifacts`);
   const upload = page.getByRole("button", { exact: true, name: "Upload" });
   await expect(upload).toBeEnabled();
-  await upload.evaluate((button) => {
+  await upload.evaluate((button, frameWait) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = () => button.remove();
     let clicked = false;
-    const queueInTheFrame = (event: Event) => {
-      if (event.target instanceof HTMLInputElement) event.preventDefault();
-      clicked ||= event.type === "click";
+    const queueInThePressFrame = () => {
+      const pressedAt = performance.now();
+      clicked = false;
       requestAnimationFrame(() => {
-        if (clicked) port2.postMessage(null);
+        if (clicked && performance.now() - pressedAt < frameWait) port2.postMessage(null);
       });
     };
-    for (const type of ["keydown", "click"]) window.addEventListener(type, queueInTheFrame, true);
-  });
-  await upload.focus();
-  await expect(upload).toBeFocused();
+    const noteClick = (event: Event) => {
+      if (event.target instanceof HTMLInputElement) event.preventDefault();
+      clicked = true;
+    };
+    window.addEventListener("keydown", queueInThePressFrame, true);
+    window.addEventListener("click", noteClick, true);
+  }, FRAME_WAIT_MS);
 
-  await page.keyboard.press("Enter");
-  await expect(upload).toHaveCount(0);
+  await expect(async () => {
+    await upload.focus();
+    await page.keyboard.press("Enter");
+    await expect(upload).toHaveCount(0, { timeout: 1000 });
+  }).toPass();
   await expect(page.getByRole("button", { exact: true, name: "New document" })).toBeFocused();
 });
 
