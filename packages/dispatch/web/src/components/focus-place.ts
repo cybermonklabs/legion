@@ -1219,7 +1219,7 @@ if (typeof window !== "undefined") {
       if (!HOLDING_KEYS.includes(key)) return;
       if (!event.repeat) {
         pressedOn.set(key, target);
-      } else if (pressedOn.has(key) && pressedOn.get(key) !== target && !inputMethodKey(event)) {
+      } else if (pressedOn.get(key) !== target && !inputMethodKey(event)) {
         event.preventDefault();
         event.stopPropagation();
       }

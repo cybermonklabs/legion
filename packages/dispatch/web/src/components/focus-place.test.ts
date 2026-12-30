@@ -1094,6 +1094,32 @@ test("a repeated Enter that an input method takes passes where the focus lands, 
   });
 });
 
+test("a repeat of a key that the page never saw go down is cancelled where it arrives, unless an input method takes it, until a fresh press there", async () => {
+  for (const key of ["Enter", " "]) {
+    await inMain([], async (main) => {
+      const box = main.appendChild(document.createElement("textarea"));
+      box.focus();
+      const heard = (init: KeyboardEventInit) => keyOn(box, key, init);
+      box.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key }));
+      expect({
+        "a repeat": heard({ repeat: true }),
+        "a repeat while composing": heard({ isComposing: true, repeat: true }),
+        "a repeat with the input method's code": heard({ keyCode: 229, repeat: true }),
+        "a second repeat": heard({ repeat: true }),
+        "a fresh press": heard({}),
+        "its repeat": heard({ repeat: true }),
+      }).toEqual({
+        "a repeat": false,
+        "a repeat while composing": true,
+        "a repeat with the input method's code": true,
+        "a second repeat": false,
+        "a fresh press": true,
+        "its repeat": true,
+      });
+    });
+  }
+});
+
 test("a click that comes after its key's frame starts the end of the armed press again", async () => {
   const landed: Record<string, string | null> = {};
   for (const way of ["the key alone", "the key, then its click"] as const) {
