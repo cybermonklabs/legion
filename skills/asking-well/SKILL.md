@@ -29,22 +29,28 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 
 ## 2. Draft an answerable question
 
-- **Decision.** Ask for one decision or act in a few sentences.
+Apply `skill://plain-words` to the question, facts and choices.
+Replace terms the person may not know with plain words or define them in plain words on first use.
+
+- **Decision.** Ask for one decision or act.
   First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
   For a standalone ask, read the text limits in `skill://asking-well/references/sending.md#standalone-ask` before drafting.
 
 - **Facts.** State only findings and unknowns that affect the decision.
+  In the text the person sees when they open the ask from their Inbox, identify each item the decision covers and say what it is and does.
   Measure claims that need measurements.
   Call an approach unavailable only when evidence shows that its precondition fails.
-  Link each record you name with words that describe it, as `skill://plain-words` explains.
+  Link each record you name with words that describe it.
 
 - **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
+  When removing an item is a real choice, offer it as an option and state the consequence.
   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
   In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
   Offering an option changes no requirement and permits no act.
   Approval of a design does not replace the person's approval of the exact public write.
   Use no fixed count unless your role prompt requires one.
-  Leave options empty for an open-ended question.
+  Leave options empty for an open-ended question only if removal is unavailable.
+  If the person must choose which items to remove, give them a removal option and let them name the items in their reply.
 
 - **Requested act.** Say what only the person can do, its effect and how to do it.
   Leave the options empty or offer `Done` and `Can't` as completion responses, not alternative decisions.
@@ -64,6 +70,8 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
    Continue other work and read the decision with `agent-secrets status <request_id>`.
 
 4. **Check what the person can answer.** Ask the reader to name the decision or act, check the draft against step 2 and cut what the reader does not need.
+   Have the reader reject the draft if its Inbox text uses a count or category in place of identifying each item.
+   Have them also reject it if a term the person may not know lacks a plain definition on first use.
    Omit any introduction of yourself.
 
 5. **Check the sources.** Ask the reader to check claims against the cited sources and confirm that each named record has a working link.
@@ -77,7 +85,7 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 
 - **Decision in a document.** Read `skill://asking-well/references/sending.md#spec-ask-block` for where to put the block and how to lay out facts and options.
 
-- **No relevant document.** Read `skill://asking-well/references/sending.md#standalone-ask` for `dispatch ask` and its options.
+- **No relevant document.** Read `skill://asking-well/references/sending.md#standalone-ask` to choose between `dispatch ask` and a document ask block.
 
 - **Ask operations.** Read `dispatch ask --help` for editing, approval and reply operations on an ask.
 
