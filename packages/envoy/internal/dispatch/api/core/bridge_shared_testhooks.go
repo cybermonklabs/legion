@@ -549,6 +549,8 @@ func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
 
 var JudgedRoutesForTest = JudgedRoutes
 
+const KeyedAnswerKeptForTest = KeyedAnswerKept
+
 var KeyedBodyCloseForTest = (*KeyedBody).Close
 
 var KeyedMethodForTest = KeyedMethod
@@ -642,7 +644,7 @@ var LockPatchOwnersForTest = LockPatchOwners
 
 var LockPersonMarksForTest = LockPersonMarks
 
-var LockProjectIssueDependenciesForTest = lockProjectIssueDependencies
+var LockProjectIssueDependenciesForTest = LockProjectIssueDependencies
 
 type LoneCRWarnerForTest = LoneCRWarner
 
@@ -744,6 +746,10 @@ func NewReasoningNodeForTest(f ReasoningNodeFieldsForTest) *ReasoningNode {
 
 func NewReasoningWriteForTest(f ReasoningWriteFieldsForTest) *ReasoningWrite {
 	return &ReasoningWrite{At: f.At, Issue: f.Issue, Nodes: f.Nodes, ReasoningCaller: f.ReasoningCaller}
+}
+
+func NewReceivingKeyForTest(f ReceivingKeyFieldsForTest) *ReceivingKey {
+	return &ReceivingKey{Key: f.Key, Login: f.Login}
 }
 
 func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
@@ -986,6 +992,11 @@ type ReasoningWriteFieldsForTest struct {
 }
 
 var ReceivingBodiesStartForTest = (*ReceivingBodies).Start
+
+type ReceivingKeyFieldsForTest struct {
+	Key   string
+	Login string
+}
 
 type ReferenceLinkReadForTest = ReferenceLinkRead
 
@@ -1504,6 +1515,8 @@ func WriteConflictHookCasesForTest(v *WriteConflictHook) *[]WriteConflictCase { 
 func WriteConflictHookMuForTest(v *WriteConflictHook) *sync.Mutex { return &v.Mu }
 
 func WriteConflictHookTracesForTest(v *WriteConflictHook) []*WriteAttemptTrace { return v.Traces }
+
+var WriteErrorForTest = WriteError
 
 var WriteIssueClaimForTest = writeIssueClaim
 

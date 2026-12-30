@@ -15,7 +15,7 @@ import (
 )
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
 }
 
 type RecoveryHandle[T RecoveryPoint] struct{}

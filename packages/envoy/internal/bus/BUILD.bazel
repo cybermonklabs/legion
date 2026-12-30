@@ -11,6 +11,7 @@ go_library(
     name = "bus",
     srcs = [
         "acknowledged_sends.go",
+        "addressed.go",
         "adoption.go",
         "async.go",
         "bucket_grant.go",
@@ -141,6 +142,7 @@ go_test(
         "account_state_test.go",
         "acknowledged_sends_test.go",
         "add_consumer_line_test.go",
+        "addressed_test.go",
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
