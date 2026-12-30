@@ -634,6 +634,28 @@ test.describe("the middle-width Inbox", () => {
     }
   });
 
+  // SLOW(>=2s): a seeded Inbox loaded and its options opened by touch at three widths.
+  test("each toolbar button in Inbox options keeps a 44 px press square of its own with a filter on, at 390, 768 and 1023 px", async ({
+    page,
+  }) => {
+    const { asks } = await seedQuestions(2);
+    const buttons = ["panel-trigger", "bar-action", "display-menu", "more-menu"]
+      .map((control) => `[role="dialog"][aria-label="Inbox options"] [data-control="${control}"]`)
+      .join(", ");
+    for (const width of [390, 768, PHONE_LAYOUT_WIDTH]) {
+      await page.setViewportSize({ height: 768, width });
+      await page.goto("/?type=question");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(asks.length);
+      await page.getByRole("button", { exact: true, name: "Inbox options" }).tap();
+      const drawn = page.locator(buttons).filter({ visible: true });
+      await expect(drawn, `${width}px: Filter, View and More`).toHaveCount(3);
+      await nextFrames(page);
+      expect(await designFindings(page, buttons, "presses"), `${width}px: Inbox options`).toEqual(
+        []
+      );
+    }
+  });
+
   // SLOW(>=2s): seed a real Inbox, exercise the compressed toolbar and minimum divider at both widths.
   test("Search, active filters and compose fit the split list at its minimum width", async ({
     page,
