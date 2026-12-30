@@ -2140,3 +2140,91 @@ test("an answer outside an Inbox that lands with no answer to give lands the foc
     view.unmount();
   }
 });
+
+test("an outline card draws no card frame, while a block keeps its own spacing", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const draw = (frame: "block" | "outline") =>
+    renderCard(
+      <AskCard
+        ask={open}
+        frame={frame}
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+        thread="collapsed"
+      />
+    ).view;
+  for (const [frame, look] of [
+    ["outline", "relative"],
+    ["block", "relative mt-3"],
+  ] as const) {
+    const view = draw(frame);
+    try {
+      await view.findByRole("radio", { name: "Ship" });
+      const card = view.container.querySelector(`[data-ask-card="${open.id}"]`);
+      expect([frame, card?.className]).toEqual([frame, look]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("an outline card draws no thread of its own, open or answered, and keeps the field that asks back", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const read = {
+    ...thread(open),
+    replies: [
+      {
+        anchor: null,
+        ask_id: open.id,
+        author: { id: "alice", kind: "user" as const },
+        body: "An earlier reply on this question.",
+        created_at: "2026-09-09T02:00:00Z",
+        edited_at: null,
+        id: "reply-outline-1",
+        issue_key: "CORE-1",
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+        turn: null,
+        ...commentDeliveryFields(),
+      },
+    ],
+  };
+  const draw = (frame: "card" | "outline") =>
+    renderCard(
+      <AskCard
+        ask={open}
+        frame={frame}
+        getAskThread={async () => read}
+        initialThread={read}
+        thread="collapsed"
+      />
+    ).view;
+  const card = draw("card");
+  try {
+    await card.findByRole("radio", { name: "Ship" });
+    expect(
+      card.container.querySelectorAll("[data-ask-answer-thread]").length,
+      "a card of its own draws its thread, so this test can tell the two apart"
+    ).toBe(1);
+  } finally {
+    card.unmount();
+  }
+  const outline = draw("outline");
+  try {
+    await outline.findByRole("radio", { name: "Ship" });
+    expect(
+      outline.container.querySelectorAll("[data-ask-answer-thread]").length,
+      "the outline draws no thread: the rows under the question are the thread"
+    ).toBe(0);
+    expect(
+      outline.queryByRole("textbox", { name: "Ask a question back" }) ??
+        outline.queryByRole("textbox", { name: /answer/iu }),
+      "the outline keeps the field a reply is written in"
+    ).not.toBeNull();
+  } finally {
+    outline.unmount();
+  }
+});

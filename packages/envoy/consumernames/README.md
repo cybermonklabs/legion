@@ -10,7 +10,8 @@ each creation, behind a logical name its readers know, so no consumer name is ev
 | Session consumer | the session id | `s-<session id>` | `session~<random>` |
 | The listener's own durable | `listener-<machine id>` | the logical name | `listener-<machine id>~<random>` |
 | Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
-| A Legion daemon's durables | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
+| A Legion daemon's durables but the two of its project's wakes | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
+| The two of its project's wakes | `legion-go-<project>-wake-project`, `legion-go-<project>-wake-project%2` | the logical name | the logical name: the auth service grants them no generation |
 
 ## The record
 
