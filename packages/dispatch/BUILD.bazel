@@ -513,6 +513,7 @@ bun_script_test(
         "//:biome_config",
     ],
     script = "lint:gate",
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 
