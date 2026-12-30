@@ -3358,7 +3358,7 @@ func checkProof(proof campaignCheckProof, v *campaignRecallVersion) error {
 	}
 	switch {
 	case proof.SetupStop != "":
-		return fmt.Errorf("the dry run's check stopped at setup, not ready (%s), on a head without the pass indexes: no dry run ran this check version there; run one on a head that carries them", proof.SetupStop)
+		return fmt.Errorf("the dry run's check stopped at setup, not ready (%s): no dry run ran this check version; run one on a copy where that is ready", proof.SetupStop)
 	case proof.IncompleteAtLimit != "":
 		return fmt.Errorf("the dry run's check was cancelled at its limit, incomplete (%s): no dry run completed this check version within its time", proof.IncompleteAtLimit)
 	case proof.Failure != "":
@@ -3430,7 +3430,7 @@ func (c *campaign) nextVersion(f campaignVersionFlags) (*campaignRecallVersion, 
 			err = fmt.Errorf("the recall part's dry run of the version did not pass, which goes to the check's owner as an invalid check does: %s", proof.Failure)
 		}
 		if err == nil && proof.SetupStop != "" {
-			c.say("the recall part's dry run of the version stopped at setup, not ready (%s): neither a pass nor a failure; post its E line (%s) for the check's owner; the version waits for a dry run on a head that carries the pass indexes",
+			c.say("the recall part's dry run of the version stopped at setup, not ready (%s): neither a pass nor a failure; post its E line (%s) for the check's owner; the version waits for a dry run on a copy where that is ready",
 				proof.SetupStop, proof.Record)
 			return next, nil
 		}
@@ -3484,7 +3484,7 @@ func (c *campaign) proveWaiting(file string) error {
 	}
 	d, cp, _, fixErr := c.recallFixOf(v.Fix)
 	if proof.SetupStop != "" {
-		c.say("the recall part's dry run of the check version %s stopped at setup, not ready (%s), on a head without the pass indexes: neither a pass nor a failure; post its E line (%s) for the check's owner; the version waits for a dry run on a head that carries them",
+		c.say("the recall part's dry run of the check version %s stopped at setup, not ready (%s): neither a pass nor a failure; post its E line (%s) for the check's owner; the version waits for a dry run on a copy where that is ready",
 			v.Hash, proof.SetupStop, proof.Record)
 		return nil
 	}
@@ -3725,7 +3725,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 			}
 		}
 		if setup {
-			c.say("dump %d: the dry run's recall check of the copy %s stopped at setup, not ready (%s), on a head without the pass indexes: neither a pass nor a failure; post its E line (post in %s) for the check's owner; the version waits for a dry run on a head that carries them",
+			c.say("dump %d: the dry run's recall check of the copy %s stopped at setup, not ready (%s): neither a pass nor a failure; post its E line (post in %s) for the check's owner; the version waits for a dry run on a copy where that is ready",
 				j.Dump, cp.Key, proof.SetupStop, record)
 			return nil, c.dryRunCheckFailed(cp, a, record, fmt.Errorf("the dry run's recall check of the copy %s on %s (Job %s) stopped at setup, not ready (%s): it proves no version", cp.Key, a.Instance, j.Name, proof.SetupStop))
 		}

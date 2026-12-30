@@ -531,7 +531,7 @@ func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *t
 // the check takes the no-result route, once more on its host.
 func TestCampaignPostsACountedCopyNotReadyAsAnOrderFaultThenRerunsIt(t *testing.T) {
 	t.Parallel()
-	for _, outcome := range []string{"recall-not-ready", "recall-setup-stop"} {
+	for _, outcome := range []string{"recall-not-ready", "recall-setup-stop", "recall-graphs-stop"} {
 		t.Run(outcome, func(t *testing.T) {
 			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
