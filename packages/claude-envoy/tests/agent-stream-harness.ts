@@ -141,6 +141,7 @@ export function running(
   options?: Partial<
     Pick<
       AgentStreamOptions,
+      | "followChild"
       | "followsSessionId"
       | "isPane"
       | "liveView"
