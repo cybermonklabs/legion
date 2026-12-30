@@ -1,7 +1,6 @@
 // Package searchcorpus writes the corpora of the search-at-a-cut cases through Dispatch's API. A
 // Bazel action writes the measured corpora (cmd/buildsearchcorpus, //bazel/postgres:search_corpus_snapshot)
-// before archiving PostgreSQL, and the tests clone them. The race tests write smaller corpora
-// through their own servers.
+// before archiving PostgreSQL, and the tests clone them.
 package searchcorpus
 
 import (
