@@ -27,6 +27,7 @@ import {
   matchTurnBody,
   mergeHistory,
   mergeReplay,
+  resetStreamedTurns,
   sessionCommands,
   sessionSettingsView,
   type ToolThreadPart,
@@ -1229,6 +1230,92 @@ describe("the session's to-do list and subagents", () => {
       { id: "Tests", state: "running", title: "Write the tests" },
       { id: "Scout", state: "completed", title: "Read the code" },
     ]);
+  });
+});
+
+describe("the subagents a call's line remembers from the session's list", () => {
+  type Row = readonly [id: string, state: string];
+  const call: AgentStreamFrame = {
+    kind: "message",
+    message: {
+      at: 50,
+      id: "a50",
+      parts: [
+        { argsText: "{}", kind: "subagent", toolCallId: "c1", toolName: "task", type: "tool-call" },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+  const result = (seq: number, rows: readonly Row[]) => ({
+    kind: "tool-result",
+    result: {
+      at: 60,
+      isError: false,
+      output: "",
+      toolCallId: "c1",
+      toolName: "task",
+      view: { children: rows.map(([id, state]) => ({ id, state, title: id })), kind: "subagent" },
+    },
+    seq,
+    v: 1,
+  });
+  const listed = (seq: number, rows: readonly Row[], toolCount = 0) => ({
+    kind: "subagents",
+    seq,
+    subagents: rows.map(([id, state]) => ({ id, state, title: id, toolCallId: "c1", toolCount })),
+    v: 1,
+  });
+  const shown = (state: AgentConversation) =>
+    toThreadMessages(state)
+      .flatMap(({ content }) => (typeof content === "string" ? [] : content))
+      .flatMap((part) => {
+        const view = part.type === "tool-call" ? (part as ToolThreadPart).tool?.result : undefined;
+        return view?.kind === "subagent" ? view.children.map((child) => child.state) : [];
+      });
+
+  test("keeps the 1,024 children whose line changed last", () => {
+    const lists = Array.from({ length: 17 }, (_, list) =>
+      listed(
+        3 + list,
+        Array.from({ length: 64 }, (_, index): Row => [`c-${list * 64 + index}`, "completed"])
+      )
+    );
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [
+        ["c-0", "running"],
+        ["c-64", "running"],
+      ]),
+      ...lists,
+      listed(20, []),
+    ]);
+    expect(state.rememberedSubagents?.size).toBe(1_024);
+    expect(shown(state)).toEqual(["running", "completed"]);
+  });
+
+  test("stays the same while only a child's live figures change", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [listed(3, [["Scout", "running"]])]);
+    const after = applyFrames(before, [listed(4, [["Scout", "running"]], 3)]);
+    expect(before.rememberedSubagents?.size).toBe(1);
+    expect(after.subagents).not.toBe(before.subagents);
+    expect(after.rememberedSubagents).toBe(before.rememberedSubagents);
+  });
+
+  test("forgets what the list said before a replaced or cleared conversation", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(5, [["Tests", "failed"]]),
+    ]);
+    expect(state.rememberedSubagents?.size).toBe(2);
+    expect(resetStreamedTurns(state, 4).rememberedSubagents?.size).toBe(1);
+    expect(resetStreamedTurns(state, 5).rememberedSubagents).toBeUndefined();
+    const cleared = applyFrames(state, [{ kind: "conversation-cleared", seq: 6, v: 1 }]);
+    expect(cleared.rememberedSubagents).toBeUndefined();
   });
 });
 
