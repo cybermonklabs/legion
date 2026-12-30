@@ -3188,7 +3188,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
-		if checkerStart(payload) && (issue.StoppedBy != "" || record.VerificationParked(issue)) {
+		if checkerStart(payload) && !record.CheckerStartsIn(issue) {
 			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)
 			return r.owedRowDropped(ctx, issue.Key, payload)

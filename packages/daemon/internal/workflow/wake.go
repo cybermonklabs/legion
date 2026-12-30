@@ -144,23 +144,23 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	return open
 }
 
-func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
+func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (retro *record.RunRetro, architect bool, err error) {
 	open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil {
-		return 0, false, err
+		return nil, false, err
 	}
-	for _, retro := range open {
-		if retro.Agent == token {
-			return retro.Generation, false, nil
+	for i := range open {
+		if open[i].Agent == token {
+			return &open[i], false, nil
 		}
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return 0, false, nil
+		return nil, false, nil
 	}
 	own, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
 	if err != nil || own != token {
-		return 0, false, err
+		return nil, false, err
 	}
 	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
-	return 0, architect, err
+	return nil, architect, err
 }
