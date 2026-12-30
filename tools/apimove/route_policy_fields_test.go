@@ -44,6 +44,7 @@ func TestARowsPolicyKeepsEachGate() {
 }
 `
 	root := censusFixtureRoot(t)
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	path := writeCensusFixture(t, root, "tests/rest/policy_hooks_test.go", fixture)
 	out, err := rw.prepare(root)
 	if err != nil {
@@ -62,6 +63,7 @@ func TestARowsPolicyKeepsEachGate() {
 	} {
 		t.Run(bad.replacement, func(t *testing.T) {
 			root := censusFixtureRoot(t)
+			writeCensusFixture(t, root, censusFixtureFile, "")
 			writeCensusFixture(t, root, "tests/rest/policy_hooks_test.go", strings.Replace(fixture, bad.key, bad.replacement, 1))
 			out, err := rw.prepare(root)
 			if err == nil || !strings.Contains(err.Error(), bad.diagnostic) || out != nil {

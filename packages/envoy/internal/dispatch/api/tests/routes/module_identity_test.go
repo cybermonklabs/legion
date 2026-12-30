@@ -1,0 +1,71 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
+	"POST /api/v2/session-moves":         callerNoBoxSession,
+	"POST /api/v2/session-moves/consume": callerNoBoxSession,
+	"POST /api/v2/session-moves/assign":  "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+})
+
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+	"GET /api/v2/credential-grants": {
+		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
+	},
+	"DELETE /api/v2/credential-grants/{id}": {
+		{Name: "a grant the broker saw move", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_MOVING", http.StatusConflict), Code: apicode.GrantMoving},
+		{Name: "a code of the broker's the route does not declare", Change: brokerRefuses(http.MethodPost, "/v1/grants/{id}/revoke-by-approver", "GRANT_SHIFTING", http.StatusConflict), Code: apicode.AgentSecretsRefusalUndeclared},
+	},
+	"GET /api/v2/credential-requests": {
+		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
+	},
+	"PUT /api/v2/credential-requests/{id}/state": {
+		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch},
+		{Name: "a secret request, decided on the broker's page", Change: brokerAnswers(http.MethodPost, "/v1/credential-requests/{id}/approve", http.StatusForbidden, map[string]string{
+			"code": "DECIDE_ON_BROKER_PAGE", "error": "decide it on the broker's page", "approve_url": "https://secrets.example.com/approve/tour", "answer_id": "tour-broker-answer",
+		}), Code: apicode.DecideOnBrokerPage},
+	},
+	"POST /api/v2/machine-login-lookups": {
+		{Name: "a code no machine login has", Change: brokerRefuses(http.MethodPost, "/v1/machine-logins/lookup", "NO_SUCH_CODE", http.StatusNotFound), Code: apicode.NoSuchCode},
+	},
+	"GET /api/v2/machine-logins": {
+		{Name: "Dispatch's own account, which the broker does not list", Change: brokerRefuses(http.MethodGet, "/v1/launcher-credentials", "ACCOUNT_NOT_LISTED", http.StatusForbidden), Code: apicode.AccountNotListed},
+	},
+	"DELETE /api/v2/machine-logins/{id}": {
+		{Name: "a machine login the caller did not approve", Change: brokerRefuses(http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", "NOT_APPROVER", http.StatusForbidden), Code: apicode.NotApprover},
+	},
+	"GET /api/v2/me/signins": {
+		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired},
+	},
+	"DELETE /api/v2/me/signins/{id}": {
+		{Name: "a sign-in id the broker refuses", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "SIGNIN_ID_INPUT", http.StatusBadRequest), Code: apicode.SigninIDInput},
+		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
+	},
+})
+
+var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
+	"POST /api/v2/session-moves": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/session-moves", body: map[string]any{"sandbox_uid": callerSessionMoveSandbox, "registration_proof": "callers-proof"}}
+	},
+	"POST /api/v2/session-moves/assign": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/session-moves/assign", body: map[string]any{"session_id": apitest.TourSession,
+			"sandbox_uid": callerSessionMoveSandbox, "person": "alice", "generation": "2026-12-21T14:25:00Z"}}
+	},
+	"POST /api/v2/session-moves/consume": func(_ *testing.T, _ *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/session-moves/consume", body: map[string]any{"session_id": apitest.TourSession,
+			"sandbox_uid": callerSessionMoveSandbox, "person": "alice"}}
+	},
+})
+
+const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
+
+const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"

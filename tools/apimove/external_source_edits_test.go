@@ -53,6 +53,7 @@ var controls = []runtimeMutation{
 	}
 	module := filepath.Join(t.TempDir(), "packages", "envoy")
 	root := filepath.Join(module, "internal", "dispatch", "api")
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	filename := filepath.Join(module, "cmd", "dispatch", "merge_bot_runtime_test.go")
 	if err := os.MkdirAll(filepath.Dir(filename), 0o755); err != nil {
 		t.Fatal(err)
