@@ -27,7 +27,7 @@ import type {
   OpenAskOwner,
 } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
-import { dsMinHeight } from "../../components/design-controls";
+import { dsHeight, dsMinHeight } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
@@ -438,7 +438,14 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
   );
 }
 
-const REPLY_BOX_ROOM = "h-36 touch-floor:h-38";
+function ReplyBoxRoom(): ReactNode {
+  return (
+    <div aria-hidden="true" className="flex flex-col gap-2 pt-1" data-reply-box-room="">
+      <div className="h-11" />
+      <div className={dsHeight} />
+    </div>
+  );
+}
 
 function ThreadTurns({
   composer,
@@ -555,10 +562,7 @@ function ThreadTurns({
                 </FramedThread>
               </FootConversation>
             )}
-            <HeldFootBox>
-              {composer ??
-                (awaitsReplyBox ? <div aria-hidden="true" className={REPLY_BOX_ROOM} /> : null)}
-            </HeldFootBox>
+            <HeldFootBox>{composer ?? (awaitsReplyBox ? <ReplyBoxRoom /> : null)}</HeldFootBox>
           </HeldFoot>
         )}
       </div>
