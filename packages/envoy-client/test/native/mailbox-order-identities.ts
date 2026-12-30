@@ -146,7 +146,7 @@ export class MailboxIdentities {
   goesOver(question: Question, through: bigint, copies: readonly SessionCopyId[]): void {
     const shown = new Set(copies.map(({ message_id }) => message_id));
     this.#unseen.goesOver(this.#store, question, through, (id, isCovered) => {
-      if (shown.has(id) || (isCovered && this.at(id) !== "in hand")) return "over";
+      if ((shown.has(id) || isCovered) && this.at(id) !== "in hand") return "over";
       return isCovered && this.#isElsewhere(id) ? "free" : "none";
     });
   }

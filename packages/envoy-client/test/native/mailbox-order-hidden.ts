@@ -4,7 +4,11 @@ import { type Event, READ, type Run } from "./mailbox-order-events";
 import { MailboxLibrary, type Offer, type Page } from "./mailbox-order-library";
 import { SESSION } from "./mailbox-order-service";
 
-type Pick = (copies: readonly SessionPlace[], end: SessionPlace) => SessionPlace | undefined;
+type Pick = (
+  copies: readonly SessionPlace[],
+  end: SessionPlace,
+  firstEnd: SessionPlace
+) => SessionPlace | undefined;
 
 class Omitter extends MailboxLibrary {
   override offers(...args: Parameters<MailboxLibrary["offers"]>): Offer | undefined {
@@ -17,17 +21,19 @@ export function stands(on: Pick): () => MailboxLibrary {
   const library = class extends MailboxLibrary {
     #copies: readonly SessionPlace[] = [];
     #end?: SessionPlace;
+    #firstEnd?: SessionPlace;
 
     override page(...args: Parameters<MailboxLibrary["page"]>): Page {
       const { copies, through } = args[1];
       if (this.#copies.length === 0) this.#copies = copies;
       this.#end = through.get(SESSION);
+      this.#firstEnd ??= this.#end;
       return super.page(...args);
     }
 
     override offers(...args: Parameters<MailboxLibrary["offers"]>): Offer | undefined {
       const offer = super.offers(...args);
-      const spot = this.#end && on(this.#copies, this.#end);
+      const spot = this.#end && this.#firstEnd && on(this.#copies, this.#end, this.#firstEnd);
       if (offer === undefined || spot === undefined) return offer;
       return { receipt: { ...offer.receipt, spot }, isOwed: true, isSafe: true };
     }
