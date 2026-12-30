@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,10 +38,10 @@ func NewCarriedGrants(r *metrics.Registry) *metrics.Gauge {
 }
 
 // carriedCalls is the watch of every call this pod carries, by the grants the calls depend on.
-// Each grant has one entry (grantWatch) while at least one open call depends on it: the first such
-// call makes the entry, later calls join it, and the last call's end takes it out, with its timer
-// and its gauge count. A call joins before serveBound reads any of its body and leaves as serveBound
-// returns (watchCarried).
+// Each grant has one entry (grantWatch) for each Pod token and CONNECT proof of the open calls
+// that depend on it (joinLocked): the first such call makes the entry, later calls join it, and
+// the last call's end takes it out, with its timer and its gauge count. A call joins before
+// serveBound reads any of its body and leaves as serveBound returns (watchCarried).
 //
 // seq orders the joins and the reads: each join and each read's start takes the next number, so a
 // reading applies to a call only when the read began after the call joined (readingFor,
@@ -193,14 +194,21 @@ func (s *Server) settleCarried(call *carriedCall, route, slot string) *cutCall {
 	return why
 }
 
-// joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
-// goroutine of its reads when the grant has none.
+// joinLocked makes call a member of the entry of grantID, podToken and the Pod its connection's
+// CONNECT proved, so two calls whose CONNECTs proved different Pods, or one a Pod and one none,
+// never share an entry, and makes the entry, its timer and the goroutine of its reads when there
+// is none.
 func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator, podToken string, call *carriedCall) *grantWatch {
 	w := s.carried
 	key := grantID
 	if podToken != "" {
 		sum := sha256.Sum256([]byte(podToken))
 		key += "/" + hex.EncodeToString(sum[:])
+		if pod := call.info.pod; pod.UID != "" {
+			proof := strings.Join([]string{pod.Issuer, pod.Subject, pod.Namespace, pod.Name, pod.UID, pod.Expires.UTC().Format(time.RFC3339Nano)}, "\x00")
+			proved := sha256.Sum256([]byte(proof))
+			key += "/" + hex.EncodeToString(proved[:])
+		}
 	}
 	g, ok := w.watches[key]
 	if !ok {

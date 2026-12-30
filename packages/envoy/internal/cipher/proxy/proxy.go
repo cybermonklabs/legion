@@ -61,8 +61,10 @@ const (
 // thirteen seconds after a revocation commits, even one that commits just after a read, so the
 // grant's open calls end within fifteen seconds while that read, its hold check, any values it
 // reads and the cut finish within two seconds of the read's start. A slower read ends the calls
-// when it finishes. A read that fails ends no call (readCarried), so a database failover cuts no
-// stream the airlock carries, and the next interval's read decides. The fifteen-second bound
+// when it finishes. A read that fails ends no call (readCarried) before the Pod token its
+// connection's CONNECT verified has expired, so until then a database failover cuts no stream the
+// airlock carries, and the next interval's read decides. Once that token has expired, a read
+// that fails ends the call 403 MANAGED_POD_UNVERIFIED (carryRead). The fifteen-second bound
 // therefore applies while the broker can complete those reads. Thirteen seconds is short
 // beside the shortest grant the broker issues. A call that ends within the interval reads nothing
 // more. While any call of a grant runs longer, the grant costs one connection read per interval,
