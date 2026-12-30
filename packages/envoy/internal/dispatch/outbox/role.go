@@ -87,9 +87,9 @@ type roleForward struct {
 	// roles.ForwardFenceAge (forward), and the batch's record dates the role's claim by it
 	// (deliveredGraph).
 	resolvedAt time.Time
-	// keepAttempt is the attempt a keep stores its copy for (bus.KeptAttemptMsgID): 0 or 1 for a
-	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
-	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
+	// keepAttempt is the attempt a keep stores its copy for (bus.Keep.Attempt, bus.KeptAttemptMsgID):
+	// 0 or 1 for a batch's own keep, and the attempt after the one whose copy expired for a keep the
+	// expiry pass makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
 	service     *serviceSend
 }
@@ -419,8 +419,9 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // and the role) for its first keep, or that id with the keep's attempt for a keep the expiry pass
 // makes again (bus.KeptAttemptMsgID, keepAttempt), so the stream holds one copy of each keep
 // however often the outbox retries it and whether the listener kept a copy of it too. The
-// listener reads the attempt back from that id when the copy's hour ends and names it in the
-// expiry notice it sends (cmd/listener/role_keep.go, keptCopyExpiry). The envelope is stored with
+// copy's Envoy-Keep-Attempt header names a later attempt (bus.Keep.Attempt), or its clear id does
+// where that header did not fit. The listener names that attempt in the expiry notice when the
+// copy's hour ends (cmd/listener/role_keep.go, keptCopyExpiry). The envelope is stored with
 // its topic the role's and its dedupe key the original's, which is what the listener's own keep
 // stores and what the drain's
 // forward to the next holder reads (keepRoleMessage, walkKeptRole), and with the comment's
@@ -449,7 +450,8 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item,
+		bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt), bus.Keep{Attempt: f.keepAttempt}))
 	if refusal != nil {
 		return failedAnswer(refusal)
 	}
