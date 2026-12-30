@@ -1135,6 +1135,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   A copy that finds a change of these tables due in that database, while another copy serves, joins the hub only after the change.
   Where no other copy serves, or two questions to the database got no answer, it joins before the change, so that the operator gets in.
+  A copy whose own migrations make the table of the copies does not ask whether another one serves, since an older release never writes there, and joins once they are made.
+  A database that records another build's migration ends the start whatever that question has answered.
 
 ## Token facts
 
