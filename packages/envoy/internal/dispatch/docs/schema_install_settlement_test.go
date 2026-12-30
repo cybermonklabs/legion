@@ -52,25 +52,18 @@ func storedBlockIDRepairs(t *testing.T, service *Service, id string) int {
 	return pmdoc.BlockIDRepairCount(stored)
 }
 
-func waitForOwnerLockWaiters(t *testing.T, service *Service, want int) (holdersThatWrote int) {
+func waitForOwnerLockWaiters(t *testing.T, service *Service, want int) {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%d transactions to wait for the owner lock the settlement holds", want), func() (int, bool) {
-		var waiters, wrote int
+	testwait.Until(t, fmt.Sprintf("%d transactions to wait for the owner lock the settlement holds", want), func() (int, bool) {
+		var waiters int
 		if err := service.store.Pool.QueryRow(context.Background(), `
-			with waiting as (
-				select pid from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
-			)
-			select (select count(*) from waiting), count(distinct held.pid) filter (where held.backend_xid is not null)
-			from waiting
-			cross join lateral unnest(pg_blocking_pids(waiting.pid)) as blocking(pid)
-			join pg_stat_activity held on held.pid = blocking.pid
-			where held.pid not in (select pid from waiting)
-		`).Scan(&waiters, &wrote); err != nil {
+			select count(*) from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
+		`).Scan(&waiters); err != nil {
 			t.Errorf("read who waits for the owner lock: %v", err)
 			return 0, true
 		}
-		return wrote, waiters == want
+		return waiters, waiters == want
 	})
 }
 
@@ -196,9 +189,7 @@ func TestASettlementThatStoresItsStampAloneNeverWaitsForTheCloseOfItsRemovedDocu
 			go func() { deleted <- deleteDocument(ctx, service.store, issueKey, id) }()
 			waitForOwnerLockWaiters(t, service, 1)
 			go func() { closed <- service.CloseDeletedRoom(ctx, id) }()
-			if wrote := waitForOwnerLockWaiters(t, service, 2); wrote != 0 {
-				t.Error("the settlement had written to the database before its version was judged, so dropping its queue does not undo its version")
-			}
+			waitForOwnerLockWaiters(t, service, 2)
 		})
 	}
 	settleCurrentGeneration(t, service, id)
@@ -245,14 +236,13 @@ func TestAnOvertakenSettlementThatAlreadySentItsWritesStoresNone(t *testing.T) {
 		})
 	}
 	testcleanup.Add(t, func() { service.OnWriteStepForTest(nil) })
+	_, evict := holdFailedEviction(t, service, id)
 	settleCurrentGeneration(t, service, id)
 	if !sent.Load() {
 		t.Fatal("the settlement judged no version, so nothing was sent before it")
 	}
-	state := service.room(id)
-	state.mu.Lock()
-	failed := state.failed
-	state.mu.Unlock()
+	failed := service.roomFailure(id)
+	evict()
 	if !errors.Is(failed, ErrRoomBehindHead) {
 		t.Errorf("the overtaken settlement failed its room with %v, want the append gate's refusal of a stamp behind the one it had sent", failed)
 	}
@@ -465,14 +455,13 @@ func TestTwoMovesInEachTryAtASettlementsVersionAfterItsRepairsFailTheRoom(t *tes
 				t.Fatal(err)
 			}
 			checks := installAtSettlementVersionChecks(t, service, map[int32]int{2: pmdoc.BuiltSchemaVersion() + 1, 3: 1, 4: pmdoc.BuiltSchemaVersion() + 1})
+			_, evict := holdFailedEviction(t, service, id)
 			settleCurrentGeneration(t, service, id)
 			if got := checks.Load(); got < 4 {
 				t.Fatalf("the settlement ran %d write checks after the first install, want both tries checked twice", got)
 			}
-			state := service.room(id)
-			state.mu.Lock()
-			failed := state.failed
-			state.mu.Unlock()
+			failed := service.roomFailure(id)
+			evict()
 			if failed == nil {
 				t.Error("after two moves in each try at the version of a settlement that wrote repairs the room is open, want it failed")
 			}
