@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -580,13 +581,21 @@ func (c joinedCase) snapshot() map[string]string {
 	if c.noPassedHead {
 		return map[string]string{}
 	}
+	passed, joined := c.rHeads()
 	if c.multiStepInput {
-		return map[string]string{"r": inputRHead, "work:r": inputRWorkHead}
+		return map[string]string{"r": passed, "work:r": joined}
 	}
 	if c.chain {
-		return map[string]string{"r": inputRHead, "work:r": inputRWorkHead, "i": inputIHead}
+		return map[string]string{"r": passed, "work:r": joined, "i": inputIHead}
 	}
 	return map[string]string{"a": inputAHead}
+}
+
+func (c joinedCase) rHeads() (passed, joined string) {
+	if c.multiStepInput {
+		return inputRWorkHead, inputRHead
+	}
+	return inputRHead, inputRWorkHead
 }
 
 const joinedNativeAttempt = "981cf62e-8e14-433d-bfc1-b8ca38564ac3"
@@ -826,7 +835,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			writeOutsideTaskTestJSON(t, w, map[string]string{"task": joinedNativeTaskKey, "attempt": joinedNativeAttempt, "team_run": input.TeamRun})
 			return
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, path+"/runs/"):
-			attempt, number, launch := strings.Cut(strings.TrimPrefix(r.URL.Path, path+"/runs/"), "/launches/")
+			attempt, number, launch := runLaunchOf(r.URL.Path, issue)
 			if !launch {
 				break
 			}
@@ -858,7 +867,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
 					return
 				}
-				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement})
+				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement, ReportWriteRoute: report.DurableWriteRoute})
 				return
 			}
 			http.Error(w, "fixture records the launch request", http.StatusConflict)
@@ -1054,6 +1063,10 @@ func (c joinedCase) assertPreparedImport(t *testing.T, observed joinedImportRequ
 		}
 		if c.multiStepInput {
 			wantInputs = []dispatch.WorkflowInput{{Attempt: joinedInputRReview}, {Attempt: joinedInputRWork, Attests: true}}
+			worked := findImportAttempt(observed.input.Attempts, joinedInputRWork)
+			if worked == nil || worked.Report == nil || worked.Report.Commit != inputRWorkHead {
+				t.Fatalf("r's imported work = %+v, want the saved result at %s", worked, inputRWorkHead)
+			}
 		}
 		if len(attempt.Inputs) != len(wantInputs) || slices.ContainsFunc(wantInputs, func(want dispatch.WorkflowInput) bool {
 			return !slices.Contains(attempt.Inputs, want)
@@ -1472,7 +1485,8 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
 				{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 			}
-			passed = map[string]string{"i": inputIHead, "r": inputRHead}
+			rPassed, _ := c.rHeads()
+			passed = map[string]string{"i": inputIHead, "r": rPassed}
 		}
 		if c.multiStepInput {
 			tasks[1].Place.Position = 2
@@ -1503,7 +1517,8 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 		}
 		if c.chain {
-			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", inputRWorkHead, map[string]string{"i": inputIHead}); err != nil {
+			_, rJoined := c.rHeads()
+			if err := records.SetJoinedHeads(ctx, tx, key, 1, "r", rJoined, map[string]string{"i": inputIHead}); err != nil {
 				return err
 			}
 		}
@@ -1634,6 +1649,17 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		return n
 	}
+	const positionalStarts = `select count(*)::text from step_starts where issue = $1 and task = 'd'`
+	assertPositionalStarts := func(got []string) {
+		t.Helper()
+		want := "0"
+		if c.original || c.olderCompleted {
+			want = "1"
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Fatalf("d has %q positional starts after the upgrade, want %s from the earlier release", got, want)
+		}
+	}
 	assertPreserved := func() {
 		t.Helper()
 		if github != nil {
@@ -1642,13 +1668,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				t.Fatalf("the daemon consulted GitHub directly for legacy preparation: listings %q, comparisons %q, faults %q", looked, compared, faults)
 			}
 		}
-		wantStarts := "0"
-		if c.original || c.olderCompleted {
-			wantStarts = "1"
-		}
-		if got := textRows(t, pool, `select count(*)::text from step_starts where issue = $1 and task = 'd'`, key); !slices.Equal(got, []string{wantStarts}) {
-			t.Fatalf("d has %q positional starts after the upgrade, want %s from the earlier release", got, wantStarts)
-		}
+		assertPositionalStarts(textRows(t, pool, positionalStarts, key))
 		if got := textRows(t, pool, `select id::text from outbox_written where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, key); len(got) != 0 {
 			t.Fatalf("boot queued positional starts %v for %s", got, key)
 		}
@@ -1730,8 +1750,25 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		}
 		return n
 	}
+	deadline := time.Now().Add(wait)
+	bootCtx, cancelBoot := context.WithDeadline(t.Context(), deadline)
+	defer cancelBoot()
+	bootSource, bootEvent := (&workflowRuntime{dispatchProject: cfg.Project}).bootFact(1)
+	testwait.WithinPolling(t, wait, testwait.Poll, "the daemon's boot receipt "+bootEvent, func() bool {
+		var got string
+		err := pool.QueryRow(bootCtx, `select (`+positionalStarts+`)
+			from processed_events where source = $2 and event_id = $3`, key, bootSource, bootEvent).Scan(&got)
+		if bootCtx.Err() != nil || errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("read the boot receipt and positional starts: %v", err)
+		}
+		assertPositionalStarts([]string{got})
+		return true
+	})
 	if c.oldProof {
-		testwait.WithinPolling(t, wait, testwait.Poll, "the queue to refuse the old proof capability", func() bool {
+		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the queue to refuse the old proof capability", func() bool {
 			select {
 			case sent := <-board.imports:
 				t.Fatalf("a prepared proof without capability reached the import route: %s", sent.raw)
@@ -1756,7 +1793,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatal("a refusal case needs an exact expected reason")
 	}
 	var observed joinedImportRequest
-	testwait.WithinPolling(t, wait, testwait.Poll, "the queued workflow import or refusal "+reason, func() bool {
+	testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the queued workflow import or refusal "+reason, func() bool {
 		select {
 		case observed = <-board.imports:
 			return true

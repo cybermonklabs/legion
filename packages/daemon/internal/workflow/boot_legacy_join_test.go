@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -72,4 +73,51 @@ func TestBootRecoversLegacyTaskJoin(t *testing.T) {
 		}
 		assertNothingStarted(t, f.pool, key, "d", stepPlace(1))
 	})
+}
+
+func TestAnOrdinaryRetainedFactLeavesAStagedJoinToDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		prior bool
+	}{
+		{name: "matching generation"},
+		{name: "prior generation", prior: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, attempt := legacyImplementerStart(t)
+			key, generation := f.issue.Key, f.issue.Generation
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(t.Context(), `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+					values ($1, $2, '653ca382-1715-4751-a141-c400559de0be', $3,
+						jsonb_build_array(
+							jsonb_build_object('id', 'a', 'legacy_task', 'a', 'legacy_place', 1, 'generation', $3::bigint,
+								'role', 'implementer', 'type', 'implementation', 'needs', '[]'::jsonb, 'attests', '[]'::jsonb),
+							jsonb_build_object('id', 'd', 'legacy_task', 'd', 'legacy_place', 1, 'generation', $3::bigint,
+								'role', 'implementer', 'type', 'implementation', 'needs', '["a"]'::jsonb, 'attests', '[]'::jsonb)),
+						'{}'::jsonb)`, key, f.issue.Project, generation)
+				return err
+			})
+			if tc.prior {
+				readmitLegacyStart(t, f)
+			}
+			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "d", stepPlace(1), record.StepWaitJoin)
+			assertNothingStarted(t, f.pool, key, "d", stepPlace(1))
+
+			factTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := f.engine.store.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				return f.engine.WriteIssue(ctx, tx, *issue)
+			})
+
+			if tc.prior {
+				assertRecoveredImplementationStart(t, f, attempt)
+				return
+			}
+			assertNothingStarted(t, f.pool, key, "d", stepPlace(1))
+			assertWaits(t, tasksOf(t, f.pool, f.engine, key), "d", stepPlace(1), record.StepWaitJoin)
+		})
+	}
 }
