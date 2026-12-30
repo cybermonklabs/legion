@@ -474,13 +474,8 @@ func replaySnippetRevocation(t *testing.T, rig *snippetAuthorityRig) {
 	})
 }
 
-func TestPrivateSnippetGatesAnAcknowledgedRevocationWhileTheOwedTableIsUnavailable(t *testing.T) {
-	t.Parallel()
-	rig := newSnippetAuthorityRig(t, "PRIVATE")
-	rig.Connect(t, "alice", 10)
-	answer, _ := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
-	requireLines(t, answer, snippetCommit, 10, 12)
-	staleSnippetProof(t, rig, "alice")
+func parkSnippetRevocationAfterWriteFailure(t *testing.T, rig *snippetAuthorityRig) string {
+	t.Helper()
 	apitest.SeedExec(t, rig.database, "refuse the revocation update while the owed table is readable", `
 		create function refuse_snippet_revocation() returns trigger language plpgsql as $$
 		begin
@@ -504,14 +499,26 @@ func TestPrivateSnippetGatesAnAcknowledgedRevocationWhileTheOwedTableIsUnavailab
 		envelope.SourceEventID).Scan(&parked); err != nil || !parked {
 		t.Fatalf("control: the acknowledged delivery has an owed envelope=%t error=%v, want a committed park", parked, err)
 	}
-	requireSnippetRevocationState(t, rig, "alice", "connected", true, 1)
+	defer apitest.SeedExec(t, rig.database, "restore the revocation update",
+		`drop trigger refuse_snippet_revocation on github_connections`)
 	stop()
 	if err := publisher.JS().DeleteMsg(bus.Stream, item.Sequence); err != nil {
 		t.Fatalf("remove the acknowledged delivery: %v", err)
 	}
-	apitest.SeedExec(t, rig.database, "isolate the outage to the owed table", `
-		drop trigger refuse_snippet_revocation on github_connections;
-		alter table delivery_owed_envelopes rename to delivery_owed_envelopes_unavailable`)
+	return envelope.SourceEventID
+}
+
+func TestPrivateSnippetGatesAnAcknowledgedRevocationWhileTheOwedTableIsUnavailable(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	staleSnippetProof(t, rig, "alice")
+	guid := parkSnippetRevocationAfterWriteFailure(t, rig)
+	requireSnippetRevocationState(t, rig, "alice", "connected", true, 1)
+	apitest.SeedExec(t, rig.database, "make the owed table unreadable",
+		`alter table delivery_owed_envelopes rename to delivery_owed_envelopes_unavailable`)
 
 	before, totalBefore := snippetUserGraphQL(rig, "alice"), rig.github.totalRequests.Load()
 	answer, body := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
@@ -531,8 +538,9 @@ func TestPrivateSnippetGatesAnAcknowledgedRevocationWhileTheOwedTableIsUnavailab
 	replaySnippetRevocation(t, rig)
 	t.Logf("restoring the owed table through completion of the authority replay pass took %v", time.Since(restoredAt))
 	requireSnippetRevocationState(t, rig, "alice", "reconnect_required", false, 0)
+	var parked bool
 	if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select from delivery_owed_envelopes where delivery_guid = $1)`,
-		envelope.SourceEventID).Scan(&parked); err != nil || parked {
+		guid).Scan(&parked); err != nil || parked {
 		t.Fatalf("the recovered authority pass left an owed envelope=%t error=%v, want none", parked, err)
 	}
 }
@@ -602,4 +610,58 @@ func TestPublicSnippetStillReadsDuringRevocationCutoffOutage(t *testing.T) {
 	}
 	restore()
 	acknowledged()
+}
+
+func TestPublicSnippetDefersColdAppReadForAParkedRevocation(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load(); lookups != 0 || mints != 0 {
+		t.Fatalf("control: the linked read primed the App credential: %d lookups and %d mints", lookups, mints)
+	}
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "bob", snippetCommit, "warm-app.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+
+	parkSnippetRevocationAfterWriteFailure(t, rig)
+	requireSnippetRevocationState(t, rig, "alice", "connected", true, 0)
+	before := rig.github.totalRequests.Load()
+	answer, body := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "cold.go"))
+	if sent := rig.github.totalRequests.Load() - before; sent != 0 {
+		t.Errorf("the cold App credential caused %d GitHub HTTP requests during the park, want zero", sent)
+	}
+	requireNoSnippet(t, "uncached public snippet with no cached App credential", answer, body)
+
+	before = rig.github.totalRequests.Load()
+	answer, _ = snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if sent := rig.github.totalRequests.Load() - before; sent != 0 {
+		t.Errorf("the cached public snippet made %d GitHub HTTP requests, want zero", sent)
+	}
+
+	before, user := rig.github.totalRequests.Load(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "warm.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if sent, withUser := rig.github.totalRequests.Load()-before, snippetUserGraphQL(rig, "alice")-user; sent != 1 || withUser != 0 {
+		t.Errorf("the cached App credential made %d GitHub HTTP requests, %d with Alice's token, want one App request", sent, withUser)
+	}
+
+	apitest.SeedExec(t, rig.database, "age the public visibility decision",
+		`update github_repository_visibility set validated_at = now() - interval '25 hours'`)
+	before = rig.github.totalRequests.Load()
+	answer, body = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	if sent := rig.github.totalRequests.Load() - before; sent != 0 {
+		t.Errorf("the stale public decision made %d GitHub HTTP requests during the park, want zero", sent)
+	}
+	requireNoSnippet(t, "public snippet with a stale visibility decision", answer, body)
+
+	replaySnippetRevocation(t, rig)
+	requireSnippetRevocationState(t, rig, "alice", "reconnect_required", false, 0)
+	before, user = rig.github.totalRequests.Load(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "cold.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	if sent, withUser := rig.github.totalRequests.Load()-before, snippetUserGraphQL(rig, "alice")-user; sent != 3 || withUser != 0 {
+		t.Errorf("the normal cold App fetch after settlement made %d GitHub HTTP requests, %d with Alice's token, want three App requests", sent, withUser)
+	}
 }
