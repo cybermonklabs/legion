@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Not parallel: startRig restores the process environment.
@@ -61,9 +61,10 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 		holder, state, err := r.roleHolder(owner)
 		return err == nil && state == notify.StateLive && holder == session
 	})
+	stored := r.d.stored(owner)
 	r.await("the architect to finish its opening task before the failure is routed", paneReady, func() bool {
 		held := r.claim(owner)
-		return held.Session == session && held.State == supervise.StateIdle && turn.requestsHolding(openingTask) > 0
+		return held.Session == session && claimHeldIn(held, supervise.StateIdle, stored) && turn.requestsHolding(openingTask) > 0
 	})
 	failure.registerHolder(t, session)
 	if seen := turn.turnCount(); seen != 0 {
@@ -97,7 +98,7 @@ func TestAClosedChildCheckGetsOneQuestionFromItsOpenParentLive(t *testing.T) {
 	})
 	r.await("the parent architect to finish the failure turn in the same session", paneReady, func() bool {
 		held := r.claim(owner)
-		return held.Session == session && held.State == supervise.StateIdle
+		return held.Session == session && claimHeldIn(held, supervise.StateIdle, stored)
 	})
 	if count := firstMessageInputCount(t, r, owner, failure.result); count != 1 || turn.turnCount() != 1 {
 		t.Fatalf("architect session %s saw the failure in %d transcript inputs and %d first model inputs, want one of each",
