@@ -368,7 +368,7 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded S
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
 	document, err := s.coldDocument(ctx, write)
 	if err != nil {
-		return nil, s.coldLoadFailed(write.artifactID, err)
+		return nil, err
 	}
 	live, err := s.roomToForkFrom(ctx, write, stored, deletes)
 	if err != nil {
@@ -384,7 +384,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
 	document, err := s.preloaded(ctx, write)
 	if err != nil {
-		return LoadedDocument{}, err
+		return LoadedDocument{}, s.coldLoadFailed(write.artifactID, err)
 	}
 	if document == nil && !foldsFirst(ctx, write.artifactID) {
 		var loaded LoadedDocument
@@ -393,7 +393,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 			return err
 		})
 		if err != nil {
-			return LoadedDocument{}, editLoadError(err)
+			return LoadedDocument{}, s.coldLoadFailed(write.artifactID, err)
 		}
 		document = &loaded
 	}
@@ -404,21 +404,21 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 	}
 	loaded, err := s.loadForWrite(ctx, write.artifactID)
 	if err != nil {
-		return LoadedDocument{}, editLoadError(err)
+		return LoadedDocument{}, s.coldLoadFailed(write.artifactID, err)
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	if err != nil {
+		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return LoadedDocument{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	return LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}, nil
 }
 
 func (s *Service) coldLoadFailed(room string, err error) error {
-	err = editLoadError(err)
 	if blamesDocument(err) {
 		s.failRoom(room, err)
 	}
-	return err
+	return editLoadError(err)
 }
 
 func (w *liveWrite) takeCold(fork *crdt.Doc, loaded, generation int64) {
