@@ -35,6 +35,7 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 }
 
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
+	defer ClockStep("update the Yjs copy")(0, "")
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}

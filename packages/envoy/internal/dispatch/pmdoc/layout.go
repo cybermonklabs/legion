@@ -14,6 +14,22 @@ type Layout struct {
 	spanCells   int
 	schema      SchemaMark
 	incremental bool
+	declines    string
+}
+
+// SpliceDeclinedBlockID stands in for the guards that this source has not, on text written as it
+// stands and on a block that reads back as no block: a splice declines each document that holds a
+// top-level block with this id. Only a measurement's fixture writes it.
+const SpliceDeclinedBlockID = "5711ce00-0000-4000-8000-000000000001"
+
+func (l *Layout) spliceOutcome(ok bool) string {
+	switch {
+	case ok:
+		return "spliced"
+	case l != nil && l.declines != "":
+		return "declined: " + l.declines
+	}
+	return "declined: no cause of the whole document"
 }
 
 // SchemaMark says which block schema a rendering was written under. Its zero value marks none.
@@ -89,9 +105,15 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	l.spanCells = spanCells - r.spanBudget
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && r.spanBudget > 0
+	if written.Children[0].Type == "hr" {
+		l.declines = "the first block is a rule"
+	}
 	for index, block := range written.Children {
 		if holdsFootnoteDefinition(block) {
 			l.flags[index] |= blockHoldsFootnoteDefinition
+		}
+		if block.ID() == SpliceDeclinedBlockID {
+			l.incremental, l.declines = false, "a block that the stand-in names"
 		}
 	}
 }
@@ -215,7 +237,9 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 // ok is false where the caller must render the document whole. This is so where a changed block can
 // change how another one is written, where read or was fails, and where the process serves another
 // block schema than the one that l was made under, even if runs keep every block.
-func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (_ string, _ []BlockOffset, _ *Layout, ok bool) {
+	done := ClockStep("splice")
+	defer func() { done(len(markdown), l.spliceOutcome(ok)) }()
 	if l == nil {
 		return "", nil, nil, false
 	}

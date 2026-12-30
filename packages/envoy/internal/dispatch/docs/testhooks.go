@@ -937,3 +937,5 @@ func (p *PgVersioned) HoldFoldsForTest() (release func()) {
 func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
 	s.writerWait, s.writerGrace = wait, grace
 }
+
+var clockStep = pmdoc.ClockStep

@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly built_in_shapes='table blocks prose'
+readonly built_in_shapes='table blocks prose blocks-rule-first blocks-as-it-stands blocks-line-break'
 readonly default_operations='change,change-unguarded,row,paragraph,two,list,list-beside,often'
 readonly history_test='TestFiftyRewritesThroughTheRoute'
 readonly out='/work/out'
@@ -12,7 +12,8 @@ usage() {
   cat >&2 <<USAGE
 usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   processor   a part of the processor's model name, such as 8481C, or any for a trial
-  shapes      with commas: table, blocks, prose (these three by default), history,
+  shapes      with commas: table, blocks, prose (these three by default), blocks-rule-first,
+              blocks-as-it-stands, blocks-line-break, history,
               or the name of an archive of stored states in \$RT_INPUTS
   runs        3 by default
   operations  with commas: $default_operations

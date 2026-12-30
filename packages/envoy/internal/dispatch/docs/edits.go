@@ -752,6 +752,7 @@ func ValidateUploadPrecondition(precondition model.EditPrecondition) error {
 }
 
 func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
+	defer clockStep("guard tokens")(0, "")
 	if err := validateEditPrecondition(precondition); err != nil {
 		return "", err
 	}
@@ -868,6 +869,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 }
 
 func applyGuardedBatch(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string, working stillWorking) (batch editBatch, unguarded []model.EditBlockPrecondition, err error) {
+	defer clockStep("apply the operations")(0, "")
 	if precondition.Document != "" {
 		batch, err = applyBatch(start, ops, nil, before, working)
 		return batch, nil, err
@@ -1173,6 +1175,7 @@ func (b editBatch) writes(candidates map[string]struct{}) []map[string]struct{} 
 }
 
 func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error) {
+	defer clockStep("validate and token after")(0, "")
 	valid, err := pmdoc.ValidateDocument(b.tree, "EncodeTokenJSON")
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, err
@@ -1240,6 +1243,7 @@ func writtenField(op model.EditOp) string {
 const editReadBackBound = 2000
 
 func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string {
+	defer clockStep("text of the answer")(0, "")
 	spans := make(map[string]pmdoc.BlockOffset, len(offsets))
 	for _, offset := range offsets {
 		if _, held := spans[offset.ID]; !held {
@@ -1757,6 +1761,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 }
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
+	defer clockStep("settle the tree")(0, "")
 	batch.tree = pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree))
 	pmdoc.EnsureBlockIDs(batch.tree)
 	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {

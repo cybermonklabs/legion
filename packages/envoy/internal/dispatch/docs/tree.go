@@ -284,6 +284,7 @@ func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([
 var errDocUnloaded = errors.New("document is not loaded")
 
 func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
+	defer clockStep("tree read")(0, "treeOf")
 	if doc == nil {
 		return nil, errDocUnloaded
 	}
@@ -295,6 +296,7 @@ func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 }
 
 func treeOfUnshared(doc *crdt.Doc) (pmdoc.ValidDocument, error) {
+	defer clockStep("tree read")(0, "treeOfUnshared")
 	if doc == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
 	}
@@ -306,6 +308,7 @@ func treeOfUnshared(doc *crdt.Doc) (pmdoc.ValidDocument, error) {
 }
 
 func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
+	defer clockStep("tree read")(0, "treeOfTransaction")
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
@@ -400,6 +403,7 @@ func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
 }
 
 func renderedDocumentOf(tree pmdoc.ValidDocument, schema pmdoc.SchemaMark) (*pmdoc.RenderedDocument, error) {
+	defer clockStep("rendering before the edit")(0, "")
 	markdown, offsets, layout, err := documentRenderingValidWithLayout(tree)
 	if err != nil {
 		return nil, err

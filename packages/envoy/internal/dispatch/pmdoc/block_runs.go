@@ -24,6 +24,7 @@ type RenderedDocument struct {
 // inserted, and as few blocks as possible count as moved. A block without an id matches none, and
 // of the blocks that share an id only the first can match.
 func (d *RenderedDocument) RunsTo(after *Node) []BlockRun {
+	defer ClockStep("compare blocks before and after")(0, "")
 	partners := partnersOf(d.Tree.Children, after.Children)
 	var runs []BlockRun
 	next := 0

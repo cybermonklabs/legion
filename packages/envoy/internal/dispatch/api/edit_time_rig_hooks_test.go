@@ -57,6 +57,7 @@ type editStatement struct {
 	sql   string
 	own   bool
 	phase editPhase
+	began time.Time
 	took  time.Duration
 }
 
@@ -86,6 +87,15 @@ type editTrace struct {
 	committed  time.Time
 	statements []editStatement
 	work       []editWork
+	steps      []pmdoc.Step
+}
+
+func (e *editTrace) clocks(step pmdoc.Step) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.aside {
+		e.steps = append(e.steps, step)
+	}
 }
 
 func (e *editTrace) counts(kind string, bytes int) {
@@ -144,7 +154,7 @@ func (e *editTrace) ends(conn *pgx.Conn, statement editStatement, err error) {
 	if e.aside {
 		return
 	}
-	statement.phase = e.phase
+	statement.phase, statement.began = e.phase, now.Add(-statement.took)
 	e.statements = append(e.statements, statement)
 	if statement.own && statement.sql == "commit" && err == nil && e.phase == underTheLock && conn == e.conn {
 		e.phase, e.committed = afterTheCommit, now
@@ -416,6 +426,11 @@ func newEditRig(t *testing.T, database *store.Store) *editRig {
 	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { counts(string(work.Kind), work.Bytes) }))
 	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counts(workBlock, bytes) }))
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { counts(workReadBack, bytes) }))
+	testcleanup.Add(t, pmdoc.ClockStepsForTest(func(step pmdoc.Step) {
+		if trace := tracer.current.Load(); trace != nil {
+			trace.clocks(step)
+		}
+	}))
 	return &editRig{editServer: newEditServer(t, database, tracer), second: newEditServer(t, database, nil), tracer: tracer}
 }
 
@@ -432,6 +447,17 @@ type timedEdit struct {
 	hold, request time.Duration
 	statements    []editStatement
 	work          []editWork
+	steps         []pmdoc.Step
+}
+
+func (e timedEdit) phaseAt(at time.Time) editPhase {
+	switch {
+	case at.Before(e.granted):
+		return beforeTheLock
+	case at.Before(e.granted.Add(e.hold)):
+		return underTheLock
+	}
+	return afterTheCommit
 }
 
 func (e timedEdit) bytes(kind string, phases ...editPhase) int {
@@ -484,7 +510,7 @@ func (r *editRig) try(t *testing.T, document editedDocument, edit editRequest) (
 	}
 	return timedEdit{
 		granted: trace.granted, hold: trace.committed.Sub(trace.granted), request: took - trace.asideFor,
-		statements: trace.statements, work: trace.work,
+		statements: trace.statements, work: trace.work, steps: trace.steps,
 	}, nil
 }
 

@@ -122,6 +122,7 @@ type refreshedAnchors struct {
 }
 
 func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
+	defer clockStep("refresh the anchors")(0, "")
 	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return err

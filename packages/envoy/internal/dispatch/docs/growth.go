@@ -18,6 +18,7 @@ type growth struct {
 }
 
 func refuseGrowth(g growth) error {
+	defer clockStep("growth check")(0, "")
 	if g.margin != nil {
 		if err := g.margin.refusal(); err != nil {
 			return err

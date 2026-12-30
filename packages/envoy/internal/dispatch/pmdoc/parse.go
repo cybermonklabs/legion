@@ -91,6 +91,7 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 }
 
 func ParseRendering(markdown string) (*Node, error) {
+	defer ClockStep("read-back")(len(markdown), "")
 	return parseRenderingWithBlockIDs(markdown, mintBlockID)
 }
 

@@ -51,6 +51,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {
+	defer clockStep("check the load is current")(0, "")
 	edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
 	if !ok || edit.artifactID != write.artifactID || edit.loaded.Doc == nil {
 		return nil, nil

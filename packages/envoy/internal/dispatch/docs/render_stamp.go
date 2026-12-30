@@ -23,6 +23,7 @@ const RenderStampValues = `(select version from head),
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
 func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
+	defer clockStep("token of the version")(0, "")
 	if tree == nil {
 		return RenderStamp{}
 	}

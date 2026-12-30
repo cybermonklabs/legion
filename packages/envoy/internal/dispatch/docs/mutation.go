@@ -130,6 +130,7 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 }
 
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
+	defer clockStep("store the update")(0, "")
 	var update []byte
 	var version persistence.Version
 	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
@@ -291,6 +292,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 }
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
+	defer clockStep("checks of the written tree")(0, "")
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
 	}
@@ -466,6 +468,7 @@ func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
 }
 
 func writtenRendering(written *renderedTree, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
+	defer clockStep("compare the written tree")(0, "")
 	if written != nil && written.tree != nil && written.tree.EqualWithBlockIDs(tree.Node()) {
 		return written.markdown, written.offsets, written.layout, nil
 	}
@@ -1494,6 +1497,7 @@ func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor mo
 }
 
 func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
+	defer clockStep("write the version")(0, "")
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {

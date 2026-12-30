@@ -315,6 +315,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 // The document can retain run boundaries between rows; a write that crosses the decode-cap
 // bound must be judged on the folded history with its operation updates replayed.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	defer clockStep("load")(0, "")
 	var doc *crdt.Doc
 	stamp, generation, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {

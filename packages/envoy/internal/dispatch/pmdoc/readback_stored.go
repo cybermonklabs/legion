@@ -48,6 +48,7 @@ type StoredVerdict struct {
 }
 
 func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string, kept *WrittenReadBack) (StoredVerdict, error) {
+	defer ClockStep("read-back check")(len(markdown), "")
 	reading, refused, err := storedMisread(after, markdown, kept)
 	switch {
 	case err != nil:
