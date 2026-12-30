@@ -1445,8 +1445,9 @@ session's own project.
 While the listener has no list of the private projects that it read in the last 10 seconds, it sends
 no wake, not for a public project either. It holds the wake and sends it by itself once it can read
 the list again. A wake that a stored message raises waits until the message's 20th delivery: about
-64 minutes of tries, and longer where the listener was down in between. One that a send through the
-HTTP API raises waits for one hour.
+64 minutes of tries, and longer where the listener was down in between. A listener that started less
+than 5 minutes ago holds it past that delivery too. One that a send through the HTTP API raises
+waits for one hour.
 The listener counts the wakes that did not go out when they were due on
 `envoy_listener_private_wakes_unsent_total`, by `reason`: `list_unread` and `session_unread` for a
 wake it holds because it could not read the list or whose session the wake names,

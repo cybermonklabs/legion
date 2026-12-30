@@ -15,9 +15,9 @@ body: |-
   While a listener has no list of the private projects that it read in the last 10 seconds, it
   sends no wake, not for a public project either. It holds the wake and sends it by itself once it
   can read the list again. Where a stored message raises the wake, it holds it until the message's
-  20th delivery: about 64 minutes of tries, and longer where the listener was down in between. Where
-  a send through the HTTP API raises it, it holds it for one hour. The listener beside Dispatch now
-  reads that list too.
+  20th delivery: about 64 minutes of tries, and longer where the listener was down in between or
+  started less than 5 minutes ago. Where a send through the HTTP API raises it, it holds it for one
+  hour. The listener beside Dispatch now reads that list too.
 
   `envoy_listener_private_wakes_unsent_total` counts the wakes that did not go out when they were
   due, with the reasons `list_unread`, `session_unread`, `event_unread`, `projects_differ`,
