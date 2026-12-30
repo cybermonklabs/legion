@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
@@ -93,7 +94,8 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
 // answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
-func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseUploadToAClosedIssue(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
 			handler(w, r)
@@ -108,13 +110,9 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		if !ok {
 			return
 		}
-		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
-		refusal := err
-		switch {
-		case err == nil && !reads:
+		readable, refusal := s.closedOwnerRefusal(r.Context(), s.Deps.Store.Pool, func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, actor) }, &mounted, r)
+		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
-		case err == nil:
-			refusal = s.RefuseOwnerBeforeResolving(r.Context(), core.IssueOwner(r.PathValue("key")), core.RefusedWhenClosed)
 		}
 		if refusal == nil {
 			handler(w, r)
@@ -151,6 +149,34 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		s.WriteHandlerError(w, r, refusal)
 	}
+}
+
+func (s *server) closedOwnerRefusal(ctx context.Context, q core.Queryer, viewer func(context.Context) (model.Viewer, error), route *core.ApiRoute, path core.PathValues) (readable bool, err error) {
+	if !route.RefusesClosedOwner {
+		return true, nil
+	}
+	key := path.PathValue("key")
+	project, _, err := core.IssueProject(asof.WithoutCut(ctx), q, key)
+	if err != nil {
+		return false, err
+	}
+	if project != "" {
+		reads, err := viewer(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !core.ViewerReads(reads, project) {
+			return false, nil
+		}
+	}
+	_, open, err := core.OwnerStatus(ctx, core.IssueOwner(key), core.PooledOwnerRead(q), core.RefusesDeleted)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, core.RefuseClosed(open, core.RefusedWhenClosed)
 }
 
 func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {

@@ -189,13 +189,6 @@ func ResolvedCredential(ctx context.Context) *model.Credential {
 	return actor.Credential
 }
 
-func readOnlyCredential(ctx context.Context) *model.Credential {
-	if credential := ResolvedCredential(ctx); credential != nil && credential.ReadOnly {
-		return credential
-	}
-	return nil
-}
-
 type ParsedRequestKey struct {
 	Logical string `json:"-" dispatch:"private"`
 	wire    string
@@ -404,7 +397,7 @@ func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 		return
 	}
 	err := Errorf(apicode.AnswerNotKept, "%s", message)
-	err.statusOverride = *held.Status
+	err.StatusOverride = *held.Status
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 

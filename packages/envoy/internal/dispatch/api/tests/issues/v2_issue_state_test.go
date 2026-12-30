@@ -598,11 +598,11 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 	for _, state := range []string{"backlog", "done"} {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
-			serving := unlistedProject.serving
+			serving := testserver.UnlistedProject.Serving
 			serving.Settle = time.Hour
 			rig := testserver.NewLegionStatusRigOn(t, serving)
-			tree := rig.ManagedTree(t, workingChild)
-			architect := unprovenArchitect(rig).as
+			tree := rig.ManagedTree(t, apitest.WorkingChild)
+			architect := testserver.UnprovenArchitect(rig).As
 			before := childStatusSnapshotOf(t, rig, tree.Keys()...)
 			setting, err := rig.Database.Pool.Begin(t.Context())
 			if err != nil {

@@ -14,8 +14,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:               core.SightOwnForAPI,
 		Read:                core.ReadNoHistory,
 		CallerIntrospection: true,
-		Judge:               &core.JudgeAdmission{},
-		PublisherReads:      true,
 		Description: "The caller's own named invocation {id}, scoped to its key owner (requestKeyLogin): " +
 			"{id, digest, steps}, with no command member and no stored response body or header. " +
 			"{id} is opaque case-sensitive text of 1 to 128 letters, digits, '.', '_', ':' or '-', never " +

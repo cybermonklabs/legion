@@ -13,7 +13,7 @@ import (
 
 func DeclaredQueryOf(route core.ApiRouteForTest) []string {
 	if core.ApiRouteDecodedForTest(route) {
-		return apitest.DeclaredQueryKeys(route.Query)
+		return DeclaredQueryKeys(route)
 	}
 	return apitest.QueryTagsOf(core.ApiRouteShapeForTest(route).Params)
 }
