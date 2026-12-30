@@ -28,16 +28,18 @@ func TestAnEditOfOneCellDoesNotCompareTheCellsOfTheOtherRows(t *testing.T) {
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro.", With: "Intro, warmed."}}, editingSession, nil); err != nil {
 					t.Fatal(err)
 				}
+				find := fmt.Sprintf("r%dc3", rows-1)
 				var precondition *model.EditPrecondition
 				if conditional {
-					block := liveTree(t, service, artifactID).Children[1]
+					tree := liveTree(t, service, artifactID)
+					block := blockByID(tree, blockIDOfText(t, tree, find))
 					token, err := nodeToken(block)
 					if err != nil {
 						t.Fatal(err)
 					}
 					precondition = &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: block.ID(), Token: token}}}
 				}
-				op := model.EditOp{Op: "replace", Find: fmt.Sprintf("r%dc3", rows-1), With: "changed"}
+				op := model.EditOp{Op: "replace", Find: find, With: "changed"}
 				from := pmdoc.UpdateWork()
 				outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{op}, editingSession, precondition)
 				work := pmdoc.UpdateWork() - from

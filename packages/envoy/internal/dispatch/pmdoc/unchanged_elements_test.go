@@ -484,7 +484,7 @@ func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 
 //nolint:paralleltest // it counts the children that the writes of the whole process list (UpdateWork).
 func TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells(t *testing.T) {
-	const short, long, listsOfTheTable = 86, 687, 6
+	const short, long, listsOfTheTable = 186, 787, 6
 	for _, emptied := range []bool{false, true} {
 		for _, columns := range []int{2, 8} {
 			listed := func(rows int) uint64 {
