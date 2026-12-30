@@ -136,7 +136,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			}
 			issue.StoppedBy = ""
 			resumed = true
-		} else if false {
+		} else if fact.Status != "" && !record.OutOfWorkflow(fact.Status) {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 	}
@@ -339,7 +339,7 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
-		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || controllerStatusWrite(fact))
 }
 
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
