@@ -194,15 +194,18 @@ An agent that the issue's plan only names does not wait yet.
 Any other drifted pod opens no round, whatever the kind, the pod's age and the number of daemon restarts, and no key bounds that age:
 it keeps working on its old image and settings until one of the other ends above, and the issue's next pod is built from the configuration then.
 The two limits below hold back an opening.
-If the replacement uses a [repository cache](the-repository-cache.md#the-repository-cache) to provision its checkout, the daemon waits for that cache to be ready before opening the round.
+Before opening an automatic round, the daemon waits for any [repository cache](the-repository-cache.md#the-repository-cache) the replacement needs to provision its checkout.
+A controller-requested round can open while that cache is unavailable.
+The daemon checks the cache again before it replaces the pod.
 If the new pod can reuse a complete checkout for the same repository on its kept volume, it does not wait for the cache pod to become ready.
 The daemon still checks the cache resources that provisioning needs.
 A repository correction needs a new checkout and can still wait for the cache pod.
 A cache pod that needs to restart does not count as ready for the replacement, even if it can still serve requests.
-If an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening for `pod_update_grace_minutes`, the daemon sends a `pod-wait-held` notice to the controller.
+If an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening for `pod_update_grace_minutes`, the daemon queues a `pod-wait-held` notice for the owning architect.
 The notice names the pod, the drift kinds, and what held the opening.
 It is sent once for each distinct failure while the hold lasts.
 A sweep that skips the check because of a project limit does not restart the wait.
+When a role is already waiting to launch, the sweep can queue a notice about its wait as soon as it finds the cache or repository problem.
 No round is open yet.
 The round and its opening log name every kind of drift, including kinds that drain.
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
@@ -373,10 +376,12 @@ The sweep opens every round of its tick before it makes any pod replacement, and
 A replacement call is bounded by a sweep interval.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
-A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
+When a blocker such as a refused replacement keeps the round open past its bound, the daemon queues one `update-stalled` notice for the owning architect (`tellLateRound`, `tellUpdateStalled`).
 What holds it is a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
-A repository cache that is not ready is named when it holds back a replacement.
-Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
+The notice can name an unready repository cache when it holds back a replacement.
+If the daemon cannot read which repository the replacement needs, it logs the failure and keeps the round open.
+The notice names the blocker, issue, round, pod, and drift.
+It also lists every claim of the issue with a session that has not failed, including claims the round passed over, with each claim's state and whether it answered (`noticeClaims`).
 No process in the round's pod holds a round past its bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
 A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds.
 One round is told once, however many sweeps find it open.
