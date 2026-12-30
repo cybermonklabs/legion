@@ -798,7 +798,7 @@ whether the provider marked the error retryable, and the send that follows it lo
 provider error can clear; the task goes to the same session again after a wait`, with the attempt
 and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
 provider answered when it answered one, and carries none of the provider's own words.
-A content filter is sent again because Oh My Pi's router has already cooled the model that refused, so the next prompt goes to the next model of its fallback chain that is not cooling ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged)).
+A content filter is sent again because Oh My Pi's router has already cooled the model that refused, so while that model is still cooling, the next prompt goes to the next model of its fallback chain that is not cooling ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged)).
 OpenAI's refusal coded `cyber_policy` is the exception: nothing cools the model for it, so the router chooses the model of the next prompt as it does for any run (below).
 A 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like any other and the `provider-errors` notice at six (below) is what tells a person.
 A session that
