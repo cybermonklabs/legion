@@ -477,7 +477,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if !bound {
+			// MUTANT: the slot the call's names decide is not checked before the refusal.
+			if false && !bound {
 				if refusal := s.unreleasedAccount(r, info.host, graphqlCall, appOf(again)); refusal != nil {
 					status, code, reason = refusal.status, refusal.code, refusal.why
 				}
