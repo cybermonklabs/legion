@@ -54,22 +54,32 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return listPhases(ctx, tx, "the issues of "+project, "in (select key from issues where project = $1)", project)
+}
+
+// ListedPhasesOfIssue reads of one issue what AllPhases reads of a project: Phases also reads each whole handoff report.
+func (s *Postgres) ListedPhasesOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
+	phases, err := listPhases(ctx, tx, issue, "= $1", issue)
+	return phases[issue], err
+}
+
+func listPhases(ctx context.Context, tx pgx.Tx, what, issue, arg string) (map[string][]PhaseRow, error) {
 	rows, err := tx.Query(ctx, `select `+listedPhaseColumns+` from retained_phases
-		where issue in (select key from issues where project = $1) order by issue, role, step_task, step_place`, project)
+		where issue `+issue+` order by issue, role, step_task, step_place`, arg)
 	if err != nil {
-		return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
+		return nil, fmt.Errorf("list the phases of %s: %w", what, err)
 	}
 	defer rows.Close()
 	phases := map[string][]PhaseRow{}
 	for rows.Next() {
 		phase, err := scanListedPhase(rows)
 		if err != nil {
-			return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
+			return nil, fmt.Errorf("list the phases of %s: %w", what, err)
 		}
 		phases[phase.Issue] = append(phases[phase.Issue], phase)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the phases of the issues of %s: %w", project, err)
+		return nil, fmt.Errorf("list the phases of %s: %w", what, err)
 	}
 	return phases, nil
 }

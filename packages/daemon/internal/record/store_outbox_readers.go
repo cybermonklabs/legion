@@ -271,12 +271,22 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return startsWaitingForPod(ctx, tx, project, "", project)
+}
+
+// StartsOfIssueWaitingForPod reads of one issue what StartsWaitingForPodSince reads of its project.
+func (s *Postgres) StartsOfIssueWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) ([]WaitingStart, error) {
+	waiting, err := startsWaitingForPod(ctx, tx, project, " and issue = $2", project, issue)
+	return waiting[issue], err
+}
+
+func startsWaitingForPod(ctx context.Context, tx pgx.Tx, project, of string, args ...any) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), awaits_pod_since from outbox
-		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
+		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+of+` order by id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -375,8 +385,17 @@ func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return waitingNotices(ctx, tx, "project = $2", now, project)
+}
+
+// WaitingNoticesOfIssue reads the notices of one issue that are due after now.
+func (s *Postgres) WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]OutboxRow, error) {
+	return waitingNotices(ctx, tx, "issue = $2", now, issue)
+}
+
+func waitingNotices(ctx context.Context, tx pgx.Tx, of string, now time.Time, arg string) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2 order by id`, now, project)
+		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and `+of+` order by id`, now, arg)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}

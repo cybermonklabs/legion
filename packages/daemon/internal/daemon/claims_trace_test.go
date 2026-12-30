@@ -201,7 +201,7 @@ var claimsPlumbingFrames = []string{
 	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
 	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",
-	"/record.holderClaims", "/record.queryIssues",
+	"/record.holderClaims", "/record.queryIssues", "/record.taskActs",
 	"/store.(*PodRecords).listenerClaim",
 	"/store.claimInRelease",
 }

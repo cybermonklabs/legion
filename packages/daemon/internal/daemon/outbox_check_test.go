@@ -993,7 +993,7 @@ func TestRescheduleFencesALeasedLegacyCheckWake(t *testing.T) {
 	projected := func() *api.CheckView {
 		t.Helper()
 		view, err := store.ReadOnly(ctx, pool, "project the rescheduled check", func(ctx context.Context, tx pgx.Tx) (*api.CheckView, error) {
-			state, err := projection.Project(ctx, projection.Inputs{Store: records, Tx: tx, Project: issue.Project, Issue: issue.Key, Now: now})
+			state, err := projection.Project(ctx, projection.Inputs{Store: records, Tx: tx, Project: issue.Project, Now: now})
 			if err != nil {
 				return nil, err
 			}
