@@ -270,10 +270,7 @@ export function PlanFilterBody({
   };
 
   const drawnBody = (
-    <div
-      className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
-      data-plan-body=""
-    >
+    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
@@ -289,8 +286,7 @@ export function PlanFilterBody({
           nothing to switch between. The box is 22 px under the view row, and 10 px at 760 px
           and below, as the prototype's `.plan` is: the issue's column already stands 10 px
           under the row (`pt-2.5` of `[data-testid="issue-column"]`), so the box adds 12 px, and
-          nothing at 760 px and below. The 120 px above the page's foot are the box's, so the
-          steps keep them as the chart does. */}
+          nothing at 760 px and below. */}
       {empty ? null : (
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
