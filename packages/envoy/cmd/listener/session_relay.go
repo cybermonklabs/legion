@@ -3411,7 +3411,7 @@ func (m *sessionRelays) scheduleReMark(sessionID string) {
 
 func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
 	if err := json.Unmarshal(data, item); err != nil {
-		return err
+		return contracts.DecodeFault(err)
 	}
 	if err := contracts.ValidateWire(data); err != nil {
 		return err
