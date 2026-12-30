@@ -52,6 +52,7 @@ export function useTreeLines({
   readAt,
   readAgain,
   onCreated,
+  onChangedMeanwhile,
 }: {
   readonly issueKey: string;
   readonly login: string | undefined;
@@ -59,6 +60,7 @@ export function useTreeLines({
   readonly readAt: number;
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
+  readonly onChangedMeanwhile?: (row: string, words: string) => boolean;
 }): TreeLines {
   const client = useQueryClient();
   const store = useLineStore(login, issueKey);
@@ -67,8 +69,17 @@ export function useTreeLines({
     const unsaved = store.snapshot().lines.filter((line) => line.stored === undefined);
     return unsaved.at(-1)?.key ?? null;
   });
-  const page = useRef<LinesPage>({ client, live, onCreated, readAgain, readAt, treeNow });
-  page.current = { client, live, onCreated, readAgain, readAt, treeNow };
+  const now: LinesPage = {
+    client,
+    live,
+    onChangedMeanwhile,
+    onCreated,
+    readAgain,
+    readAt,
+    treeNow,
+  };
+  const page = useRef(now);
+  page.current = now;
 
   useEffect(() => store.attach(page), [store]);
 

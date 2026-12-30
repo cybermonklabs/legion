@@ -19,6 +19,10 @@ export interface FrozenWrite {
   readonly request: WriteRequest;
 }
 
+export interface FrozenEdit extends FrozenWrite {
+  readonly over: readonly string[];
+}
+
 export interface Line {
   readonly key: string;
   readonly parent: string | null;
@@ -28,7 +32,7 @@ export interface Line {
   readonly negative?: string;
   readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
-  readonly edit?: FrozenWrite;
+  readonly edit?: FrozenEdit;
   readonly savedText?: string;
   readonly failed?: string;
   readonly tried?: boolean;

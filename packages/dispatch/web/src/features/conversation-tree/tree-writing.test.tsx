@@ -23,7 +23,7 @@ import {
   sampleNodes,
   treeNode,
 } from "./tree-fixtures";
-import { readLines } from "./tree-lines";
+import { keepLines, readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import { POST_PAUSE_MS } from "./useTreeLines";
 
@@ -528,6 +528,64 @@ test("a refused edit of the reader's own post, or one whose send failed, opens t
     );
   });
 });
+
+for (const [what, stored, request] of [
+  [
+    "post",
+    { id: IDS.post, kind: "comment" },
+    {
+      body: { body: "Alice's other words." },
+      method: "PATCH",
+      path: `/api/v1/comments/${IDS.post}`,
+    },
+  ],
+  [
+    "question",
+    { id: MY_QUESTION, kind: "ask" },
+    {
+      body: { question: "Alice's other words." },
+      method: "PATCH",
+      path: `/api/v2/asks/${MY_QUESTION}`,
+    },
+  ],
+] as const) {
+  test(`an edit of the reader's own ${what} that got no answer, found over newer words when the tree opens, is not sent: the row's editor opens with her words, says the words changed meanwhile, and leaving it unchanged keeps the newer words`, async () => {
+    keepLines(READER.id, KEY, [
+      {
+        after: null,
+        edit: {
+          key: "edit-1",
+          over: ["The words this browser saved."],
+          request,
+          text: "Alice's other words.",
+        },
+        key: "line:edit-1",
+        kind: what,
+        parent: null,
+        savedText: "The words this browser saved.",
+        stored,
+        text: "Alice's other words.",
+      },
+    ]);
+    const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+    const newer = store.nodes.find((node) => node.id === stored.id)?.text ?? "";
+    await withTree(store, async ({ row, user }) => {
+      const id = `${stored.kind}/${stored.id}`;
+      const field = await waitFor(() =>
+        within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+      );
+      expect(field.value).toBe("Alice's other words.");
+      expect(row(id).querySelector("[data-tree-note]")?.textContent).toBe(
+        TREE_WORDS.notes.textChanged
+      );
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(within(row(id)).queryByRole("textbox")).toBeNull());
+      expect(row(id).textContent).toContain(newer);
+      await act(() => Bun.sleep(50));
+      expect(store.reworded).toBeUndefined();
+    });
+  });
+}
 
 test("a question a person already answered, and a row somebody else wrote, offer no edit", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };

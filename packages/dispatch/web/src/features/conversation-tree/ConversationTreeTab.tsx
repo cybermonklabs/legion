@@ -135,9 +135,15 @@ export default function ConversationTreeTab({
     (key: string, stored: StoredNode) => created.current(key, stored),
     []
   );
+  const changed = useRef<(row: string, words: string) => boolean>(() => false);
+  const onChangedMeanwhile = useCallback(
+    (row: string, words: string) => changed.current(row, words),
+    []
+  );
   const lines = useTreeLines({
     issueKey,
     login: reader,
+    onChangedMeanwhile,
     onCreated,
     readAgain,
     readAt: read.readAt,
@@ -541,7 +547,7 @@ export default function ConversationTreeTab({
   );
 
   const startEdit = useCallback(
-    (row: TreeRow) => {
+    (row: TreeRow, draft = row.text) => {
       if (!mayEdit(row)) return;
       if (row.kind === "answer") {
         setSelected(row.id);
@@ -561,14 +567,22 @@ export default function ConversationTreeTab({
         revision: row.node.revision,
         row: row.id,
         saved: false,
-        sent: row.text,
+        sent: draft,
         ...(own === undefined ? {} : { stored: own }),
       });
       setSelected(row.id);
-      setEditing({ draft: row.text, row: row.id });
+      setEditing({ draft, row: row.id });
     },
     [issueKey, mayEdit]
   );
+  changed.current = (id, words) => {
+    const row = treeNow.current.rows.get(id);
+    if (row === undefined || editingNow.current !== null || !mayEdit(row)) return false;
+    opened.current = true;
+    startEdit(row, words);
+    acts.say(id, TREE_WORDS.notes.textChanged);
+    return true;
+  };
 
   const placeFor = useCallback(
     (parent: string | null): string | null => {

@@ -11,10 +11,15 @@ import type { ConversationNode } from "./conversation-wire";
 import { KEY, READER, treeNode } from "./tree-fixtures";
 import { forgetTreeLineStores } from "./tree-line-store";
 import type { LineKind } from "./tree-lines";
+import { TREE_WORDS } from "./tree-words";
 import { type TreeLines, useTreeLines } from "./useTreeLines";
+
+const opened = new Set<{ shut: boolean }>();
 
 afterEach(() => {
   window.localStorage.clear();
+  for (const shown of opened) shown.shut = true;
+  opened.clear();
 });
 
 interface Sent {
@@ -73,13 +78,25 @@ interface Shown {
 
 type View = RenderHookResult<TreeLines, Shown>;
 
-function open(login: string, { strict = false }: { readonly strict?: boolean } = {}) {
+function open(
+  login: string,
+  {
+    nodes = [],
+    onChangedMeanwhile,
+    strict = false,
+  }: {
+    readonly nodes?: ConversationNode[];
+    readonly onChangedMeanwhile?: (row: string, words: string) => boolean;
+    readonly strict?: boolean;
+  } = {}
+) {
   const client = new QueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
-  const tree = { nodes: [] as ConversationNode[] };
+  const tree = { nodes };
   const treeNow = { current: assembleTree(tree.nodes) };
   const reads = { count: 0 };
   const shown = { at: 0, shut: false };
+  opened.add(shown);
   const readAgain = () => {
     reads.count += 1;
     setTimeout(() => {
@@ -90,7 +107,8 @@ function open(login: string, { strict = false }: { readonly strict?: boolean } =
     }, 5);
   };
   const view: View = renderHook(
-    ({ at }: Shown) => useTreeLines({ issueKey: KEY, login, readAgain, readAt: at, treeNow }),
+    ({ at }: Shown) =>
+      useTreeLines({ issueKey: KEY, login, onChangedMeanwhile, readAgain, readAt: at, treeNow }),
     {
       initialProps: { at: shown.at },
       wrapper: ({ children }: { readonly children: ReactNode }) => {
@@ -882,3 +900,95 @@ test("a line whose send got no answer goes out once when the tree opens in stric
     restore();
   }
 });
+
+async function unansweredEdit(
+  kind: "post" | "question",
+  state: { answer: Answer },
+  sent: readonly Sent[]
+): Promise<void> {
+  const alice = open("alice");
+  const key = await storedLine(alice.view, `The ${kind}.`, kind);
+  state.answer = lost;
+  rewrite(alice.view, key, "Alice's other words.");
+  await waitFor(() => expect(sent).toHaveLength(2));
+  await rest(20);
+  alice.view.unmount();
+  state.answer = made(kind);
+}
+
+for (const kind of ["post", "question"] as const) {
+  test(`an edit of a ${kind} that got no answer waits for the tree when the tree opens, and goes out again under its first key while the row holds the words it was made on`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      await unansweredEdit(kind, state, sent);
+      const again = open("alice", { nodes: [madeRow(kind, `The ${kind}.`, "c1")] });
+      expect(sent).toHaveLength(2);
+      await waitFor(() => expect(sent).toHaveLength(3));
+      expect(sent[2]).toEqual(sent[1] as Sent);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  test(`an edit of a ${kind} that got no answer is not sent when the tree opens over newer words written elsewhere, and its words go to the row's open field`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      await unansweredEdit(kind, state, sent);
+      const given: (readonly [string, string])[] = [];
+      const again = open("alice", {
+        nodes: [madeRow(kind, "Newer words from elsewhere.", "c1")],
+        onChangedMeanwhile: (row, words) => {
+          given.push([row, words]);
+          return true;
+        },
+      });
+      await waitFor(() => expect(given).toEqual([[`${STORED[kind]}/c1`, "Alice's other words."]]));
+      expect(wordsOf(again.view)).toEqual([]);
+      await rest(50);
+      expect(sent).toHaveLength(2);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  test(`an edit of a ${kind} that got no answer, found over newer words when no open field takes its words, keeps them and its edit in its line, says the row changed meanwhile, and sends nothing`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      await unansweredEdit(kind, state, sent);
+      const again = open("alice", { nodes: [madeRow(kind, "Newer words from elsewhere.", "c1")] });
+      await waitFor(() =>
+        expect(again.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.textChanged)
+      );
+      const line = again.view.result.current.lines[0];
+      expect([line?.text, line?.edit?.key, line?.savedText]).toEqual([
+        "Alice's other words.",
+        sent[1]?.key,
+        `The ${kind}.`,
+      ]);
+      await rest(50);
+      expect(sent).toHaveLength(2);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  test(`an edit of a ${kind} that got no answer and whose own words the row holds has landed: when the tree opens it is dropped with nothing said and nothing sent`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      await unansweredEdit(kind, state, sent);
+      const again = open("alice", { nodes: [madeRow(kind, "Alice's other words.", "c1")] });
+      await waitFor(() => expect(again.view.result.current.lines[0]?.edit).toBeUndefined());
+      const line = again.view.result.current.lines[0];
+      expect(line?.failed).toBeUndefined();
+      expect(line?.savedText).toBe("Alice's other words.");
+      await rest(50);
+      expect(sent).toHaveLength(2);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
