@@ -400,10 +400,8 @@ func TestAForeignSessionReadsAnUnreadableMessagePrefixAsMissing(t *testing.T) {
 func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)
-	for _, id := range []string{
-		"e0000002-0000-4000-8000-000000000001",
-		"e0000002-0000-4000-8000-000000000002",
-	} {
+	const first = "e0000002-0000-4000-8000-000000000001"
+	for _, id := range []string{first, "e0000002-0000-4000-8000-000000000002"} {
 		seedExec(t, p.rig.database, "a direct message for alice's session", `
 			insert into messages (id, author, body, target)
 			values ($1, $2::jsonb, 'A private first line.', $3)
@@ -428,8 +426,13 @@ func TestAForeignSessionDoesNotRevealAmbiguousDirectMessages(t *testing.T) {
 		if responseCode(t, own) != "ID_AMBIGUOUS" || !strings.Contains(own.Body.String(), "A private first line.") {
 			t.Fatalf("alice's token should see the two candidates' first lines: status=%d body=%s", own.Code, own.Body.String())
 		}
-		requireSessionOfAnotherPersonRefused(t, "bob's token resolves a direct message prefix as alice's session",
-			agentRequest(t, p.rig.handler, http.MethodGet, read, nil, bob.Token))
+		hidden := agentRequest(t, p.rig.handler, http.MethodGet, read, nil, bob.Token)
+		if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), "A private first line.") ||
+			strings.Contains(hidden.Body.String(), first) {
+			t.Errorf("bob's short-ID read returned %d %s, want 404 without either private candidate", hidden.Code, hidden.Body)
+		}
+		requireSessionOfAnotherPersonRefused(t, "bob reads a whole direct message ID as alice's session",
+			agentRequest(t, p.rig.handler, http.MethodGet, "/api/"+version+"/messages/"+first+"?session="+brokerTestSession, nil, bob.Token))
 		if wide := agentRequest(t, p.rig.handler, http.MethodGet, read, nil, bobPerson.Token); responseCode(t, wide) != "ID_AMBIGUOUS" {
 			t.Fatalf("bob's person-scope token resolves the prefix as it reads a whole id: status=%d body=%s", wide.Code, wide.Body.String())
 		}

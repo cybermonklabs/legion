@@ -427,9 +427,10 @@ func TestReferencesReadAnIssueReplyByItsMovedRootsConversation(t *testing.T) {
 	ref := func(kind, id string) string { return "dispatch://" + issue.Key + "/" + kind + "/" + id }
 	destination := createReferenceAPIComment(t, handler, issue.Key, "The notes from the meeting.")
 	const excerpt = "The draft stays with the reviewer."
+	replyBody := excerpt + "\n\nSee " + ref("comment", destination.ID) + "."
 	reply := decodeBody[model.Message](t, wantStatus(t, "post a reply on the issue",
 		bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": excerpt + "\n\nSee " + ref("comment", destination.ID) + ".",
+			"body":        replyBody,
 			"in_reply_to": root.ID,
 			"actor":       namedSession("s-replier"),
 		}), http.StatusCreated))
@@ -487,7 +488,9 @@ func TestReferencesReadAnIssueReplyByItsMovedRootsConversation(t *testing.T) {
 						} else {
 							edges = decodeBody[referencesV2](t, response).Items
 						}
-						listed := slices.ContainsFunc(edges, func(edge graphEdgeRead) bool { return edge.Node.ID == reply.ID })
+						listed := slices.ContainsFunc(edges, func(edge graphEdgeRead) bool {
+							return edge.Node.ID == reply.ID || edge.Node.Parent != nil && edge.Node.Parent.ID == reply.ID
+						})
 						if listed != (caller.name == inside.name) || caller.name == outside.name &&
 							(strings.Contains(response.Body.String(), excerpt) || strings.Contains(response.Body.String(), root.ID)) {
 							t.Errorf("%s read %s edges and returned %s", caller.name, edge.direction, response.Body)
@@ -512,8 +515,8 @@ func TestReferencesReadAnIssueReplyByItsMovedRootsConversation(t *testing.T) {
 						if !target.Gone || target.Name != "" || target.Author != nil {
 							t.Errorf("reply target read %s returned %s, want gone with no name or author", caller.name, response.Body)
 						}
-					} else if target.Gone || target.Name != excerpt || target.Author == nil || target.Author.ID != "s-replier" {
-						t.Errorf("reply target read %s returned %s, want the reply's first line and author", caller.name, response.Body)
+					} else if target.Gone || target.Name != replyBody || target.Author == nil || target.Author.ID != "s-replier" {
+						t.Errorf("reply target read %s returned %s, want the reply's text and author", caller.name, response.Body)
 					}
 				}
 			})
