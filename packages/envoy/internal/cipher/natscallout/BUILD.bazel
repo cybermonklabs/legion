@@ -258,6 +258,7 @@ go_test(
         "storm_test.go",
         "stream_owners_test.go",
         "tokens_test.go",
+        "topology_streams_test.go",
     ],
     args = [
         "-test.skip",

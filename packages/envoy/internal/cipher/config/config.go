@@ -1228,13 +1228,15 @@ type Config struct {
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator until a row that verifies is written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
-	// answers every client but the operator without a stream create, update, delete or restore
-	// (natsgrant.ForCallout), except that the two audit drills keep the delete of audit/drill, a
-	// stream that cannot exist: false, every client is answered its kind's grant whole, stream calls
-	// included, so a program that makes its own streams keeps the calls its start sends; true, only
-	// the operator makes, changes or removes a stream, for a hub whose every program beside the
-	// auth service starts with ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is
-	// set true only after each of them does.
+	// answers every client but the operator and the topology service without a stream create, update,
+	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
+	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
+	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
+	// sends; true, only the operator and the topology Job, which keeps the create and update of the
+	// topology table's streams by name (natsgrant.Topology), make or change a stream, and only the
+	// operator removes one, for a hub whose every other program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
+	// them does.
 	// BROKER_NATS_HOLD_SIGNING_KEYS is the operator's Ed25519 public keys, a list for rotation,
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by

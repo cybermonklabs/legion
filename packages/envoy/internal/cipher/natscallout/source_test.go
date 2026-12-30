@@ -53,13 +53,15 @@ type sourceAttack struct {
 // holding a stream create or update can make a stream that sources ENVOY_NOTIFICATIONS and
 // republishes every message to its own inbox, and so reads every stored message of the account,
 // because nats-server checks a republish destination only against the stream's own subjects. On
-// the server start returns, under the service's answer for a session and for each service kind in
-// turn, each create or update its kind's grant named, of a stream sourcing ENVOY_NOTIFICATIONS
-// with that republish, and a create of a stream no grant names, is refused with a publish
-// permissions violation and draws no answer, and the connection receives nothing. The control row
-// is the measurement itself: the measurement job answered with the grant it held before it
-// configured no stream (measureGrantBefore), unnarrowed, creates ENVOY_MEASURE so and receives the
-// private message.
+// the server start returns, under the service's answer for a session and for each of the service
+// kinds dispatch, listener, daemon and measure in turn, each create or update its kind's grant
+// named, of a stream sourcing ENVOY_NOTIFICATIONS with that republish, and a create of a stream no
+// grant names, is refused with a publish permissions violation and draws no answer, and the
+// connection receives nothing. The control row is the measurement itself: the measurement job
+// answered with the grant it held before it configured no stream (measureGrantBefore), unnarrowed,
+// creates ENVOY_MEASURE so and receives the private message. The topology service, which keeps the
+// create and update of its table's streams, could do the same, so no row claims it cannot: a
+// deployment runs its account only in the topology Job.
 func requireNoGrantSourcesTheNotificationStream(t *testing.T, start func(testnats.CalloutKeys, ...testnats.StaticUser) string) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)

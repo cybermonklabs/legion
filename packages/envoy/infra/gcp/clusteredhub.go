@@ -66,9 +66,9 @@ func clusteredHubSelector(release string) map[string]string {
 
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
-// StreamsOperatorMade says that the hub's streams are the operator's to make: true renders
-// ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams and
-// makes none, and beside AuthCallout it narrows the static users
+// StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
+// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
+// and makes none, and beside AuthCallout it narrows the static users
 // (core.Authorization.StreamsOperatorMade). It is refused with neither a session listener nor
 // AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
 //

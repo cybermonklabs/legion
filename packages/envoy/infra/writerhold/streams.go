@@ -123,7 +123,9 @@ func refuseServerWrites(step, stream string, writes []streamset.ServerWrite) err
 // stands, so the update is a client's whose own grant holds STREAM.UPDATE of the stream: on a hub
 // beside the auth service, which refuses every other static user at the render check, that
 // listener's or Dispatch's token through it (natsgrant.KVWrite), and only while the broker's
-// BROKER_NATS_STREAMS_OPERATOR_MADE is false (natsgrant.ForCallout). The command is natscli's
+// BROKER_NATS_STREAMS_OPERATOR_MADE is false (natsgrant.ForCallout). Once it is true, the topology
+// Job alone still updates a stream outside a hold, one of its table (natsgrant.Topology), and
+// `envoy-infra topology apply` sets that stream back to its row. The command is natscli's
 // stream edit, which reads the stream's configuration (STREAM.INFO) and sends it back without the
 // setting (STREAM.UPDATE): natscli 0.5.0 is its first release whose --no-republish removes a
 // republish, and for a KV_ stream it asks to go on even with --force. It removes a republish, a
@@ -145,10 +147,14 @@ func removeServerWrites(stream string, writes []streamset.ServerWrite) string {
 	}
 	var parts []string
 	if len(removable) > 0 {
+		afterwards := "no client outside a hold can remove it, and a person decides"
+		if bus.MissingStoreRepair(stream) == bus.RepairTopologyJob {
+			afterwards = "the topology Job alone can remove it outside a hold: envoy-infra topology apply sets the stream back to its row"
+		}
 		parts = append(parts,
 			fmt.Sprintf("remove %s before the hold with the credential of a client whose grant holds STREAM.UPDATE of %s (that listener's or Dispatch's token through the auth service, while the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is false), with natscli 0.5.0 or later, answering yes to its question for a KV stream: nats stream edit %s %s --force",
 				strings.Join(removable, " and "), stream, stream, strings.Join(flags, " ")),
-			"once BROKER_NATS_STREAMS_OPERATOR_MADE is true, or the hub's streamsOperatorMade input is, no client outside a hold can remove it, and a person decides")
+			"once BROKER_NATS_STREAMS_OPERATOR_MADE is true, or the hub's streamsOperatorMade input is, "+afterwards)
 	}
 	if len(personal) > 0 {
 		parts = append(parts, fmt.Sprintf("no command removes %s: only a person can remove it", strings.Join(personal, " and ")))

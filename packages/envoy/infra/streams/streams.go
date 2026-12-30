@@ -1,7 +1,8 @@
 // Package streams is envoy-infra's streams commands: every JetStream stream Envoy declares
-// (internal/streamset) is made at deploy time by the operator, since beside the NATS auth service
-// whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true no other client may create or change
-// one (natsgrant.ForCallout) and every start there only reads its streams
+// (internal/streamset) is made at deploy time by the operator, or, for the topology table's, by
+// the topology Job too, since beside the NATS auth service whose broker's
+// BROKER_NATS_STREAMS_OPERATOR_MADE is true no other client may create or change one
+// (natsgrant.ForCallout) and every other start there only reads its streams
 // (bus.StreamsOperatorMadeEnvVar). Three functions, one per word of `envoy-infra streams`.
 // Check is this package's own word (Command). Update and Census run inside a hold: the writer hold
 // registers `streams update` and `streams census` as its held commands, runs these functions
@@ -232,10 +233,11 @@ func Check(ctx context.Context, conn Requester, settings streamset.Settings) Rep
 // it. A stream of the topology table is missing when Apply's own read of its info finds none; any
 // other is read from the account's stream names (presentStreams). It runs as the operator inside a
 // hold, whose grant holds those creates and updates, and refuses to run unless phase reads the hold
-// row held (ErrWrongPhase). No grant outside a hold holds a stream create or update,
-// ENVOY_MEASURE's included: a create or an update carries a configuration of the caller's choosing,
-// whose republish could write any subject, so once the topology service loses its stream calls
-// (natsgrant.ForCallout) this is the one maker of the table's streams.
+// row held (ErrWrongPhase). Outside a hold, beside an auth service whose broker's
+// BROKER_NATS_STREAMS_OPERATOR_MADE is true, only the topology service's grant holds a stream
+// create or update, each naming a stream of its table (natsgrant.Topology): a create or an update
+// carries a configuration of the caller's choosing, whose republish could write any subject. So
+// Update and the topology Job are the makers of the table's streams, by the same rules.
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
 	if err := requirePhase(ctx, "streams update", phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err

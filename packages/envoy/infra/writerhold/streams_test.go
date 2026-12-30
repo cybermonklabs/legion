@@ -189,6 +189,22 @@ func requireUnknown(t *testing.T, err error, step string, names ...string) *Unkn
 	return unknown
 }
 
+func TestTheRemovalOfARepublishNamesTheTopologyJobForAStreamOfItsTable(t *testing.T) {
+	t.Parallel()
+	const job, nobody = "envoy-infra topology apply sets the stream back to its row", "no client outside a hold can remove it"
+	for _, row := range []struct{ bucket, want, not string }{
+		{bus.MergeStateBucket, job, nobody},
+		{bus.WebhookRedeliveryBucket, job, nobody},
+		{bus.SessionBucket, nobody, job},
+	} {
+		stream := kvStreamPrefix + row.bucket
+		require.Contains(t, streamset.HoldStreams(), stream)
+		text := removeServerWrites(stream, []streamset.ServerWrite{{Setting: streamset.SettingRePublish, Value: "$KV.> -> example.>", Off: "none"}})
+		require.Contains(t, text, row.want, stream)
+		require.NotContains(t, text, row.not, stream)
+	}
+}
+
 // holdBarrier is a held command's write of its barrier record into bucket (hold.barrier),
 // under the held grant, which waits for the bucket's acknowledgement.
 func holdBarrier(t *testing.T, held *nats.Conn, bucket string) {

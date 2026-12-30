@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func encodeAnswer(issuer nkeys.KeyPair, req Request, now time.Time, decision Decision, refusal error) (string, error) {
@@ -409,13 +410,17 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 }
 
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
-// change or remove a stream: a session's and every service kind's grant holds no publish entry that
-// reaches a stream create, update, delete or restore, by nats-server's own reading of two subjects
-// (server.SubjectsCollide), except that the two audit drills keep the delete of audit/drill, a
-// stream that cannot exist. A create or an update carries a configuration of the caller's choosing,
-// and a source or a republish in it reads every stream of the account.
-func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
+// change or remove a stream, but the topology service's, which keeps the create and update of its
+// table's streams and nothing else: a session's and every other service kind's grant holds no
+// publish entry that reaches a stream create, update, delete or restore, by nats-server's own
+// reading of two subjects (server.SubjectsCollide), except that the two audit drills keep the delete
+// of audit/drill, a stream that cannot exist. A create or an update carries a configuration of the
+// caller's choosing, and a source or a republish in it reads every stream of the account. The
+// operator's answer is TestTheOperatorsAnswerKeepsItsStreamCalls'.
+func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
+	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
+	services := append(slices.Clone(exampleServices), config.NATSService{Kind: config.NATSTopology, Account: inCluster(topologyAccount), AllProjects: true})
 	now := time.Now()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	tokens := map[string]platformToken{
@@ -425,6 +430,7 @@ func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
 		"daemon-token":           {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
 		"measure-token":          {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 		"jsread-token":           {account: jsreadAccount, issued: now, expiry: now.Add(time.Hour)},
+		"topology-token":         {account: topologyAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	requests := map[string]Request{"session": a.request(t, "nonce")}
@@ -434,7 +440,7 @@ func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
 	calls := []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"}
 	var offenders []string
 	for name, req := range requests {
-		decision, err := Decide(t.Context(), deps, exampleServices, req)
+		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err, name)
 		require.NotEmpty(t, decision.Grant.Publish, "%s's answer publishes nothing, so the check below reads nothing", name)
 		for _, entry := range decision.Grant.Publish {
@@ -445,17 +451,22 @@ func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
 			}
 		}
 	}
-	slices.Sort(offenders)
-	require.Empty(t, offenders, "an answer of the auth service may make, change or remove a stream")
+	var kept []string
+	for _, store := range topology.Declared() {
+		for _, verb := range []string{"CREATE", "UPDATE"} {
+			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())
+		}
+	}
+	require.ElementsMatch(t, kept, offenders, "an answer of the auth service but the topology service's may make, change or remove a stream, or the topology service's lost or gained one")
 }
 
-// With BROKER_NATS_STREAMS_OPERATOR_MADE on, every service's answer is what scopeGrant decides for
-// its entry, less any stream create, update, delete or restore: the kind and the projects are
-// scopeGrant's, read first, and natsgrant.ForCallout is applied to what it returns, never in its
-// place. A daemon entry held to its projects ("-") is answered as scopeGrant answers it: refused,
-// naming why, where the service reads no exchange projects, and natsgrant.WithinProjects of the
-// daemon's grant less stream calls where it does; neither the narrowing nor anything before it
-// refuses an entry scopeGrant admits.
+// With BROKER_NATS_STREAMS_OPERATOR_MADE on, every service's answer but the operator's and the
+// topology service's is what scopeGrant decides for its entry, less any stream create, update,
+// delete or restore: the kind and the projects are scopeGrant's, read first, and
+// natsgrant.ForCallout is applied to what it returns, never in its place. A daemon entry held to its
+// projects ("-") is answered as scopeGrant answers it: refused, naming why, where the service reads
+// no exchange projects, and natsgrant.WithinProjects of the daemon's grant less stream calls where
+// it does; neither the narrowing nor anything before it refuses an entry scopeGrant admits.
 func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 	t.Parallel()
 	const heldDaemon = "system:serviceaccount:legion:held-daemon"
@@ -497,10 +508,11 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 // service's answer is what scopeGrant decides for its entry, a stream create or update included,
 // so a program that makes its own streams keeps the calls its start sends once it presents a token
 // to a hub beside the auth service; with it on, no such answer holds a stream create, update,
-// delete or restore. The services are decided as a broker whose BROKER_NATS_HOLD_READ is false
-// decides them (Hold nil). The operator's answer under a held row from a server with no step tag
-// (noTagOperatorGrant), which holds ENVOY_MEASURE's create and update, is the same with the setting
-// off and on.
+// delete or restore (for the topology service's, which does, see
+// TestTheTopologyServiceKeepsItsStreamCallsWhenStreamsAreOperatorMade). The services are decided as
+// a broker whose BROKER_NATS_HOLD_READ is false decides them (Hold nil). The operator's answer under
+// a held row from a server with no step tag (noTagOperatorGrant), which holds ENVOY_MEASURE's create
+// and update, is the same with the setting off and on.
 //
 // It fails when the narrowing runs with the setting off, when it does not run with the setting on,
 // and when the setting reaches the operator's answer.
@@ -574,13 +586,13 @@ func listedEntry(t *testing.T, services []config.NATSService, token platformToke
 	return config.NATSService{}
 }
 
-// The operator is the one service whose answer keeps its stream calls on a broker whose
-// BROKER_NATS_STREAMS_OPERATOR_MADE is on: under a held row its entry is answered with
-// noTagOperatorGrant whole, ENVOY_MEASURE's create and update among them, while a listener
-// listed beside it is refused (the writer hold's held refusal, outsideTheHold) and, under prepare,
-// answered without any stream call (TestNoAnswerCreatesOrChangesAStream). Outside a hold the
-// operator's grant holds no stream create or update at all.
-func TestOnlyTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
+// The operator's answer keeps its stream calls on a broker whose BROKER_NATS_STREAMS_OPERATOR_MADE
+// is on: under a held row its entry is answered with noTagOperatorGrant whole, ENVOY_MEASURE's
+// create and update among them, while a listener listed beside it is refused (the writer hold's held
+// refusal, outsideTheHold) and, under prepare, answered without any stream call
+// (TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream). Outside a hold the operator's grant
+// holds no stream create or update at all.
+func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	signer := newHoldSigner(t)
@@ -797,7 +809,7 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 // heldServiceMatrix is a platform service whose answer the writer hold decides: its entry's caller
 // is refused held while the hold row holds held, and under released and prepare is answered
 // released while BROKER_NATS_STREAMS_OPERATOR_MADE is off and operatorMade while it is on, which
-// holds no stream create, update, delete or restore.
+// holds a stream create, update, delete or restore for the topology service alone.
 type heldServiceMatrix struct {
 	kind, account string
 	services      []config.NATSService
@@ -834,7 +846,7 @@ func (m heldServiceMatrix) run(t *testing.T) {
 				want := m.released
 				if operatorMade {
 					want = m.operatorMade
-					require.Empty(t, streamWriters(want))
+					require.Equal(t, m.kind == string(config.NATSTopology), len(streamWriters(want)) > 0, "%s's stream calls with the setting on: %v", m.kind, streamWriters(want))
 				}
 				require.Equal(t, Decision{Name: m.kind + "/" + m.account, Grant: want, Owner: m.owner, Expires: now.Add(m.ttl)}, decision)
 			})
@@ -842,52 +854,16 @@ func (m heldServiceMatrix) run(t *testing.T) {
 	}
 }
 
-// The topology service, whose grant makes and updates the topology table's streams, keeps only its
-// reads and the table's durables (Dispatch's, ClickHouse's and the intake's two) while streams are
-// operator-made.
-func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
+// The topology service keeps natsgrant.Topology whole while streams are operator-made, since the
+// topology Job makes and updates its table's streams; the writer hold refuses it all the same.
+func TestTheTopologyServiceKeepsItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	const account = "system:serviceaccount:envoy:topology"
-	require.NotEmpty(t, streamWriters(natsgrant.Topology()), "the topology grant has no stream call to lose")
 	heldServiceMatrix{
 		kind: "topology", account: account, ttl: 50 * time.Minute,
 		services: []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(account), AllProjects: true}},
 		owner:    natsgrant.TopologyOwner(),
-		released: natsgrant.Topology(),
-		operatorMade: natsgrant.Permissions{
-			Publish: []string{
-				"$JS.API.INFO",
-				"$JS.API.STREAM.INFO.KV_envoy_listener",
-				"$JS.API.STREAM.INFO.ENVOY_MEASURE",
-				"$JS.API.STREAM.INFO.KV_legion_tasks",
-				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
-				"$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
-				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
-				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
-				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
-				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
-				"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
-				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>",
-				"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
-				"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>",
-				"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
-				"$JS.API.STREAM.INFO.KV_envoy_merge_state",
-				"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
-				"$JS.API.STREAM.INFO.KV_envoy_presence",
-				"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
-				"$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
-				"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
-				"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci.>",
-				"$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
-				"$JS.API.CONSUMER.INFO.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
-				"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
-				"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.>",
-			},
-			Subscribe: []string{"_INBOX_envoy._topology.>"},
-		},
+		released: natsgrant.Topology(), operatorMade: natsgrant.Topology(),
 	}.run(t)
 }
 

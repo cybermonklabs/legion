@@ -426,6 +426,11 @@ service identity: the broker's entry `topology/-/*=system:serviceaccount:<namesp
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
+While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
+whole, and only it and the operator can create or update a stream: this service only the streams of
+the topology table, by name, and it can delete none. A static user that holds a copy of the grant
+does not keep it: with the hub's `streamsOperatorMade` input true, the render takes the stream calls
+out of every static user's rules. So on such a hub, run the Job with its service identity.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:

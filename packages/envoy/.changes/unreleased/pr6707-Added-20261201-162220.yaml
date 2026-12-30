@@ -16,7 +16,8 @@ body: |-
   remove it before the hold: `nats stream edit <stream> --no-republish --force` (natscli 0.5.0 or
   later; `--no-transform`, `--no-mirror`) with the token of a client whose grant holds the stream's
   update, while `BROKER_NATS_STREAMS_OPERATOR_MADE` is false; only a person removes sources or
-  message schedules, or any of them once that setting is true. `envoy-infra buckets`
+  message schedules, or any of them once that setting is true, but on a stream of the topology
+  table, which `envoy-infra topology apply` sets back to its row. `envoy-infra buckets`
   (`recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census` change the
   hub's protected streams only inside a hold of their workflow. `buckets create`, which makes only
   an absent copied bucket and leaves each bucket that is there as it is, runs with no hold, as the
@@ -32,8 +33,8 @@ body: |-
   its rules, and the census keeps Dispatch's `dispatch-ci-revisions` durable, the OSS Verify
   runner's `ossv-find-builder` and each `proof-frontier-dispatch-<PROJECT>` durable in the shape
   its grant reads, removing any other consumer of those names. With
-  `BROKER_NATS_STREAMS_OPERATOR_MADE` set to `true`, the topology service keeps its reads and
-  consumer calls and loses its stream create and update, as every client but the operator does.
+  `BROKER_NATS_STREAMS_OPERATOR_MADE` set to `true`, every client but the operator and the topology
+  service loses its stream create and update.
   With `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and
   with `BROKER_NATS_STREAMS_OPERATOR_MADE` false it answers every client its kind's grant whole,
   stream calls included, so with both off a release changes no decision.

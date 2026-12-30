@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-  No client but the operator can make, change or remove a JetStream stream behind the NATS auth
+  No client but the operator and the topology Job can make or change a JetStream stream, and none
+  but the operator removes one, behind the NATS auth
   service once its broker's new `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` (default `false`;
   `true`, `false` or unset, and any other value refuses the start). The service then answers every
-  session and every service but the operator without a stream create, update, delete or restore
+  session and every service but the operator and the topology service without a stream create, update, delete or restore
   (`natsgrant.ForCallout`), except that the two audit drills, `audit-drill` and
   `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist. Once a hub's
   `streamsOperatorMade` input is true, `core.Authorization` renders every static user beside its callout the same way. A

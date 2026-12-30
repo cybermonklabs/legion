@@ -218,11 +218,11 @@ type DispatchArgs struct {
 	NatsReplicas   *int  `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes *int  `pulumi:"streamMaxBytes,optional"`
 	// StreamsOperatorMade is whether Dispatch runs beside the NATS auth service whose broker sets
-	// BROKER_NATS_STREAMS_OPERATOR_MADE true, so it answers no client but the operator with a
-	// stream create or update: true renders
-	// ENVOY_STREAMS_OPERATOR_MADE=1 on the same two containers, so each start reads its streams and
-	// makes none, and the operator's `envoy-infra streams update` makes them. Unset or false
-	// renders nothing, as before. The deployment's apply sets it together with the callout.
+	// BROKER_NATS_STREAMS_OPERATOR_MADE true, so it answers neither Dispatch nor a listener with a
+	// stream create or update: true renders ENVOY_STREAMS_OPERATOR_MADE=1 on the same two
+	// containers, so each start reads its streams and makes none, and the operator's `envoy-infra
+	// streams update` makes them, and the topology Job those of its table. Unset or false renders
+	// nothing, as before. The deployment's apply sets it together with the callout.
 	StreamsOperatorMade     *bool  `pulumi:"streamsOperatorMade,optional"`
 	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`

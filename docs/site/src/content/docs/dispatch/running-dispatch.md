@@ -82,9 +82,10 @@ It fails the sweep's open, and the next sweep tries again.
 The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
 
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`.
-The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant, the topology Job's and the session listener's among them.
+The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's, the session listener's among them.
+The topology Job keeps the create and update of the streams in its table, by name.
 The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
-From then on the held operator's `envoy-infra streams update` makes both stores, whichever step an error names.
+From then on the held operator's `envoy-infra streams update` makes both stores, whichever step an error names, and the topology Job still makes the redelivery bucket.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the

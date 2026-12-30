@@ -48,9 +48,11 @@ type Deps struct {
 	Metrics        *Metrics
 	Hold           *HoldView
 	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
-	// is answered its grant less any stream create, update, delete or restore
-	// (natsgrant.ForCallout), except that the two audit drills keep the delete of audit/drill, a
-	// stream that cannot exist; for a hub whose every program beside the auth service starts with
+	// and the topology service is answered its grant less any stream create, update, delete or
+	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
+	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
+	// the create and update of each stream of its table by name, since the topology Job makes those
+	// streams. It is for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
 	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
 	// calls its start sends.
@@ -361,22 +363,23 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services in an entry for the CONNECT user it sent (NATSService.User) that
 // names the token's issuer (decideService). While Deps.StreamsOperatorMade is true, every answer
-// but the operator's is the grant so decided less any stream create, update, delete or restore
-// (natsgrant.ForCallout, applied to whatever natsgrant.Session, Deps.NativeGrant or scopeGrant
-// returns, never in place of them), except that the two audit drills keep the delete of
-// audit/drill, a stream that cannot exist, so no connection it admits but the operator's makes,
-// changes or removes a stream, while what a kind may reach and the projects it is held to stay
-// scopeGrant's; while it is false, every answer is the grant so decided, stream calls included. The
-// operator entry's grant is the writer hold's phase's (decideOperator), and every other client it
-// would admit is refused while the hold row holds held or cannot be read (outsideTheHold); either
-// reads the row once, after the credential verified, so a client refused for its credential costs
-// the broker's Postgres nothing. A session's answer is held to its deadline after each later step of
-// its decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
-// its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
-// decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is not
-// yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
-// loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
-// account the layout step of req's server gives its occupant (requestLayout).
+// but the operator's and the topology service's is the grant so decided less any stream create,
+// update, delete or restore (natsgrant.ForCallout, applied to whatever natsgrant.Session,
+// Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit drills
+// keep the delete of audit/drill, a stream that cannot exist, so no connection it admits but those
+// two makes or changes a stream, and only the operator's removes one, while what a kind may reach
+// and the projects it is held to stay scopeGrant's; while it is false, every answer is the grant so
+// decided, stream calls included. The operator entry's grant is the writer hold's phase's
+// (decideOperator), and every other client it would admit is refused while the hold row holds held
+// or cannot be read (outsideTheHold); either reads the row once, after the credential verified, so a
+// client refused for its credential costs the broker's Postgres nothing. A session's answer is held
+// to its deadline after each later step of its decision that can wait: that read, the read of its
+// path, and on sessionpath.Native the store of its list (answerDeadline). An answer that ran out in
+// one of them admits nobody, since the decision's 1.5 s budget is longer than an answer of one
+// second holds. The grant it answers is not yet checked, nor its user's end told by the hub's clock:
+// every answer passes the guard and loginEnd in admit (callout.go), whatever decided it. Each answer
+// it admits is placed in the account the layout step of req's server gives its occupant
+// (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
 	if refused != nil {
@@ -631,6 +634,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	grant, err := entryGrant(deps, *entry, caller.Issuer, req.ClientName)
 	if err != nil {
 		return Decision{}, err
+	}
+	if entry.Kind == config.NATSTopology {
+		deps.StreamsOperatorMade = false
 	}
 	decision := serviceDecision(*entry, req.User, grant, layout)
 	decision.Expires, decision.Labels = caller.Expiry, labels

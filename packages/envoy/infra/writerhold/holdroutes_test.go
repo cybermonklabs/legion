@@ -631,7 +631,7 @@ func TestHoldNothingTrustedIsInNATS(t *testing.T) {
 	target := "$KV." + legiontasks.Bucket + ".hold"
 
 	// The first hold: the operator, under held, makes what the attacks read, the notification
-	// stream and the session bucket (no answer but the held operator's holds a stream create,
+	// stream and the session bucket (no answer but the held operator's holds a create of either,
 	// natsgrant.ForCallout), and the bucket of key hold, the Legion task bucket, whose keys the held
 	// grant does not write either, so key hold starts with no record; and the hold's records in
 	// Postgres.

@@ -3,10 +3,11 @@
 // bus.ListenerBuckets, natsgrant.HoldBarrierStream) and the public
 // topology table (topology.Declared), never from a list of this package's own, and each
 // configuration is the one the program or table that owns the stream gives it outside the auth
-// service. Beside the auth service no program but the operator makes or changes a stream
-// (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the operator makes and updates every
-// stream from this set at deploy time, and reads each against it (packages/envoy/infra/streams,
-// envoy-infra streams).
+// service. Beside the auth service no program but the operator and the topology Job makes or
+// changes a stream (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the operator makes and
+// updates every stream from this set at deploy time, and reads each against it
+// (packages/envoy/infra/streams, envoy-infra streams), and the topology Job makes and updates those
+// of the topology table (envoy-infra topology apply).
 package streamset
 
 import (
@@ -45,19 +46,20 @@ func (s Settings) replicas() int { return max(s.Replicas, 1) }
 
 // MeasureStream is ENVOY_MEASURE (topology.MeasureStream), a stream on subjects of its own,
 // envoy-measure.>, which no grant publishes on, declared by the topology table. The operator makes
-// and updates it inside a hold (envoy-infra streams update, Update), and no other client makes,
-// changes or removes it: its configuration would be the caller's choosing. It is the one stream
-// that is not protected (Protected: the writer hold does not hold it), and its copies are held to
-// the deployment's count like every other stream's (Drift).
+// and updates it inside a hold (envoy-infra streams update, Update), the topology Job outside one,
+// and no other client makes, changes or removes it: its configuration would be the caller's
+// choosing. It is the one stream that is not protected (Protected: the writer hold does not hold
+// it), and its copies are held to the deployment's count like every other stream's (Drift).
 const MeasureStream = topology.MeasureStream
 
 // Stream is one declared stream.
 type Stream struct {
 	// Name is the stream's name, KV_<bucket> for a bucket.
 	Name string
-	// Protected is every stream but MeasureStream: only the operator, under a hold, makes or
-	// changes one. It is not the list of streams the hold's preflight reads (HoldStreams), which
-	// leaves out the hold's barrier and most of the topology table's stores.
+	// Protected is every stream but MeasureStream: the operator, under a hold, makes or changes one,
+	// the topology Job, outside a hold, one of the topology table, and no other client any. It is not
+	// the list of streams the hold's preflight reads (HoldStreams), which leaves out the hold's
+	// barrier and most of the topology table's stores.
 	Protected bool
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
 	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
