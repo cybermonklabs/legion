@@ -48,17 +48,16 @@ export function DismissControl({
   return (
     <ThreadLine thread={thread}>
       {(line) => {
-        const control = (text: string, mute = false) => (
+        const control = (text: string, muting = false) => (
           <span className={placeClass}>
             <Button
               aria-label={`${text}: ${line ?? ""}`}
-              data-inbox-dismiss={mute ? undefined : named.id}
-              data-inbox-mute={mute ? named.id : undefined}
+              data-inbox-dismiss={muting ? undefined : named.id}
+              data-inbox-mute={muting ? named.id : undefined}
               onClick={(event) => {
                 if (event.detail > 1) return;
                 armHeldClick(event);
-                if (mute) dismiss.dismiss(named, true);
-                else dismiss.dismiss(named);
+                dismiss.dismiss(named, muting);
               }}
               pending={pending !== undefined}
               variant="link"

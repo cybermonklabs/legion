@@ -344,16 +344,28 @@ func (s *server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ [
 	return !heldToSight(kind) || s.requireReadableMarkTarget(w, r, kind, r.PathValue("id"))
 }
 
+func (s *server) requireMarkTargets(w http.ResponseWriter, r *http.Request, writes []markWrite) bool {
+	for _, write := range writes {
+		if !s.requireMarkTarget(w, r, write.kind, write.id) {
+			return false
+		}
+	}
+	for _, write := range writes {
+		if heldToSight(write.kind) && !s.requireReadableMarkTarget(w, r, write.kind, write.id) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
 		return s.RequireIssueV2(w, r, id)
-	case "agent":
+	case "agent", "thread", "message":
 		return true
 	case "document":
 		return s.RequireArtifactV2(w, r, id)
-	case "thread", "message":
-		return r.PathValue("kind") == "" || s.requireReadableMarkTarget(w, r, kind, id)
 	case "ask":
 		held, err := s.AskReads().Held(r.Context(), id)
 		if err == nil && !held {
@@ -404,7 +416,7 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if !s.requireMarkTarget(w, r, kind, id) {
+	if !s.requireMarkTargets(w, r, []markWrite{{kind: kind, id: id}}) {
 		return
 	}
 	mark, err := s.MarkOf(r, actor, kind, id)
@@ -522,12 +534,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 		s.WriteHandlerError(w, r, err)
 		return 0, false
 	}
-	for _, write := range writes {
-		if !s.requireMarkTarget(w, r, write.kind, write.id) {
-			return 0, false
-		}
-	}
-	if !s.refuseUnreadableTargets(w, r, writes) {
+	if !s.requireMarkTargets(w, r, writes) {
 		return 0, false
 	}
 	dismissals := markDismissals{
@@ -568,18 +575,6 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	}
 	s.Publish(r.Context(), events...)
 	return updated, true
-}
-
-func (s *server) refuseUnreadableTargets(w http.ResponseWriter, r *http.Request, writes []markWrite) bool {
-	if r.PathValue("kind") != "" {
-		return true
-	}
-	for _, write := range writes {
-		if heldToSight(write.kind) && !s.requireReadableMarkTarget(w, r, write.kind, write.id) {
-			return false
-		}
-	}
-	return true
 }
 
 // checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
