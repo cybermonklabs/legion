@@ -3,12 +3,12 @@
 # must fail: TestAMigrationInOneQueryIsMadeWholeOrLeavesNoLock/a_statement_takes_too_long
 --- a/packages/envoy/internal/pgmigrate/onequery.go
 +++ b/packages/envoy/internal/pgmigrate/onequery.go
-@@ -11,7 +11,7 @@
- 
+@@ -13,7 +13,7 @@
  const (
- 	oneQueryLockTimeout      = 50 * time.Millisecond
--	oneQueryStatementTimeout = 150 * time.Millisecond
-+	oneQueryStatementTimeout = time.Minute
+ 	oneQueryLockTimeout = 50 * time.Millisecond
+ 	// oneQueryTime is the time of the text and its record together.
+-	oneQueryTime = 150 * time.Millisecond
++	oneQueryTime = time.Minute
  )
  
  // ExecOneQuery applies one migration, its record in table and its commit in one simple query on conn, which is
