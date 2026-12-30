@@ -120,7 +120,7 @@ func TestAReviewWaitsWhileABatchOfResultsIsStoredDuringItsRead(t *testing.T) {
 						ID: "review-run", Current: true, Definition: report.AttemptPlanTask{Role: "reviewer"},
 						Launches: []AttemptLaunch{{Number: 1, Session: "reviewer",
 							Placement: &report.Placement{Repository: repo, PullRequest: 1, Revision: row.head}}},
-						Report: &report.Receipt{ID: "report", Issue: "LEG-1", Run: "review-run", Launch: 1, Session: "reviewer",
+						Report: &report.Receipt{ID: "0199a000-0000-7000-8000-000000000001", Issue: "LEG-1", Run: "review-run", Launch: 1, Session: "reviewer",
 							Facts: report.Facts{Verdict: "pass", Commit: row.head}},
 					}},
 					PullRequests: []TaskPull{{Repository: repo, Number: 1, Head: row.head, State: "open"}},
