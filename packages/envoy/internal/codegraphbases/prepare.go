@@ -543,49 +543,58 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	if err != nil {
 		return Prepared{}, err
 	}
-	repo, err := checkoutOrigin(ctx, checkout)
-	if errors.Is(err, ErrUnlisted) {
-		return Prepared{}, ErrUnlisted
-	}
+	source, err := checkoutSource(ctx, checkout, sources)
 	if err != nil {
 		return Prepared{}, err
 	}
-	source, listed := sourceByRepo(sources, repo)
-	if !listed {
-		return Prepared{}, fmt.Errorf("%w: %s", ErrUnlisted, repo)
-	}
-	result, err = c.prepareRepo(ctx, checkout, repo, source.RepositoryID, identity.Hash, order, preferred)
-	marker := filepath.Join(c.Root, identity.Hash, repo, "disk-low", checkoutHash(checkout))
-	switch {
-	case errors.Is(err, ErrDiskLow):
-		// Another engine's collector can remove an empty repository while
-		// the marker's parent directories are being created.
-		markerLock, lockErr := lockRepo(ctx, c.Root, repo)
-		if lockErr != nil {
-			return result, errors.Join(err, lockErr)
-		}
-		defer markerLock.Close()
-		if markErr := c.ensureRepositoryDirectory(ctx, identity.Hash, repo); markErr != nil {
-			return result, errors.Join(err, markErr)
-		}
-		if markErr := atomicWrite(marker, nil, 0600); markErr != nil {
-			c.log("write disk-low marker: %v", markErr)
-		}
-	case err == nil || errors.Is(err, ErrBaseMissing):
-		if rmErr := os.Remove(marker); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
-			c.log("clear disk-low marker: %v", rmErr)
-		}
-	}
-	return result, err
+	return c.prepareRepo(ctx, checkout, source.Repo, source.RepositoryID, identity.Hash, order, preferred)
 }
 
-func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, repositoryID int64, engine string, order []string, regionalBucket string) (Prepared, error) {
+func (c Consumer) updateDiskLowMarker(ctx context.Context, checkout, repo, engine string, err error) error {
+	diskLow := errors.Is(err, ErrDiskLow)
+	if err != nil && !diskLow && !errors.Is(err, ErrBaseMissing) {
+		return err
+	}
+
+	markerPath := filepath.Join(repo, "disk-low")
+	marker := filepath.Join(c.Root, engine, markerPath, checkoutHash(checkout))
+	if diskLow {
+		if markErr := c.ensureRepositoryDirectory(ctx, engine, markerPath); markErr != nil {
+			return errors.Join(err, markErr)
+		}
+		if markErr := atomicWriteInDirectory(marker, nil, 0600); markErr != nil {
+			return errors.Join(err, fmt.Errorf("write disk-low marker: %w", markErr))
+		}
+	} else if clearErr := clearDiskLowMarker(marker); clearErr != nil {
+		return errors.Join(err, clearErr)
+	}
+	return err
+}
+
+func clearDiskLowMarker(marker string) error {
+	dir := filepath.Dir(marker)
+	present, err := storeDirectory(dir)
+	if err != nil || !present {
+		return err
+	}
+	if err := unix.Unlink(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return &os.PathError{Op: "unlink", Path: marker, Err: err}
+	}
+	return syncDirectory(dir)
+}
+
+func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, repositoryID int64, engine string, order []string, regionalBucket string) (result Prepared, resultErr error) {
 	guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
-	lock, err := lockRepo(ctx, c.Root, repo)
-	if err != nil {
+	var lock prepareRepoLock
+	if err := lock.acquire(ctx, c.Root, repo); err != nil {
 		return Prepared{}, err
 	}
-	defer func() { _ = lock.Close() }()
+	defer lock.release()
+	defer func() {
+		if lock.file != nil {
+			resultErr = c.updateDiskLowMarker(ctx, checkout, repo, engine, resultErr)
+		}
+	}()
 	if err := c.applyMarks(ctx, engine, repo, repositoryID); err != nil {
 		return Prepared{}, err
 	}
@@ -651,22 +660,22 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 		if best.local {
 			return c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, best)
 		}
-		if err := c.gcRepoLocked(ctx, engine, repo, lock); err != nil {
+		if err := c.gcRepoLocked(ctx, engine, repo, lock.file); err != nil {
 			return Prepared{}, fmt.Errorf("gc before download: %w", err)
 		}
 		locals, err = c.localCandidates(ctx, repo, repositoryID, engine, regionalBucket, &guess)
 		if err != nil {
 			return Prepared{}, err
 		}
-		result, resume, err := c.tryRemote(ctx, checkout, repo, repositoryID, engine, regionalBucket, best, chooseBase(locals), lock)
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		prepared, resume, err := c.tryRemoteLocked(ctx, checkout, repo, repositoryID, engine, regionalBucket, best, chooseBase(locals), &lock)
+		if ctxErr := ctx.Err(); ctxErr != nil && (resume || err != nil) {
 			return Prepared{}, ctxErr
 		}
 		if !resume {
 			if errors.Is(err, ErrBaseMissing) && len(failures) != 0 {
 				return Prepared{}, errors.Join(failures...)
 			}
-			return result, err
+			return prepared, err
 		}
 		if err != nil {
 			failure := fmt.Errorf("download base %s from %s: %w", best.id, best.bucket, err)
@@ -678,9 +687,10 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 				return item.id == best.id && (item.bucket == best.bucket || errors.Is(err, errWithdrawnDuringDownload))
 			})
 		}
-		lock, err = lockRepo(ctx, c.Root, repo)
-		if err != nil {
-			return Prepared{}, err
+		if lock.file == nil {
+			if err := lock.acquire(ctx, c.Root, repo); err != nil {
+				return Prepared{}, err
+			}
 		}
 	}
 	if len(failures) != 0 {
@@ -783,7 +793,10 @@ func writeWithdrawal(path string) error {
 	if info != nil {
 		return syncFileAndDirectory(path)
 	}
-	return atomicWrite(path, nil, 0600)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return atomicWriteInDirectory(path, nil, 0600)
 }
 
 func (c Consumer) finishSelection(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, selected candidate) (Prepared, error) {
@@ -871,7 +884,7 @@ func (c Consumer) advanceNewest(repo string, repositoryID int64, engine, regiona
 			return err
 		}
 	}
-	return atomicWrite(path, []byte(selected.id+"\n"), 0600)
+	return atomicWriteInDirectory(path, []byte(selected.id+"\n"), 0600)
 }
 
 func indexWithdraws(index Index, generation string) bool {
@@ -886,5 +899,5 @@ func writeSelection(dir string, entry Entry) error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(dir, "selection.json"), body, 0600)
+	return atomicWriteInDirectory(filepath.Join(dir, "selection.json"), body, 0600)
 }

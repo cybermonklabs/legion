@@ -122,6 +122,7 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 		if !filepath.IsAbs(root) {
 			return errors.New("an absolute consumer store root is required")
 		}
+		root = filepath.Clean(root)
 		if filepath.Base(root) == "shared.json" || codegraphbases.ValidEngineHash(filepath.Base(root)) {
 			return errors.New("--store must name the directory containing shared.json")
 		}

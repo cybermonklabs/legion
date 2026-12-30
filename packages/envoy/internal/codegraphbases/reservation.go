@@ -17,6 +17,7 @@ import (
 )
 
 var errNamedWithdrawal = errors.New("named generation withdrawn")
+var errInstalledBaseSync = errors.New("sync installed base")
 
 type reservation struct {
 	dir  string
@@ -239,7 +240,24 @@ func fitsFreeSpace(free uint64, rawSize int64) bool {
 	return rawSize > 0 && free >= freeReserve && free-freeReserve >= uint64(rawSize)
 }
 
-func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, best, local candidate, lock *os.File) (Prepared, bool, error) {
+type prepareRepoLock struct {
+	file *os.File
+}
+
+func (l *prepareRepoLock) acquire(ctx context.Context, root, repo string) error {
+	var err error
+	l.file, err = lockRepo(ctx, root, repo)
+	return err
+}
+
+func (l *prepareRepoLock) release() {
+	if l.file != nil {
+		_ = l.file.Close()
+		l.file = nil
+	}
+}
+
+func (c Consumer) tryRemoteLocked(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, best, local candidate, lock *prepareRepoLock) (Prepared, bool, error) {
 	repoDir := filepath.Join(c.Root, engine, repo)
 	usage, err := inspectUsage(c.Root, repo)
 	if err != nil {
@@ -298,15 +316,13 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 		}
 		return Prepared{}, false, err
 	}
-	_ = lock.Close()
+	lock.release()
 	count, err := c.Objects.Download(ctx, best.bucket, repo, repositoryID, engine, best.entry, stage.dir)
-	lock, lockErr := lockRepo(ctx, c.Root, repo)
-	if lockErr != nil {
+	if lockErr := lock.acquire(ctx, c.Root, repo); lockErr != nil {
 		// Leave the reservation for the collector if this process cannot take fetch.lock.
 		_ = stage.file.Close()
 		return Prepared{}, false, lockErr
 	}
-	defer lock.Close()
 	defer stage.close()
 	if errors.Is(err, unix.ENOSPC) {
 		if local.id != "" {
@@ -362,12 +378,12 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 	return Prepared{Generation: best.id, Store: filepath.Join(c.Root, engine), DownloadedBytes: count}, false, nil
 }
 
-func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, stage stagingLocation, lock *os.File) (Prepared, error) {
+func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, stage stagingLocation, lock *prepareRepoLock) (Prepared, error) {
 	file, err := os.OpenFile(filepath.Join(stage.dir, "staging.lock"), os.O_RDWR, 0)
 	if err != nil {
 		return Prepared{}, err
 	}
-	_ = lock.Close()
+	lock.release()
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	waitErr := awaitLock(waitCtx, file)
 	if waitErr == nil {
@@ -384,11 +400,9 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 	if stage.engine != engine {
 		return Prepared{}, nil
 	}
-	fetchLock, err := lockRepo(ctx, c.Root, repo)
-	if err != nil {
+	if err := lock.acquire(ctx, c.Root, repo); err != nil {
 		return Prepared{}, err
 	}
-	defer fetchLock.Close()
 	id := filepath.Base(stage.dir)
 	base := filepath.Join(c.Root, stage.engine, repo, "bases", id)
 	manifest, err := localManifest(base, repo, repositoryID, engine, id)
@@ -451,7 +465,9 @@ func baseReadLease(ctx context.Context, base string) (_ *os.File, err error) {
 
 func syncInstalledBase(base string) error {
 	bases := filepath.Dir(base)
-	return errors.Join(syncDirectory(base), syncDirectory(bases), syncDirectory(filepath.Dir(bases)))
+	repoDir := filepath.Dir(bases)
+	return errors.Join(syncDirectory(base), syncDirectory(bases), syncDirectory(repoDir),
+		syncDirectoryIfPresent(filepath.Join(repoDir, "staging")))
 }
 
 func install(repoDir string, entry Entry, staging string) error {
@@ -465,7 +481,10 @@ func install(repoDir string, entry Entry, staging string) error {
 		return err
 	}
 	reachInstallBoundary(staging, base, true)
-	return errors.Join(syncDirectory(repoDir), syncDirectory(bases), syncDirectory(filepath.Dir(staging)))
+	if err := errors.Join(syncDirectory(repoDir), syncDirectory(bases), syncDirectory(filepath.Dir(staging))); err != nil {
+		return fmt.Errorf("%w %s: %w", errInstalledBaseSync, entry.Generation, err)
+	}
+	return nil
 }
 
 // Fetch installs a named generation from test buckets without changing the newest pointer.
@@ -548,7 +567,8 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 		if ctx.Err() != nil {
 			return Prepared{}, ctx.Err()
 		}
-		if errors.Is(err, errNamedWithdrawal) || errors.Is(err, ErrObjectIntegrity) || errors.Is(err, errRepositoryNamespace) {
+		if errors.Is(err, errNamedWithdrawal) || errors.Is(err, ErrObjectIntegrity) ||
+			errors.Is(err, errRepositoryNamespace) || errors.Is(err, errInstalledBaseSync) {
 			return Prepared{}, err
 		}
 		failures = append(failures, err)
@@ -598,7 +618,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 			return Prepared{}, err
 		}
 		if err := syncInstalledBase(base); err != nil {
-			return Prepared{}, fmt.Errorf("sync installed base %s: %w", entry.Generation, err)
+			return Prepared{}, fmt.Errorf("%w %s: %w", errInstalledBaseSync, entry.Generation, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return Prepared{}, err

@@ -213,7 +213,7 @@ const SourcesObjectName = "v1/sources.json"
 var (
 	hashPattern       = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	generationPattern = regexp.MustCompile(`^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
-	repoPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
+	repoPattern       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
 	jobPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 	bucketPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 )
@@ -233,14 +233,24 @@ func ValidRepo(s string) bool {
 func ValidateRepo(s string) error {
 	host, _, _ := strings.Cut(s, "/")
 	host = strings.ToLower(host)
-	switch host {
-	case "list", "grant-probe":
+	if ValidEngineHash(host) || slices.Contains([]string{
+		"list", "grant-probe", "gc.lock", "shared.json", "sources.lock", pendingDeletions, engineLocksDirectory,
+	}, host) {
 		return fmt.Errorf("reserved repository host %q", host)
 	}
 	if !repoPattern.MatchString(s) || strings.Contains(s+"/", "/./") || strings.Contains(s+"/", "/../") {
 		return fmt.Errorf("invalid normalized repository %q", s)
 	}
 	return nil
+}
+
+// repositoryMatchKey compares normalized origins without changing their store paths.
+func repositoryMatchKey(repo string) string {
+	host, name, _ := strings.Cut(repo, "/")
+	if strings.EqualFold(host, "github.com") || strings.EqualFold(host, "ssh.github.com") {
+		return "github.com/" + strings.ToLower(name)
+	}
+	return repo
 }
 
 func validRepositoryID(id int64) bool {

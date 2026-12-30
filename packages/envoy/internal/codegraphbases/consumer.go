@@ -172,6 +172,9 @@ func (c Consumer) readSources(ctx context.Context, order []string) (Sources, err
 
 func (c Consumer) refreshSources(ctx context.Context, engine string, order []string) (Sources, error) {
 	fetched, readErr := c.readSources(ctx, order)
+	if err := ensureStoreRoot(ctx, c.Root); err != nil {
+		return Sources{}, err
+	}
 	lock, err := lockFile(ctx, filepath.Join(c.Root, "sources.lock"))
 	if err != nil {
 		return Sources{}, err
@@ -193,7 +196,7 @@ func (c Consumer) refreshSources(ctx context.Context, engine string, order []str
 	engineStore := filepath.Join(c.Root, engine)
 	if sources.Revision != installed.Revision || installed.Sources == nil || store != engineStore {
 		config := sharedConfig{Store: engineStore, Repositories: sources.Sources, ListRevision: sources.Revision, Buckets: c.Buckets}
-		if err := writeJSONFile(filename, config); err != nil {
+		if err := writeJSONInDirectory(filename, config); err != nil {
 			return Sources{}, fmt.Errorf("write shared configuration: %w", err)
 		}
 	} else if err := syncFileAndDirectory(filename); err != nil {
@@ -312,20 +315,29 @@ func readJSONFile[T any](filename string) (T, error) {
 }
 
 func writeJSONFile(filename string, value any) error {
+	dir := filepath.Dir(filename)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	parent := filepath.Dir(dir)
+	if err := syncDirectory(parent); err != nil {
+		return fmt.Errorf("sync metadata directory parent %s: %w", parent, err)
+	}
+	return writeJSONInDirectory(filename, value)
+}
+
+func writeJSONInDirectory(filename string, value any) error {
 	body, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	return atomicWrite(filename, append(body, '\n'), 0600)
+	return atomicWriteInDirectory(filename, append(body, '\n'), 0600)
 }
 
 const atomicWritePrefix = ".writing-"
 
-func atomicWrite(name string, data []byte, mode fs.FileMode) error {
+func atomicWriteInDirectory(name string, data []byte, mode fs.FileMode) error {
 	dir := filepath.Dir(name)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
 	file, err := os.CreateTemp(dir, atomicWritePrefix+"*")
 	if err != nil {
 		return err
@@ -365,22 +377,72 @@ func syncDirectory(path string) error {
 	return errors.Join(syncDirectoryFile(file), file.Close())
 }
 
+func syncDirectoryIfPresent(path string) error {
+	present, err := storeDirectory(path)
+	if err != nil || !present {
+		return err
+	}
+	return syncDirectory(path)
+}
+
+func ensureStoreRoot(ctx context.Context, root string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return fmt.Errorf("create directory %s: %w", path, err)
+	}
+	var directory unix.Stat_t
+	if err := unix.Stat(path, &directory); err != nil {
+		return fmt.Errorf("stat directory %s: %w", path, err)
+	}
+	for dir := path; ; {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		var ancestor unix.Stat_t
+		if err := unix.Stat(parent, &ancestor); err != nil {
+			return fmt.Errorf("stat directory ancestor %s: %w", parent, err)
+		}
+		if ancestor.Dev != directory.Dev {
+			return nil
+		}
+		if err := unix.Faccessat(unix.AT_FDCWD, parent, unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
+			if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EROFS) {
+				return nil
+			}
+			return fmt.Errorf("check directory ancestor %s: %w", parent, err)
+		}
+		if err := syncDirectory(parent); err != nil {
+			return fmt.Errorf("sync store ancestor %s: %w", parent, err)
+		}
+		dir = parent
+	}
+}
+
+const engineLocksDirectory = ".engine-locks"
+
 var (
 	errRepositoryNamespace  = errors.New("create durable repository namespace")
 	errRepositoryParentSync = errors.New("sync repository parent")
 )
 
-func (c Consumer) ensureRepositoryDirectory(ctx context.Context, engine, repo string) error {
-	repoDir := filepath.Join(c.Root, engine, repo)
-	if err := c.createRepositoryDirectory(ctx, engine, repo); err != nil {
-		return fmt.Errorf("%w %s: %w", errRepositoryNamespace, repoDir, err)
+func (c Consumer) ensureRepositoryDirectory(ctx context.Context, engine, repoPath string) error {
+	dir := filepath.Join(c.Root, engine, repoPath)
+	if err := c.createRepositoryDirectory(ctx, engine, repoPath); err != nil {
+		return fmt.Errorf("%w %s: %w", errRepositoryNamespace, dir, err)
 	}
 	return nil
 }
 
-func (c Consumer) createRepositoryDirectory(ctx context.Context, engine, repo string) error {
+func (c Consumer) createRepositoryDirectory(ctx context.Context, engine, repoPath string) error {
 	// Different repositories can share an engine, host, or owner directory.
-	lockDir := filepath.Join(c.Root, "engine-locks")
+	lockDir := filepath.Join(c.Root, engineLocksDirectory)
 	lock, err := lockFile(ctx, filepath.Join(lockDir, "namespace.lock"))
 	if err != nil {
 		return err
@@ -389,7 +451,7 @@ func (c Consumer) createRepositoryDirectory(ctx context.Context, engine, repo st
 
 	parent := c.Root
 	relative := ""
-	for _, component := range append([]string{engine}, strings.Split(repo, "/")...) {
+	for _, component := range append([]string{engine}, strings.Split(repoPath, "/")...) {
 		relative = filepath.Join(relative, component)
 		child := filepath.Join(c.Root, relative)
 		exists, err := storeDirectory(child)
@@ -461,11 +523,14 @@ func lockPath(ctx context.Context, name string, mode int, wait bool) (*os.File, 
 }
 
 func (c Consumer) engineReadLock(ctx context.Context, engine string) (*os.File, error) {
+	if err := ensureStoreRoot(ctx, c.Root); err != nil {
+		return nil, err
+	}
 	return lockPath(ctx, c.engineLockPath(engine), unix.LOCK_SH, true)
 }
 
 func (c Consumer) engineLockPath(engine string) string {
-	return filepath.Join(c.Root, "engine-locks", engine)
+	return filepath.Join(c.Root, engineLocksDirectory, engine)
 }
 
 func awaitLock(ctx context.Context, file *os.File) error {
@@ -525,43 +590,66 @@ func checkoutHash(checkout string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func checkoutOrigin(ctx context.Context, checkout string) (string, error) {
-	body, err := gitCommand(ctx, checkout, "config", "--null", "--get-all", "remote.origin.url").Output()
-	if err != nil {
-		if exitCode(err, 1) {
-			return "", ErrUnlisted
+func checkoutSource(ctx context.Context, checkout string, sources Sources) (Source, error) {
+	effective, err := gitCommand(ctx, checkout, "remote", "get-url", "origin").Output()
+	if err != nil && !exitCode(err, 2) {
+		return Source{}, fmt.Errorf("git effective origin at %q: %w", checkout, err)
+	}
+	configured, err := gitCommand(ctx, checkout, "config", "--null", "--get-all", "remote.origin.url").Output()
+	if err != nil && !exitCode(err, 1) {
+		return Source{}, fmt.Errorf("git configured origin at %q: %w", checkout, err)
+	}
+	firstConfigured, _, _ := strings.Cut(string(configured), "\x00")
+	firstEffective := strings.TrimSuffix(strings.TrimSuffix(string(effective), "\n"), "\r")
+	// Git's fetch URL can point at a cache while the configured URL names the listed repository.
+	var firstOrigin string
+	for _, origin := range []string{firstEffective, firstConfigured} {
+		repo := normalizeOrigin(origin)
+		if repo == "" || repo == firstOrigin {
+			continue
 		}
-		return "", fmt.Errorf("git origin at %q: %w", checkout, err)
+		if firstOrigin == "" {
+			firstOrigin = repo
+		}
+		key := repositoryMatchKey(repo)
+		if i := slices.IndexFunc(sources.Sources, func(source Source) bool {
+			return repositoryMatchKey(source.Repo) == key
+		}); i >= 0 {
+			return sources.Sources[i], nil
+		}
 	}
-	values := strings.Split(string(body), "\x00")
-	if len(values) != 2 || values[0] == "" {
-		return "", ErrUnlisted
+	if firstOrigin != "" {
+		return Source{}, fmt.Errorf("%w: %s", ErrUnlisted, firstOrigin)
 	}
-	origin := values[0]
+	return Source{}, ErrUnlisted
+}
+
+func normalizeOrigin(origin string) string {
 	var host, pathname string
 	if strings.Contains(origin, "://") {
 		locator, err := url.Parse(origin)
 		if err != nil {
-			return "", ErrUnlisted
+			return ""
 		}
 		switch locator.Scheme {
-		case "https", "http", "ssh", "git":
+		case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
 		default:
-			return "", ErrUnlisted
+			return ""
 		}
-		host, pathname = locator.Hostname(), strings.TrimPrefix(locator.EscapedPath(), "/")
+		host, pathname = locator.Hostname(), locator.EscapedPath()
 	} else {
 		host, pathname, _ = strings.Cut(origin, ":")
-		if _, after, ok := strings.Cut(host, "@"); ok {
+		if user, after, ok := strings.Cut(host, "@"); ok {
+			if user == "" || strings.ContainsRune(user, '/') {
+				return ""
+			}
 			host = after
 		}
-		if strings.HasPrefix(pathname, "/") {
-			return "", ErrUnlisted
-		}
 	}
-	repo := strings.ToLower(host) + "/" + strings.TrimSuffix(strings.TrimSuffix(pathname, "/"), ".git")
+	pathname = strings.TrimLeft(pathname, "/")
+	repo := host + "/" + strings.TrimSuffix(strings.TrimSuffix(pathname, "/"), ".git")
 	if !ValidRepo(repo) {
-		return "", ErrUnlisted
+		return ""
 	}
-	return repo, nil
+	return repo
 }

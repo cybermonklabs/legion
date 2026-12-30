@@ -380,5 +380,5 @@ func updateMarksRead(ctx context.Context, dir string, times marksRead) error {
 			previous[repository][bucket] = max(previous[repository][bucket], readAt)
 		}
 	}
-	return writeJSONFile(filename, previous)
+	return writeJSONInDirectory(filename, previous)
 }

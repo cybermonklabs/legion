@@ -910,3 +910,363 @@ func (f repositoryAncestorPublicFixture) assertPublicWarm(t *testing.T, first bo
 	f.assertPublicResult(t, attempt, first)
 	assertPrepareContractSameDir(t, f.dirs[4], repo, "existing repository")
 }
+
+var errRepairDirectorySync = errors.New("injected directory sync fault")
+
+// Not parallel: the directory sync hook is a package global.
+func TestConfiguredStoreParentSync(t *testing.T) {
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	for _, name := range []string{"Fetch", "Sources", "SourcesIntermediateEntry", "SourcesNestedStoreEntry"} {
+		t.Run(name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			engine := prepareContractIdentity(1000)
+			parent := t.TempDir()
+			intermediate := filepath.Join(parent, "configured")
+			root := filepath.Join(parent, "store")
+			if name == "SourcesIntermediateEntry" || name == "SourcesNestedStoreEntry" {
+				lifecycleExists(t, intermediate, false)
+				root = filepath.Join(intermediate, "store")
+			}
+			lifecycleExists(t, root, false)
+			child := root
+			if name == "SourcesIntermediateEntry" {
+				child = intermediate
+			}
+			c := Consumer{Root: root, Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			putConsumerAuditSources(fake, 5, objectTestRepositoryID)
+			probe := observeRepairDirectorySync(t, child, false, false)
+			probe.fail = true
+
+			if name == "Fetch" {
+				fixture := seedObjectTestGeneration(t, fake)
+				prepareFixtureIndex(t, fake, fixture, fixture.entry)
+				store := filepath.Join(root, fixture.engine.Hash)
+				base := filepath.Join(store, objectTestRepo, "bases", fixture.entry.Generation)
+				fetch := func() (Prepared, error) {
+					return c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, fixture.entry.Generation)
+				}
+				got, err := fetch()
+				if got != (Prepared{}) || !errors.Is(err, errRepairDirectorySync) || probe.attempts == 0 || probe.succeeded != 0 {
+					t.Fatalf("Fetch missed configured-store parent sync fault for %s: result=%+v err=%v probe=%+v", child, got, err, probe)
+				}
+				requireRepositoryAncestorDirectory(t, root)
+				lifecycleExists(t, base, false)
+				assertPrepareContractNoReads(t, fake.history(), fixture.entry)
+				probe.fail = false
+				got, err = fetch()
+				want := Prepared{Generation: fixture.entry.Generation, Store: store, DownloadedBytes: fixture.entry.Database.Size}
+				if got != want || err != nil || probe.succeeded == 0 {
+					t.Fatalf("Fetch retry did not sync the visible store and install its base: result=%+v err=%v probe=%+v", got, err, probe)
+				}
+				assertPrepareContractBase(t, base, fixture)
+				return
+			}
+
+			c.CodeGraph = lifecycleCLI(t, fmt.Sprintf(`printf '%%s\n' '{"engine":%s,"hash":%q}'`, engine.manifest, engine.index.Hash))
+			got, err := c.Sources(t.Context(), false)
+			if _, statErr := os.Lstat(filepath.Join(root, "shared.json")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("shared.json must be absent after a configured-store parent sync fault: stat=%v", statErr)
+			}
+			if got.Revision != 0 || len(got.Sources) != 0 || !errors.Is(err, errRepairDirectorySync) || probe.attempts == 0 || probe.succeeded != 0 {
+				t.Fatalf("Sources missed configured-store parent sync fault for %s: result=%+v err=%v probe=%+v", child, got, err, probe)
+			}
+			requireRepositoryAncestorDirectory(t, child)
+			probe.fail = false
+			got, err = c.Sources(t.Context(), false)
+			want := Source{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, DefaultBranch: "main"}
+			if err != nil || got.Revision != 5 || len(got.Sources) != 1 || got.Sources[0] != want || probe.succeeded == 0 {
+				t.Fatalf("Sources retry did not sync the visible directory and publish revision 5: result=%+v err=%v probe=%+v", got, err, probe)
+			}
+			config, err := readJSONFile[sharedConfig](filepath.Join(root, "shared.json"))
+			if err != nil || config.ListRevision != 5 || config.Store != filepath.Join(root, engine.index.Hash) ||
+				len(config.Repositories) != 1 || config.Repositories[0] != want {
+				t.Fatalf("shared.json after retry = %+v, %v, want revision 5 and repository %+v", config, err, want)
+			}
+		})
+	}
+}
+
+// Not parallel: the fixture uses package-global directory sync and install hooks.
+func TestPrepareDiskLowDirectorySync(t *testing.T) {
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	for _, name := range []string{"Ordinary", "ParentSyncFault", "MarkerSyncFault"} {
+		t.Run(name, func(t *testing.T) {
+			f := newRepositoryAncestorPublicFixture(t, true, false)
+			run := func() repositoryAncestorAttempt {
+				start := len(f.storage.history())
+				got, err := f.consumer.Prepare(t.Context(), f.checkout)
+				return repositoryAncestorAttempt{result: got, err: err, requests: f.storage.history()[start:], renames: f.renames}
+			}
+			dir := filepath.Dir(f.marker)
+			lifecycleExists(t, dir, false)
+			if name == "Ordinary" {
+				f.assertPublicResult(t, run(), true)
+				return
+			}
+			child := dir
+			if name == "MarkerSyncFault" {
+				child = f.marker
+			}
+			probe := observeRepairDirectorySync(t, child, false, false)
+			probe.fail = true
+			attempt := run()
+			if name == "ParentSyncFault" {
+				if _, statErr := os.Lstat(f.marker); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("disk-low marker must be absent after a repository parent sync fault: stat=%v", statErr)
+				}
+			}
+			assertPrepareContractNoReads(t, attempt.requests, f.install.entry)
+			if !errors.Is(attempt.err, ErrDiskLow) || !errors.Is(attempt.err, errRepairDirectorySync) ||
+				attempt.result.Generation != "" || attempt.result.Store != "" || attempt.result.DownloadedBytes != 0 ||
+				probe.attempts == 0 || probe.succeeded != 0 {
+				t.Fatalf("Prepare did not report disk-low directory sync fault: result=%+v err=%v probe=%+v", attempt.result, attempt.err, probe)
+			}
+			requireRepositoryAncestorDirectory(t, dir)
+			probe.fail = false
+			f.assertPublicResult(t, run(), false)
+			if probe.succeeded == 0 {
+				t.Fatalf("Prepare retry returned disk-low without recovering sync for %s: probe=%+v", child, probe)
+			}
+		})
+	}
+}
+
+// Not parallel: the fixture uses package-global directory sync and install hooks.
+func TestPrepareDiskLowMarkerClearance(t *testing.T) {
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	t.Run("UnlinkSyncFault", func(t *testing.T) {
+		f := newRepositoryAncestorPublicFixture(t, true, true)
+		got, err := f.consumer.Prepare(t.Context(), f.checkout)
+		f.assertPublicResult(t, repositoryAncestorAttempt{result: got, err: err, requests: f.storage.history(), renames: f.renames}, true)
+		f.storage.putJSON(f.indexName, Index{Engine: f.install.engine, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{}})
+		probe := observeRepairDirectorySync(t, f.marker, true, false)
+		probe.fail = true
+		got, err = f.consumer.Prepare(t.Context(), f.checkout)
+		lifecycleExists(t, f.marker, false)
+		if !errors.Is(err, ErrBaseMissing) || !errors.Is(err, errRepairDirectorySync) ||
+			got.Generation != "" || got.Store != "" || got.DownloadedBytes != 0 || probe.attempts == 0 || probe.succeeded != 0 {
+			t.Fatalf("Prepare did not report disk-low marker unlink sync fault with ErrBaseMissing: result=%+v err=%v probe=%+v", got, err, probe)
+		}
+		probe.fail = false
+		got, err = f.consumer.Prepare(t.Context(), f.checkout)
+		lifecycleExists(t, f.marker, false)
+		if !errors.Is(err, ErrBaseMissing) || errors.Is(err, errRepairDirectorySync) ||
+			got.Generation != "" || got.Store != "" || got.DownloadedBytes != 0 || probe.succeeded == 0 {
+			t.Fatalf("Prepare retry did not sync the disk-low marker removal: result=%+v err=%v probe=%+v", got, err, probe)
+		}
+	})
+	t.Run("DirectoryAtMarkerPath", func(t *testing.T) {
+		f := newRepositoryAncestorPublicFixture(t, true, true)
+		retained := filepath.Join(f.marker, "retained")
+		lifecycleWrite(t, retained, "fixture")
+		f.storage.putJSON(f.indexName, Index{Engine: f.install.engine, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{}})
+		got, err := f.consumer.Prepare(t.Context(), f.checkout)
+		var pathErr *os.PathError
+		if !errors.Is(err, ErrBaseMissing) || !errors.As(err, &pathErr) || pathErr.Path != f.marker ||
+			got.Generation != "" || got.Store != "" || got.DownloadedBytes != 0 {
+			t.Fatalf("Prepare did not report disk-low marker removal fault with ErrBaseMissing: result=%+v err=%v", got, err)
+		}
+		if body, err := os.ReadFile(retained); err != nil || string(body) != "fixture" {
+			t.Fatalf("Prepare changed the directory at the marker path: retained=%q err=%v", body, err)
+		}
+	})
+	t.Run("AbsentMarker", func(t *testing.T) {
+		f := newRepositoryAncestorPublicFixture(t, true, true)
+		f.storage.putJSON(f.indexName, Index{Engine: f.install.engine, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{}})
+		lifecycleExists(t, filepath.Dir(f.marker), false)
+		got, err := f.consumer.Prepare(t.Context(), f.checkout)
+		var pathErr *os.PathError
+		if !errors.Is(err, ErrBaseMissing) || errors.As(err, &pathErr) || got.Generation != "" {
+			t.Fatalf("Prepare with no disk-low marker = %+v, %v, want ErrBaseMissing", got, err)
+		}
+	})
+}
+
+// Not parallel: the install, directory sync and region fixtures change package or process state.
+func TestNamedFetchStopsOnLocalSyncFault(t *testing.T) {
+	const mirrorBucket = "example-bases-mirror"
+	useUnknownTestRegion(t)
+	for _, name := range []string{"AfterRename", "StagingParentAfterRename", "ReuseInstalled", "RemoteFallback"} {
+		t.Run(name, func(t *testing.T) {
+			primary, objects := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, primary, mirrorBucket)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			first, second := seedObjectTestGeneration(t, primary), seedObjectTestGeneration(t, mirror)
+			prepareFixtureIndex(t, primary, first, first.entry)
+			prepareFixtureIndex(t, mirror, second, second.entry)
+			putConsumerAuditSources(primary, 1, objectTestRepositoryID)
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture-a": objectTestBucket, "fixture-b": mirrorBucket}}
+			store := filepath.Join(c.Root, first.engine.Hash)
+			base := filepath.Join(store, objectTestRepo, "bases", first.entry.Generation)
+			wantReuse := Prepared{Generation: first.entry.Generation, Store: store}
+			wantInstall := wantReuse
+			wantInstall.DownloadedBytes = first.entry.Database.Size
+			fetch := func() (Prepared, error) {
+				return c.Fetch(t.Context(), objectTestRepo, first.engine.Hash, first.entry.Generation)
+			}
+
+			if name == "RemoteFallback" {
+				route := primary.handleRequest
+				var denied atomic.Int32
+				primary.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method == http.MethodGet && r.URL.Query().Get("alt") == "media" &&
+						r.URL.Path == "/storage/v1/b/"+objectTestBucket+"/o/"+first.entry.Manifest.Object {
+						denied.Add(1)
+						storageTestHTTPError(w, http.StatusForbidden, "fixture primary manifest unavailable")
+						return true
+					}
+					return route(w, r)
+				}
+				got, err := fetch()
+				if err != nil || got != wantInstall || denied.Load() != 1 {
+					t.Fatalf("Fetch did not fall back after primary manifest refusal: result=%+v err=%v refusals=%d", got, err, denied.Load())
+				}
+				assertCapacityDownloads(t, mirror.history(), second.entry)
+				if supplier, err := os.ReadFile(filepath.Join(base, "source-bucket")); err != nil || string(supplier) != mirrorBucket+"\n" {
+					t.Fatalf("fallback installed from %q, want %s: %v", supplier, mirrorBucket, err)
+				}
+				return
+			}
+
+			if name == "ReuseInstalled" {
+				got, err := fetch()
+				if got != wantInstall || err != nil {
+					t.Fatalf("initial Fetch = %+v, %v, want primary install %+v", got, err, wantInstall)
+				}
+				assertPrepareContractBase(t, base, first)
+			} else {
+				lifecycleExists(t, base, false)
+			}
+			startPrimary, startMirror := len(primary.history()), len(mirror.history())
+			var probe *directorySyncProbe
+			var stagingParent string
+			if name == "StagingParentAfterRename" {
+				previous := installBoundary
+				t.Cleanup(func() { installBoundary = previous })
+				installBoundary = func(staging, target string, renamed bool) {
+					if renamed && target == base {
+						lifecycleExists(t, staging, false)
+						stagingParent = filepath.Dir(staging)
+					}
+				}
+				probe = observeRepairSync(t, func(path string) bool { return path == stagingParent }, true)
+			} else {
+				probe = observeRepairDirectorySync(t, base, false, true)
+			}
+			probe.fail = true
+			got, err := fetch()
+			if name == "StagingParentAfterRename" && stagingParent == "" {
+				t.Fatal("Fetch did not reach the completed install rename")
+			}
+			assertPrepareContractBase(t, base, first)
+			primaryRequests, mirrorRequests := primary.history()[startPrimary:], mirror.history()[startMirror:]
+			if repositoryAncestorMediaReads(primaryRequests, objectTestIndexName()) == 0 ||
+				repositoryAncestorMediaReads(mirrorRequests, objectTestIndexName()) == 0 {
+				t.Fatal("Fetch did not pre-read both regional indexes")
+			}
+			if name != "ReuseInstalled" {
+				assertCapacityDownloads(t, primaryRequests, first.entry)
+			} else {
+				assertPrepareContractNoReads(t, primaryRequests, first.entry)
+			}
+			assertPrepareContractNoReads(t, mirrorRequests, second.entry)
+			if got != (Prepared{}) || !errors.Is(err, errRepairDirectorySync) || probe.attempts != 1 || probe.succeeded != 0 {
+				t.Errorf("Fetch continued after local directory sync fault: result=%+v err=%v probe=%+v, want one fault and no in-call resync", got, err, probe)
+			}
+
+			probe.succeeded = 0
+			startPrimary, startMirror = len(primary.history()), len(mirror.history())
+			got, err = fetch()
+			if got != wantReuse || err != nil {
+				t.Fatalf("independent Fetch did not reuse the base: result=%+v err=%v probe=%+v", got, err, probe)
+			}
+			if probe.succeeded == 0 {
+				if name != "StagingParentAfterRename" {
+					t.Fatalf("independent Fetch did not resync the installed base: probe=%+v", probe)
+				}
+				if _, statErr := os.Lstat(stagingParent); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("independent Fetch did not sync the staging rename parent %s: probe=%+v stat=%v", stagingParent, probe, statErr)
+				}
+			}
+			assertPrepareContractNoReads(t, primary.history()[startPrimary:], first.entry)
+			assertPrepareContractNoReads(t, mirror.history()[startMirror:], second.entry)
+		})
+	}
+}
+
+func TestFetchRepositoryNameDoesNotCollideWithNamespaceLock(t *testing.T) {
+	const collidingRepo = "engine-locks/namespace.lock/widget"
+	for _, tc := range []struct {
+		name  string
+		repos []string
+	}{
+		{"OrdinaryRepository", []string{objectTestRepo}},
+		{"OrdinaryFirst", []string{objectTestRepo, collidingRepo}},
+		{"CollidingFirst", []string{collidingRepo, objectTestRepo}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			engine := prepareContractIdentity(1000).index
+			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket}}
+			repositories := []Source{
+				{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, DefaultBranch: "main"},
+				{Repo: collidingRepo, RepositoryID: objectTestRepositoryID + 1, DefaultBranch: "main"},
+			}
+			fake.putJSON(SourcesObjectName, Sources{Revision: 1, Sources: repositories})
+			for _, source := range repositories {
+				index, err := IndexObjectName(source.Repo, source.RepositoryID, engine.Hash)
+				if err != nil {
+					t.Fatalf("invalid fixture repository %s: %v", source.Repo, err)
+				}
+				fake.putJSON(index, Index{Engine: engine, Entries: []Entry{}, Withdrawn: []string{objectTestGeneration}, Retired: []RetiredEntry{}})
+			}
+			for _, repo := range tc.repos {
+				got, err := c.Fetch(t.Context(), repo, engine.Hash, objectTestGeneration)
+				repoDir := filepath.Join(c.Root, engine.Hash, repo)
+				info, statErr := os.Lstat(filepath.Join(repoDir, "withdrawn", objectTestGeneration))
+				var pathErr *os.PathError
+				if got != (Prepared{}) || !errors.Is(err, ErrBaseMissing) || errors.As(err, &pathErr) ||
+					statErr != nil || !info.Mode().IsRegular() {
+					t.Fatalf("Fetch %s could not record the indexed withdrawal: result=%+v err=%v tombstone=%v stat=%v", repo, got, err, info, statErr)
+				}
+			}
+		})
+	}
+}
+
+func observeRepairDirectorySync(t *testing.T, child string, removed, once bool) *directorySyncProbe {
+	t.Helper()
+	return observeRepairSync(t, func(path string) bool {
+		if path != filepath.Dir(child) {
+			return false
+		}
+		_, err := os.Lstat(child)
+		if removed {
+			return errors.Is(err, os.ErrNotExist)
+		}
+		return err == nil
+	}, once)
+}
+
+func observeRepairSync(t *testing.T, matches func(string) bool, once bool) *directorySyncProbe {
+	t.Helper()
+	probe := &directorySyncProbe{}
+	previous := directorySyncForTest
+	t.Cleanup(func() { directorySyncForTest = previous })
+	directorySyncForTest = func(dir *os.File) error {
+		if !matches(dir.Name()) {
+			return dir.Sync()
+		}
+		probe.attempts++
+		if probe.fail {
+			probe.fail = !once
+			return errRepairDirectorySync
+		}
+		if err := dir.Sync(); err != nil {
+			return err
+		}
+		probe.succeeded++
+		return nil
+	}
+	return probe
+}

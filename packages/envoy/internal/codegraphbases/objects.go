@@ -275,10 +275,11 @@ func validateSources(list Sources) error {
 		if _, err := RepositoryObjectPrefix("", source.Repo, source.RepositoryID); err != nil {
 			return err
 		}
-		if source.DefaultBranch == "" || seen[source.Repo] || ids[source.RepositoryID] {
+		key := repositoryMatchKey(source.Repo)
+		if source.DefaultBranch == "" || seen[key] || ids[source.RepositoryID] {
 			return fmt.Errorf("invalid or duplicate source %s/%d", source.Repo, source.RepositoryID)
 		}
-		seen[source.Repo] = true
+		seen[key] = true
 		ids[source.RepositoryID] = true
 	}
 	return nil

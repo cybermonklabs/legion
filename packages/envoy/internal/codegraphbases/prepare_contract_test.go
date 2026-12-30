@@ -24,6 +24,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, repositoryID int64, engine, regionalBucket string, best, local candidate, initial *os.File) (Prepared, bool, error) {
+	lock := prepareRepoLock{file: initial}
+	defer func() {
+		if lock.file != initial {
+			lock.release()
+		}
+	}()
+	return c.tryRemoteLocked(ctx, checkout, repo, repositoryID, engine, regionalBucket, best, local, &lock)
+}
+
 type prepareContractRevision struct {
 	commit string
 	tree   string
