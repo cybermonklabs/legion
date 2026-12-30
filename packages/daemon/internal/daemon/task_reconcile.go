@@ -2089,7 +2089,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 }
 
 func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	if !snapshot.Open || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot) {
+	if !snapshot.Open || snapshot.Plan == nil || taskMergerRuns(snapshot) {
 		return nil
 	}
 	for _, pull := range snapshot.PullRequests {
@@ -2113,10 +2113,9 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	return nil
 }
 
-func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot) bool {
+func taskMergerRuns(snapshot dispatch.WorkflowSnapshot) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
-		role := claim.Role(attempt.Definition.Role)
-		return attempt.Current && attempt.Report == nil && len(attempt.Launches) > 0 && (role == claim.RoleMerger || role == claim.RoleRetro)
+		return attempt.Current && attempt.Report == nil && len(attempt.Launches) > 0 && attempt.Definition.Role == string(claim.RoleMerger)
 	})
 }
 

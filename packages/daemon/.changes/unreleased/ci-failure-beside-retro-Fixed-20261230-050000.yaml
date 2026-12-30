@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The daemon tells the implementer, tester or reviewer of a failed CI job while the retro of the
+  same work runs. It told nobody until the retro had reported. A running merger still handles the
+  failure itself.
+time: 2026-12-30T05:00:00Z
+custom:
+  Issue: ci-failure-beside-retro

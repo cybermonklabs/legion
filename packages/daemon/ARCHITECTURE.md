@@ -211,7 +211,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The daemon takes a check's state from the check sets that Dispatch publishes in the issue's workflow snapshot.
   It reads neither Dispatch's verification results nor GitHub's CI for one.
-  When a published check says that its CI job failed at the head of an open pull request, the daemon tells one worker, once for that check and head, across restarts too: the first of the implementer, tester and reviewer that holds a task.
+  When a published check says that its CI job failed at the head of an open pull request, the daemon tells one worker, once for that check and head, across restarts too: the first of the implementer, tester and reviewer that holds a task, except while a merger runs, which handles the failure itself.
 
 - At merge, Dispatch checks standing evidence for every named test and review and an independent pass for each included implementation task, except in the architect-only experiment.
   The merger works on the assigned pull request at its recorded head under the repository's rules.
