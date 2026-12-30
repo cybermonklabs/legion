@@ -425,6 +425,10 @@ func (cursor *roomCursor) heldInDocument() int64 {
 	return cursor.through
 }
 
+func (cursor *roomCursor) lacksPublish() bool {
+	return cursor != nil && cursor.heldInDocument() < cursor.heldThrough()
+}
+
 func (cursor *roomCursor) countsBelow(version int64) bool {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()

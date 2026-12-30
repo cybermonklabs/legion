@@ -1291,7 +1291,7 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 }
 
 func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
-	text, err := s.renderedRead(ctx, artifactID, func(tree *pmdoc.Node) (renderedDocument, error) {
+	text, err := s.renderedRead(ctx, artifactID, readRendered, func(tree *pmdoc.Node) (renderedDocument, error) {
 		markdown, err := documentMarkdown(tree)
 		return renderedDocument{markdown: markdown}, err
 	})
@@ -1301,9 +1301,9 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 	return text.markdown, nil
 }
 
-func (s *Service) renderedRead(ctx context.Context, artifactID string, render func(*pmdoc.Node) (renderedDocument, error)) (*renderedDocument, error) {
+func (s *Service) renderedRead(ctx context.Context, artifactID string, mode documentReadMode, render func(*pmdoc.Node) (renderedDocument, error)) (*renderedDocument, error) {
 	return underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (*renderedDocument, error) {
-		read, tree, err := s.readDocument(ctx, artifactID)
+		read, tree, err := s.readDocumentMode(ctx, artifactID, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -1339,7 +1339,7 @@ func (s *Service) latestText(ctx context.Context, artifactID string, withToken b
 	if err != nil || served {
 		return stored, token, err
 	}
-	text, err := s.renderedRead(ctx, artifactID, func(tree *pmdoc.Node) (rendered renderedDocument, err error) {
+	text, err := s.renderedRead(ctx, artifactID, readCommitted, func(tree *pmdoc.Node) (rendered renderedDocument, err error) {
 		if withToken {
 			rendered.markdown, rendered.token, err = renderTokenTree(tree)
 		} else {
@@ -1359,6 +1359,7 @@ const (
 	readTreeOnly documentReadMode = iota
 	readRendered
 	readRenderedWithAsks
+	readCommitted
 )
 
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
@@ -1401,7 +1402,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if live == nil {
 		return nil, nil, false, nil
 	}
-	if !s.roomHoldsHead(live, stored) {
+	if !s.roomHoldsHead(live, stored) || mode == readCommitted && s.cursorOf(live).lacksPublish() {
 		tree, err := s.treeBehindHead(ctx, artifactID, live)
 		return nil, tree, true, err
 	}
@@ -1468,7 +1469,7 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 }
 
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
-	text, err := s.renderedRead(ctx, artifactID, renderDocumentTree)
+	text, err := s.renderedRead(ctx, artifactID, readRendered, renderDocumentTree)
 	if text == nil {
 		return "", nil, err
 	}
@@ -1476,7 +1477,7 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 }
 
 func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
-	text, err := s.renderedRead(ctx, artifactID, renderDocumentTree)
+	text, err := s.renderedRead(ctx, artifactID, readRendered, renderDocumentTree)
 	if text == nil {
 		return "", nil, false, err
 	}
@@ -1495,7 +1496,7 @@ func artifactBlockOffsets(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
 }
 
 func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error) {
-	text, err := s.renderedRead(ctx, artifactID, func(tree *pmdoc.Node) (renderedDocument, error) {
+	text, err := s.renderedRead(ctx, artifactID, readRendered, func(tree *pmdoc.Node) (renderedDocument, error) {
 		rendered, err := renderDocumentTree(tree)
 		if err == nil {
 			err = rendered.tokenErr
