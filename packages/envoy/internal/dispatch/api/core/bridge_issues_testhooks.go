@@ -349,6 +349,14 @@ type PersonRuleForTest = PersonRule
 
 const PlainReadWorkMemForTest = plainReadWorkMem
 
+func PlanMarkdownProjectionMarkdownForTest(v *planMarkdownProjection) string { return v.Markdown }
+
+func PlanMarkdownProjectionMarkdownOfForTest(v planMarkdownProjection) string { return v.Markdown }
+
+var PlanPieceOpeningsForTest = PlanPieceOpenings
+
+var PlanProjectionsForForTest = PlanProjectionsFor
+
 const PrioritiesLiveAtCutTermForTest = PrioritiesLiveAtCutTerm
 
 var PriorityBacklogStatusesForTest = PriorityBacklogStatuses
@@ -379,6 +387,8 @@ type RelatedMatchesFieldsForTest struct {
 }
 
 var RelatedTermCountsSQLForTest = relatedTermCountsSQL
+
+var RenderVisiblePlanMarkdownForTest = renderVisiblePlanMarkdown
 
 const RepoLabelPrefixForTest = repoLabelPrefix
 
@@ -427,6 +437,8 @@ var RouteRosterReachForTest = RouteRoster.Reach
 func RouteRosterReasonForTest(v *RouteRoster) string { return v.Reason }
 
 const RouteRosterTimeoutForTest = RouteRosterTimeout
+
+type SavedPlanOpeningForTest = savedPlanOpening
 
 var ScanIssueRowForTest = ScanIssueRow
 

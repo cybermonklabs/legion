@@ -11,10 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query treeQuery) {
-	answer, err := issuePlanPage(r, source, key, query)
+func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, q store.Queryer, source *issuetree.StoreSource, query treeQuery) {
+	answer, err := s.issuePlanPage(r, q, source, key, query)
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
 		refusal := core.Errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
 		refusal.RetryAfter = core.BlockIndexOwedRetryAfter
@@ -27,7 +28,7 @@ func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key stri
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query treeQuery) (displaymodel.IssueTreeRead, error) {
+func (s *server) issuePlanPage(r *http.Request, q store.Queryer, source *issuetree.StoreSource, key string, query treeQuery) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	plan, err := source.Plan(ctx)
 	if err != nil {
@@ -47,6 +48,9 @@ func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, q
 	}
 	end := min(start+issuetree.MaxChildren, len(plan.Nodes))
 	if err := source.PlanWords(ctx, plan.Nodes[start:end]); err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	if err := s.concealTreePlanReferences(ctx, q, plan.Nodes[start:end]); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
 	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}

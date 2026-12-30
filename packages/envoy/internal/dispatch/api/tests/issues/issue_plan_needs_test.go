@@ -3,9 +3,15 @@
 package issues_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -15,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -372,4 +379,234 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", path, waiter.Issue.Key, body)
 		}
 	})
+}
+
+type planNeedMembers struct {
+	Tasks           json.RawMessage `json:"tasks"`
+	Items           json.RawMessage `json:"items"`
+	Nodes           json.RawMessage `json:"nodes"`
+	Node            json.RawMessage `json:"node"`
+	Edges           json.RawMessage `json:"edges"`
+	Targets         json.RawMessage `json:"targets"`
+	Decisions       json.RawMessage `json:"decisions"`
+	Entries         json.RawMessage `json:"entries"`
+	Candidates      json.RawMessage `json:"candidates"`
+	Markdown        json.RawMessage `json:"markdown"`
+	BlockerEvidence struct {
+		Plans json.RawMessage `json:"plans"`
+	} `json:"blocker_evidence"`
+}
+
+func TestPlanReadsLeaveOutANeededIssueTheReaderCannotSee(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	counter := &testserver.RoundTrips{}
+	tour := testserver.NewRouteTourTracing(t, counter)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	hidden, seen := testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work")
+	waiter, shortened := testserver.NewDependencyPlanIssue(t, tour, "join", "alone"), tour.Issue(t)
+	hiddenNeed, seenNeed := hidden.Need("work"), seen.Need("work")
+	apitest.WantStatus(t, "select the plan that waits on both issues", tour.Serve(waiter.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("join", hiddenNeed, seenNeed), apitest.GraphTask("alone", hiddenNeed))), http.StatusOK)
+
+	task := func(id, body string, needs ...string) string {
+		return ":::plan_task{#" + id + " needs=\"" + strings.Join(needs, " ") + "\" role=\"implementer\"}\n" + body + "\n:::\n"
+	}
+	plan := testserver.CreateIssueDocument(t, tour.Handler, waiter.Issue.Key, "plan.md", strings.Join([]string{
+		task("join", "Join both inputs.", hiddenNeed, seenNeed),
+		task("alone", "Take one input.", hiddenNeed),
+		":::plan_task{#delegated issue=\"dispatch://" + hidden.Issue.Key + "\"}\nHand the work over.\n:::\n",
+		"> " + strings.ReplaceAll(strings.TrimSpace(task("quoted", "Quote both inputs.", hiddenNeed, seenNeed)), "\n", "\n> ") + "\n",
+		"::::callout{#around kind=\"note\" title=\"Around\"}\nRead this first.\n\n" + task("nested", "Nest both inputs.", hiddenNeed, seenNeed) + "::::\n",
+		"::::decision{#choice}\nKeep the order.\n\n" + task("decided", "Decide on both inputs.", hiddenNeed, seenNeed) + "::::\n",
+		task("deadbeef01", "Take the first of a pair.", hiddenNeed, seenNeed),
+		task("deadbeef02", "Take the second of a pair.", hiddenNeed, seenNeed),
+	}, "\n"))
+	testserver.CreateIssueDocument(t, tour.Handler, waiter.Issue.Key, "notes.md", task("noted", "Note both inputs.", hiddenNeed, seenNeed))
+	testserver.SettleServed(t, tour.Served)
+	notes := testserver.CreateIssueDocument(t, tour.Handler, waiter.Issue.Key, "notes.md", task("noted", "Note both inputs again.", hiddenNeed, seenNeed))
+	many := []string{hiddenNeed}
+	for n := range 20 {
+		many = append(many, fmt.Sprintf("dispatch://%s/tasks/default/step-%02d", seen.Issue.Key, n))
+	}
+	cut := testserver.CreateIssueDocument(t, tour.Handler, shortened.Key, "plan.md",
+		task("cut-in-its-opening", "Take each input.", many...)+"\n"+
+			task("cut-in-its-body", strings.Repeat("Carry the inputs over. ", 40)+"Stop.", hiddenNeed, seenNeed))
+	testserver.SettleServed(t, tour.Served)
+	apitest.SeedExec(t, tour.Database, "delete the recorded texts of the plan whose excerpts are cut",
+		`delete from document_block_texts where artifact_id = $1`, cut.ID)
+
+	issue := "/issues/" + waiter.Issue.Key
+	for _, id := range []string{"join", "quoted", "around"} {
+		apitest.WantStatus(t, "propose "+id, apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1"+issue+"/nodes/"+
+			url.PathEscape(apitest.QmArtifactRefKey(t, tour.Database, plan.ID)+"#"+id)+"/state", map[string]any{"state": "proposed"}, "alice"), http.StatusOK)
+	}
+	testserver.SettleServed(t, tour.Served)
+	block := func(id string) string { return "dispatch://" + waiter.Issue.Key + "/artifact/plan-md#b-" + id }
+	targets := func(references ...string) string {
+		return "/reference-targets?" + url.Values{"ref": references}.Encode()
+	}
+	node := func(reference string) string { return "/api/v1/references?view=node&to=" + url.QueryEscape(reference) }
+	paths := map[string]struct {
+		path       string
+		sightReads int
+	}{
+		"blocker evidence":                {"/api/v2" + issue + "?exclude=artifacts&include=blocker_evidence", 1},
+		"v1 steps":                        {"/api/v1" + issue + "/steps", 1},
+		"v2 step tasks":                   {"/api/v2" + issue + "/step-tasks", 1},
+		"tree":                            {"/api/v2" + issue + "/tree", 1},
+		"tree branch of a document":       {"/api/v2" + issue + "/tree?branch=" + url.QueryEscape(apitest.QmArtifactRefKey(t, tour.Database, notes.ID)), 1},
+		"plan view of the tree":           {"/api/v2" + issue + "/tree?view=plan", 1},
+		"plan view of cut excerpts":       {"/api/v2/issues/" + shortened.Key + "/tree?view=plan", 1},
+		"v1 reference targets":            {"/api/v1" + targets(block("join"), block("quoted"), block("around")), 1},
+		"v2 reference targets":            {"/api/v2" + targets(block("join"), block("quoted"), block("around")), 1},
+		"pinned reference target":         {"/api/v1" + targets(block("quoted")+"@v1"), 2},
+		"v1 references":                   {"/api/v1/references?to=" + url.QueryEscape(seenNeed), 1},
+		"v2 references":                   {"/api/v2/references?to=" + url.QueryEscape(seenNeed), 1},
+		"node of a task":                  {node(block("join")), 1},
+		"node of a quoted task":           {node(block("quoted")), 1},
+		"node of a pinned task":           {node(block("quoted") + "@v1"), 1},
+		"proposed nodes":                  {"/api/v1" + issue + "/proposed", 1},
+		"v1 decisions":                    {"/api/v1" + issue + "/decisions", 1},
+		"v2 decisions":                    {"/api/v2" + issue + "/decisions", 1},
+		"v1 version with task identities": {"/api/v1/artifacts/" + notes.ID + "/versions/2?blocks=true&task-identities=true", 1},
+		"v2 version with task identities": {"/api/v2/artifacts/" + notes.ID + "/versions/2?include=blocks&task-identities=true", 1},
+		"v1 node of a shared id":          {node(block("deadbeef")), 1},
+		"v2 references of a shared id":    {"/api/v2/references?to=" + url.QueryEscape(block("deadbeef")), 1},
+	}
+	read := func(t *testing.T, path, login, trees string) (body string, sightReads int) {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, login)
+		request.Header.Set("Dispatch-Trees", trees)
+		counter.Take()
+		response := httptest.NewRecorder()
+		tour.Handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
+		trips, batched := counter.TakeBatched()
+		for _, statement := range append(trips, batched...) {
+			if strings.Contains(statement, "with ordinality k(key, ordinality)") {
+				sightReads++
+			}
+		}
+		t.Logf("GET %s as %s took %d round trips", path, login, len(trips))
+		status := http.StatusOK
+		if strings.HasSuffix(path, "b-deadbeef") {
+			status = http.StatusConflict
+		}
+		return apitest.WantStatus(t, "GET "+path+" as "+login, response, status).Body.String(), sightReads
+	}
+	members := func(t *testing.T, body string) string {
+		t.Helper()
+		var answer planNeedMembers
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatal(err)
+		}
+		return string(answer.Tasks) + string(answer.Items) + string(answer.Nodes) + string(answer.BlockerEvidence.Plans) +
+			string(answer.Node) + string(answer.Edges) + string(answer.Targets) +
+			string(answer.Decisions) + string(answer.Entries) + string(answer.Candidates) + string(answer.Markdown)
+	}
+	openingOfTheCut := regexp.MustCompile(`:::plan_task\{#cut-in-its-opening [^{}]*?( *)",`)
+	withoutTheHidden := func(members string) string {
+		members = openingOfTheCut.ReplaceAllStringFunc(members, func(opening string) string {
+			end := openingOfTheCut.FindStringSubmatch(opening)[1] + `",`
+			return strings.TrimSuffix(opening, end) + `\"}` + end
+		})
+		return strings.NewReplacer(
+			` needs=\"`+hiddenNeed+`\"`, "", ` issue=\"dispatch://`+hidden.Issue.Key+`\"`, "", hiddenNeed+" ", "",
+			`"`+hiddenNeed+`",`, "", `"`+hiddenNeed+`"`, "",
+		).Replace(members)
+	}
+	type answers struct{ alice, bob string }
+	before := make(map[string]answers, len(paths))
+	for name, of := range paths {
+		alice, _ := read(t, of.path, "alice", "0")
+		bob, _ := read(t, of.path, "bob", "0")
+		if !namesIssue(members(t, bob), hidden.Issue.Key) {
+			t.Fatalf("GET %s as bob, who still sees %s, does not name it: %s", of.path, hidden.Issue.Key, bob)
+		}
+		before[name] = answers{alice, bob}
+	}
+	for _, name := range []string{"tree", "plan view of the tree"} {
+		if delegated := ` issue=\"dispatch://` + hidden.Issue.Key + `\"`; !strings.Contains(members(t, before[name].bob), delegated) {
+			t.Fatalf("GET %s as bob, who still sees %s, does not hold%s: %s", paths[name].path, hidden.Issue.Key, delegated, before[name].bob)
+		}
+	}
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
+	for name, of := range paths {
+		t.Run(name, func(t *testing.T) {
+			if alice, _ := read(t, of.path, "alice", "0"); alice != before[name].alice {
+				t.Errorf("GET %s as alice, who sees %s, changed from\n%s\nto\n%s", of.path, hidden.Issue.Key, before[name].alice, alice)
+			}
+			bob, sightReads := read(t, of.path, "bob", "0")
+			if namesIssue(bob, hidden.Issue.Key) {
+				t.Errorf("GET %s as bob, who cannot see %s, names it: %s", of.path, hidden.Issue.Key, bob)
+			}
+			if got, want := members(t, bob), withoutTheHidden(members(t, before[name].bob)); got != want {
+				t.Errorf("GET %s as bob, who cannot see %s, answers\n%s\nwant\n%s", of.path, hidden.Issue.Key, got, want)
+			}
+			if sightReads != of.sightReads {
+				t.Errorf("GET %s as bob read which issues he sees %d times, want %d", of.path, sightReads, of.sightReads)
+			}
+			if drawn, _ := read(t, of.path, "bob", "1"); namesIssue(drawn, hidden.Issue.Key) {
+				t.Errorf("GET %s with its trees as bob, who cannot see %s, names it: %s", of.path, hidden.Issue.Key, drawn)
+			}
+		})
+	}
+}
+
+func TestAPlanTaskCutAnywhereLosesItsHiddenNeed(t *testing.T) {
+	t.Parallel()
+	const (
+		hidden, seen = "dispatch://QZX-17/artifact/plan-md#b-inlet", "dispatch://BRK-1/artifact/plan-md#b-outlet"
+		body         = "\nJoin both inputs.\n:::"
+	)
+	for _, opening := range []string{
+		`:::plan_task{#join needs="` + hidden + " " + seen + `" size="M" issue="dispatch://QZX-17" role="implementer"}`,
+		`:::plan_task{#join needs="` + seen + " " + hidden + `" size="M" issue="dispatch://QZX-17" role="implementer"}`,
+		`:::plan_task{#join issue="dispatch://QZX-17" needs="` + seen + " " + hidden + `"}`,
+	} {
+		whole := opening + body
+		for end := range len(whole) + 1 {
+			for _, piece := range []string{whole[:end], whole[:end] + "…"} {
+				openings, _, err := core.PlanPieceOpeningsForTest(piece, nil)
+				if err != nil {
+					t.Fatalf("read the plan task %q: %v", piece, err)
+				}
+				shown := core.PlanMarkdownProjectionMarkdownOfForTest(core.RenderVisiblePlanMarkdownForTest(piece, openings, map[string]bool{"BRK-1": true}))
+				if strings.ContainsAny(shown, "QZX") || strings.Contains(shown, "17") || strings.Contains(shown, "inlet") {
+					t.Errorf("the plan task %q shows a reader who cannot see QZX-17 %q", piece, shown)
+				}
+				if strings.Contains(piece, seen) && !strings.Contains(shown, seen) {
+					t.Errorf("the plan task %q shows a reader who sees BRK-1 %q, want its need %s", piece, shown, seen)
+				}
+			}
+		}
+	}
+}
+
+func TestACutPlanTaskThatNamesNoWholeIssueLosesItsLastNeed(t *testing.T) {
+	t.Parallel()
+	for piece, want := range map[string]string{
+		`:::plan_task{#join needs="dispatch://QZX-`:                     `:::plan_task{#join}`,
+		`:::plan_task{#join needs="dispatch://QZX-17`:                   `:::plan_task{#join}`,
+		`:::plan_task{#join issue="dispatch://QZ…`:                      `:::plan_task{#join}…`,
+		`:::plan_task{#join needs="dispatch://QZX-17/spec#b-a"} Join`:   `:::plan_task{}`,
+		`:::plan_task{#join needs="a" needs="dispatch://QZX-17/spec`:    `:::plan_task{}`,
+		"Write :::plan_task{ before the id":                             "Write :::plan_task{ before the id",
+		`:::plan_task{#join needs="first second`:                        `:::plan_task{#join needs="first"}`,
+		`:::plan_task{#join role="implementer" needs="first second"} …`: `:::plan_task{#join role="implementer" needs="first second"} …`,
+	} {
+		projections, err := core.PlanProjectionsForForTest(t.Context(), nil, model.Viewer{}, []string{piece}, func(piece string, _ []string) ([]core.SavedPlanOpeningForTest, []string, error) {
+			openings, _, err := core.PlanPieceOpeningsForTest(piece, nil)
+			return openings, nil, err
+		})
+		if err != nil {
+			t.Fatalf("read the plan task %q: %v", piece, err)
+		}
+		shown := piece
+		if len(projections) != 0 {
+			shown = core.PlanMarkdownProjectionMarkdownForTest(&projections[0])
+		}
+		if shown != want {
+			t.Errorf("the plan task %q shows a reader who sees no issue %q, want %q", piece, shown, want)
+		}
+	}
 }

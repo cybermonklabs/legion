@@ -8,10 +8,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,6 +90,72 @@ func TestAHitsBodyIsThePassageSearchMatched(t *testing.T) {
 	}
 	if want := string([]rune(markdown)[7000-150:]); !strings.HasPrefix(want, body) {
 		t.Errorf("the block hit's body does not start 150 characters before the block: %q", body)
+	}
+}
+
+func TestAPassageOfAPlanLeavesOutItsHiddenNeeds(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
+	seen := rig.Issue(t, apitest.BrokerTestProject, "Second producer", nil)
+	consumer := rig.Issue(t, apitest.BrokerTestProject, "Assembly plan", nil)
+	testserver.CreateIssueDocument(t, rig.Handler, hidden, "plan.md", ":::plan_task{#hidden-input role=\"implementer\"}\nPrepare the first input.\n:::\n")
+	testserver.CreateIssueDocument(t, rig.Handler, seen, "plan.md", ":::plan_task{#seen-input role=\"implementer\"}\nPrepare the second input.\n:::\n")
+	hiddenNeed, seenNeed := "dispatch://"+hidden+"/artifact/plan-md#b-hidden-input", "dispatch://"+seen+"/artifact/plan-md#b-seen-input"
+	var plan strings.Builder
+	var hits []going.Hit
+	for step := range 14 {
+		id := fmt.Sprintf("step-%02d", step)
+		fmt.Fprintf(&plan, ":::plan_task{#%s role=\"implementer\" needs=\"%s %s\"}\n%sStop.\n:::\n\n", id, hiddenNeed, seenNeed, strings.Repeat("Carry on. ", step))
+		hits = append(hits, going.Hit{Kind: "document", Title: "plan.md", Block: id})
+	}
+	document := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md", plan.String())
+	for i := range hits {
+		hits[i].ID = document.ID
+	}
+	testserver.SettleServed(t, rig.Served)
+	passages := func(login string) []string {
+		t.Helper()
+		reader := model.BrowserActor(login)
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), reader)
+		asked, err := api.ServerRecordGoingRequestForTest(rig.Served, ctx, reader.Recorded(), "", "What does the plan wait for?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var given []string
+		for _, hit := range hits {
+			bodies, err := api.ServerGoingBodiesForTest(rig.Served, asked.ID, reader)(ctx, []going.Hit{hit})
+			if err != nil {
+				t.Fatalf("give block %s to the model of %s's run: %v", hit.Block, login, err)
+			}
+			given = append(given, bodies[hit.Key()].Passage)
+		}
+		return given
+	}
+	public := passages("bob")
+	rig.MakePrivate(t)
+	for i, passage := range passages(apitest.BrokerTestPerson) {
+		if passage != public[i] {
+			t.Errorf("the model of %s's run, who sees %s, is given %q for block %s, want %q", apitest.BrokerTestPerson, hidden, passage, hits[i].Block, public[i])
+		}
+	}
+	startsInside, endsInside := 0, 0
+	for i, passage := range passages("bob") {
+		if !strings.Contains(public[i], hidden) || strings.Contains(strings.ReplaceAll(passage, seenNeed, ""), "dispatch://") || strings.Contains(passage, "hidden-input") {
+			t.Errorf("the model of bob's run, who cannot see %s, is given %q for block %s; before %s was private it was given %q", hidden, passage, hits[i].Block, hidden, public[i])
+		}
+		if !strings.Contains(passage, "{#"+hits[i].Block+" ") || !strings.Contains(passage, seenNeed) {
+			t.Errorf("the model of bob's run is given %q for block %s, want the block with its need %s", passage, hits[i].Block, seenNeed)
+		}
+		if head, _, _ := strings.Cut(public[i], "\n"); strings.HasSuffix(head, "}") && !strings.HasPrefix(head, ":::") {
+			startsInside++
+		}
+		if tail := public[i][strings.LastIndex(public[i], "\n")+1:]; strings.HasPrefix(tail, ":::plan_task{") && !strings.HasSuffix(tail, "}") {
+			endsInside++
+		}
+	}
+	if startsInside == 0 || endsInside == 0 {
+		t.Errorf("%d passages start and %d end inside the opening of a task, want some of each", startsInside, endsInside)
 	}
 }
 

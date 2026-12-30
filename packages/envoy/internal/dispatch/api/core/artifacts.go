@@ -1368,26 +1368,27 @@ type ArtifactVersionOptions struct {
 }
 
 type savedPlanOpening struct {
-	from, to int
+	From, To int `json:"-" dispatch:"private"`
 	blockID  string
 	prefix   string
 	attrs    pmdoc.BlockValues
+	cut      bool
 }
 
 type planMarkdownEdit struct {
-	opening   savedPlanOpening
+	Opening   savedPlanOpening `json:"-" dispatch:"private"`
 	byteShift int
 }
 
 type planMarkdownProjection struct {
-	markdown string
-	edits    []planMarkdownEdit
+	Markdown string             `json:"-" dispatch:"private"`
+	Edits    []planMarkdownEdit `json:"-" dispatch:"private"`
 }
 
-const savedPlanTaskOpener = ":::plan_task{"
+const SavedPlanTaskOpener = ":::plan_task{"
 
 func (s *Server) visiblePlanMarkdown(ctx context.Context, q store.Queryer, markdown string) (string, error) {
-	if !strings.Contains(markdown, savedPlanTaskOpener) {
+	if !strings.Contains(markdown, SavedPlanTaskOpener) {
 		return markdown, nil
 	}
 	texts, err := s.visiblePlanMarkdowns(ctx, q, []string{markdown})
@@ -1398,7 +1399,7 @@ func (s *Server) visiblePlanMarkdown(ctx context.Context, q store.Queryer, markd
 }
 
 func (s *Server) visiblePlanMarkdowns(ctx context.Context, q store.Queryer, texts []string) ([]string, error) {
-	projections, err := s.visiblePlanProjections(ctx, q, texts)
+	projections, err := s.visiblePlanProjections(ctx, q, texts, savedPlanOpenings)
 	if err != nil {
 		return nil, err
 	}
@@ -1407,13 +1408,15 @@ func (s *Server) visiblePlanMarkdowns(ctx context.Context, q store.Queryer, text
 	}
 	projected := make([]string, len(projections))
 	for i := range projections {
-		projected[i] = projections[i].markdown
+		projected[i] = projections[i].Markdown
 	}
 	return projected, nil
 }
 
-func (s *Server) visiblePlanProjections(ctx context.Context, q store.Queryer, texts []string) ([]planMarkdownProjection, error) {
-	if !slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, savedPlanTaskOpener) }) {
+type planOpeningReader func(markdown string, issues []string) ([]savedPlanOpening, []string, error)
+
+func (s *Server) visiblePlanProjections(ctx context.Context, q store.Queryer, texts []string, read planOpeningReader) ([]planMarkdownProjection, error) {
+	if !slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, SavedPlanTaskOpener) }) {
 		return nil, nil
 	}
 	ctx = asof.WithoutCut(ctx)
@@ -1421,13 +1424,18 @@ func (s *Server) visiblePlanProjections(ctx context.Context, q store.Queryer, te
 	if err != nil {
 		return nil, err
 	}
+	return PlanProjectionsFor(ctx, q, viewer, texts, read)
+}
+
+func PlanProjectionsFor(ctx context.Context, q store.Queryer, viewer model.Viewer, texts []string, read planOpeningReader) ([]planMarkdownProjection, error) {
 	if access.SeesEveryRow(viewer) {
 		return nil, nil
 	}
 	openings := make([][]savedPlanOpening, len(texts))
 	var issues []string
+	var err error
 	for i, markdown := range texts {
-		openings[i], issues, err = savedPlanOpenings(markdown, issues)
+		openings[i], issues, err = read(markdown, issues)
 		if err != nil {
 			return nil, err
 		}
@@ -1436,7 +1444,10 @@ func (s *Server) visiblePlanProjections(ctx context.Context, q store.Queryer, te
 	if err != nil {
 		return nil, err
 	}
-	if len(seen) == len(issues) {
+	cut := slices.ContainsFunc(openings, func(ofText []savedPlanOpening) bool {
+		return slices.ContainsFunc(ofText, func(opening savedPlanOpening) bool { return opening.cut })
+	})
+	if len(seen) == len(issues) && !cut {
 		return nil, nil
 	}
 	visible := make(map[string]bool, len(seen))
@@ -1451,7 +1462,7 @@ func (s *Server) visiblePlanProjections(ctx context.Context, q store.Queryer, te
 }
 
 func savedPlanOpenings(markdown string, issues []string) ([]savedPlanOpening, []string, error) {
-	if !strings.Contains(markdown, savedPlanTaskOpener) {
+	if !strings.Contains(markdown, SavedPlanTaskOpener) {
 		return nil, issues, nil
 	}
 	blocks, err := pmdoc.VersionSource(markdown)
@@ -1479,25 +1490,108 @@ func savedPlanOpenings(markdown string, issues []string) ([]savedPlanOpening, []
 		if !ok {
 			return nil, nil, errors.New("cannot read the opening line of a saved plan task")
 		}
-		start := len(issues)
-		for _, name := range []string{"needs", "issue"} {
-			value, _ := attrs[name].(string)
-			for _, ref := range strings.Fields(value) {
-				if issue := savedPlanBindingIssue(ref); issue != "" {
-					issues = append(issues, issue)
-				}
-			}
-		}
-		if start != len(issues) {
-			prefix, _, _ := strings.Cut(opening, "{")
-			openings = append(openings, savedPlanOpening{from: from, to: to, blockID: block.SavedID, prefix: prefix, attrs: attrs})
-		}
+		prefix, _, _ := strings.Cut(opening, "{")
+		openings, issues = appendPlanOpening(openings, issues,
+			savedPlanOpening{From: from, To: to, blockID: block.SavedID, prefix: prefix, attrs: attrs})
 	}
 	return openings, issues, nil
 }
 
+func (s *Server) ConcealPlanPieces(ctx context.Context, q store.Queryer, pieces []*string) ([]planMarkdownProjection, error) {
+	texts := make([]string, len(pieces))
+	for i, piece := range pieces {
+		texts[i] = *piece
+	}
+	projections, err := s.visiblePlanProjections(ctx, q, texts, PlanPieceOpenings)
+	if err != nil {
+		return nil, err
+	}
+	for i, projection := range projections {
+		*pieces[i] = projection.Markdown
+	}
+	return projections, nil
+}
+
+func PlanPieceOpenings(piece string, issues []string) ([]savedPlanOpening, []string, error) {
+	var openings []savedPlanOpening
+	for to := 0; ; {
+		at := strings.Index(piece[to:], SavedPlanTaskOpener)
+		if at < 0 {
+			return openings, issues, nil
+		}
+		from := to + at
+		line, _, ended := strings.Cut(piece[from:], "\n")
+		opening := strings.TrimRight(line, " \t\r")
+		if !ended {
+			opening = strings.TrimRight(opening, " \t…")
+		}
+		to = from + len(opening)
+		cut := false
+		_, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opening)
+		if !ok && !ended {
+			attrs, cut = cutPlanAttributes(opening)
+			ok = true
+		}
+		if ok {
+			openings, issues = appendPlanOpening(openings, issues,
+				savedPlanOpening{From: from, To: to, prefix: strings.TrimSuffix(SavedPlanTaskOpener, "{"), attrs: attrs, cut: cut})
+		}
+	}
+}
+
+func cutPlanAttributes(opening string) (attrs pmdoc.BlockValues, changed bool) {
+	for _, missing := range []string{`}`, `"}`, `""}`} {
+		closed := opening + missing
+		_, attrs, ok := pmdoc.ParseTypedDirectiveOpen(closed)
+		if !ok {
+			continue
+		}
+		if missing == `}` {
+			return attrs, false
+		}
+		before := closed[:strings.LastIndex(closed, `="`)]
+		name := before[strings.LastIndexAny(before, " \t{")+1:]
+		value, _ := attrs[name].(string)
+		refs := strings.Fields(value)
+		if len(refs) == 0 || name != "needs" && name != "issue" {
+			return attrs, false
+		}
+		address, qualified := strings.CutPrefix(refs[len(refs)-1], "dispatch://")
+		if qualified && strings.Contains(address, "/") {
+			return attrs, false
+		}
+		setPlanReferences(attrs, name, refs[:len(refs)-1])
+		return attrs, true
+	}
+	return pmdoc.BlockValues{}, strings.Contains(opening, "dispatch://")
+}
+
+func setPlanReferences(attrs pmdoc.BlockValues, name string, refs []string) {
+	if len(refs) == 0 {
+		delete(attrs, name)
+		return
+	}
+	attrs[name] = strings.Join(refs, " ")
+}
+
+func appendPlanOpening(openings []savedPlanOpening, issues []string, opening savedPlanOpening) ([]savedPlanOpening, []string) {
+	start := len(issues)
+	for _, name := range []string{"needs", "issue"} {
+		value, _ := opening.attrs[name].(string)
+		for _, ref := range strings.Fields(value) {
+			if issue := savedPlanBindingIssue(ref); issue != "" {
+				issues = append(issues, issue)
+			}
+		}
+	}
+	if start != len(issues) || opening.cut {
+		openings = append(openings, opening)
+	}
+	return openings, issues
+}
+
 func renderVisiblePlanMarkdown(markdown string, openings []savedPlanOpening, visible map[string]bool) planMarkdownProjection {
-	slices.SortFunc(openings, func(a, b savedPlanOpening) int { return cmp.Compare(a.from, b.from) })
+	slices.SortFunc(openings, func(a, b savedPlanOpening) int { return cmp.Compare(a.From, b.From) })
 	var rendered strings.Builder
 	var edits []planMarkdownEdit
 	last := 0
@@ -1505,19 +1599,19 @@ func renderVisiblePlanMarkdown(markdown string, openings []savedPlanOpening, vis
 		if !opening.filter(visible) {
 			continue
 		}
-		rendered.WriteString(markdown[last:opening.from])
+		rendered.WriteString(markdown[last:opening.From])
 		rendered.WriteString(opening.prefix)
 		rendered.WriteByte('{')
 		rendered.WriteString(pmdoc.RenderTypedDirectiveAttributes("plan_task", opening.attrs))
 		rendered.WriteByte('}')
-		last = opening.to
-		edits = append(edits, planMarkdownEdit{opening: opening, byteShift: rendered.Len() - last})
+		last = opening.To
+		edits = append(edits, planMarkdownEdit{Opening: opening, byteShift: rendered.Len() - last})
 	}
 	if last == 0 {
-		return planMarkdownProjection{markdown: markdown}
+		return planMarkdownProjection{Markdown: markdown}
 	}
 	rendered.WriteString(markdown[last:])
-	return planMarkdownProjection{markdown: rendered.String(), edits: edits}
+	return planMarkdownProjection{Markdown: rendered.String(), Edits: edits}
 }
 
 func (s *Server) visibleLiveDocumentText(ctx context.Context, text docs.AskedText) (docs.AskedText, error) {
@@ -1533,7 +1627,7 @@ func (s *Server) visibleLiveDocumentTexts(ctx context.Context, texts []docs.Aske
 	for i := range texts {
 		markdown[i] = texts[i].Markdown
 	}
-	projections, err := s.visiblePlanProjections(ctx, s.Deps.Store.Pool, markdown)
+	projections, err := s.visiblePlanProjections(ctx, s.Deps.Store.Pool, markdown, savedPlanOpenings)
 	if err != nil {
 		return nil, err
 	}
@@ -1542,10 +1636,10 @@ func (s *Server) visibleLiveDocumentTexts(ctx context.Context, texts []docs.Aske
 	}
 	projected := slices.Clone(texts)
 	for i, projection := range projections {
-		if len(projection.edits) == 0 {
+		if len(projection.Edits) == 0 {
 			continue
 		}
-		projected[i].Markdown = projection.markdown
+		projected[i].Markdown = projection.Markdown
 		projected[i].Blocks, err = projection.projectBlocks(texts[i].Blocks)
 		if err != nil {
 			return nil, err
@@ -1558,16 +1652,16 @@ func (projection planMarkdownProjection) projectBlocks(blocks []model.ArtifactBl
 	if len(blocks) == 0 {
 		return blocks, nil
 	}
-	changed := make(map[string]savedPlanOpening, len(projection.edits))
-	for _, edit := range projection.edits {
-		changed[edit.opening.blockID] = edit.opening
+	changed := make(map[string]savedPlanOpening, len(projection.Edits))
+	for _, edit := range projection.Edits {
+		changed[edit.Opening.blockID] = edit.Opening
 	}
 	projected := slices.Clone(blocks)
 	matched := 0
 	for i := range projected {
 		block := &projected[i]
 		if opening, ok := changed[block.ID]; ok && block.Type == "plan_task" {
-			if opening.from < block.From || opening.to > block.To {
+			if opening.From < block.From || opening.To > block.To {
 				return nil, errors.New("plan task opening does not match the live block range")
 			}
 			matched++
@@ -1584,24 +1678,24 @@ func (projection planMarkdownProjection) projectBlocks(blocks []model.ArtifactBl
 				block.Attributes = append(block.Attributes, attribute)
 			}
 		}
-		block.From = projection.projectOffset(block.From)
-		block.To = projection.projectOffset(block.To)
+		block.From = projection.ProjectOffset(block.From)
+		block.To = projection.ProjectOffset(block.To)
 	}
-	if matched != len(projection.edits) {
+	if matched != len(projection.Edits) {
 		return nil, errors.New("projected plan openings do not match the live blocks")
 	}
 	return projected, nil
 }
 
-func (projection planMarkdownProjection) projectOffset(offset int) int {
-	index, atEnd := slices.BinarySearchFunc(projection.edits, offset, func(edit planMarkdownEdit, offset int) int {
-		return cmp.Compare(edit.opening.to, offset)
+func (projection planMarkdownProjection) ProjectOffset(offset int) int {
+	index, atEnd := slices.BinarySearchFunc(projection.Edits, offset, func(edit planMarkdownEdit, offset int) int {
+		return cmp.Compare(edit.Opening.To, offset)
 	})
 	if atEnd {
 		index++
 	}
 	if index != 0 {
-		offset += projection.edits[index-1].byteShift
+		offset += projection.Edits[index-1].byteShift
 	}
 	return offset
 }
@@ -1619,7 +1713,7 @@ func savedPlanBindingIssue(ref string) string {
 }
 
 func (opening savedPlanOpening) filter(visible map[string]bool) bool {
-	changed := false
+	changed := opening.cut
 	for _, name := range []string{"needs", "issue"} {
 		value, _ := opening.attrs[name].(string)
 		refs := strings.Fields(value)
@@ -1630,11 +1724,7 @@ func (opening savedPlanOpening) filter(visible map[string]bool) bool {
 		if len(kept) == len(refs) {
 			continue
 		}
-		if len(kept) == 0 {
-			delete(opening.attrs, name)
-		} else {
-			opening.attrs[name] = strings.Join(kept, " ")
-		}
+		setPlanReferences(opening.attrs, name, kept)
 		changed = true
 	}
 	return changed
@@ -1670,7 +1760,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	if stored != nil {
-		markdown, err := s.visiblePlanMarkdown(ctx, pool, stored.Text)
+		markdown, err := s.visiblePlanMarkdown(ctx, q, stored.Text)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
