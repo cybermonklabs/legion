@@ -679,16 +679,32 @@ pub fn below(first: i32) -> Vec<i32> {
     all.keys().filter(|pid| is_below(pid)).copied().collect()
 }
 
+/// How long ago this time of a file was at least. One without nanoseconds is of a file system that keeps whole seconds, or steps of
+/// two: what has that time can have come at any moment in them.
 pub fn age_ms(t: (i64, i64)) -> i64 {
     let mut now: timespec = unsafe { std::mem::zeroed() };
     unsafe { clock_gettime(CLOCK_REALTIME, &mut now) };
-    (now.tv_sec - t.0) * 1000 + (now.tv_nsec - t.1) / 1_000_000
+    let step = if t.1 == 0 { 2000 } else { 0 };
+    (now.tv_sec - t.0) * 1000 + (now.tv_nsec - t.1) / 1_000_000 - step
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    /// Such a time can not be given to a file on this machine, so it is made up here.
+    #[test]
+    fn a_time_in_whole_seconds_says_nothing_of_the_moment_in_them() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock")
+            .as_secs()
+            .cast_signed();
+        assert!(age_ms((now - 1, 0)) < 20, "it can have changed just now");
+        assert!(age_ms((now - 1, 1)) >= 20, "a file system that keeps nanoseconds says when");
+        assert!(age_ms((now - 4, 0)) >= 20, "whatever came in that step is over");
+    }
 
     #[test]
     fn a_path_is_the_same_however_it_is_written() {
