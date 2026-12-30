@@ -125,15 +125,15 @@ func TestTheReleaseOfHeldClosedSummariesAddressesNoIssueOfItsOwn(t *testing.T) {
 	}
 	recoverHolding(t, traced, admission, listed, target)
 
+	version, _ := admission.HoldBarrier()
 	if !admission.HoldsIssue(listed[0].Key) || !admission.HoldsIssue(listed[held-1].Key) {
-		t.Fatalf("the recovery holds %d summaries, want the %d it listed: the release would read nothing", admission.Holds(), held)
+		t.Fatalf("the recovery holds %d summaries, want the %d it listed: the release would read nothing", version, held)
 	}
 	if made := counted.count(); made != 0 {
 		t.Logf("the holds themselves sent %d statements addressed to one issue", made)
 	}
 	counted.reset()
 
-	version, _ := admission.HoldBarrier()
 	applyPosition(t, traced, admission, intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version, Source: heldSource})
 
 	if admission.HoldsIssue(listed[0].Key) {
