@@ -43,8 +43,8 @@ FAULTS = {
         "installed_packages",
     ),
     "no library is of the project": (
-        "int project = !installed(info->dlpi_name);",
-        "int project = 0;",
+        "one->project = !installed(info->dlpi_name);",
+        "one->project = 0;",
         "of_the_project",
     ),
     "the stage process leaves out nothing that Python announced": (
@@ -155,8 +155,8 @@ FAULTS = {
         "container",
     ),
     "a new stage does not note the libraries again": (
-        "    atomic_store(&here, p);\n    look_at_libraries(1);",
-        "    atomic_store(&here, p);\n    look_at_libraries(0);",
+        "if (!is_known || pass->when == BEGIN) say_library(info->dlpi_name, one);",
+        "if (!is_known) say_library(info->dlpi_name, one);",
         "in_each_stage",
     ),
     "a program that the process has open is opened": (
@@ -370,8 +370,8 @@ FAULTS = {
         "cell_of_the_table and dlopen and (no or error)",
     ),
     "dlopen goes on to the real one from its own return address": (
-        '"    jmp *%rax\\n"\n        ".size dlopen, .-dlopen\\n"',
-        '"    sub $8, %rsp\\n    call *%rax\\n    add $8, %rsp\\n    ret\\n"\n        ".size dlopen, .-dlopen\\n"',
+        '"    jmp *%rax\\n"\n        "1:  mov %rdx, %rax\\n"',
+        '"    sub $8, %rsp\\n    call *%rax\\n    add $8, %rsp\\n    ret\\n"\n        "1:  mov %rdx, %rax\\n"',
         "runpath_and_origin",
     ),
     "dlmopen into another namespace is not named": (

@@ -24,12 +24,13 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
   looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
 - what came over the network, and what a container read: `docker run image`;
-- what C code reads by itself in the process of the stage, or in one that it forked:
-  `pyarrow.parquet.read_table("words.parquet")`. `unheard` has the name of each package with C code
-  that was loaded, whether it read a file or not;
 - what a program read that cannot have the library, such as one of Go, one that was linked without
-  the C library, or one that calls the kernel by itself; and each program, where the host gave
-  `install` no library: `subprocess.run(["cat", "words.txt"])`;
+  the C library, or one that calls the kernel by itself; what a library of C code read that calls
+  the kernel by itself; and what a process did that C code forked, once Python runs in it:
+  `ctypes.CDLL(None).fork()`;
+- each program, and what C code read by itself, where the host gave `install` no library:
+  `subprocess.run(["cat", "words.txt"])`, `pyarrow.parquet.read_table("words.parquet")`. Then
+  `unheard` has the name of each package with C code that was loaded, whether it read a file or not;
 - what a started program reads after it began to watch programs of its own, as a host that runs in a
   stage does.
 
@@ -54,6 +55,7 @@ Nothing names these:
 - the file system that a path is on: `shutil.disk_usage("data").free`;
 - a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
+- what a shared library reads while it is loaded, before anybody calls it: a constructor in C++;
 - the content of a module that was imported before the stage and that a library or a pickle takes by
   its name: `pickle.load(file)`; an import statement of the project is up to the host;
 - a module that is added to an archive on `sys.path`, and the archive from which the host itself

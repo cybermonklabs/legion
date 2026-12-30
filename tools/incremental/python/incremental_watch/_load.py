@@ -10,17 +10,12 @@ again in the second load, and still has the old value: `asked_by_libraries` says
 
 from __future__ import annotations
 
-import contextlib
-import ctypes
-import functools
-import importlib.machinery
 import os
 import stat
 import sys
 import time
 import types
 from collections.abc import Collection
-from typing import Any
 
 import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
@@ -192,7 +187,6 @@ class _Load:
 _load: _Load | None = None
 _held: _library.Library | None = None
 _missed: dict[str, None] = {}
-_create = importlib.machinery.ExtensionFileLoader.create_module
 _KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "D": "dir", "s": "link", "l": "link"}
 
 
@@ -238,10 +232,9 @@ def load_goes_on() -> None:
         frame = frame.f_back
     if _held is not None and _load.scratch is not None and _load.notes is None:
         try:
-            _load.notes = _held.begin(_load.scratch)
+            _load.notes = _held.begin(_load.scratch, _load._places)
         except OSError as error:
             _missed[f"nobody watched the C code of the load: {error}"] = None
-        importlib.machinery.ExtensionFileLoader.create_module = _create_module  # type: ignore[method-assign]
 
 
 def load_is_over() -> None:
@@ -256,17 +249,6 @@ def load_is_over() -> None:
     _load.names_of_modules()
     if (_held is None or _load.scratch is None) and (unheard := _c_code.unheard()):
         _missed[unheard] = None
-    importlib.machinery.ExtensionFileLoader.create_module = _create  # type: ignore[method-assign]
-
-
-@functools.wraps(_create)
-def _create_module(self: Any, spec: Any) -> Any:
-    # Loaded here, it is heard before its first own code runs. Python then finds it so.
-    if _held is not None:
-        with contextlib.suppress(OSError):  # and Python says why
-            ctypes.PyDLL(os.path.abspath(spec.origin), sys.getdlopenflags())
-            _held.tables()
-    return _create(self, spec)
 
 
 def _end_notes(load: _Load) -> None:

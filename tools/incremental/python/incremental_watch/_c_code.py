@@ -1,11 +1,10 @@
-"""Whose C code the process has. In a stage nobody hears what this opens by itself, and in a load
-only the library does."""
+"""Whose C code the process has. What this opens by itself, only the library hears."""
 
 from __future__ import annotations
 
 import sys
 import types
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from incremental_watch._places import COMPILED, STANDARD_LIBRARY
@@ -44,18 +43,12 @@ def unheard() -> str | None:
         is_compiled = isinstance(file, str) and file.endswith(COMPILED)
         if (is_compiled or name in _OPEN_FILES) and (owner := package(name, file)):
             loaded(owner)
-    return said(_owners, "") if _owners else None
-
-
-def unheard_in_forks(owners: Iterable[str]) -> str | None:
-    """The same of the processes that a stage forked, without what `unheard` names already."""
-    others = [owner for owner in owners if owner not in _owners]
-    return said(others, " in a process that it forked") if others else None
-
-
-def said(owners: Iterable[str], where: str) -> str:
-    names = ", ".join(sorted(owners))
-    return f"C code that was loaded{where} can have read files, and nobody hears it: {names}"
+    names = ", ".join(sorted(_owners))
+    return (
+        f"C code that was loaded can have read files, and nobody hears it: {names}"
+        if names
+        else None
+    )
 
 
 def _is_of_python(file: str) -> bool:

@@ -1,7 +1,8 @@
 // The watch of a stage in C: a library that each program of a stage loads before all others (LD_PRELOAD), and that the
-// process of the stage loads as it starts the first one. It stands in for the functions of the C library that open, look
-// at, list, make, rename or link something by its name, read a variable or start a program, notes what they were asked, and
-// calls the real one. It hands itself on to each program that is started while a stage runs.
+// process of the stage loads before its first one: there its functions go into the tables of each library. It stands in
+// for the functions of the C library that open, look at, list, make, rename or link something by its name, read a variable
+// or start a program, notes what they were asked, and calls the real one. It hands itself on to each program that is
+// started while a stage runs.
 //
 // The notes: one file for each stage, mapped shared by the process of the stage and by each program that it starts. A note
 // is a copy into that memory, with no system call, and survives a process that is killed.
@@ -52,7 +53,9 @@
 //   X <process> <path>     that process is about to become this program; x: it did not
 //   S <process> <path>     a program was started as that process
 //   C <process> /bin/sh    that process starts a shell (system, popen)
-//   U <path>: <why>        a program that this library can't hear, or no longer: it begins notes of its own
+//   U <path>: <why>        a program that this library can't hear, or no longer: it begins notes of its own. Also a library
+//                          that did something before anybody could hear it, and a process that C code forked
+//   k <text>               a forked process in which Python's own hooks say what they hear (watch_note)
 //   L <path>               a loaded library whose machine code calls the kernel itself
 //   A <words>              the words of a docker, podman or nerdctl that is started, separated by \x1f
 //
@@ -77,7 +80,7 @@
 // - a lock (fcntl) that a program holds on a directory itself is let go when its names are noted;
 // - constructors that run before this library's, a program that was linked without the C library, and whoever reads
 //   /proc/<process>/environ, see INCREMENTAL_WATCH and this library in LD_PRELOAD;
-// - of a process that called watch_programs, only the programs that it starts;
+// - what a library does while it is loaded into the process of a stage: its functions come into its tables after that;
 // - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already;
 // - a library that dlopen looks for by a name without a slash, along its own search path, and does not find;
 // - an open for writing that posix_spawn_file_actions_addopen gives the child through a symbolic link: it is noted for the
@@ -452,6 +455,7 @@ enum announced {
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
+static int is_unknown_fork;  // a process that was forked, until Python's hooks there say that they know (k)
 static struct {
     uintptr_t from, to;
 } interpreter[8];
@@ -503,6 +507,11 @@ static unsigned asked_by_import(void) {
 static int hear_python(const char *event, void *args, void *data) {
     (void)args, (void)data;
     unsigned now = 0;
+    if (is_unknown_fork && in_stage) {
+        is_unknown_fork = 0;
+        static const char text[] = "a process that C code forked: Python there does not know of it";
+        put('U', &(struct part){text, sizeof text - 1}, 1);
+    }
     if (event[0] == 'o') {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
@@ -1273,12 +1282,21 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) 
 }
 
 extern int __register_atfork(void (*)(void), void (*)(void), void (*)(void), void *);  // pthread_atfork, without its start files
-static void free_loads(void) { loads = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP; }
+static void in_a_fork(void) {
+    loads = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+    is_unknown_fork = 1;
+}
 
 static void look_at_libraries(enum when when) {
     if (!listening()) return;
     int before = errno;
-    if (in_stage) pthread_mutex_lock(&loads);
+    // A dlsym can come from what a library does as it is loaded, with the loader's own lock: it waits for nobody who may
+    // wait for that one. The pass stays due then.
+    if (in_stage && when == IF_NEW) {
+        if (pthread_mutex_trylock(&loads)) return;
+    } else if (in_stage) {
+        pthread_mutex_lock(&loads);
+    }
     atomic_store(&is_due, 0);
     asks_kept = 1;
     struct pass pass = {when, 0, 0};
@@ -2781,7 +2799,7 @@ OUT int watch_begin(const char *notes) {
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     hook_python(1);
     static int once;
-    if (!once++) __register_atfork(NULL, NULL, free_loads, NULL);
+    if (!once++) __register_atfork(NULL, NULL, in_a_fork, NULL);
     in_stage = 1;
     atomic_store(&here, p);
     look_at_libraries(BEGIN);
@@ -2801,6 +2819,7 @@ OUT void watch_end(void) {
 /// but a path that was taken away (g) and is made again (w, b, m), or the other way round, is noted again. These tell a new
 /// name before it is made.
 OUT void watch_note(char kind, const char *text) {
+    if (kind == 'k') is_unknown_fork = 0;
     if (!listening() || !text) return;
     int before = errno;
     if (kind == 'w' || kind == 'b' || kind == 'm' || kind == 'g') names_before(AT_FDCWD, text, kind == 'w' || kind == 'g', NULL);

@@ -1,5 +1,5 @@
-"""What started programs used, and what is said of C code. A worker gets the library as a host gives it, and
-does some stages one after the other."""
+"""What C code and started programs used. A worker gets the library as a host gives it, and does some
+stages one after the other."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def kept(notes):
     raw.append([kind + text for kind, text in found[0]])
     return found
 _library.read = kept
-watch.install(own=[], keep=scratch + "/kept", programs=library)
+watch.install(own=[], keep=scratch + "/kept", library=library)
 if before:
     exec(before)
 watch.before_stages(root, scratch)
@@ -123,30 +123,161 @@ def test_a_database_of_the_stage(stages: Stages) -> None:
     assert one["missed"] + one["unheard"] == []
 
 
-def test_the_library_comes_as_a_stage_starts_its_first_program(
+READS = """
+#include <stdio.h>
+#include <stdlib.h>
+int read_it(const char *path) {
+    FILE *file = fopen(path, "r");
+    return file ? fclose(file) : -1;
+}
+int variable(const char *name) { return getenv(name) != NULL; }
+"""
+# A module for Python that reads as it is imported, without the headers of Python.
+MODULE = (
+    READS
+    + """
+static struct { long head[5]; const char *name, *doc; long size; void *rest[5]; } def = {{1}, "made", 0, -1, {0}};
+void *PyModule_Create2(void *, int);
+void *PyInit_made(void) { return read_it("words.txt"), PyModule_Create2(&def, 1013); }
+"""
+)
+# One that loads another library, and calls it.
+LOADS = """
+#include <dlfcn.h>
+int read_by(const char *library, const char *path) {
+    void *inner = dlopen(library, RTLD_NOW);
+    int (*read_it)(const char *) = inner ? (int (*)(const char *))dlsym(inner, "read_it") : 0;
+    return read_it ? read_it(path) : -2;
+}
+"""
+
+
+@pytest.fixture
+def reader(root: pathlib.Path) -> str:
+    return compiled(root.parent, READS, "-shared", "-fPIC")
+
+
+def of_project(record: watch.Record) -> list[str]:
+    """Not the libraries that the tests made beside it, which count too."""
+    return [path for path in record["files"] if path[0] != "/"]
+
+
+def test_what_c_code_of_the_stage_reads_is_heard(reader: str, stages: Stages) -> None:
+    """In each stage of the process, whether the stage loaded the library or an earlier one did."""
+    calls = f"import ctypes; made = ctypes.CDLL({reader!r}); made.{{}}"
+    one, two, three = stages(
+        calls.format("read_it(b'words.txt')"),
+        calls.format("read_it(b'notes/one.txt')"),
+        calls.format("variable(b'LEVEL')"),
+    )
+    assert (of_project(one), of_project(two), of_project(three)) == (
+        ["words.txt"],
+        ["notes/one.txt"],
+        [],
+    )
+    assert ("LEVEL" in one["variables"], "LEVEL" in three["variables"]) == (False, True)
+    assert one["unheard"] == two["unheard"] == three["unheard"] == []
+
+
+def test_what_c_code_reads_that_was_there_before_the_library_is_heard(
+    reader: str, root: pathlib.Path, library: str
+) -> None:
+    """As what a host imported for itself, and a stage then uses."""
+    keeps = f"import builtins, ctypes; builtins.made = ctypes.CDLL({reader!r}); made.read_it(b'words.txt')"
+    (one, two), _ = do(root, library, "made.read_it(b'notes/one.txt')", "1", before=keeps)
+    assert (of_project(one), of_project(two)) == (["notes/one.txt"], [])
+
+
+def test_what_a_compiled_module_reads_as_it_is_imported_is_heard(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    os.rename(compiled(root.parent, MODULE, "-shared", "-fPIC"), root / "made.so")
+    imports = "import sys; sys.path.insert(0, '.'); import made"
+    one, two = stages(imports, imports)
+    assert "words.txt" in of_project(one)
+    assert "made.so" in of_project(one) and "made.so" in of_project(two) + two["earlier"]
+
+
+@pytest.mark.parametrize("name", ["{}/libinner.so", "libinner.so", "$ORIGIN/libinner.so"])
+def test_a_library_that_c_code_loads_is_heard(
+    name: str, reader: str, root: pathlib.Path, stages: Stages
+) -> None:
+    """The name can be found only from the library that asks (its `RUNPATH`, `$ORIGIN`)."""
+    os.rename(reader, root.parent / "libinner.so")
+    outer = compiled(root.parent, LOADS, "-shared", "-fPIC", "-Wl,-rpath,$ORIGIN")
+    given = name.format(root.parent).encode()
+    (one,) = stages(
+        f"import ctypes; assert ctypes.CDLL({outer!r}).read_by({given!r}, b'words.txt') == 0"
+    )
+    assert (of_project(one), one["unheard"]) == (["words.txt"], [])
+
+
+def test_a_library_that_was_loaded_by_its_name_and_never_asked_is_named(
+    reader: str, root: pathlib.Path, stages: Stages
+) -> None:
+    """What it did as it was loaded, nobody heard."""
+    os.rename(reader, root.parent / "libinner.so")
+    one, two = stages(
+        "import ctypes; ctypes.CDLL('libinner.so')", "1", LD_LIBRARY_PATH=str(root.parent)
+    )
+    (said,) = one["unheard"]
+    assert said.startswith(f"nobody watched what {root.parent}/libinner.so used: it was loaded by")
+    assert two["unheard"] == []
+
+
+def test_a_library_that_comes_to_the_place_of_another_is_heard(
+    reader: str, root: pathlib.Path, stages: Stages
+) -> None:
+    """The loader often gives the next one the memory of the one that was closed."""
+    os.rename(reader, root.parent / "first.so")
+    second = compiled(root.parent, READS, "-shared", "-fPIC")
+    (one,) = stages(f"""
+        import _ctypes, ctypes
+        for path, reads in (({str(root.parent / "first.so")!r}, b'words.txt'), ({second!r}, b'notes/one.txt')):
+            made = ctypes.CDLL(path)
+            made.read_it(reads)
+            _ctypes.dlclose(made._handle)
+    """)
+    assert of_project(one) == ["notes/one.txt", "words.txt"]
+
+
+def test_what_c_code_reads_between_two_stages_counts_for_the_later_ones(
     root: pathlib.Path, library: str
 ) -> None:
-    """A stage that starts nothing pays nothing: no library, no notes, no other variable."""
+    """A library that is imported there keeps what it read."""
+    os.rename(compiled(root.parent, MODULE, "-shared", "-fPIC"), root / "made.so")
+    between = """
+        import sys
+        settle = watch.begin
+        def begin(*given, **more):
+            watch.before_stages(root, scratch)
+            sys.path.insert(0, '.')
+            import made
+            watch.pause()
+            settle(*given, **more)
+        watch.begin = begin
+    """
+    (one, two), _ = do(root, library, "1", "2", before=between)
+    assert "words.txt" in of_project(one) and "words.txt" in of_project(two)
+
+
+def test_what_python_opens_itself_is_not_noted_twice(root: pathlib.Path, library: str) -> None:
+    ((one,), (*_, raw)) = do(
+        root, library, "import os, wave; open('words.txt').read(); os.listdir('notes')"
+    )
+    assert (of_project(one), one["dirs"]) == (["words.txt"], ["notes"])
+    assert [line for line in raw if str(root) in line] == []
+
+
+def test_a_stage_that_starts_nothing_sees_no_library(root: pathlib.Path, library: str) -> None:
+    keeps = "import builtins; builtins.before = dict(os.environ)"
     looks = """
         import os
-        maps = open("/proc/self/maps").read()
-        open("seen.txt", "a").write(f"{'/watch-' in maps} {sorted(os.environ) == sorted(before)}\\n")
+        open("seen.txt", "w").write(str(dict(os.environ) == before))
     """
-    starts = "import subprocess; subprocess.run(['cat', 'words.txt'], check=True)"
-    keeps = "import builtins; builtins.before = dict(os.environ)"
-    records, raw = do(root, library, looks, starts, looks, starts, looks, before=keeps)
-    assert (root / "seen.txt").read_text().split("\n")[:-1] == [
-        "False True",
-        *["True True"] * 2,
-    ]
-    assert [one["files"] == ["words.txt"] for one in records] == [
-        False,
-        True,
-        False,
-        True,
-        False,
-    ]
-    assert len(raw) == 2
+    ((one,), raw) = do(root, library, looks, before=keeps)
+    assert (root / "seen.txt").read_text() == "True"
+    assert one["unheard"] == []
 
 
 def test_what_the_stage_did_before_its_first_program_counts(
@@ -200,7 +331,7 @@ def test_a_stage_that_watches_programs_itself_is_said(root: pathlib.Path, librar
     inner = f"""
         import json, os, subprocess, incremental_watch as watch
         open("words.txt").close()
-        watch.install(own=[], programs={library!r})
+        watch.install(own=[], library={library!r})
         watch.begin(os.getcwd(), {str(root.parent / "inner")!r})
         subprocess.run(["cat", "notes/one.txt"], check=True, capture_output=True)
         print(json.dumps(watch.finish_stage()))
@@ -554,26 +685,9 @@ def test_a_forked_process_that_says_nothing_is_named(root: pathlib.Path, library
     assert (one["unheard"], after["unheard"]) == ([said], [])
 
 
-def test_c_code_that_a_forked_process_loads_is_named(root: pathlib.Path, stages: Stages) -> None:
-    """The process of the stage and its later stages do not have it."""
-    made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
-    loads = f"ctypes.CDLL({made!r}).look(b'words.txt')"
-    one, after, both = stages(
-        FORKS.format(loads),
-        "1",
-        f"""
-    import ctypes
-    {loads}{FORKS.format(loads)}""",
-    )
-    assert "words.txt" not in one["files"]
-    assert one["unheard"] == [
-        "C code that was loaded in a process that it forked can have read files, "
-        "and nobody hears it: made"
-    ]
-    assert after["unheard"] == []
-    assert both["unheard"] == [
-        "C code that was loaded can have read files, and nobody hears it: made"
-    ]
+def test_c_code_that_a_forked_process_loads_is_heard(reader: str, stages: Stages) -> None:
+    (one,) = stages(FORKS.format(f"ctypes.CDLL({reader!r}).read_it(b'words.txt')"))
+    assert (of_project(one), one["unheard"]) == (["words.txt"], [])
 
 
 def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:
@@ -586,8 +700,24 @@ def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:
         os.waitpid(child, 0)
     """)
     assert one["unheard"] == [
-        "C code that was loaded can have read files, and nobody hears it: the C library"
+        "nobody watched what a process that C code forked used: Python there does not know of it"
     ]
+
+
+def test_a_fork_of_c_code_that_runs_no_python_is_heard(root: pathlib.Path, stages: Stages) -> None:
+    text = """
+        #include <stdio.h>
+        #include <sys/wait.h>
+        #include <unistd.h>
+        void in_a_fork(const char *path) {
+            pid_t child = fork();
+            if (!child) fopen(path, "r"), _exit(0);
+            waitpid(child, NULL, 0);
+        }
+    """
+    made = compiled(root.parent, text, "-shared", "-fPIC")
+    (one,) = stages(f"import ctypes; ctypes.CDLL({made!r}).in_a_fork(b'words.txt')")
+    assert (of_project(one), one["unheard"]) == (["words.txt"], [])
 
 
 LOOKS_FOR = {
@@ -682,18 +812,16 @@ def test_a_program_that_is_not_linked_to_the_c_library_is_named(
     assert [line.split(": ")[0] for line in one["unheard"]] == [f"nobody watched what {alone} used"]
 
 
-def test_c_code_of_the_stage_is_named(root: pathlib.Path, stages: Stages) -> None:
-    """Nobody hears what it reads, whether the stage starts a program or not."""
+def test_a_library_that_calls_the_kernel_itself_is_named(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    """In each stage of the process that comes after it was loaded too."""
     made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
-    starts = "import subprocess; subprocess.run(['true'], check=True)"
-    loads = f"import ctypes; ctypes.CDLL({made!r}).look(b'words.txt')"
-    before, *after = stages(starts, loads, starts, "1")
+    before, *after = stages("1", f"import ctypes; ctypes.CDLL({made!r}).look(b'words.txt')", "1")
     assert before["unheard"] == []
     for one in after:
         assert "words.txt" not in one["files"]
-        assert one["unheard"] == [
-            "C code that was loaded can have read files, and nobody hears it: made"
-        ]
+        assert [line.split(" can use")[0] for line in one["unheard"]] == [made]
 
 
 def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:

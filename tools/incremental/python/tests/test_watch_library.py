@@ -1506,7 +1506,7 @@ STAGE_WITH_A_PYTHON = """
 import os, subprocess, sys
 import incremental_watch as watch
 root, scratch, order, code, library = sys.argv[1:]
-watch.install(own=[], programs=library)
+watch.install(own=[], library=library)
 watch.begin(root, scratch)
 if order == "list-first":
     os.listdir(root)
@@ -1529,7 +1529,7 @@ LISTED_BESIDE_AN_IMPORT = {
 
 
 @pytest.mark.parametrize("case", sorted(LISTED_BESIDE_AN_IMPORT))
-@uses("opendir", "open64", "watch_note", "watch_keep", "watch_programs")
+@uses("opendir", "open64", "watch_note", "watch_keep", "watch_places", "watch_own_listing")
 def test_a_listing_of_the_project_counts_beside_an_import_from_it(
     case: str, library: str, tmp_path: pathlib.Path
 ):
@@ -1611,8 +1611,8 @@ int next_open(const char *path) {
 """
 
 
-@uses("watch_tables", "open", "dlsym")
-def test_watch_tables_puts_the_functions_into_loaded_libraries(
+@uses("watch_begin", "open", "dlsym")
+def test_the_functions_go_into_the_tables_of_loaded_libraries(
     library: str, programs, tmp_path: pathlib.Path
 ):
     (tmp_path / "beside.c").write_text("int beside = 1;\n")
@@ -1635,9 +1635,6 @@ def test_watch_tables_puts_the_functions_into_loaded_libraries(
         lib.watch_begin.argtypes = [ctypes.c_char_p]
         assert lib.watch_begin(b"late.notes") == 0
         nxt = ctypes.CDLL({str(tmp_path / "libnext.so")!r})
-        ctypes.CDLL(None).open(b"before-tables.txt", 0)
-        changed = lib.watch_tables()
-        print(changed, lib.watch_tables())
         ctypes.CDLL(None).open(b"words.txt", 0)
         print(nxt.next_open(b"by-next.txt"))
         sqlite3.connect("data.db").close()
@@ -1653,8 +1650,7 @@ def test_watch_tables_puts_the_functions_into_loaded_libraries(
         timeout=60,
     )
     assert found.returncode == 0, found.stderr
-    changed, again, by_next = found.stdout.split()
-    assert int(changed) > 0 and int(again) == 0 and int(by_next) == -1
+    assert int(found.stdout) == -1
     notes = read(str(tmp_path / "late.notes"))[0]
     opened = [n for n in notes if n[0] in "rb" and n[1].startswith(str(tmp_path))]
     assert ("r", str(tmp_path / "words.txt")) in opened

@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import functools
 import hashlib
 import itertools
 import os
 import pathlib
 import struct
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+
+from incremental_watch._places import Places
 
 
 NOTES = "INCREMENTAL_WATCH"
@@ -40,34 +43,33 @@ class Library:
     def __init__(self, held: ctypes.CDLL) -> None:
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
-        self._programs = held.watch_programs
-        self._programs.argtypes = [ctypes.c_char_p, ctypes.c_int64]
-        self._programs.restype = ctypes.c_int
         self._end.argtypes, self._end.restype = [], None
         self._note = held.watch_note
         self._note.argtypes, self._note.restype = [ctypes.c_char, ctypes.c_char_p], None
-        self._tables = held.watch_tables
-        self._tables.argtypes, self._tables.restype = [], ctypes.c_int
+        self._own_listing = held.watch_own_listing
+        self._own_listing.argtypes, self._own_listing.restype = [ctypes.c_int], None
+        self._places = held.watch_places
+        self._places.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
+        self._places.restype = ctypes.c_int
+        self._told: Places | None = None
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
 
-    def begin(self, directory: str, programs_since: int | None = None) -> str:
+    def begin(self, directory: str, places: Places) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one
-        that many processes write to at once, so there are two more places. With `programs_since`,
-        of this process only the programs that it starts are noted, for a stage that began at that
-        moment."""
+        that many processes write to at once, so there are two more places. Of the libraries that
+        the process has, it notes those that are not installed as read."""
+        if places is not self._told:
+            text = os.fsencode("\0".join((*places.installed_from_root(), "")))
+            self._places(text, len(text))
+            self._told = places
         error = 0
         for place in (directory, "/dev/shm", tempfile.gettempdir()):
             notes = f"{place}/{os.getpid()}-{next(_numbers)}.notes"
             with contextlib.suppress(OSError):
                 os.makedirs(place, exist_ok=True)
-            if programs_since is None:
-                again = self._begin(os.fsencode(notes))
-            else:
-                again = self._programs(os.fsencode(notes), programs_since)
+            again = self._begin(os.fsencode(notes))
             if not again:
-                if programs_since is None:
-                    self.tables()
                 return notes
             error = error or again
         raise OSError(error, os.strerror(error), directory)
@@ -78,12 +80,14 @@ class Library:
     def note(self, kind: bytes, path: str) -> None:
         self._note(kind, os.fsencode(path))
 
-    def tables(self) -> None:
-        """Puts its functions into the tables of each library that was loaded since the last
-        call."""
-        changed = self._tables()
-        if changed < 0:
-            raise OSError(-changed, os.strerror(-changed))
+    @contextlib.contextmanager
+    def own_listing(self) -> Generator[None]:
+        """While this thread lists a directory for the watch, inside a hook of Python."""
+        self._own_listing(1)
+        try:
+            yield
+        finally:
+            self._own_listing(0)
 
     def keep(self, directory: str) -> None:
         """Where the answers about a program or a library are kept from one run to the next."""
@@ -105,6 +109,7 @@ def write(library: bytes, directory: str) -> str:
     return str(path)
 
 
+@functools.cache
 def loaded(path: str) -> Library:
     """The library, which this process loads now."""
     return Library(ctypes.CDLL(path))

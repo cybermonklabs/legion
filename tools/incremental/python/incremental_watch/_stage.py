@@ -8,6 +8,7 @@ process, what it looked at counts for the later ones there too.
 from __future__ import annotations
 
 import collections
+import contextlib
 import itertools
 import os
 import posix
@@ -159,7 +160,6 @@ class Seen:
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
         self.unheard: dict[str, None] = {}
-        self.in_forks: dict[str, None] = {}  # whose C code the processes loaded that it forked
         self.forks: set[str] = set()  # those that did not say yet that they tell the library
         self.of_process: set[str] = set()  # of both, what each later stage says for itself
         self.is_deaf = False  # a program ran that nobody heard
@@ -356,11 +356,8 @@ class Seen:
 
     def start(self, program: str) -> None:
         _started[program] = None
-        try:
-            if not _hear_programs(self.began):
-                self.unwatched(program, _library.NO_LIBRARY)
-        except OSError as error:
-            self.unwatched(program, str(error))
+        if _notes is None:
+            self.unwatched(program, _why_deaf)
 
     def network(self, address: object) -> None:
         if isinstance(address, tuple):
@@ -463,8 +460,7 @@ class _Forked:
 
     def line_number(self) -> None: ...
 
-    def c_code(self, owner: str) -> None:
-        self._tell(b"c", owner)
+    def c_code(self, owner: str) -> None: ...
 
     def unread(self, program: str, why: str) -> None: ...
 
@@ -473,9 +469,9 @@ class _Forked:
 
 
 _held: _library.Library | None = None
-_programs: str | None = None  # the path of the library
+_library_path: str | None = None
 _keep: str | None = None
-_starting = threading.Lock()
+_why_deaf = _library.NO_LIBRARY  # where there are no notes
 _forks = itertools.count()
 _places: Places
 _scratch = ""
@@ -489,35 +485,35 @@ _knows_forks = False
 _started: dict[str, None] = {}  # the programs, as long as one of them can go on
 
 
-def install(own: Iterable[str], keep: str | None = None, programs: str | None = None) -> None:
+def install(own: Iterable[str], keep: str | None = None, library: str | None = None) -> None:
     """Once in a process in which stages run, before the libraries of the project are imported.
-    `own` has the directories of the host's own code: what that uses is not told. `programs` is the
-    library that `write_library` wrote: it hears each program that a stage starts, and comes into
-    this process only as a stage starts its first one. In `keep` it keeps what it learned about a
-    program."""
-    global _held, _keep, _knows_forks, _programs
-    _held, _keep, _programs = None, keep, programs
+    `own` has the directories of the host's own code: what that uses is not told. `library` is the
+    file that `write_library` wrote: it hears the C code of this process and each program that a
+    stage starts. In `keep` it keeps what it learned about a program or another library."""
+    global _held, _keep, _knows_forks, _library_path
+    _held, _keep, _library_path = None, keep, library
     _hooks.install(tuple(os.path.join(path, "") for path in own))
     if not _knows_forks:
         os.register_at_fork(before=_before_a_fork, after_in_child=_in_a_fork)
         _knows_forks = True
 
 
-def _hear_programs(began: int) -> bool:
-    """Before a program starts: whether somebody hears it. For the first one of a stage, that began
-    at this moment, the library makes its notes, and for the first of the process it is loaded."""
-    global _held, _notes
-    if _programs is None:
-        return False
-    with _starting, _hooks.quiet():
+def _hear_c_code() -> None:
+    """The library notes from now on, and says why where it can't. Loaded only here, it is no cost
+    of a process that runs no stage."""
+    global _held, _notes, _why_deaf
+    _notes, _why_deaf = None, _library.NO_LIBRARY
+    if _library_path is None:
+        return
+    try:
         if _held is None:
-            held = _library.loaded(_programs)
+            held = _library.loaded(_library_path)
             if _keep is not None:
                 held.keep(_keep)
             _held = held
-        if _notes is None:
-            _notes = _held.begin(_scratch, began)
-    return True
+        _notes = _held.begin(_scratch, _places)
+    except OSError as error:
+        _why_deaf = str(error)
 
 
 class _Fork(threading.local):
@@ -578,8 +574,9 @@ def begin(
 
 def _names(folder: str) -> dict[str, str]:
     """Each with what it is. Nobody is told of this look."""
+    own = contextlib.nullcontext() if _held is None else _held.own_listing()
     try:
-        with _hooks.quiet(), posix.scandir(folder) as entries:
+        with own, _hooks.quiet(), posix.scandir(folder) as entries:
             return {entry.name: _kind(entry) for entry in entries}
     except OSError:
         return {}
@@ -615,6 +612,7 @@ def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
         seen.unheard[_GOES_ON.format(", ".join(_started))] = None
     else:
         _started.clear()
+    _hear_c_code()
     _hooks.forget()
     _hooks.listener = seen
 
@@ -675,11 +673,9 @@ def _settle() -> Seen | None:
         if replaced := _hooks.replaced():
             seen.missed[_hooks.REPLACED.format(replaced)] = None
             seen.of_process.add(_hooks.REPLACED.format(replaced))
-        if unheard := _c_code.unheard():
+        if _notes is None and (unheard := _c_code.unheard()):
             seen.unheard[unheard] = None
             seen.of_process.add(unheard)
-        if unheard := _c_code.unheard_in_forks(seen.in_forks):
-            seen.unheard[unheard] = None
     _notes = None
     return seen
 
@@ -739,8 +735,6 @@ def _merge(seen: Seen, path: str) -> None:
             seen.network(())
         elif kind == "F":
             seen.failed(text)
-        elif kind == "c":
-            seen.in_forks[text] = None
         elif kind == "k":
             seen.forks.discard(text)
         elif kind == "n":

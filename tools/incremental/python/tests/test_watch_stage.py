@@ -1,4 +1,4 @@
-"""What a stage used, heard by Python's hooks. The C code and the programs are in `test_watch_programs.py`."""
+"""What a stage used, heard by Python's hooks alone. The C code and the programs are in `test_watch_programs.py`."""
 
 from __future__ import annotations
 
