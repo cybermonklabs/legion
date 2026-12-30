@@ -1,5 +1,8 @@
+import importlib.util
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +20,118 @@ def load_tests(loader, tests, pattern):
     if not separate:
         return tests
     return unittest.TestSuite(case for suite in tests for case in suite if case.id().rpartition('.')[0] not in separate)
+
+
+def github_number(value):
+    if value is None or isinstance(value, (bool, int, float)):
+        return float(value or 0)
+    if isinstance(value, str):
+        try:
+            return float(value) if value.strip() else 0.0
+        except ValueError:
+            return math.nan
+    return math.nan
+
+
+def github_truthy(value):
+    if isinstance(value, float) and math.isnan(value):
+        return False
+    return value not in (None, False, 0, '')
+
+
+def github_unwrap(expression):
+    expression = expression.strip()
+    if expression.startswith('${{') and expression.endswith('}}'):
+        expression = expression[3:-2]
+    return expression
+
+
+def github_value(expression, context, status=None):
+    expression = github_unwrap(expression)
+    tokens = re.findall(r"==|!=|&&|\|\||[()!]|'[^']*'|[\w.-]+", expression)
+    if re.sub(r'\s', '', ''.join(tokens)) != re.sub(r'\s', '', expression):
+        raise ValueError(f'unsupported expression: {expression}')
+    position = 0
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def operand():
+        token = take()
+        if token == '!':
+            return not github_truthy(operand())
+        if token == '(':
+            value = either()
+            if take() != ')':
+                raise ValueError(f'unbalanced expression: {expression}')
+            return value
+        if token.startswith("'"):
+            return token[1:-1]
+        if token in ('true', 'false', 'null'):
+            return {'true': True, 'false': False, 'null': None}[token]
+        if peek() == '(':
+            take()
+            if take() != ')':
+                raise ValueError(f'unsupported call in expression: {expression}')
+            return status[token]
+        value = context
+        for part in token.split('.'):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    def equal(left, right):
+        if isinstance(left, str) and isinstance(right, str):
+            return left.lower() == right.lower()
+        if type(left) is type(right):
+            return left == right
+        return github_number(left) == github_number(right)
+
+    def comparison():
+        left = operand()
+        while peek() in ('==', '!='):
+            negate = take() == '!='
+            left = equal(left, operand()) != negate
+        return left
+
+    def both():
+        value = comparison()
+        while peek() == '&&':
+            take()
+            right = comparison()
+            value = right if github_truthy(value) else value
+        return value
+
+    def either():
+        value = both()
+        while peek() == '||':
+            take()
+            right = both()
+            value = value if github_truthy(value) else right
+        return value
+
+    result = either()
+    if position != len(tokens):
+        raise ValueError(f'trailing tokens in expression: {expression}')
+    return result
+
+
+def github_if(expression, context, results=(), cancelled=False):
+    status = {
+        'always': True,
+        'cancelled': cancelled,
+        'failure': not cancelled and 'failure' in results,
+        'success': not cancelled and all(result == 'success' for result in results),
+    }
+    expression = github_unwrap(expression)
+    if not re.search(r'\b(?:always|cancelled|failure|success)\s*\(', expression):
+        expression = f'success() && ({expression})'
+    return github_truthy(github_value(expression, context, status))
+
 
 
 class RequiredFixture(unittest.TestCase):
@@ -60,7 +175,9 @@ esac
 exit "${STATUS:-0}"
 ''')
         (self.root / 'bazel').chmod(0o755)
-        self.write('.github/scripts/ci-required.py', SCRIPT.read_text())
+        selector = SCRIPT.read_text().replace(
+            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//scripts:known_failure',", 1)
+        self.write('.github/scripts/ci-required.py', selector)
         self.write('.github/changelog-packages', 'packages/envoy\nplugins/one\n')
         for path in ('BUILD.bazel', 'scripts/BUILD', 'pkg/BUILD.bazel', 'pkg/nested/BUILD',
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
@@ -150,15 +267,15 @@ source file //scripts:BUILD
 source file //pkg:BUILD.bazel
 source file //pkg/nested:BUILD
 source file //scripts:BUILD
-sh_test rule //scripts:sub_architect_test
-sh_test rule //scripts:sub_architect_test_extra
+sh_test rule //scripts:known_failure
+sh_test rule //scripts:known_failure_extra
 sh_test rule //pkg/nested:unit_shard_2
 sh_test rule //:root_test
 sh_test rule //pkg/nested:unit
 ''')
         self.assertEqual(['//:root_test', '//pkg/nested:unit', '//pkg/nested:unit_shard_2',
-                          '//scripts:sub_architect_test_extra'], result.stdout.splitlines())
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+                          '//scripts:known_failure_extra'], result.stdout.splitlines())
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertNotIn('bun_test_e2e_guide_links', result.stderr)
         query = (self.root / 'query').read_text()
         self.assertIn('set(//:* //pkg:* //pkg/nested:* //scripts:*)', query)
@@ -785,12 +902,12 @@ sh_test rule //pkg/new:moved
         self.write('scripts/BUILD', 'changed')
         head = self.commit()
         build = 'source file //scripts:BUILD\n'
-        rows = build + 'sh_test rule //scripts:sub_architect_test\nsh_test rule //scripts:manual\n'
+        rows = build + 'sh_test rule //scripts:known_failure\nsh_test rule //scripts:manual\n'
         tags = {'//scripts:manual': ['manual']}
         self.comparison(rows, tags)
         result = self.select(head, rows, tags=tags)
         self.assertEqual('', result.stdout)
-        self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
+        self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
         self.assertEqual('', self.select(head, build).stdout)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
@@ -953,13 +1070,15 @@ sh_test rule //pkg/new:moved
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
         self.assertEqual(['pull_request'], list(full[True]))
-        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
-        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertEqual({'types': ['opened', 'ready_for_review', 'labeled']}, full[True]['pull_request'])
         self.assertIn('synchronize', required[True]['pull_request']['types'])
-        self.assertEqual(['larger'], list(full['jobs']))
+        self.assertEqual(['earlier-run', 'larger'], list(full['jobs']))
+        finder = full['jobs']['earlier-run']
+        self.assertEqual(['python3 .github/scripts/full-ci-earlier-run.py'],
+                         [step['run'] for step in finder['steps'] if 'run' in step])
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])
-        self.assertEqual('github.event.pull_request.draft == false', larger['if'])
+        self.assertEqual('earlier-run', larger['needs'])
         self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
         self.assertEqual({'selection': 'larger'}, larger['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
@@ -998,6 +1117,71 @@ sh_test rule //pkg/new:moved
                 else:
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertIn('The first required job checks the test inventory.', result.stdout)
+
+    def test_full_ci_starts_on_a_ready_head_or_the_full_ci_label_alone(self):
+        full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
+        finder, larger = full['jobs']['earlier-run'], full['jobs']['larger']
+        ready, draft = {'draft': False}, {'draft': True}
+        for event, starts in [
+            ({'action': 'opened', 'pull_request': ready}, True),
+            ({'action': 'ready_for_review', 'pull_request': ready}, True),
+            ({'action': 'labeled', 'label': {'name': 'full-ci'}, 'pull_request': ready}, True),
+            ({'action': 'labeled', 'label': {'name': 'documentation'}, 'pull_request': ready}, False),
+            ({'action': 'labeled', 'label': {'name': 'merge-window:held'}, 'pull_request': ready}, False),
+            ({'action': 'labeled', 'label': {'name': 'full-ci'}, 'pull_request': draft}, False),
+            ({'action': 'opened', 'pull_request': draft}, False),
+        ]:
+            with self.subTest(event=event):
+                self.assertEqual(starts, github_if(finder['if'], {'github': {'event': event}}))
+        for result, output, cancelled, starts in [
+            ('success', 'false', False, False),
+            ('success', 'true', False, True),
+            ('success', '', False, True),
+            ('success', None, False, True),
+            ('failure', None, False, True),
+            ('cancelled', None, False, True),
+            ('skipped', None, False, False),
+            ('success', 'true', True, False),
+            ('failure', None, True, False),
+        ]:
+            with self.subTest(result=result, output=output, cancelled=cancelled):
+                outputs = {} if output is None else {'run': output}
+                needs = {'needs': {'earlier-run': {'result': result, 'outputs': outputs}}}
+                self.assertEqual(starts, github_if(larger['if'], needs, results=[result], cancelled=cancelled))
+        spec = importlib.util.spec_from_file_location('full_ci_earlier_run', SCRIPT.with_name('full-ci-earlier-run.py'))
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.assertEqual('ci-full.yaml', script.WORKFLOW)
+        self.assertEqual('Find an earlier Full CI run', finder['name'])
+        self.assertEqual(finder['name'], script.FINDER)
+        self.assertEqual(larger['name'], script.CALLER)
+        self.assertEqual(f'./{script.TESTED_WORKFLOW}', larger['uses'])
+        name = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['name']
+        for draft_value, shown in [(False, 'ci'), (True, 'ci (not run)')]:
+            with self.subTest(draft=draft_value):
+                event = {'github': {'event_name': 'pull_request', 'event': {'pull_request': {'draft': draft_value}}}}
+                self.assertEqual(shown, github_value(name, event))
+                if not draft_value:
+                    self.assertEqual('Larger package tests / ci', f"{larger['name']} / {github_value(name, event)}")
+        self.assertEqual('Larger package tests / ci', script.TESTS)
+        self.assertIn(f"github.event.label.name == '{script.LABEL}'", finder['if'])
+
+    def test_the_expression_evaluator_follows_github(self):
+        for expression, value in [
+            ('null == false', True),
+            ("'Full-CI' == 'full-ci'", True),
+            ("'false' == false", False),
+            ("github.missing == ''", True),
+            ('!null', True),
+            ("'ci' && 'x'", 'x'),
+            ("false || 'y'", 'y'),
+        ]:
+            with self.subTest(expression=expression):
+                self.assertEqual(value, github_value(expression, {'github': {}}))
+        self.assertFalse(github_if('true', {}, results=['failure']))
+        self.assertTrue(github_if('${{ failure() }}', {}, results=['success', 'failure']))
+        self.assertTrue(github_if('always()', {}, results=['failure'], cancelled=True))
+        self.assertFalse(github_if('!cancelled()', {}, cancelled=True))
 
     def test_migration_only_change_requires_both_migration_checks(self):
         self.check_migration_selection(change_envoy=False)
