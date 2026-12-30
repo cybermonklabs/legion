@@ -1,9 +1,30 @@
-// Package clikit adds command declarations, help, catalogues, output and errors to Cobra.
-// A program registers its commands on a fresh tree and calls Program.Run once.
-// Pass Settings.Lookup to code that needs the environment. A testhooks build rejects
-// a lookup before validation ends and traces one stat of /dev/null/clikit-parsed.
-// Problems use the type URI prefix urn:legion:cli:problem: followed by the escaped code.
-// UserAgent returns product/version (command path), omitting the program from the path.
+// Package clikit gives a Cobra program the command contract that Legion's Go commands share.
+//
+// A program builds a fresh Cobra tree, calls Program.Declare for each leaf with a Declaration
+// (kind, help sections, output fields, exit codes, examples and marks), and calls Program.Run
+// once. Run adds the help command (help, help PATH..., help environment|output|exit-codes, and
+// help --json for the legion-cli-catalogue/v1 catalogue), completion for bash, zsh, fish and
+// powershell, --version printing "<program> <version>", group commands that print help with no
+// word and refuse any other word, and the usage refusal "<program> <path> was not called: N
+// problems" on stderr. Program.Check, run by each program's tests, refuses a leaf that lacks a
+// section its kind needs or whose path is not [namespace] entity verb with a verb from the list.
+//
+// Exit codes are Done (0), Failed (1) and BadUsage (2); a leaf declares its own in
+// Declaration.ExitCodes. A command returns a Usage, Failure or UnknownOutcome error, and Run
+// writes it as one problem on stderr and nothing on stdout: text, or with --json one RFC 9457
+// object whose type is urn:legion:cli:problem: followed by the escaped code.
+//
+// AddOutputFlags adds --json and --fields. A field outside the declared schema is a usage error
+// before the command runs. Output.Write passes JSON bytes through unchanged or projects the
+// selected fields of an object or of each item of a list. CompleteRead bounds a completer to one
+// GET with limit=20 and a 2 s deadline, and a failure gives no candidates.
+//
+// Code reads its environment only through Settings.Lookup. In a build with the testhooks tag, a
+// lookup before argument parsing ends panics with the variable's name, and the end of parsing
+// makes one stat of /dev/null/clikit-parsed, a path that cannot exist, as a marker in system call
+// traces. UserAgent returns "product/version (command path)", without the program name in the
+// path. The catalogue's contract_digest is the SHA-256 of the RFC 8785 form of every catalogue
+// member except build.
 package clikit
 
 import (

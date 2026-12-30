@@ -59,7 +59,7 @@ func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 		return err
 	}
 	selection := strings.Split(o.Fields, ",")
-	rows := []json.RawMessage{body}
+	var rows []json.RawMessage
 	var envelope map[string]json.RawMessage
 	if kind == List {
 		items := json.RawMessage(body)
@@ -72,6 +72,8 @@ func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 		if err := json.Unmarshal(items, &rows); err != nil {
 			return err
 		}
+	} else {
+		rows = []json.RawMessage{body}
 	}
 	objects := make([]map[string]json.RawMessage, 0, len(rows))
 	var rendered strings.Builder

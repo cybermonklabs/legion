@@ -23,7 +23,7 @@ func TestEnvoyConformance(t *testing.T) {
 	visible, hidden := program.Paths()
 	recorder := clitest.NewRecorder(t)
 	bin := cmdtest.Build(t, "envoy")
-	clitest.Conformance(t, bin, clitest.Case{Commands: visible, Hidden: hidden, Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder, RedactUnknown: true})
+	clitest.Conformance(t, bin, clitest.Case{Commands: visible, Hidden: hidden, Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder})
 	if contacts := recorder.Requests(); len(contacts) != 0 {
 		t.Fatalf("conformance made listener requests: %q", contacts)
 	}

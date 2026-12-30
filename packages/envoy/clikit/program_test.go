@@ -125,6 +125,7 @@ func TestUsageRefusalNamesEveryProblem(t *testing.T) {
 			t.Errorf("stderr lacks %q:\n%s", want, tl.stderr.String())
 		}
 	}
+	tl = newTool([]string{"item", "send"}, done, declaration())
 	if exit := tl.run("item", "send", "a", "b", "--json"); exit != clikit.BadUsage || tl.stdout.Len() != 0 {
 		t.Fatalf("--json refusal exit = %d, stdout = %q", exit, tl.stdout.String())
 	}
@@ -137,6 +138,7 @@ func TestUsageRefusalNamesEveryProblem(t *testing.T) {
 		problem["detail"] != "tool item send was not called: 1 problems" || len(problem["problems"].([]any)) != 1 {
 		t.Fatalf("problem = %v", problem)
 	}
+	tl = newTool([]string{"item", "send"}, done, declaration())
 	if exit := tl.run("item", "send", "a", "--unknown-flag"); exit != clikit.BadUsage || !strings.Contains(tl.stderr.String(), "Unknown flag --unknown-flag.") {
 		t.Fatalf("unknown flag exit = %d, stderr = %q", exit, tl.stderr.String())
 	}
