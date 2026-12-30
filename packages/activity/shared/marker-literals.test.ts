@@ -57,8 +57,6 @@ function globbed(directory: string, pattern: string): string[] {
 
 type Loader = { line: number; kind: string; loads?: string[] };
 
-/** The module loads in `source` that `ts.preProcessFile` does not report. A glob of literal
- * patterns names the files it loads; any other such load names none. */
 function loadersOf(path: string, source: string): Loader[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const directory = dirname(join(root, path));
@@ -122,7 +120,6 @@ const appCode = reachable([
   appEntries.page,
   ...moduleScripts,
 ]);
-/** Each load in app code that names no file, with the entries that the reach starts from for it. */
 const seededLoaders: Record<string, string[]> = {
   "server/surface-modules.ts import()": entryFiles(appEntries.surfaces),
   "server/first-reads.ts import()": entryFiles(appEntries.firstReads),

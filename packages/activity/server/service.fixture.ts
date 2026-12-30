@@ -45,7 +45,6 @@ export function childProcesses(pid: number): string {
     .join("\n");
 }
 
-/** The paths of the routes this file's surfaces add, so that a request helper can take only these. */
 export const fixtureServiceRoutes = {
   eager: "/api/eager",
   probeAsk: "/api/probe/ask",
@@ -53,7 +52,6 @@ export const fixtureServiceRoutes = {
   probeRunning: "/api/probe/running",
   probeMain: "/api/probe/main",
 } as const;
-/** A path that the service started by `startService` serves. */
 export type ServiceRoute =
   | ApiRoute
   | (typeof fixtureServiceRoutes)[keyof typeof fixtureServiceRoutes];

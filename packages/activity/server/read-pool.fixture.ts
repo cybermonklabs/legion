@@ -20,7 +20,6 @@ export type FixtureConfig = {
   releaseReads?: string;
 };
 
-/** The paths of the fixture routes, so that a request helper can take only these. */
 export const fixturePoolRoutes = {
   main: "/api/fixture/main",
   slow: "/api/fixture/slow",

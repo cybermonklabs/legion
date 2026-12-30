@@ -27,12 +27,10 @@ function mostAtOnce(directory: string, prefix: string): number {
   );
 }
 
-/** The worker of each marker file, `<route>-[<id>-]<pid>`, once each. */
 function workersOf(markers: readonly string[]): string[] {
   return [...new Set(markers.map((name) => name.split("-").at(-1) ?? ""))];
 }
 
-/** How many of `reads` have ended so far. */
 function endings(reads: readonly Promise<unknown>[]): () => number {
   let ended = 0;
   for (const read of reads) void read.finally(() => ended++);

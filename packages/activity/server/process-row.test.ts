@@ -13,7 +13,6 @@ const imports = [
   "const never = () => new Promise<never>(() => undefined);",
 ];
 
-/** Runs `source` as the one row of its own `bun test` from the package, and returns its output. */
 async function runRow(source: string, timeout: string[] = []) {
   const file = join(await rows(), "row.test.ts");
   await Bun.write(file, [...imports, source].join("\n"));

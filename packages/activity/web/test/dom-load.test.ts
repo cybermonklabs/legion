@@ -3,12 +3,6 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { everyFile, root } from "../../shared/package-files.fixture";
 
-/**
- * Modules that read the document once, when they load: Base UI's layout effect and Floating UI's
- * client check keep a no-op when there is no document, and React DOM's client keeps its own check.
- * `bun test` shares loaded modules between files, so the first file that loads one decides it for
- * every file after it, whichever registers a DOM (`registerDom` in web/test/dom.ts).
- */
 const readsDocumentOnLoad =
   /^(?:@base-ui\/|@floating-ui\/react|react-dom\/client$|@testing-library\/react$)/;
 const isScript = (path: string) => /\.[cm]?[jt]sx?$/.test(path);
@@ -28,8 +22,6 @@ function staticImports(file: string): { specifier: string; next?: string }[] {
     });
 }
 
-/** Each chain of static imports, through the package and the workspace's packages, from `start`
- * to a module that reads the document when it loads. */
 function documentReads(start: string): string[] {
   const chains: string[] = [];
   const first = join(root, start);
