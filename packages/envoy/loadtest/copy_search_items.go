@@ -41,7 +41,8 @@ func copySearchSources(form versions.Form) []copySearchSource {
 			kind: "document", table: "artifacts a", key: "a.id", keyType: "uuid", shardRows: 5000,
 			names: "a.name, a.slug", name: store.SearchNameOfDocument,
 			columns: `a.id::text, a.project_key, a.issue_key, a.created_by, d.created_at, 'artifact', a.ref_key, n.name,
-				search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
+				search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(case when ` +
+				copyReadable("v") + ` then ` + form.TextOf("v") + ` end, '')),
 				coalesce(d.search, ''::tsvector)`,
 			from: `artifacts a
 				join projects p on p.key = a.project_key
