@@ -453,25 +453,19 @@ export type Experiment = z.infer<typeof experimentSchema>;
  * unknown when membership could not be checked or unverified candidates may change it.
  * A listed experiment's session count can also be unknown while more sessions are being added.
  */
-export const experimentListSchema = z.strictObject({
-  items: z.array(
-    z.strictObject({
-      label: z.string().min(1),
-      experiment: z.string().min(1),
-      sessions: z.int().positive().nullable(),
-      sessions_unknown: z.string().min(1).nullable(),
-    })
-  ),
-  total: count.nullable(),
-  limit: z.int().min(1).max(200),
-  offset: count,
-  window: experimentWindowSchema,
-  total_unknown: z
-    .strictObject({
-      reason: z.enum(["unverified_candidate", "membership_refused"]),
-      detail: z.string().min(1),
-    })
-    .nullable(),
-});
-
-export type ExperimentList = z.infer<typeof experimentListSchema>;
+export interface ExperimentList {
+  items: {
+    label: string;
+    experiment: string;
+    sessions: number | null;
+    sessions_unknown: string | null;
+  }[];
+  total: number | null;
+  limit: number;
+  offset: number;
+  window: z.infer<typeof experimentWindowSchema>;
+  total_unknown: {
+    reason: "unverified_candidate" | "membership_refused";
+    detail: string;
+  } | null;
+}

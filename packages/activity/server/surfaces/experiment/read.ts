@@ -1102,7 +1102,7 @@ export function readExperiment(
 /**
  * One offset page of the experiments with a member session that belongs to them in the window,
  * by the item read's rule (`experimentScopeSql`), most sessions first, then by ID (see
- * `experimentListSchema`). It refuses with 503 a data set that holds no experiment membership
+ * `ExperimentList`). It refuses with 503 a data set that holds no experiment membership
  * read, because its experiments are not known.
  */
 export function readExperimentList(

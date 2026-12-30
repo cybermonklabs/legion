@@ -1388,9 +1388,9 @@ test("the model state is known while its two parts are not, each with the design
 });
 
 /**
- * The route's own reader, with a fit that meets both limits and with issue contributions: the
- * shipped fit qualifies none of its 40 cells, and the item answer carries no issue contributions,
- * so `real` and `too_small_to_tell` cannot be reached through the route itself.
+ * The route's own reader, with a fit that meets both limits and with this test's own issue
+ * contributions: the shipped fit qualifies none of its 40 cells, so with it the route reaches
+ * neither `real` nor `too_small_to_tell`.
  */
 const qualified: Design = {
   ...shippedDesign,

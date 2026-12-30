@@ -21,15 +21,7 @@ import {
   readPeriodItems,
 } from "./v2-reader";
 
-/** The comparison answer as the shared schema publishes it. */
 type ExperimentComparison = z.output<typeof experimentComparisonSchema>;
-
-/*
- * The prototype's experiment routes under `/api/v2`, as the API design's section "The experiment
- * routes: the agreed contract" gives them (dispatch://INFRA-9398, artifact activity-api-design-md).
- * Dispatch serves the two label routes with the same paths and answers, and T5b's parity driver
- * compares the two servers member by member.
- */
 
 const labelRule =
   "a label is experiment:<id>, and the ID matches LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$";
@@ -271,7 +263,6 @@ export function routes({ model }: { model: ReadModel }) {
               "INVALID_QUERY",
               `${keys} must name whole milliseconds: ${wholeMsReason}`
             );
-          return window;
         };
         whole(query.window, "from and to");
         whole(query.compared, "compare_from and compare_to");
