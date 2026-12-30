@@ -1,9 +1,14 @@
 package launcher
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -29,6 +34,51 @@ func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	}
 	if open := states[1].Child; open == nil || open.Agent == nil || open.Agent.Conversation != "ses-1" || open.Agent.Turn != "turn-1" {
 		t.Errorf("the state of the open turn = %#v, want the conversation and the turn", open)
+	}
+}
+
+// The state of the turn's start is held up at the token's file, and the turn ends meanwhile.
+func TestTheLastStateOfATurnThatEndedAtOnceNamesNoTurn(t *testing.T) {
+	t.Parallel()
+	out := &lockedBuffer{}
+	token := filepath.Join(t.TempDir(), "token")
+	if err := syscall.Mkfifo(token, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manager{role: "tester", writer: shimwire.NewWriter(out)}
+	m.child = &child{generation: 9, pid: 42, login: &AgentLogin{tokenFile: token, thumbprint: "key"}}
+	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
+
+	daemon.Changed(agentrun.State{Conversation: "ses-1", Turn: "turn-1"})
+	held, err := os.OpenFile(token, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token+".next", []byte("pod-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(token+".next", token); err != nil {
+		t.Fatal(err)
+	}
+	daemon.Changed(agentrun.State{Conversation: "ses-1"})
+	for end := time.Now().Add(time.Second / 4); out.String() == "" && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := held.WriteString("pod-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for end := time.Now().Add(10 * time.Second); strings.Count(out.String(), "\n") < 2; {
+		if time.Now().After(end) {
+			t.Fatalf("the launcher sent %q, want two states", out.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if last := decodeStates(t, out.String())[1].Child.Agent; last.Turn != "" {
+		t.Errorf("the last state says that %s runs, and it has ended", last.Turn)
 	}
 }
 

@@ -111,7 +111,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
 		case a.free() && !a.owes():
-			if err := a.begin(m.ID, m.Blocks); err != nil {
+			if err := a.begin(journal.KindWork, m.ID, m.Blocks); err != nil {
 				a.mu.Unlock()
 				return "", internal(err)
 			}
@@ -224,7 +224,7 @@ func (r *runner) settle(t *turn, m acphub.Message, read bool) bool {
 	case !read || !r.free() || r.owes():
 		return false
 	}
-	if err := r.begin(m.ID, m.Blocks); err != nil {
+	if err := r.begin(journal.KindWork, m.ID, m.Blocks); err != nil {
 		r.log.Error("the turn for a message that the last one did not read did not start", "message", m.ID, "turn", t.id, "error", err)
 		return false
 	}

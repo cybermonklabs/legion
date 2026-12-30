@@ -106,7 +106,7 @@ func (r *runner) nextItem() func() {
 		}
 		retry, _ := r.journal.Retry()
 		if r.free() && !r.owes() && retry.Failures == 0 {
-			switch err := r.begin(it.id, it.blocks); {
+			switch err := r.begin(journal.KindWork, it.id, it.blocks); {
 			case err == nil:
 				it.turn = r.turn
 				r.messages[it.id] = &message{actor: legionacp.ActorLegion, turn: r.turn}

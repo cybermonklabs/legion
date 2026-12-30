@@ -156,7 +156,7 @@ func (h *Hub) hello() acp.InitializeResponse {
 			Meta: metaOf(legionacp.KeyExtensions, legionacp.ExtensionSet{
 				Version:  legionacp.Version,
 				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess},
-				Update:   []string{legionacp.KeyLine, legionacp.KeyTurn},
+				Update:   []string{legionacp.KeyLine, legionacp.KeyAt, legionacp.KeyTurn, legionacp.KeyActingFor},
 				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory, legionacp.MethodSteering},
 				Prompt:   []string{legionacp.KeyDeliveryID}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
 			}),
@@ -387,15 +387,22 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 			h.mu.Unlock()
 			return next.text, nil
 		}
-		if first := h.lines.first(); behind && c.next < first {
+		if behind && c.next < h.lines.first() {
 			h.mu.Unlock()
-			return nil, fmt.Errorf("it is so slow that its next line %d is gone: the first one is %d", c.next, first)
+			return nil, tooSlow(c.next)
 		}
 		if behind {
-			line, part := h.lines.oldest(c.next, last, liveBytes)
+			next := c.next
+			line, part := h.lines.oldest(next, last, liveBytes)
 			c.next = line + 1
 			h.mu.Unlock()
-			return part.read, nil
+			return func() ([]byte, error) {
+				data, err := part.read()
+				if errors.Is(err, os.ErrClosed) {
+					return nil, tooSlow(next)
+				}
+				return data, err
+			}, nil
 		}
 		h.mu.Unlock()
 		if over {
@@ -407,6 +414,10 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 		case <-changed:
 		}
 	}
+}
+
+func tooSlow(next int64) error {
+	return fmt.Errorf("it is so slow that its next line %d is gone", next)
 }
 
 func (c *client) send(data []byte) error {
