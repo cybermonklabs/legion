@@ -2342,18 +2342,28 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 // committed, since one audit row was written per request. It answers how many requests it ended.
 // Its callers are ExpirePending, whose transaction takes no fence, and denyUndecidable, whose
 // transaction beginFenced began.
+//
+// A session name stored before the broker held every writer to exchange.ReceiptSession can be a
+// name Envoy's listener refuses as a target (contracts.ServiceSendTarget). No wake is recorded for
+// it, since every send of it would be refused, and one line (unwakeableSessionMessage) says so
+// once tx has committed.
 func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
 		return 0, err
 	}
+	var unwakeable []endedRequestWake
 	if m.Wakes != nil {
 		owed, err := endedRequestWakes(ctx, tx, ended)
 		if err != nil {
 			return 0, err
 		}
 		for _, w := range owed {
+			if !contracts.ServiceSendTarget(w.SessionID) {
+				unwakeable = append(unwakeable, w)
+				continue
+			}
 			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, now); err != nil {
 				return 0, err
 			}
@@ -2365,8 +2375,15 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 	for _, r := range ended {
 		store.LogGrantEvent(m.logger(), endedRequestLogEvent(end, r.EnrollmentID, r.ID))
 	}
+	for _, w := range unwakeable {
+		m.logger().Warn(unwakeableSessionMessage, "request", w.RequestID, "session", DisplaySessionID(w.SessionID), "state", end.State)
+	}
 	return len(ended), nil
 }
+
+// unwakeableSessionMessage is logged, at WARN, once for each request endPending ends whose session
+// is a name Envoy's listener refuses as the target of the broker's receipt.
+const unwakeableSessionMessage = "broker: an ended request's session is a name Envoy's listener refuses as the target of the broker's receipt, so no wake is recorded for it"
 
 // ApplyPageDecision decides a pending agent_secret record as the person signed in to the broker's
 // own approval page under session (approval.Page.decide, its one caller), whose login decides it.
