@@ -42,6 +42,6 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		path, err := dialOutbox([]string{hub.URL()}, hub.Environment, natsgrant.DispatchOutboxInbox("example-dispatch"), nil, bus.WithReconnectWait(time.Hour))
 		require.NoError(t, err)
 		t.Cleanup(path.Close)
-		hub.RequireBackAfterTwoCuts(t, path.Connected)
+		hub.RequireBackAfterTwoCuts(t, "dispatch-outbox", path.Connected)
 	})
 }

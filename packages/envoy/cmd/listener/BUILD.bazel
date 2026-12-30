@@ -311,7 +311,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//scripts:__pkg__",
     ],
 )
@@ -1398,6 +1398,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
@@ -1962,7 +1963,7 @@ exports_files(
 exports_files(
     ["testdata/stalled-session-read-answer.json"],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
