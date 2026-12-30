@@ -91,7 +91,7 @@ type expiryAsk struct {
 }
 
 func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, streamID string, ask expiryAsk) (*expiryNotice, error) {
-	if m.cfg.known == nil {
+	if m.cfg.known == nil || ask.start == nil {
 		return nil, nil
 	}
 	if held, known := m.cfg.known.Get(sessionID); !known || (ask.confirmed == nil && ask.gone == nil && !expiryPending(held.Expiry)) {
@@ -108,6 +108,9 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			record.Expiry = &session.KnownExpiry{StreamID: streamID}
 		}
 		expiry := record.Expiry
+		if ask.confirmed != nil {
+			expiry.Confirm(*ask.confirmed)
+		}
 		if ask.gone != nil && ask.start == nil && entry.ConfirmsGap {
 			expiry.Notice(*ask.gone)
 		}
