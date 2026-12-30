@@ -698,7 +698,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	var cause recreateCause
 	pastEnd := s.isPendingPastEnd(name)
 	if err == nil {
-		cause = s.recreateBeforeKeep(info, filters, drops)
+		cause = s.recreateBeforeKeep(info, filters, min(drops, dropRequests))
 		if cause == "" && pastEnd {
 			cause = recreatePastStreamEnd
 		}
