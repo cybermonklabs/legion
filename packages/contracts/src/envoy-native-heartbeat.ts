@@ -1,12 +1,11 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { encodeRecord, oneForm, RecordReader } from "./envoy-native-record-reader";
+import { encodeRecord, oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import {
   ENVOY_PRESENCE_LIMITS,
   type EnvoyPresence,
   encodeEnvoyPresence,
   readEnvoyPresence,
 } from "./envoy-native-records";
-import { isRandomId } from "./envoy-native-text";
 
 export const HEARTBEAT_ANSWER_WAIT_MS = 10_000;
 export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
@@ -41,11 +40,6 @@ export interface ReadServiceRecord {
 
 const HEARTBEAT_REQUEST = "heartbeat request";
 const HEARTBEAT_ANSWER = "heartbeat answer";
-
-/** The id of a request, which its answer names. The calls of a session have the same. */
-export function requestId(reader: RecordReader): string {
-  return reader.matching("request_id", isRandomId, "32 lowercase hexadecimal characters");
-}
 
 export function decodeHeartbeatRequest(body: string | Uint8Array, sid: string): HeartbeatRequest {
   const reader = RecordReader.parse(HEARTBEAT_REQUEST, body);
