@@ -35,6 +35,7 @@ type ServerSearchState struct {
 	SearchCutKeywordBudget time.Duration                     `json:"-" dispatch:"private"`
 	CutStatementBound      time.Duration                     `json:"-" dispatch:"private"`
 	MeaningStatementBound  time.Duration                     `json:"-" dispatch:"private"`
+	SearchBesideWait       time.Duration                     `json:"-" dispatch:"private"`
 	RelatedRecordRetrying  atomic.Int32                      `json:"-" dispatch:"private"`
 	SearchReadSettled      atomic.Pointer[store.SearchRead]  `json:"-" dispatch:"private"`
 }

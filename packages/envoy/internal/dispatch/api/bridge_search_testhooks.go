@@ -146,6 +146,8 @@ var ServerRunSearchForTest = (*server).RunSearch
 
 var ServerSearchBoundsForTest = (*server).SearchBounds
 
+func ServerSearchBesideWaitForTest(v *server) *time.Duration { return &v.SearchBesideWait }
+
 func ServerSearchCutKeywordBudgetForTest(v *server) *time.Duration { return &v.SearchCutKeywordBudget }
 
 func ServerSearchScannedForTest(v *server) *func(displaymodel.SearchResponse) {

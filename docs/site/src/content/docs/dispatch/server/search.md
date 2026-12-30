@@ -276,6 +276,11 @@ The page's statement takes that ranking as a parameter, and builds an issue only
 The ranking reads every matching document with its project, so for a document only its issue waits for the rank.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
 Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.
+Such a search shares its reads with a second connection when the pool has one that is free at once (`shareSearchReads`): the ranking of the documents, the nearest messages, and the nearest issues and asks.
+The second connection opens in the snapshot of the first, as the same reader, and each takes the next read that the other has not taken.
+The connection that finds none left plans the page's statement while the other still reads, and runs it (`Pool.PlanTxStatement`).
+Without a free connection the search reads on its own, with the same answer: a search that waited for a second connection while it holds one could stop every search of a full pool.
+At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
 A search that names only projects its reader may not see answers as one of a project that does not exist, before it sends any statement of its own, so that its time tells nothing of the project.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.

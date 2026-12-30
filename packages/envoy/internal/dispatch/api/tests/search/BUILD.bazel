@@ -39,6 +39,7 @@ go_test(
         "related_write_deadline_test.go",
         "search_as_of_ask_answer_test.go",
         "search_as_of_ask_link_test.go",
+        "search_as_of_beside_test.go",
         "search_as_of_keyword_reads_test.go",
         "search_as_of_model_test.go",
         "search_as_of_oracle_test.go",

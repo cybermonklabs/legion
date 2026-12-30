@@ -193,17 +193,39 @@ func searchAsOfKept(kind, columns, posts, alias string) string {
 const searchWordsDepthParam = "$3"
 
 func searchAsOfWordsQuery(versions store.TextVersions, kinds SearchKinds) string {
-	documents := "'[]'::json"
+	documents := "'[]'"
 	if kinds&(1<<searchDocumentKind) == 0 {
 		documents = `(select coalesce(json_agg(d), '[]') from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r)`
 	}
 	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds) +
 		searchAsOfRankedTexts(searchAsOfLiteral(versions), 9, searchWordsDepthParam, kinds.candidateKinds()) + `
-select json_build_object(
-         'standing', (select coalesce(json_agg(w), '[]') from text_standing w),
-         'bounds', (select json_agg(b) from text_bounds b),
-         'documents', ` + documents + `)
+select (select coalesce(json_agg(w), '[]') from text_standing w),
+       (select coalesce(json_agg(b), '[]') from text_bounds b where b.r is not null),
+       ` + documents + `
 `
+}
+
+type rankedWords struct{ standing, bounds, documents json.RawMessage }
+
+func (w rankedWords) with(other rankedWords) rankedWords {
+	return rankedWords{joinedJSON(w.standing, other.standing), joinedJSON(w.bounds, other.bounds), joinedJSON(w.documents, other.documents)}
+}
+
+func (w rankedWords) encoded() json.RawMessage {
+	return slices.Concat([]byte(`{"standing":`), w.standing, []byte(`,"bounds":`), w.bounds, []byte(`,"documents":`), w.documents, []byte(`}`))
+}
+
+func joinedJSON(a, b json.RawMessage) json.RawMessage {
+	const empty = len(`[]`)
+	switch {
+	case b == nil:
+		return a
+	case len(a) <= empty:
+		return b
+	case len(b) <= empty:
+		return a
+	}
+	return slices.Concat(a[:len(a)-1], []byte(","), b[1:])
 }
 
 const (
@@ -211,13 +233,14 @@ const (
 	searchWordsMemoryReset = `set local work_mem to default`
 )
 
-func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (json.RawMessage, error) {
+func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (rankedWords, error) {
+	var words rankedWords
 	if _, err := tx.Exec(ctx, searchWordsMemory); err != nil {
-		return nil, err
+		return words, err
 	}
-	var words json.RawMessage
-	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
-		return nil, err
+	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).
+		Scan(&words.standing, &words.bounds, &words.documents); err != nil {
+		return words, err
 	}
 	_, err := tx.Exec(ctx, searchWordsMemoryReset)
 	return words, err

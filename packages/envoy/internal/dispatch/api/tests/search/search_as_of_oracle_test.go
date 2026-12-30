@@ -690,8 +690,8 @@ func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.
 	if !ranksFirst {
 		return arguments
 	}
-	var words json.RawMessage
-	if err := database.Pool.QueryRow(ctx, core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: cut.Time()}, parameters.Kinds), core.SearchAsOfWordsArgumentsForTest(parameters)...).Scan(&words); err != nil {
+	words, err := core.SearchAsOfHeldWordsForTest(ctx, database.Pool, core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: cut.Time()}, parameters.Kinds), parameters)
+	if err != nil {
 		t.Fatalf("rank the texts that hold the words of %q: %v", parameters.Text, err)
 	}
 	return append(arguments, words)
@@ -1275,7 +1275,8 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		page := cutRoutedPage{stage: fmt.Sprintf("routed page at offset %d", offset)}
 		capture.last = nil
 		routes.scans.reset()
-		routed := searchStatementSent(t, routes.statements, capture, testserver.WithAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
+		target := testserver.WithAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut)
+		routed := searchStatementSent(t, routes.statements, capture, target, cut.String(), "meaning statements",
 			func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
 			cutRoutedPageCheck(offset))
 		if capture.last == nil {
@@ -1288,6 +1289,9 @@ func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut a
 		page.main = cutPageOf(mainRows, offset, pageSize)
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
 		page.expectedAbsent = cutExpectedAbsent(t, routes.served, cut, page.main)
+		if strings.Contains(routed.SQL, "::json->'standing'") {
+			requireSameAnswerOnTwoConnections(t, routes.served, routes.handler, routes.statements, target, capture.last)
+		}
 		if !slices.Equal(cutIdentities(answered), cutIdentities(page.head)) || answered.Total != page.head.Total || answered.Reachable != page.head.Reachable {
 			t.Errorf("%s %s: the rows the routed statement answered give %q, total %d, reachable %d, not the routed answer's %q, total %d, reachable %d",
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)

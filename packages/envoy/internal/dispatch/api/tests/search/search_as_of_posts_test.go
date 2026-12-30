@@ -346,8 +346,8 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 		t.Helper()
 		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: core.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-		var words []byte
-		if err := w.database.Pool.QueryRow(t.Context(), change(core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), core.SearchAsOfWordsArgumentsForTest(parameters)...).Scan(&words); err != nil {
+		words, err := core.SearchAsOfHeldWordsForTest(t.Context(), w.database.Pool, change(core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), parameters)
+		if err != nil {
 			t.Fatalf("rank the texts of %q at %v: %v", project, at, err)
 		}
 		var answer struct{ Standing []struct{ Kind, ID string } }

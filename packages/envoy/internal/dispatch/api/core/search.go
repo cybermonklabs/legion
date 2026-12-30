@@ -949,6 +949,16 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 	return append(settings, scan...)
 }
 
+func setSearchScan(ctx context.Context, tx pgx.Tx, settings []string) error {
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -956,11 +966,8 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		if err != nil {
 			return nil, err
 		}
-		for _, setting := range settings {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				_ = tx.Rollback(context.WithoutCancel(ctx))
-				return nil, err
-			}
+		if err := setSearchScan(ctx, tx, settings); err != nil {
+			return nil, err
 		}
 		return tx, nil
 	}
@@ -1704,6 +1711,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
+	apart, err := poolguard.ForConcurrentRead(ctx)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	started := time.Now()
 	bound, keywordBound := s.SearchBounds(ctx)
 	boundClock := parameters.boundClock()
@@ -1740,12 +1751,35 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
-	var words json.RawMessage
-	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
+	embeddedBy := deadline.Add(-searchEmbedWaitReserve)
+	var words rankedWords
+	var shared *sharedReads
+	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
+	if ranksFirst {
+		kinds, until := parameters.Kinds, deadline
+		left := func() time.Duration { return cmp.Or(s.MeaningStatementBound, until.Sub(boundClock.Now())) }
+		if shared, err = s.shareSearchReads(ctx, apart, tx, parameters, embedding, identity, left); err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+		if shared != nil {
+			defer shared.end(ctx)
+			kinds |= 1 << searchDocumentKind
+		}
 		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
-		words, err = rankWordsAtACut(ctx, tx, parameters)
+		words, err = rankWordsAtACut(ctx, tx, parameters, kinds)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
 		if err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+	}
+	if shared != nil {
+		err := shared.readOn(ctx, tx, func(context.Context) ([]float32, error) {
+			if vector, _, err := embedding.collect(embeddedBy); err == nil {
+				return vector, nil
+			}
+			return nil, errNoSearchVector
+		})
+		if err != nil && !errors.Is(err, errNoSearchVector) {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
 	}
@@ -1762,9 +1796,15 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	degraded := ""
 	var arguments []any
-	vector, waited, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+	vector, waited, err := embedding.collect(embeddedBy)
 	meaning := err == nil
 	if !meaning {
+		if shared != nil {
+			shared.end(ctx)
+			if _, err := tx.Exec(ctx, searchCustomPlans); err != nil {
+				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+			}
+		}
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
@@ -1775,24 +1815,29 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
-		if words != nil {
-			arguments = append(arguments, words)
+		if ranksFirst {
+			arguments = append(arguments, words.encoded())
 		}
 	}
 	if parameters.Versions == nil {
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 	}
-	if waited || parameters.Versions != nil {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
-			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+	var rows pgx.Rows
+	if meaning && shared != nil {
+		rows, tx, err = shared.readPage(ctx, tx, words)
+	} else {
+		if waited || parameters.Versions != nil {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+			}
 		}
-	}
-	if meaning && s.MeaningStatementBound > 0 {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(s.MeaningStatementBound)); err != nil {
-			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		if meaning && s.MeaningStatementBound > 0 {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(s.MeaningStatementBound)); err != nil {
+				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+			}
 		}
+		rows, err = tx.Query(ctx, statement, arguments...)
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
@@ -2122,6 +2167,7 @@ type queryEmbedding struct {
 	err      error
 	us       int64
 	recorded bool
+	failure  error
 	panicked any
 }
 
@@ -2151,7 +2197,7 @@ func (s *Server) queryEmbedBudget() time.Duration {
 
 func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
 	if e.recorded {
-		return e.vector, false, e.err
+		return e.vector, false, cmp.Or(e.failure, e.err)
 	}
 	wait := e.trace.start(SearchStepEmbedWait)
 	outcome := SearchOutcomeOK
@@ -2193,7 +2239,8 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	e.trace.outsideStatement(wait.end(outcome))
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
-	return e.vector, waited, cmp.Or(err, e.err)
+	e.failure = cmp.Or(err, e.err)
+	return e.vector, waited, e.failure
 }
 
 func (e *queryEmbedding) unavailable() bool {

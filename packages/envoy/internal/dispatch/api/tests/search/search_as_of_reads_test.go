@@ -227,6 +227,8 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	}
 }
 
+const wordsStatement = "from text_standing w),"
+
 type wordsAhead struct {
 	*apitest.StatementCounter
 	by    time.Duration
@@ -234,7 +236,7 @@ type wordsAhead struct {
 }
 
 func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "'standing', (select") {
+	if strings.Contains(data.SQL, wordsStatement) {
 		d.ahead.Add(int64(d.by))
 	}
 	return d.StatementCounter.TraceQueryStart(ctx, conn, data)
@@ -263,7 +265,7 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 				most, degraded = most+keywordBound, contracts.SearchDegradedEmbedderUnavailable
 			}
 			isPage := func(sql string) bool {
-				return strings.Contains(sql, c.page) && !strings.Contains(sql, "'standing', (select")
+				return strings.Contains(sql, c.page) && !strings.Contains(sql, wordsStatement)
 			}
 			searchStatementSent(t, ahead.StatementCounter, handler,
 				testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
@@ -303,7 +305,7 @@ type searchMemory struct {
 }
 
 func (m *searchMemory) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	for _, statement := range []struct{ name, part string }{{"the words", "'standing', (select"}, {"the page", "::json->'standing'"}} {
+	for _, statement := range []struct{ name, part string }{{"the words", wordsStatement}, {"the page", "::json->'standing'"}} {
 		if !strings.Contains(data.SQL, statement.part) {
 			continue
 		}
@@ -797,7 +799,7 @@ func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 			testwait.UntilPolling(t, 5*time.Millisecond, "the ranking of the words to wait and be ended", func() (bool, bool) {
 				sent := trace.Recorded()
 				at := slices.IndexFunc(sent, func(event apitest.StatementTraceEvent) bool {
-					return strings.Contains(event.Sql, "'standing', (select")
+					return strings.Contains(event.Sql, wordsStatement)
 				})
 				if at < 0 {
 					return false, false

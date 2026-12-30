@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A search by meaning at a past time (`as_of`, or a token that carries one) takes less time when the
+  database pool has a second connection that is free at once. The search then shares its reads
+  between the two connections, in one snapshot and with the rights of the same reader, and
+  PostgreSQL plans the statements of the page while the query's embedding is still on its way.
+  Without a free connection, and for a search that names a status, an author or a start time, the
+  search reads on one connection, as before. The answer is the same in each case.
+time: 2026-12-30T22:00:00Z
+custom:
+  Issue: INFRA-7377
