@@ -205,7 +205,7 @@ export class CodexWork {
     if (item.tool === "spawn_agent" && !item.failed) {
       for (const agent of item.receivers) {
         const title = text(agent.nickname) ?? firstLine(item.prompt) ?? agent.id
-        const launch = { agent: text(agent.role), at: started, title }
+        const launch = { agent: text(agent.role), at: started, title, toolCallId: item.call }
         this.#mark(this.#subagents.start(agent.id, launch, record))
       }
     }
@@ -227,8 +227,11 @@ export class CodexWork {
     if (path !== undefined) rememberBoundedEntry(this.#paths, path, id, WORK_ROWS_MAX)
     if (item.activity === "started" || this.#followedUp(item.activity, item.call)) {
       const title = pathName(path) ?? id
+      const fresh = item.activity === "started"
+      const toolCallId = fresh ? item.call : undefined
       this.#mark(
-        this.#subagents.start(id, { at: started, title }, record) ||
+        (!fresh && this.#subagents.back(id, started, record)) ||
+          this.#subagents.start(id, { at: started, title, toolCallId }, record) ||
           this.#subagents.run(id, started, record),
       )
       return
