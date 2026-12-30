@@ -112,6 +112,7 @@ Where the engine did not watch the test (without `--watch`), nobody knows why it
 
 A test can start its own binary again, or read it. The plug-in sees that where the test gives Go's `os` or `syscall` package the path of the binary.
 Then the whole binary stands for that file, and the test runs after each edit to code that is in the binary.
+It runs in a checkout in another directory too, because the paths of the sources are in the binary.
 Where only another program gets to know the path, such as a script that the test starts, the plug-in does not see it, and the test runs each time.
 
 ## Where the plug-in puts its files

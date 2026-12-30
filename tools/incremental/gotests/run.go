@@ -371,8 +371,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		if !p.foreign {
 			itself := part{Files: []string{p.binary}, Asked: r.Asked, Start: true}
 			if usesItself(p.marks.SharedSeen) || usesItself(looked[test]) {
-				// The next build puts it elsewhere, and such a test can see all of it.
-				itself.Start, itself.Asked = false, append(itself.Asked, of([]question{own(kindWhole, b.Name)})...)
+				// The next build puts it elsewhere, and such a test can see all of it, with the paths of the sources.
+				itself.Start, itself.Asked = false, append(itself.Asked, of([]question{own(kindWhole, b.Name), own(kindPaths, b.Name)})...)
 				if p.made != "" {
 					// Whether it may be run counts for a file, and not below a directory. All that is in this one is made for the binary.
 					itself.Files = []string{p.made}

@@ -1403,6 +1403,37 @@ func TestAlonePrintenv(t *testing.T) { startsAlone(t, "env") }
 func TestStartsTrue(t *testing.T)    { starts(t, "true") }
 func TestStartsCat(t *testing.T)     { starts(t, "cat", "data.txt") }
 
+// The paths of the sources are in the binary, and whoever starts it again can get them from it.
+func init() {
+	switch os.Getenv("AGAIN") {
+	case "place":
+		_, at, _, _ := runtime.Caller(0)
+		fmt.Println(at)
+		os.Exit(0)
+	case "nothing":
+		os.Exit(0)
+	}
+}
+
+func again(t *testing.T, what string) {
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = []string{"AGAIN=" + what}
+	out, err := cmd.Output()
+	learned(t, string(out), err)
+}
+
+// The words of this file are in the binary too, so the path is put together only here.
+func holds(t *testing.T, binary []byte, err error) {
+	t.Helper()
+	if err != nil || strings.Contains(string(binary), strings.Join([]string{"another", "checkout/p_test.go"}, "-")) {
+		t.Fatal("it has the path of its source", err)
+	}
+}
+
+func TestReadsItself(t *testing.T)   { data, err := os.ReadFile(os.Args[0]); holds(t, data, err) }
+func TestAgainPlace(t *testing.T)    { again(t, "place") }
+func TestAgainNothing(t *testing.T)  { again(t, "nothing") }
+
 func TestNothing(t *testing.T)       {}
 func TestReadsByName(t *testing.T)   { reads(t, "data.txt") }
 func TestReadsOutside(t *testing.T)  { reads(t, "/etc/passwd") }
@@ -1430,9 +1461,9 @@ func TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs(t *testing.T) {
 	lines, _, _ := w.try("run", w.program, w.store)
 	said := byTest(lines)
 	t.Logf("in another checkout:\n%s", strings.Join(w.words(said), "\n"))
-	// These can not tell the name, and nobody knows that: what a program reads of its variables, and which test uses what the
-	// process read as it started.
-	unknown := []string{"TestBesideTheStart", "TestStartsCat", "TestStartsTrue"}
+	// These can not tell the name, and nobody knows that: what a program reads of its variables, which test uses what the process
+	// read as it started, and what a second process of the test's own binary asks.
+	unknown := []string{"TestAgainNothing", "TestBesideTheStart", "TestStartsCat", "TestStartsTrue"}
 	for test, line := range said {
 		kept := strings.HasPrefix(line, "kept ")
 		knows, plain := strings.Contains(string(out), "--- FAIL: "+test+" "), strings.Contains(string(out), "--- PASS: "+test+" ")
@@ -1445,8 +1476,8 @@ func TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs(t *testing.T) {
 			t.Errorf("%s passes in this checkout, and the engine says %q", test, line)
 		}
 	}
-	if len(said) != 39 {
-		t.Errorf("%d tests, want 39", len(said))
+	if len(said) != 42 {
+		t.Errorf("%d tests, want 42", len(said))
 	}
 }
 
