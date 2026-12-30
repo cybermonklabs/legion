@@ -2111,7 +2111,12 @@ def test_what_only_an_earlier_stage_used_is_said(
     first, second = stage(work), stage(lambda: os.environ.get("OTHER", settings.variables))
     keys = ("earlier_variables", "earlier_searched", "earlier_missed")
     assert [first[key] for key in keys] == [[], [], []]
-    assert [second[key] for key in keys] == [["LEVEL"], ["cat"], first["missed"]]
+    assert [second[key] for key in keys] == [
+        ["LEVEL"],
+        ["cat"],
+        [_stage._BEFORE_IT.format(said) for said in first["missed"]],
+    ]
+    assert len(first["missed"]) == 1
 
 
 def test_a_large_array_counts_as_changed(
@@ -2170,7 +2175,7 @@ def test_what_nobody_could_hear_is_said_later_if_a_module_has_it(
     assert stage(ask_for_all)[kind] == []
     stage(lambda: settings.answers.append(work()))
     after = stage(ask_for_all)
-    assert after[kind] == [said]
+    assert after[kind] == [said if kind == "unheard" else _stage._BEFORE_IT.format(said)]
     assert after["earlier_missed"] == after["missed"]
 
 
@@ -2191,7 +2196,7 @@ def test_what_nobody_could_hear_between_two_stages_is_said_later(
     stage(ask_for_all)
     watch.before_stages(str(root), str(tmp_path))
     at_the_end()
-    said = _hooks.AT_ITS_END.format("own.txt")
+    said = _stage._BEFORE_IT.format(_hooks.AT_ITS_END.format("own.txt"))
     assert [stage(ask_for_all)["missed"] for _ in range(2)] == [[said], [said]]
 
 

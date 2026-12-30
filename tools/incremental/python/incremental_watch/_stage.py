@@ -151,6 +151,9 @@ _LINE_NAMES = (
     *(b"%(lineno)", b"{lineno", b"lineno}"),
 )
 _UNREAD = "nobody looked which variables the command or script of {} names, so none is compared: {}"
+# Not the stage's own doing, so the words say it: somebody who reads that a stage used the network
+# looks for that in its code.
+_BEFORE_IT = "what ran before it in the same process: {}"
 _LEFT_UNSEEN = (
     "a stage before it in the same process used {}; if C code or a library kept that, nobody saw it"
 )
@@ -1429,7 +1432,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
                 made_in[folder or "/"].append(name)
     asked = {**seen.variables, **before.variables, "TZ": None}  # the C library reads `TZ` itself
     own = {*seen.reads, *seen.links, *seen.lists, *seen.again}
-    earlier_missed = [said for said in before.missed if said not in seen.missed]
+    earlier_missed = [_BEFORE_IT.format(said) for said in before.missed if said not in seen.missed]
     known = {*own, *before.reads, *before.links, *before.lists, *asked}
     contents = {*seen.reads, *seen.again, *before.reads, *asked, *_files}
     others = (
