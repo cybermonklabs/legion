@@ -196,7 +196,7 @@ type followerStatements struct {
 }
 
 func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
-	if name == "events" {
+	if name == "events" || name == "merge_window_merge_groups" {
 		return followerStatements{}, false, nil
 	}
 	waits, follows := l.ownSources(name)
