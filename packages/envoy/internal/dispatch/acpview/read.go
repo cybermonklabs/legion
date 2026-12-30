@@ -2,6 +2,7 @@ package acpview
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,8 @@ type reading struct {
 	long   bool
 	from   int64
 	start  int64
+	at     int64
+	later  int64
 	whole  bool
 	bytes  int
 	pieces []piece
@@ -87,7 +90,7 @@ func (s *Source) oneRead(ctx context.Context, sessionID string, before place, re
 }
 
 func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fold, cut, error) {
-	r := &reading{source: s, client: c, want: want, first: c.first, from: want.to + 1}
+	r := &reading{source: s, client: c, want: want, first: c.first, from: want.to + 1, later: want.at}
 	defer r.release()
 	var f *fold
 	var read cut
@@ -142,6 +145,7 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 				r.start = end + 1
 			}
 		}
+		r.at, r.later = firstTime(lines, r.start, r.later), firstTime(lines, 0, r.later)
 		if r.bytes > r.source.longRead {
 			if enough {
 				return false, nil
@@ -191,6 +195,7 @@ func turnEnd(raw json.RawMessage, session string) int64 {
 }
 
 func (r *reading) forward(ctx context.Context, f *fold) error {
+	f.at = cmp.Or(f.at, r.at)
 	for _, p := range slices.Backward(r.pieces) {
 		if p.to < r.start {
 			continue
@@ -206,9 +211,6 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 			if err != nil {
 				return err
 			}
-		}
-		if f.at == 0 {
-			f.at = firstTime(lines, r.start, r.want.at)
 		}
 		for _, raw := range lines {
 			if l, ok := readLine(raw); ok && l.number >= r.start {
@@ -226,6 +228,9 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 
 func firstTime(lines []json.RawMessage, start, otherwise int64) int64 {
 	for _, raw := range lines {
+		if !bytes.Contains(raw, []byte(legionacp.KeyAt)) {
+			continue
+		}
 		if l, ok := readLine(raw); ok && l.number >= start && l.at != 0 {
 			return l.at
 		}

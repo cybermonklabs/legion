@@ -108,6 +108,7 @@ type call struct {
 	pictures []picture
 	ended    int64
 	shown    int64
+	said     int64
 	at       int64
 	failed   bool
 	cut      bool
@@ -399,7 +400,7 @@ func (f *fold) toolCall(l line, begins bool) {
 		c = &call{id: u.ToolCallID, first: l.number, cut: !begins}
 		f.calls[u.ToolCallID] = c
 	}
-	c.shown = l.number
+	c.shown, c.said = l.number, l.number
 	if begins && c.row == nil {
 		r := f.open
 		if r == nil || f.callEnded || r.size >= rowBytes {
@@ -713,10 +714,14 @@ func (f *fold) forget(rows int) {
 	shown := func(number int64) bool { return number >= place && (f.before == 0 || number < f.before) }
 	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return !shown(r.first) })
 	maps.DeleteFunc(f.replies, func(_ string, r *row) bool { return !f.goesOn(r) })
-	maps.DeleteFunc(f.events, func(_ string, r *row) bool { return !shown(r.first) })
+	for _, r := range f.events {
+		if !shown(r.first) {
+			r.parts, r.size = []*part{{}, {}}, 0
+		}
+	}
 	f.done = slices.DeleteFunc(f.done, func(c *call) bool { return !shown(c.ended) })
 	text := 0
-	for _, c := range slices.SortedFunc(maps.Values(f.calls), func(a, b *call) int { return cmp.Compare(b.first, a.first) }) {
+	for _, c := range slices.SortedFunc(maps.Values(f.calls), func(a, b *call) int { return cmp.Compare(b.said, a.said) }) {
 		switch {
 		case c.ended == 0 || shown(c.ended) || c.row != nil && shown(c.row.first):
 		case c.ended < place:

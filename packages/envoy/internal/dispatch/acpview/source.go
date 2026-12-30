@@ -195,7 +195,7 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 	}
 	want := span{session: cmp.Or(at.session, c.log.root), to: cmp.Or(at.to, at.line-1), before: at.line, given: at.offset, at: at.at}
 	if at.line == 0 {
-		want.to = c.newest()
+		want.to, want.given = c.newest(), 0
 	}
 	_, read, err := s.read(ctx, c, want, contracts.AgentStreamHistoryBytes-2)
 	if err != nil {
