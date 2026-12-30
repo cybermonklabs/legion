@@ -780,6 +780,46 @@ func TestAKnownStoreGoneForGoodRefusesALosingRegistrationOnlyUntilTheEntryEnds(t
 	}
 }
 
+func TestARegistrationWhileTheKnownStoreIsNotOpenReleasesNoRoleClaim(t *testing.T) {
+	t.Parallel()
+	const infraTopic = "notifications.dispatch.issue.INFRA.>"
+	for _, row := range []struct {
+		name     string
+		store    string
+		order    uint64
+		released bool
+	}{
+		{"control: the store is open, a registration with no order", knownStoreOpen, 0, true},
+		{"control: the store is open, a registration at order 7", knownStoreOpen, 7, true},
+		{"the store is not open, a registration with no order", knownStoreNotOpen, 0, false},
+		{"the store is not open, a registration at order 7", knownStoreNotOpen, 7, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			sessionID := fmt.Sprintf("ses_closed_store_release_%d_%t", row.order, row.released)
+			token := rig.personToken(sessionID, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, sessionID, infraTopic), http.StatusOK, "the registration under an INFRA token")
+			requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, privRole)), http.StatusOK, "Dispatch's claim of "+privRole+" for the session")
+			rig.makePrivate(t, "PRIV")
+			mailAuthorizationKnownStore(t, rig, row.store)
+
+			body := consumerRegistration(sessionID, "epoch-1", infraTopic)
+			if row.order > 0 {
+				body = orderedRegistration(t, sessionID, row.order, infraTopic)
+			}
+			answer := rig.call(t, http.MethodPost, token, subscribeRoute, body)
+			requireStatus(t, answer, http.StatusOK, "the registration again under the INFRA token")
+			switch holder := rig.holder(t, privRole); {
+			case row.released && holder != "":
+				t.Fatalf("UNKNOWN: with the known-session store open, the registration (answered %s) left %s held by %q, want it released: the registration never reached the release of a private project's claim its token does not name", answer.Body.String(), privRole, holder)
+			case !row.released && holder != sessionID:
+				t.Errorf("with the known-session store not open, the registration (answered %s) left %s held by %q, want the session %s still holding it: a registration admitted without the store releases no role claim", answer.Body.String(), privRole, holder, sessionID)
+			}
+		})
+	}
+}
+
 func TestAHiddenSenderHasTheSameBareStampAsAnUnknownSender(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)

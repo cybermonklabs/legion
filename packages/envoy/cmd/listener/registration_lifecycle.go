@@ -54,6 +54,7 @@ type registrationLifecycle struct {
 	entryToken    string
 	entryWidened  bool
 	released      []string
+	keepsClaims   bool
 	registered    *registeredSession
 	step          registrationStep
 	stored        func()
@@ -122,6 +123,7 @@ func (l *registrationLifecycle) admit(principal string, beforeClear func(session
 }
 
 func (l *registrationLifecycle) decides(releases bool) bool {
+	l.keepsClaims = !releases
 	if l.numbered() {
 		return l.decide(true)
 	}
@@ -158,7 +160,7 @@ func (l *registrationLifecycle) decide(counted bool) bool {
 func (l *registrationLifecycle) read(ctx context.Context) (store.InterestDecision, store.RoleReleaseSnapshot, error) {
 	var snapshot store.RoleReleaseSnapshot
 	cached, _ := l.d.registry.Cached(l.sessionID)
-	if err := l.hold.snapshotRefusedRoles(ctx, l.d.registry, cached.Topics, true, &snapshot); err != nil {
+	if err := l.snapshotRefusedRoles(ctx, cached.Topics, true, &snapshot); err != nil {
 		return store.InterestDecision{}, snapshot, err
 	}
 	decision, err := l.d.registry.DecideInterest(ctx, l.sessionID)
@@ -168,10 +170,17 @@ func (l *registrationLifecycle) read(ctx context.Context) (store.InterestDecisio
 	if err := store.SupersededOrder(l.sessionID, decision.Interest.InterestOrder, l.order); err != nil {
 		return decision, snapshot, err
 	}
-	if err := l.hold.snapshotRefusedRoles(ctx, l.d.registry, decision.Interest.Topics, false, &snapshot); err != nil {
+	if err := l.snapshotRefusedRoles(ctx, decision.Interest.Topics, false, &snapshot); err != nil {
 		return decision, snapshot, err
 	}
 	return decision, snapshot, nil
+}
+
+func (l *registrationLifecycle) snapshotRefusedRoles(ctx context.Context, topics []string, withView bool, snapshot *store.RoleReleaseSnapshot) error {
+	if l.keepsClaims {
+		return nil
+	}
+	return l.hold.snapshotRefusedRoles(ctx, l.d.registry, topics, withView, snapshot)
 }
 
 func (l *registrationLifecycle) stage() {

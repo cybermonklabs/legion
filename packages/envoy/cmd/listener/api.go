@@ -3665,7 +3665,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		recordedKey, _, _, _ := reg.known.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(reg.known.KeyPrincipal()))
+		recordedKey, proofHash, issueProof, rekey := reg.known.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(reg.known.KeyPrincipal()))
 		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, reg, hold, notice, move, logger, principal, recordedKey)
 		unchanged = registered.unchanged
 		if refusal != nil {
@@ -3692,7 +3692,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		admission := reg.known
-		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(admission.KeyPrincipal()))
 		keyPrincipal := admission.KeyPrincipal()
 		if recordedKey == keyThumbprint {
 			keyPrincipal = principal
