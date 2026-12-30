@@ -68,7 +68,7 @@ func wakeEventOf(item contracts.Envelope, subject, origin string, data []byte) w
 	}
 	named, text, err := privateFrameProjects(copyScopeOf(sessionNamedBy(subject), subject, origin, data))
 	undelivered := undeliveredProjects(text)
-	return wakeEvent{projects: slices.Concat(projects, named, undelivered), unread: err != nil || slices.Contains(undelivered, "")}
+	return wakeEvent{projects: slices.Concat(projects, named[:0], undelivered), unread: err != nil || slices.Contains(undelivered, "")}
 }
 
 func (message deliveryMessage) wakeEvent(item contracts.Envelope) wakeEvent {
