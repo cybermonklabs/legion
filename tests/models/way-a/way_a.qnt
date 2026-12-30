@@ -804,7 +804,8 @@ module wayA {
       sc: SESSIONS.mapBy(s => 1), lst: SESSIONS.mapBy(s => NOLIST), key: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0),
       pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: 0, fpos: 0, funtil: -1, rowNum: SESSIONS.mapBy(s => 0),
       gto: SESSIONS.mapBy(s => 0), mine: SESSIONS.mapBy(s => NOROW),
-      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: 0, read: Map(), looked: false, goodLead: 0, goodNum: 0,
+      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: 0, read: Map(), looked: false,
+      goodLead: 0, goodNum: 0,
     }
     all {
       env' = {
@@ -14854,7 +14855,8 @@ module wayAReadService {
 
   action rsOldDelivered(profile: str, later: int): bool =
     rsListsPassed(profile).then(publish("B")).then(logCut(2)).then(publish("A")).then(rsLookAgain("r1"))
-      .then(rsReadsOld("r1", "s1")).then(rsReadsOld("r1", "s2")).then(rsNextForBoth("B")).then(tick(later)).then(wk("r1"))
+      .then(rsReadsOld("r1", "s1")).then(rsReadsOld("r1", "s2")).then(rsNextForBoth("B"))
+      .then(tick(later)).then(wk("r1"))
   run rsOldDeliveredListSignedSwitch = rsOldDelivered("listLoss", 1).expect(rsLossSigned)
   run rsOldDeliveredCutSignedSwitch = rsOldDelivered("cutCases", 1).expect(rsLossSigned)
   run rsOldDeliveredUnseenSwitch = rsOldDelivered("listLoss", 1).expect(rsLossUnseen)

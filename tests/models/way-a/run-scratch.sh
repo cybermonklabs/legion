@@ -121,8 +121,8 @@ peels() { rm -f "$work/broken"; local x p=()
 
 # The search that stays near the calls of `list`, with both seeds.
 near() { export file=$d/way_a_near.qnt; "$q" typecheck "$file" || return 1; rm -f "$work/broken"; local s p=()
-  for s in 0x91 0x92; do SEED=$s peel wayAListNear $listcore $reader > "$work/near.$s" 2>&1 & p+=($!); done; wait "${p[@]}"
-  cat "$work"/near.0x9?; [ -s "$work/broken" ] || return 0
+  for s in 0x91 0x5e1707; do SEED=$s peel wayAListNear $listcore $reader > "$work/near.$s" 2>&1 & p+=($!); done; wait "${p[@]}"
+  cat "$work"/near.0x91 "$work"/near.0x5e1707; [ -s "$work/broken" ] || return 0
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
 # The planted faults of the shared part. A fault is caught where its run fails on the form and passes on the copy, in one
@@ -196,8 +196,17 @@ minute false rsLeadLossUnseenSwitch
 EOF
   return $bad; }
 # AtLeastOnce alone under the repair by a search, and on the form, to show whether such a search reaches the hole.
+# Every rule of the list searches from the profiles in which the log loses its end, alone.
+loss_one() { local prof seed out e bad; IFS=: read -r prof seed <<< "$1"; out="$work/loss.$prof.$seed"
+  timeout -k 10 "$LIMIT" "$q" run "$m" --main wayAListSim --init "initProfile(\"$prof\")" --invariants $listcore $reader --witnesses $seen --max-steps 40 --max-samples 20000 --seed "$seed" --mbt --out-itf "$out.itf.json" --verbosity 2 > "$out" 2>&1; e=$?
+  bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$listcore $reader" | grep .)" | tr '\n' ' '); [ $e = 0 ] && bad=""
+  echo "LOSS $prof seed=$seed exit=$e broken=[$bad] $(grep -oE '(placeSignSeen|lossDealtSeen|lossDealtPageSeen|lossHiddenSeen) was observed in [0-9]+' "$out" | sort -u | sed 's/ was observed in /=/' | tr '\n' ' ')of 20000"
+  [ $e = 0 ] || { echo "##### $prof $seed [$bad]"; node $d/itf.cjs "$out.itf.json" 220; } > "$out.brief"; return 0; }
+export -f loss_one; export listcore reader
+losssearch() { local prof s; for prof in listLoss listSign; do for s in 0x91 0x5e1707 0xc0ffee; do echo "$prof:$s"; done; done | xargs -d '\n' -P 3 -I{} bash -c 'loss_one "$1"' _ {} | sort | tee "$work/losssearch.out"
+  cat "$work"/loss.*.brief 2>/dev/null | head -1500; ! grep -qv 'exit=0 ' "$work/losssearch.out"; }
 leadsearch() { local s l; for l in minute no-minute old-lead; do lead_copy $l true; done
-  for s in 0xa1 0xa2 0xa3 0xa4; do echo "way_a:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"
+  for s in 0xa1 0x5e1707 0xc0ffee 0x7f4a21; do echo "way_a:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"
     for l in minute no-minute old-lead; do echo "lead-$l-true:wayAListSim:initProfile(\"listLoss\"):AtLeastOnce:$s"; echo "lead-$l-true:wayASim:initProfile(\"cutCases\"):AtLeastOnce:$s"; done; done |
     xargs -d '\n' -P "${P:-6}" -I{} bash -c 'alone_one "$1"' _ {} | sort
   cat "$work"/alone.*.brief 2>/dev/null | head -1500; return 0; }
@@ -251,13 +260,14 @@ for want in "$@"; do
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
     near) step near near || rc=1 ;;
-    second:*) SEED=0x92 step second peels ${want#second:} || rc=1 ;;
+    second:*) SEED=0x5e1707 step second peels ${want#second:} || rc=1 ;;
     split) step split splitform || rc=1 ;;
     three) step three three || rc=1 ;;
     probes) step probes probes || rc=1 ;;
     alone) step alone alone || rc=1 ;;
     leadlook) step leadlook leadlook || rc=1 ;;
     leadsearch) step leadsearch leadsearch || rc=1 ;;
+    losssearch) step losssearch losssearch || rc=1 ;;
     theirs) step theirs theirs || rc=1 ;;
     whys) step whys whys || rc=1 ;;
     forms) step forms forms || rc=1 ;;
