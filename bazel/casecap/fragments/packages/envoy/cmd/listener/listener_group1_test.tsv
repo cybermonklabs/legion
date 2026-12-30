@@ -30,7 +30,6 @@
 ["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270
 ["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]	270
 ["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]	270
-["TestADirectMessagesKeysAreTheOnesDispatchWrites"]	270
 ["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]	270
 ["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]	270
 ["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]	270
