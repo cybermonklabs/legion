@@ -914,6 +914,7 @@ def finish_stage(outs: Iterable[str] = ()) -> Record:
     if seen is None:
         raise RuntimeError("no stage has begun")
     given = tuple(os.path.join(out, "") for out in outs)
+    _drop_listed(seen, given)
     record = _record(seen, given)
     _leave(seen, given)
     return record
@@ -1210,6 +1211,38 @@ def _first(words: list[str], alone: set[str]) -> tuple[str, list[str]]:
 
 
 # -- the record -----------------------------------------------------------------------------------
+
+
+_MANY = 100  # looks in one directory, from which on it pays to list it
+
+
+def _drop_listed(seen: Seen, outs: tuple[str, ...]) -> None:
+    """Forgets the looks by programs and C code that a list of the same directory answers too: each
+    found what the list names, and no name there changed since before the stage. A program such as
+    `find` looks at all that it lists, and each look costs time until the record leaves it out."""
+    if len(seen.links) < _MANY:
+        return
+    counts, before = _Counts(seen, outs, _files), _earlier
+    looks = collections.defaultdict[str, list[str]](list)
+    for path in seen.links:
+        looks[path.rpartition("/")[0]].append(path)
+    known = {*(path for path, _ in seen.rights), *before.reads, *before.links, *before.unseen}
+    for folder, paths in looks.items():
+        if len(paths) < _MANY or folder not in seen.lists or folder in _dirs or not counts(folder):
+            continue
+        if _kept.is_kept(folder) is False:  # else it is left to the next stage where the looks are
+            continue
+        try:
+            with _hooks.quiet():
+                if posix.stat(folder).st_mtime_ns >= seen.began - _TICK_NS:
+                    continue
+                with posix.scandir(folder) as entries:
+                    names = {f"{folder}/{one.name}" for one in entries if not one.is_symlink()}
+        except OSError:
+            continue
+        for path in names.difference(known).intersection(paths):
+            if seen.got.get(path) != _hooks.NOTHING and _kept.is_kept(path) is None:
+                del seen.links[path]
 
 
 def _record(seen: Seen, outs: tuple[str, ...]) -> Record:

@@ -19,6 +19,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Iterator
+from typing import Any, cast
 
 import pytest
 
@@ -1326,6 +1327,53 @@ def test_what_python_does_not_announce_in_the_load(
     asked, missed = json.loads(done.stdout)
     assert asks in asked
     assert missed == []
+
+
+MANY = {  # a line of a stage, and how many of the 150 files and the link that it looks at stay in the record
+    "all that it lists": ("run('find many -size +100')", ["led"]),
+    "one that is not there": ("run('ls many; stat many/* many/none')", ["led", "none"]),
+    "a right that it asks for": ("run('ls many; stat many/*; test -x many/5')", ["5", "led"]),
+    "a new name": ("run('ls many; stat many/*; touch many/new')", None),
+    "no list": ("run(' many/'.join(['stat', 'led', *map(str, range(150))]))", None),
+    "a list of the stage's own": ("os.listdir('many'); run('stat many/*')", None),
+}
+
+
+@pytest.mark.parametrize("case", MANY)
+def test_a_look_that_a_list_answers_is_forgotten_and_the_record_stays_the_same(
+    case: str, root: pathlib.Path, library: str
+) -> None:
+    """Each look costs time until the record leaves it out."""
+    line, left = MANY[case]
+    text = f"""
+        import os, subprocess
+        def run(line):
+            subprocess.run(["sh", "-c", line], stdout=-3, stderr=-3)
+        {line}
+    """
+    counts = """
+        import incremental_watch._stage as s
+        def record(seen, outs, real=s._record):
+            looks.append(sorted(path.rpartition("/")[2] for path in seen.links if "many/" in path))
+            return real(seen, outs) | {"looks": looks[-1]}
+        looks, s._record = [], record
+    """
+    found = list[list[dict[str, Any]]]()
+    for more in ("", "s._MANY = 10**9\n"):
+        shutil.rmtree(root / "many", ignore_errors=True)
+        (root / "many").mkdir()
+        for number in range(150):
+            (root / f"many/{number}").touch()
+        (root / "many/led").symlink_to("5")
+        time.sleep(0.05)
+        records, _ = do(root, library, text, text, before=textwrap.dedent(counts) + more)
+        found.append(cast("list[dict[str, Any]]", records))
+    # The words for what another stage in the same process used name fewer of these.
+    times = {"looks", "began", "ended", "as_of", "missed", "earlier_missed"}
+    for short, whole in zip(*found, strict=True):
+        assert {k: v for k, v in short.items() if k not in times and v != whole[k]} == {}
+    assert len(found[1][0]["looks"]) >= 150
+    assert found[0][0]["looks"] == (found[1][0]["looks"] if left is None else left)
 
 
 @pytest.mark.parametrize("kind", ["directory", "file"])
