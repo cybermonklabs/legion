@@ -994,7 +994,9 @@ test("in the drawer a long title keeps at least 25% of the head on its one line 
       for (const item of short) {
         const card = await cardOf(item);
         const at = `the drawer at ${width} px, ${item.at} with a short title`;
-        await expect.soft(card.locator("[data-card-issue-title]"), at).toHaveText(SHORT_TITLE);
+        await expect
+          .soft(card.locator("[data-ask-head-issue] a").first(), `${at}: the issue's name`)
+          .toHaveAccessibleName(new RegExp(` ${SHORT_TITLE}$`, "u"));
         expect.soft((await readTitledHead(card)).kindWord, `${at}: the kind's word`).toBe(phone);
       }
       const fold = drawer(page).getByRole("button", { name: /^Snoozed \(\d+\)/u });

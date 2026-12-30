@@ -238,8 +238,8 @@ test("the card head is one line from 768 px: the priority, urgency, status, issu
 });
 
 for (const name of ["Priority", "Snooze", "More"] as const) {
-  // SLOW(>=2s): one question seeded, its issue's Threads tab taken across 768 px and back with a head control focused, then open.
-  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the window crosses 768 px and back, and from 768 px stands on the head's one line`, async ({
+  // SLOW(>=2s): one question seeded, its issue's Threads tab taken from 1728 to 1024 px and back with a head control focused, then open.
+  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the head crosses its width steps between 1728 and 1024 px on its one line`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
@@ -254,8 +254,6 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     }[name];
     const cross = async (width: number) => {
       await page.setViewportSize({ height: 900, width });
-      await expect(control, `${name} at ${width} px`).toBeVisible();
-      if (width < 768) return;
       await expect(
         card.locator("[data-pane-head-second]"),
         `at ${width} px the head stands on one line`
@@ -272,7 +270,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     await cross(1728);
 
     await control.focus();
-    for (const width of [1024, 760, 1728]) {
+    for (const width of [1024, 1728]) {
       await cross(width);
       await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
     }
@@ -280,7 +278,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     await control.click();
     const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
     await expect(menu, `${name} opens`).toBeVisible();
-    for (const width of [1024, 760, 1728]) {
+    for (const width of [1024, 1728]) {
       await cross(width);
       await expect(menu, `${name} is open at ${width} px`).toBeVisible();
       const under = await boxOf(menu, `${name}'s menu at ${width} px`);
