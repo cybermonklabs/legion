@@ -21,8 +21,8 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 		issue   = "LEGION-1"
 		queued  = "outbox notice queued"
 	)
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleArchitect,
-		Reason: "Six architect turns ended in provider errors."}
+	notice := record.Notice{Kind: "worker-died", Role: claim.RoleImplementer,
+		Reason: "The implementer of LEGION-1 died."}
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	told, err := record.NewOutboxRow(issue, notice, at)
 	if err != nil {
