@@ -663,7 +663,10 @@ test.describe("coarse pointer", () => {
         .evaluate((line) => {
           const controls = [...line.querySelectorAll<HTMLElement>("button, a[href], label")].filter(
             (control) =>
-              control.closest('[data-place="mark"]') === null && control.getClientRects().length > 0
+              !(control.tagName === "BUTTON" && control.closest("label") !== null) &&
+              (matchMedia("(width < 48rem)").matches ||
+                control.closest('[data-place="mark"]') === null) &&
+              control.getClientRects().length > 0
           );
           const probe = (control: HTMLElement) => {
             const missed: string[] = [];
@@ -686,7 +689,9 @@ test.describe("coarse pointer", () => {
             }
             return missed;
           };
-          const mark = line.querySelector('[data-place="mark"] label');
+          const mark = matchMedia("(width < 48rem)").matches
+            ? null
+            : line.querySelector('[data-place="mark"] label');
           const markMisses: string[] = [];
           if (mark !== null) {
             const face = mark.getBoundingClientRect();
@@ -717,7 +722,7 @@ test.describe("coarse pointer", () => {
           style.remove();
           return {
             count: controls.length,
-            marked: mark !== null,
+            marked: line.querySelector('[data-place="mark"] label') !== null,
             misses: missed,
             bare: bareMisses.length,
           };
@@ -873,4 +878,175 @@ test("the empty state keeps its dashed frame, message, and one working action", 
   await expect(empty.getByRole("button")).toHaveCount(1);
   await empty.getByRole("button", { name: "Create request" }).click();
   await expect(actionResult(page)).toHaveText("Created request");
+});
+
+const MARK = '[data-place="mark"] label';
+const PRIORITY = '[data-place="urgency"] [role="combobox"]';
+
+async function pressAreas(
+  card: Locator,
+  first: string,
+  second: string,
+  probe: "plain" | "widen" | "nudge" = "plain"
+) {
+  return card.locator("[data-card-head-line]").evaluate(
+    (line, probe) => {
+      const a = line.querySelector<HTMLElement>(probe.first);
+      const b = line.querySelector<HTMLElement>(probe.second);
+      if (a === null || b === null)
+        return { first: 0, second: 0, both: 0, depth: 0, where: "no parts" };
+      const style = document.createElement("style");
+      style.textContent =
+        "@layer theme { [data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; } [data-probe-nudge] { translate: -1px -1px !important; } }";
+      document.head.append(style);
+      if (probe.probe === "widen") a.setAttribute("data-probe-wide", "");
+      if (probe.probe === "nudge") b.setAttribute("data-probe-nudge", "");
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      const left = Math.floor(Math.min(ra.left, rb.left) - 70);
+      const right = Math.ceil(Math.max(ra.right, rb.right) + 70);
+      const top = Math.floor(Math.min(ra.top, rb.top) - 70);
+      const bottom = Math.ceil(Math.max(ra.bottom, rb.bottom) + 70);
+      const cover = (control: HTMLElement, bare: HTMLElement) => {
+        bare.setAttribute("data-probe-bare", "");
+        const points = new Set<string>();
+        for (let x = left; x <= right; x += 1)
+          for (let y = top; y <= bottom; y += 1) {
+            const hit = document.elementFromPoint(x + 0.5, y + 0.5);
+            if (hit !== null && control.contains(hit)) points.add(`${x},${y}`);
+          }
+        bare.removeAttribute("data-probe-bare");
+        return points;
+      };
+      const ofFirst = cover(a, b);
+      const ofSecond = cover(b, a);
+      a.removeAttribute("data-probe-wide");
+      b.removeAttribute("data-probe-nudge");
+      style.remove();
+      let both = 0;
+      const shared: number[][] = [];
+      for (const point of ofFirst)
+        if (ofSecond.has(point)) {
+          both += 1;
+          shared.push(point.split(",").map(Number));
+        }
+      const span = (values: number[]) =>
+        values.length === 0 ? "none" : `${Math.min(...values)}..${Math.max(...values)}`;
+      const where = `shared x ${span(shared.map(([x]) => x ?? 0))} y ${span(shared.map(([, y]) => y ?? 0))}; first ${JSON.stringify(ra)}; second ${JSON.stringify(rb)}`;
+      const xs = shared.map(([x]) => x ?? 0);
+      const ys = shared.map(([, y]) => y ?? 0);
+      const depth =
+        shared.length === 0
+          ? 0
+          : Math.min(Math.max(...xs) - Math.min(...xs) + 1, Math.max(...ys) - Math.min(...ys) + 1);
+      return { first: ofFirst.size, second: ofSecond.size, both, depth, where };
+    },
+    { first, second, probe }
+  );
+}
+
+test("the priority after the mark stands 8 px from the mark, and from the urgency 8 px in a tight head and 4 px past its arrow outside it", async ({
+  page,
+}) => {
+  for (const [width, after] of [
+    [600, 4],
+    [477, 8],
+  ] as const) {
+    const card = await open(page, 1440, `outside&cardWidth=${width}`);
+    const mark = await box(place(card, "mark").getByRole("checkbox"));
+    const faces = await place(card, "urgency")
+      .getByRole("combobox")
+      .evaluate((node) =>
+        [...node.children]
+          .filter(
+            (child) =>
+              child.getClientRects().length > 0 && getComputedStyle(child).position !== "absolute"
+          )
+          .map((child) => {
+            const { x, right } = child.getBoundingClientRect();
+            return { x, right };
+          })
+      );
+    const urgency = await box(place(card, "urgency").getByRole("img", { name: /^Urgency/ }));
+    expect(
+      (faces[0]?.x ?? 0) - mark.right,
+      `${width} px: from the mark to the priority`
+    ).toBeCloseTo(8, 0);
+    expect(
+      urgency.x - (faces[faces.length - 1]?.right ?? 0),
+      `${width} px: from the priority's last part to the urgency`
+    ).toBeCloseTo(after, 0);
+  }
+});
+
+test.describe("the head's press areas with a finger", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [1024, 390] as const) {
+    test(`at ${width} px the mark's and the priority's press areas do not overlap`, async ({
+      page,
+    }) => {
+      const card = await open(page, width, "outside");
+      const areas = await pressAreas(card, MARK, PRIORITY);
+      expect(areas.first, "the probe saw the mark's press area").toBeGreaterThan(0);
+      expect(areas.second, "the probe saw the priority's press area").toBeGreaterThan(0);
+      const widened = await pressAreas(card, MARK, PRIORITY, "widen");
+      expect(
+        widened.depth,
+        "the probe sees an overlap once the mark's area is widened"
+      ).toBeGreaterThan(1);
+      const nudged = await pressAreas(card, MARK, PRIORITY, "nudge");
+      expect(
+        nudged.depth,
+        `the probe sees a 1 px overlap once the priority moves 1 px toward the mark: ${nudged.where}`
+      ).toBeGreaterThan(1);
+      expect(
+        areas.depth,
+        `how deep both press areas cover the same points, past the one line where touching areas both take the hit: ${areas.where}`
+      ).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("a priority after the mark starts its press area at its own left edge, and a priority without a mark keeps it centred", async ({
+    page,
+  }) => {
+    for (const [query, fromEdge] of [
+      ["&cardWidth=1000", true],
+      ["&cardWidth=477", true],
+      ["&cardWidth=1000&host=pane", false],
+    ] as const) {
+      const card = await open(page, 1440, `outside${query}`);
+      const area = await place(card, "urgency")
+        .getByRole("combobox")
+        .evaluate((node) => {
+          const before = getComputedStyle(node, "::before");
+          return { left: before.left, translate: before.translate };
+        });
+      if (fromEdge) {
+        expect(area.left, `${query}: the press area's left`).toBe("0px");
+        expect(area.translate.split(" ")[0], `${query}: the press area's shift`).toMatch(
+          /^0(px)?$/
+        );
+      } else {
+        expect(area.left, `${query}: the press area's left`).not.toBe("0px");
+      }
+    }
+  });
+
+  test("More, Pin and Snooze are at least 44 px wide, and 36 px in a tight head", async ({
+    page,
+  }) => {
+    for (const [width, names, exact] of [
+      [600, ["Snooze", "Pin", "More"], false],
+      [591, ["Snooze", "More"], true],
+    ] as const) {
+      const card = await open(page, 1440, `outside&host=conversation&cardWidth=${width}`);
+      for (const name of names) {
+        const drawn = (await box(place(card, "actions").getByRole("button", { name, exact: true })))
+          .width;
+        if (exact) expect(drawn, `${name} at ${width} px`).toBe(36);
+        else expect(drawn, `${name} at ${width} px`).toBeGreaterThanOrEqual(44);
+      }
+    }
+  });
 });

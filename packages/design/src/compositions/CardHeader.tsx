@@ -220,13 +220,19 @@ export function CardHeaderIssueName({
 }
 
 const PRIORITIES = ["Unset", "P0", "P1", "P2", "P3"] as const;
+const AFTER_MARK =
+  "md:@max-card-head-tight/cardhead:-ml-1 md:any-pointer-coarse:before:left-0! md:any-pointer-coarse:before:translate-x-0!";
+const PRESS_WIDTH =
+  "any-pointer-coarse:[&_button]:min-w-11 @max-card-head-tight/cardhead:any-pointer-coarse:[&_button]:min-w-9";
 const PRIORITY_LEVEL = { Unset: null, P0: 0, P1: 1, P2: 2, P3: 3 } as const;
 
 function PriorityPlace({
+  afterMark,
   issueKey,
   reading,
   value,
 }: {
+  readonly afterMark: boolean;
   readonly issueKey: string | undefined;
   readonly reading: boolean;
   readonly value: CardHeaderUrgency;
@@ -248,7 +254,7 @@ function PriorityPlace({
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
-        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-1 ${
+        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
           reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
         render={<button type="button" />}
@@ -269,7 +275,7 @@ function PriorityPlace({
         <span className={level === null ? "sr-only" : undefined}>{word}</span>
         {chevron ? (
           <span
-            className="max-md:hidden @max-card-head-tight/cardhead:hidden"
+            className="max-md:hidden md:-mr-1 @max-card-head-tight/cardhead:hidden"
             data-priority-chevron=""
           >
             <Icon name="chevron-down" />
@@ -410,7 +416,9 @@ function HeaderActions({
         </span>
       )}
       {actions.snooze === undefined ? null : (
-        <span className="inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-card-head-tight/cardhead:[&>button]:px-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:[&>button]:w-7">
+        <span
+          className={`${PRESS_WIDTH} inline-flex [&>button]:max-md:w-9 [&>button]:max-md:px-0 @max-card-head-tight/cardhead:[&>button]:px-0 @max-card-head-tight/cardhead:not-any-pointer-coarse:[&>button]:w-7`}
+        >
           <HeadButton action={actions.snooze}>
             <Icon name="clock" />
             <span className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only">
@@ -425,7 +433,10 @@ function HeaderActions({
         </span>
       )}
       {pin === undefined ? null : (
-        <span className={`hidden shrink-0 items-center ${GIVES_WAY.pin}`} data-gives-way="pin">
+        <span
+          className={`hidden shrink-0 items-center ${GIVES_WAY.pin} ${PRESS_WIDTH}`}
+          data-gives-way="pin"
+        >
           <HeadButton action={pin} square>
             <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 16 16">
               <path
@@ -439,20 +450,22 @@ function HeaderActions({
           </HeadButton>
         </span>
       )}
-      <MenuAction
-        action={{ ...more, items: [...inMore, ...more.items] }}
-        onOpenChange={(open) => {
-          if (!open) return;
-          const parts: readonly GivenWay[] = ["assign", "pin"];
-          setAway(
-            parts.filter(
-              (part) =>
-                place.current?.querySelector(`[data-gives-way="${part}"]`)?.getClientRects()
-                  .length === 0
-            )
-          );
-        }}
-      />
+      <span className={`inline-flex ${PRESS_WIDTH}`}>
+        <MenuAction
+          action={{ ...more, items: [...inMore, ...more.items] }}
+          onOpenChange={(open) => {
+            if (!open) return;
+            const parts: readonly GivenWay[] = ["assign", "pin"];
+            setAway(
+              parts.filter(
+                (part) =>
+                  place.current?.querySelector(`[data-gives-way="${part}"]`)?.getClientRects()
+                    .length === 0
+              )
+            );
+          }}
+        />
+      </span>
     </div>
   );
 }
@@ -696,7 +709,7 @@ function useCompactKind(
 function MarkPlace({ mark }: { readonly mark: CardHeaderMark }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center [&>label]:gap-0 [&>label]:text-[0px] any-pointer-coarse:[&>label]:relative any-pointer-coarse:[&>label]:before:absolute! any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! any-pointer-coarse:[&>label]:before:right-0! any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! any-pointer-coarse:[&>label]:before:left-[-29px]! any-pointer-coarse:[&>label]:before:size-auto! any-pointer-coarse:[&>label]:before:min-h-0! any-pointer-coarse:[&>label]:before:min-w-0! any-pointer-coarse:[&>label]:before:translate-none! any-pointer-coarse:[&>label]:before:content-['']"
+      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:gap-0 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
       data-place="mark"
     >
       <Checkbox
@@ -780,7 +793,12 @@ export function CardHeader({
                 className="flex shrink-0 items-center gap-2 max-md:gap-1 @max-card-head-tight/cardhead:gap-1"
                 data-place="urgency"
               >
-                <PriorityPlace issueKey={issueKey} reading={reading} value={urgency} />
+                <PriorityPlace
+                  afterMark={mark !== undefined && !stacked}
+                  issueKey={issueKey}
+                  reading={reading}
+                  value={urgency}
+                />
                 {urgencyWord === undefined ? null : (
                   <span
                     aria-label={`Urgency: ${urgencyWord[0]?.toUpperCase()}${urgencyWord.slice(1)}`}
