@@ -318,6 +318,9 @@ func liveCodex(t *testing.T, install, gateway, token, model string) (*rig, *reco
 			t.Error("the runner did not end in a minute")
 		}
 		host.end()
+		if err := clearRun(dir); err != nil {
+			t.Errorf("the run's directory %s is not cleared: %v", dir, err)
+		}
 	})
 	for deadline := time.Now().Add(2 * time.Minute); r.daemon.last().Conversation == ""; time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -326,6 +329,22 @@ func liveCodex(t *testing.T, install, gateway, token, model string) (*rig, *reco
 	}
 	r.opened = r.daemon.last().Conversation
 	return r, seen
+}
+
+// clearRun leaves what a reader needs of a run: the updates, the conversations, the journal and the role's
+// text. Codex adds 140 MB to them in each run.
+func clearRun(dir string) error {
+	stays := []string{"codex", "codex/sessions", "journal", "role.md", "updates.jsonl"}
+	var failed []error
+	for _, pattern := range []string{"*", "codex/*"} {
+		found, _ := filepath.Glob(filepath.Join(dir, pattern))
+		for _, path := range found {
+			if name, err := filepath.Rel(dir, path); err != nil || !slices.Contains(stays, name) {
+				failed = append(failed, err, os.RemoveAll(path))
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // liveTurn starts a turn and returns its ID.
