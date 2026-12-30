@@ -519,6 +519,7 @@ func (st *settlement) readVersion(ctx context.Context) error {
 	st.versioned = st.reconciled
 	read := st.reconciledAt
 	if len(st.slots) > 0 {
+		st.ledger.tookSchema(room, pmdoc.ServedSchema())
 		var err error
 		if read, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
 			return err
