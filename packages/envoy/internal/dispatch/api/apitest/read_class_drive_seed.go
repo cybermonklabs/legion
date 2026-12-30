@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -10,8 +11,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -72,6 +79,24 @@ const DriveSourceMap = "index-drive.js.map"
 type DriveMachineTokens struct {
 	ReadOnly, Writer             string
 	ReadOnlyAnswer, WriterAnswer ciphertoken.Introspection
+}
+
+func LinkGitHubAccount(t *testing.T, database *store.Store, person string, principal auth.Principal, access, refresh string) {
+	t.Helper()
+	ctx := context.Background()
+	connections := store.NewGitHubConnections(database.Pool, TestSigningKey)
+	nonce := uuid.NewString()
+	if err := connections.StartLink(ctx, nonce, person, principal, time.Hour); err != nil {
+		t.Fatalf("start the link of %s's GitHub account: %v", person, err)
+	}
+	claim, err := connections.ClaimLink(ctx, nonce, person, principal, time.Hour)
+	if err != nil {
+		t.Fatalf("claim the link of %s's GitHub account: %v", person, err)
+	}
+	tokens := githuboauth.Tokens{AccessToken: access, RefreshToken: refresh, AccessExpiresIn: time.Hour, RefreshExpiresIn: PastTheRun}
+	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: person + "-on-github"}, tokens, nil); err != nil {
+		t.Fatalf("complete the link of %s's GitHub account: %v", person, err)
+	}
 }
 
 const ReadProbeTask = "read-probe"
