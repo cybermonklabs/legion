@@ -81,15 +81,8 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		ClickHouseIssuer: clickHouseIssuer,
 		SessionPaths:     sessionPaths,
 	}
-	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if refusal := hubURLRefusal(entry); refusal != "" {
-			return NATSCallout{}, fmt.Errorf("BROKER_NATS_URLS entry %d %s", index+1, refusal)
-		}
-		settings.URLs = append(settings.URLs, entry)
+	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
+		return NATSCallout{}, err
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
 		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
@@ -231,7 +224,22 @@ func (n NATSCallout) edgeEntries() []NATSService {
 	return edges
 }
 
-func hubURLRefusal(entry string) string {
+func parseHubURLs(setting, raw, credential string) ([]string, error) {
+	var urls []string
+	for index, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if refusal := hubURLRefusal(entry, credential); refusal != "" {
+			return nil, fmt.Errorf("%s entry %d %s", setting, index+1, refusal)
+		}
+		urls = append(urls, entry)
+	}
+	return urls, nil
+}
+
+func hubURLRefusal(entry, credential string) string {
 	if !strings.Contains(entry, "://") {
 		entry = "nats://" + entry
 	}
@@ -240,9 +248,9 @@ func hubURLRefusal(entry string) string {
 	case err != nil:
 		return "is not a URL nats.go can dial"
 	case parsed.User != nil || natsurl.UserinfoPastHost(parsed):
-		return "carries user info: the NATS auth service connects as the user BROKER_NATS_SEED_FILE names, so name the hub by its address alone"
+		return "carries user info: the broker connects with the credential in " + credential + ", so name the hub by its address alone"
 	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(entry, "#"):
-		return "carries a query or a fragment: the NATS auth service needs neither to dial the hub, so name the hub by its address alone"
+		return "carries a query or a fragment: the broker needs neither to dial the hub, so name the hub by its address alone"
 	}
 	return ""
 }
