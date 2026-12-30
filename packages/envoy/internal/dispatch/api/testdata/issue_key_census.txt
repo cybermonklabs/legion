@@ -2384,7 +2384,6 @@ routes.EditAskPreflightInput actor.proven none
 routes.EditAskPreflightInput actor.service none
 routes.EditAskPreflightInput asked_of none
 routes.EditAskPreflightInput authored_question none
-routes.EditAskPreflightInput delete_count none
 routes.EditAskPreflightInput multiple none
 routes.EditAskPreflightInput options[].description none
 routes.EditAskPreflightInput options[].id none
