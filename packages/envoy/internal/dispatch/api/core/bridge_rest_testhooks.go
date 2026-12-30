@@ -162,6 +162,8 @@ const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
 
 type ProjectResolverForTest = ProjectResolver
 
+var ProofStoreFaultForTest = proofStoreFault
+
 func PutChangesNothingForTest[T any](sent, current T, setter PutSetter, caller string) bool {
 	return PutChangesNothing[T](sent, current, setter, caller)
 }
