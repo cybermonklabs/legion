@@ -104,7 +104,7 @@ func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 	version := strconv.Itoa(pmdoc.SchemaVersion())
 	open := func(login, room string) *docstest.Peer {
 		t.Helper()
-		peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+room+"?schema_version="+version,
+		peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+room+"?"+apitest.BrowserPageQuery(),
 			http.Header{"X-Dispatch-User": {login}}, room, crdt.New())
 		if _, err := peer.AwaitAuthentication(t, version); err != nil {
 			t.Fatalf("authenticate %s's socket of %s: %v", login, room, err)
@@ -146,7 +146,7 @@ func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 				t.Fatalf("load the stored document before the write: %v (stamp %+v)", err, before.Stamp)
 			}
 			probe := &apitest.SyncedPeer{Conn: target.peer, Doc: target.peer.Doc}
-			probe.AppendParagraph(t, target.marker)
+			probe.Send(t, apitest.TreeChange(apitest.ParagraphAppended(t, target.marker)))
 			if err := target.peer.AskForDocument(); err != nil {
 				t.Fatalf("ask the open socket for its state after the update: %v", err)
 			}
