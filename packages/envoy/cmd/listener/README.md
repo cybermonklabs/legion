@@ -106,7 +106,8 @@ At the handler's last try (below), the listener logs that it could not decide th
 Agent messages and the listener's own wake reports do not wait for these copies.
 
 A message for a stopped agent that Dispatch has to judge first (`errHandoffUnjudged`) waits in one of the same 128 places while Dispatch gives no answer.
-The listener asks again every 30 s, to the server's 200th delivery.
+The listener asks again every 30 s, to the message's 200th delivery (`unjudgedHandoffMaxDeliver`).
+That limit is the listener's own: without one the agent would get no wake at all while Dispatch gives no answer.
 There, or where no place is free, it ends the message with a wake report that carries none of the message's content.
 
 Renewing is not the whole of holding.
@@ -174,24 +175,24 @@ on the callback goroutine, a cut during a slow hook waited behind it and the fla
 The durable's ack wait is 6 s (`consumerAckWait`).
 The holder sends `InProgress` every 2 s for every message it has received and not settled, queued or in hand, so a message waits out the ack wait only once the pod holding it has died or lost the lease.
 
-The server and the handler each have a limit on the deliveries of one message.
-The server's is `MaxDeliver` (`durableMaxDeliver`, 200): it drops a message at that count, and it also counts the deliveries it sends to a connection that died without closing, one per ack wait.
-At 200 that takes 20 minutes, longer than a hub with nats-server's default pings keeps such a connection.
-The handler's is 20 (`consumerMaxDeliver`), and it holds only in a receive term at least five minutes old (`lastTry`, `delivery.go`), since a new term can first see a message with its deliveries already spent on a dead connection.
+The server sets no limit on the deliveries of one message (`MaxDeliver` is -1): it also counts the deliveries it sends to a connection that died without closing, one per ack wait, and with a limit it would drop a message there without a line in the listener's log.
+The handler's limit is 20 (`consumerMaxDeliver`), and it holds only in a receive term at least five minutes old (`lastTry`, `delivery.go`), since a new term can first see a message with its deliveries already spent on a dead connection.
 In a younger term a message with 20 deliveries or more that has to go back waits 30 s, whatever its wait would be.
 A wait for Dispatch's answer is no failed try either, so the 20 count from the message's last such wait in this term (`undecidedMessages.unjudged`).
 The listener forgets that wait, and frees its place, once the message has stayed away for 47 min 40 s (`unjudgedLifetime`): the longest delay, plus a full hand-off window for each of the 256 messages that can be outstanding.
-A try that is the last by either limit ends the message: if it fails, the listener acknowledges the message and logs a WARN, `listener ended a message whose last try failed` where no line of the failure itself says so.
-A stop's hand-back is no try: below the server's limit it gives such a message to the next holder too.
+The last try ends the message: if it fails, the listener acknowledges the message and logs a WARN, `listener ended a message whose last try failed` where no line of the failure itself says so.
+A message that ends the listener's process at each try has no last try: it comes back until the stream drops it.
+A stop's hand-back is no try: it gives such a message to the next holder too.
 A listener without a lease keeps its term across a reconnect in place, so a message whose deliveries a cut link spent gets one try there.
 
 The listener needs nats-server v2.15.0 or later, and the production hubs run v2.15.4 (the deployment's `nats:2.15.4-alpine`, and the clustered hub's chart).
-The durable carries `MaxDeliver`, and with it set every nats-server from v2.10.29 through v2.14.x loses a message it is pushing to the durable's deliver subject as that subject's only subscriber goes:
+This build's durable has no `MaxDeliver`, but a rollback can bring back a build that sets it, and with it set every nats-server from v2.10.29 through v2.14.x loses a message it is pushing to the durable's deliver subject as that subject's only subscriber goes:
 the server counts the write undelivered (`server/stream.go` `internalLoop`, `consumer.didNotDeliver`) and takes one off the message's delivery count, which underflows a first delivery's count, having none, to 2^64-1 (`decDeliveryCount`, v2.10.29 `server/consumer.go:3533-3538`);
 `hasMaxDeliveries` (`:1738-1765`) then drops the message at the ack wait, with no redelivery and no advisory, so no settle hold, hand-back or retry brings it back.
+Without a limit the message comes back all the same.
 v2.15.0 fixed that subtraction (v2.15.1 `server/consumer.go:4866-4883`), where such a message comes back one ack wait (6 s) later like every other outstanding message.
 The Go tests link the server `packages/envoy/go.mod` pins, v2.15.4, and `TestEveryBackloggedMessagePushedAtAVanishingSubscriberComesBackExactlyOnce` (`durable_backlog_cut_test.go`) holds it to that:
-it fails with messages missing on v2.10.29.
+with `MaxDeliver` set it fails with messages missing on v2.10.29.
 
 ### Take-over
 
@@ -201,8 +202,6 @@ it fails with messages missing on v2.10.29.
   A message in hand whose grace runs out has its handling cancelled.
   A retry uses the same hand-back delay (`handBackCancel`).
   A message for a session with no record still reaches its decision: it either returns to the next pod or stores its wake report before acknowledgement.
-  The server's last delivery stores the report because the server will not deliver it again after a NAK.
-  A message on the broker's lane or the notice lane whose read fails on that delivery ends with no report.
   So no message is due again while the subscription goes:
   the server pushes a message due at once at the deliver subject, and one that lands after the drain's unsubscribe and before the standby subscribes reaches no subscriber, so the server leaves it to its ack wait.
   Right after its own release it drains its subscription, for 2 s at most (`handBackDrainWait`).
@@ -301,9 +300,9 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    the holder-only loops are told to stop, the handler takes no more messages, and the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled.
    Its handler has a second more (`inflightCancelWait`) to return.
    A retry NAKs with the 2 s hand-back delay, while a delivery call already under way runs to its own time limit.
-   A no-record delivery still decides whether to return the message or store its wake report, including on the last delivery.
+   A no-record delivery still decides whether to return the message or store its wake report, at any delivery count.
    A question to Dispatch about the message in hand ends as the stop begins, and the message goes back for the next holder to ask again.
-   A message on the broker's lane or the notice lane is read again first: if that read fails on the handler's last try, the listener ends the message with no wake report.
+   A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
    the stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The budget also bounds how long the shutdown waits for the receive stop.
@@ -654,7 +653,7 @@ An unreleased record stays in the bucket for 20 minutes.
 Its `subscribed` and `stale_binding` fields, rather than its expiration, identify a binding that a leased holder may have left.
 Rolling back to a build without the lease works: that build corrects the durable's filter and binds once this build's pods have stopped.
 With `ENVOY_CONSUMER_NAMES=fresh` that build goes back to its own fresh-named consumer instead (`packages/envoy/deploy/README.md`, "Moving a listener off a fresh durable name").
-That build sets the durable's `MaxDeliver` to 20 again, and the server then drops each waiting message that already has 20 deliveries or more.
+An older build sets the durable's `MaxDeliver` again, to 200, or to 20 where it has no lease, and the server then drops each waiting message that already has that many deliveries.
 A completed two-step clean release removes this pod's subscription evidence, so a later roll forward waits out that old build.
 A bound durable's policy is checked before any correction, even when the lease record carries `subscribed` or `stale_binding`.
 The next holder waits out another build's binding instead of receiving beside it.
