@@ -636,13 +636,18 @@ func indexBuilds(t *testing.T, store *Store, name string) map[int32]string {
 func awaitIndexBuildPhase(t *testing.T, store *Store, name, phase string) int32 {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("a backend building %s in the phase %q", name, phase), func() (int32, bool) {
-		for pid, now := range indexBuilds(t, store, name) {
-			if strings.HasPrefix(now, phase) {
-				return pid, true
-			}
-		}
-		return 0, false
+		return indexBuildInPhase(t, store, name, phase)
 	})
+}
+
+func indexBuildInPhase(t *testing.T, store *Store, name, phase string) (int32, bool) {
+	t.Helper()
+	for pid, now := range indexBuilds(t, store, name) {
+		if strings.HasPrefix(now, phase) {
+			return pid, true
+		}
+	}
+	return 0, false
 }
 
 func backendState(t *testing.T, store *Store, pid int32) string {
@@ -1067,12 +1072,22 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 	if err := child.Start(); err != nil {
 		t.Fatalf("start the child that builds %s: %v", index.Name, err)
 	}
-	pid := awaitIndexBuildPhase(t, store, index.Name, "waiting for writers before build")
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+	const waiting = "waiting for writers before build"
+	pid := testwait.Until(t, fmt.Sprintf("a backend building %s in the phase %q", index.Name, waiting), func() (int32, bool) {
+		select {
+		case err := <-exited:
+			t.Fatalf("the child that builds %s exited (%v) before a backend built it in the phase %q; want it alive, its build waiting for the writer. The child's output:\n%s", index.Name, err, waiting, output.String())
+		default:
+		}
+		return indexBuildInPhase(t, store, index.Name, waiting)
+	})
 	oid, _, _ := indexValidity(t, store, index.Name)
 	if err := child.Process.Kill(); err != nil {
 		t.Fatalf("kill the child that builds %s: %v", index.Name, err)
 	}
-	_ = child.Wait()
+	<-exited
 	for watched := time.Now(); time.Since(watched) < time.Second; time.Sleep(testwait.Poll) {
 		if backendState(t, store, pid) == "" {
 			t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
