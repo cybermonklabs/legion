@@ -2079,26 +2079,6 @@ _FANOUT_CONTROLS = [
 ]
 
 # keep
-_FANOUT_VISIBILITY_CONTROLS = [
-    "no_slack_private_hold",
-    "no_slack_absent_hold",
-    "slack_hold_live_only",
-    "unknown_origin_as_known",
-    "no_topic_comparison",
-    "no_durable_comparison",
-    "no_relay_comparison",
-    "no_relay_loop_comparison",
-    "no_edge_comparison",
-    "no_scan_comparison",
-    "no_handover_comparison",
-    "no_socket_comparison",
-    "no_kept_comparison",
-    "no_ci_copy_door",
-    "no_expiry_comparison",
-    "no_stored_copy_comparison",
-]
-
-# keep
 [
     go_control_run_test(
         name = "control_" + fault,
@@ -2112,7 +2092,7 @@ _FANOUT_VISIBILITY_CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         tags = [],
-        test = ":fanout_visibility_test" if fault in _FANOUT_VISIBILITY_CONTROLS else ":fanout_size_test",
+        test = ":fanout_size_test" if case.split("/")[0] in _FANOUT_SIZE else ":fanout_visibility_test",
     )
     for fault, case, message in _FANOUT_CONTROLS
 ]
