@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, type RenderResult, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { closeUnderDialogs } from "../../components/panel-nesting";
@@ -10,9 +10,15 @@ import { KeymapProvider } from "./KeymapProvider";
 import { DIALOG_SCOPE, useKeymap } from "./keymap";
 import { dialogOpen, dialogOpenWithin, useDialog, usePackageDialog } from "./useDialog";
 
+const measured: (string | null)[] = [];
+
 function Rename({ children, onClose }: { children?: ReactNode; onClose: () => void }) {
   const name = useRef<HTMLInputElement>(null);
   const dialog = usePackageDialog({ initialFocusRef: name, onClose });
+  const element = dialog.element;
+  useLayoutEffect(() => {
+    measured.push(element?.getAttribute("aria-label") ?? null);
+  }, [element]);
   return (
     <Dialog {...dialog.root}>
       <DialogPopup {...dialog.popup} aria-label="Rename">
@@ -77,6 +83,18 @@ test("a package dialog is in the register that dialogOpen reads while it is open
   expect(view.queryByRole("dialog")).toBeNull();
   expect(dialogOpen()).toBe(false);
   expect(document.activeElement).toBe(view.getByRole("button", { name: "Open rename" }));
+  view.unmount();
+});
+
+test("a package dialog hands out its popup for a layout effect once the popup is drawn", async () => {
+  measured.length = 0;
+  const view = render(
+    <KeymapProvider>
+      <Page />
+    </KeymapProvider>
+  );
+  await openRename(view);
+  expect(measured).toEqual([null, "Rename"]);
   view.unmount();
 });
 
