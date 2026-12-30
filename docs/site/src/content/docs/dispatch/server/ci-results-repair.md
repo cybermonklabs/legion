@@ -17,7 +17,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 - The repair may spend one fifth of the delivery reconcile's interval from the pass's start (`delivery.CIResultsShare`), a minute: its pass's bound.
   At the end of that share the repair ends where it stands and leaves the runs it did not reach to the next pass.
-  A test process replaces the share with the moment `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` names, which only a process started with `DISPATCH_TEST_HOOKS=1` reads ([configuration reference](/legion/dispatch/reference/configuration/)).
+  A test process replaces the share with the moment `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` names, which only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) reads.
 
 - A limit on the App's shared GitHub budget (`github_rate_limits`) that is in force when the pass starts ends it before its first request.
   A limit in force before a page of a listing or a read of a run, or one GitHub answers with, ends the pass at that listing or that run, and the runs it did not reach are the next pass's.
