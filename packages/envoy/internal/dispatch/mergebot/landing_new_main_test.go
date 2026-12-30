@@ -69,6 +69,16 @@ func requireDeparture(t *testing.T, r *stagingRig, number int, reason, test stri
 	}
 }
 
+// moveMergeCallsBack moves the stored time of each merge call of the landing back, as the wait
+// before a retry would.
+func moveMergeCallsBack(t *testing.T, r *stagingRig, seconds int) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second' where repo=$1 and staging=$2`,
+		stagingRepo, r.first(t).ID, seconds); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func outsidePush(g *landingGitHub) string {
 	g.commitN++
 	sha := fmt.Sprintf("outside-%d", g.commitN)
@@ -147,7 +157,6 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		withLandingGit(r, g, nil)
 		readsPulls(g)
 		g.fail[2] = true
-		staging := r.first(t).ID
 		r.step(t)
 		if got := g.merges(); !slices.Equal(got, all[:2]) {
 			t.Fatalf("merges = %v; want #1, then #2's call that ended in a fault, and nothing after it", got)
@@ -159,24 +168,18 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		if got := g.merges(); len(got) != 2 {
 			t.Fatalf("merges = %v; want no new call before the wait", got)
 		}
-		back := func(seconds int) {
-			t.Helper()
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second' where repo=$1 and staging=$2`, stagingRepo, staging, seconds); err != nil {
-				t.Fatal(err)
-			}
-		}
-		back(16)
+		moveMergeCallsBack(t, r, 16)
 		g.fail[2] = true
 		r.step(t)
 		if got := g.merges(); !slices.Equal(got, []string{all[0], all[1], all[1]}) {
 			t.Fatalf("merges = %v; want #2 called again after the first wait", got)
 		}
-		back(16)
+		moveMergeCallsBack(t, r, 16)
 		r.step(t)
 		if got := g.merges(); len(got) != 3 {
 			t.Fatalf("merges = %v; want the second wait to be longer than the first", got)
 		}
-		back(16)
+		moveMergeCallsBack(t, r, 16)
 		r.step(t)
 		requireLanded(t, r, g, all[0], all[1], all[1], all[1], all[2], all[3])
 	})

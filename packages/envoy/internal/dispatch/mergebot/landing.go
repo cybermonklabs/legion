@@ -133,7 +133,7 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	}
 	members := slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool { return departed[m.Number] == m.Head })
 	mainAt, lastMerge := l.s.BaseSHA, ""
-	proved := false
+	proved, readAll := false, true
 	for i, unit := range StagingUnits(members) {
 		var workflows bool
 		var profileErr error
@@ -179,22 +179,27 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 			return nil
 		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
-		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
+		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0, readAll)
 		if err != nil || !landedNow {
 			return err
 		}
+		readAll = false
 		mainAt, lastMerge = commit, commit
 	}
 	return l.finish(ctx, lastMerge)
 }
 
-// landRetryWait is the wait after the first merge call of a unit that reached GitHub and ended
-// with no merge and no refusal of the member: a GitHub fault or a lost answer. Each later such call
-// waits twice as long as the one before, up to landRetryWaitMax.
+// landRetryWait is the wait after the first merge call of a unit that ended with no merge and no
+// refusal of the member: a GitHub fault, a lost answer, or a call that did not reach GitHub. Each
+// later such call waits twice as long as the one before, up to landRetryWaitMax.
 const (
 	landRetryWait    = 15 * time.Second
 	landRetryWaitMax = 16 * time.Minute
 )
+
+// mergeCallNotSent is the failure reason of a merge call that did not reach GitHub. It names no
+// detail of the proxy, since GitHub shows it on the head.
+const mergeCallNotSent = "the merge call did not reach GitHub"
 
 // retryDue reports whether unit's next merge call may start, from the journal's stored times and
 // the database clock of this step.
@@ -202,7 +207,8 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	var last time.Time
 	wait := time.Duration(0)
 	for _, a := range merges {
-		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" || !a.directPending() && !a.StackCall && a.Request == "" {
+		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" ||
+			!a.directPending() && !a.StackCall && a.Request == "" && a.FailurePlan.Reason != mergeCallNotSent {
 			continue
 		}
 		wait = min(max(2*wait, landRetryWait), landRetryWaitMax)
@@ -258,16 +264,22 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if action.RefusedKind == RefusedMergedOutside {
 		return unitStopped, "", nil, l.fail(ctx, action.Refused)
 	}
+	for i, m := range unit {
+		if pulls[i].Merged && (pulls[i].Head != m.Head || pulls[i].MergeCommit == "") {
+			return unitStopped, "", nil, memberLeft(l.leaveNotReady(ctx, m, pulls[i].Head, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head)))
+		}
+	}
 	run, commits, reason, err := l.ownMerge(ctx, unit, pulls, layers)
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
 	if reason != "" {
-		for i, m := range unit {
-			if pulls[i].Merged {
-				return unitStopped, "", nil, memberLeft(l.leaveNotReady(ctx, m, pulls[i].Head, reason))
+		if i := slices.IndexFunc(pulls, func(p PullRequestState) bool { return p.Merged }); i >= 0 {
+			if err := l.leaveNotReady(ctx, unit[i], pulls[i].Head, reason); err != nil {
+				return unitOpen, "", nil, err
 			}
 		}
+		return unitStopped, "", nil, l.fail(ctx, reason)
 	}
 	directTrailers := action.requiresDirectTrailers(merges)
 	reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits, directTrailers)
@@ -362,14 +374,16 @@ func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, co
 	return "", nil
 }
 
+// ownMerge answers how many lower layers of unit merged as one stack in stack order, each one
+// commit on the layer below, or why the layers that merged did not.
 func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullRequestState, layers []MergeLayer) (int, []Commit, string, error) {
 	run := 0
 	for run < len(unit) && pulls[run].Merged {
 		run++
 	}
 	for i, m := range unit {
-		if pulls[i].Merged && (i >= run || pulls[i].Head != m.Head || pulls[i].MergeCommit == "") {
-			return 0, nil, fmt.Sprintf("#%d merged outside the landing, or at another head than %s", m.Number, m.Head), nil
+		if pulls[i].Merged && i >= run {
+			return 0, nil, fmt.Sprintf("#%d merged above a layer of its stack that did not merge", m.Number), nil
 		}
 	}
 	commits, reason, err := readChain(ctx, l.reads, l.s.Repo, layers[:run])
@@ -442,7 +456,9 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 	return id, true, err
 }
 
-func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, mainAt string, first bool) (bool, string, error) {
+// mergeUnit merges one unit. With readAll, as for a pass's first merge, it reads every member left,
+// so the group may merge; each later unit of the pass reads its own members again.
+func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, mainAt string, first, readAll bool) (bool, string, error) {
 	if !l.b.readinessCurrent(l.s.Repo, &seen) {
 		return false, "", nil
 	}
@@ -482,8 +498,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	var notReady []unready
 	waits := false
-	targets := make([]memberGroupTargets, 0, len(rest))
-	for _, m := range rest {
+	ready := unit
+	if readAll {
+		ready = rest
+	}
+	targets := make([]memberGroupTargets, 0, len(ready))
+	for _, m := range ready {
 		pr := prs[m.Number]
 		checks, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
 		switch {
@@ -828,7 +848,9 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
 			return false, "", markErr
 		}
-		return false, "", l.revokeAfter(ctx, id, "the merge call did not reach GitHub: "+notSent.Reason, nil)
+		l.b.log().Info("dispatch: merge bot: a merge call did not reach GitHub; the unit is called again after its wait",
+			"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "reason", notSent.Reason)
+		return false, "", l.revokeAfter(ctx, id, mergeCallNotSent, nil)
 	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr

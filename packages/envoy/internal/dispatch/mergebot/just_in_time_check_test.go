@@ -26,7 +26,6 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	var want []string
 	for _, m := range r.group.Members {
 		want = append(want, "read main", fmt.Sprintf("post #%d %s success", m.Number, m.Head), fmt.Sprintf("merge #%d %s", m.Number, m.Head))
-		want = append(want, "read main")
 	}
 	if !slices.Equal(g.calls, want) {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
@@ -45,8 +44,9 @@ func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 	if c := g.check("head-2"); c == "success" {
 		t.Fatalf("head-2 holds merge-bot success though its pull request moved; calls=%v", g.calls)
 	}
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landed(t, r) || landingFailure(t, r) == "" {
-		t.Fatalf("merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) ||
+		departures(t, r, r.first(t).ID)[2].reason != mergebot.LeftNotReady {
+		t.Fatalf("merges=%v staging=%+v departures=%+v; want #2 gone and the others merged", got, r.first(t), departures(t, r, r.first(t).ID))
 	}
 }
 
@@ -78,16 +78,14 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"
 		r.landSteps(t, g, 2)
-		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
 			t.Fatalf("refusal: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 		}
 		if c := g.check("head-2"); c != "failure" {
 			t.Fatalf("refused head-2 merge-bot = %q, want failure", c)
 		}
-		holdNewStagings(r)
-		r.step(t)
-		if got := g.merges(); len(got) != 2 {
-			t.Fatalf("the bot merged another member after it stopped the group: %v", got)
+		if d := departures(t, r, r.first(t).ID)[2]; d.reason != mergebot.LeftRefused {
+			t.Fatalf("#2's departure = %+v, want refused", d)
 		}
 	})
 	t.Run("unknown outcome, not applied", func(t *testing.T) {
@@ -97,6 +95,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		if c := g.check("head-2"); c != "failure" || len(g.merges()) != 2 {
 			t.Fatalf("after an unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
+		moveMergeCallsBack(t, r, 16)
 		r.landSteps(t, g, 3)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
@@ -237,20 +236,17 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 			t.Fatalf("landed=%t failures on merged heads: %v", landed(t, r), got)
 		}
 	})
-	t.Run("a stop of its group", func(t *testing.T) {
+	t.Run("a member that leaves its group", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[3] = "Pull Request is not mergeable"
 		r.landSteps(t, g, 3)
-		holdNewStagings(r)
-		r.step(t)
-		r.step(t)
-		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "failure" {
-			t.Fatalf("failures on merged heads %v; head-3 %q head-4 %q", got, g.check("head-3"), g.check("head-4"))
+		if got := failedOn(g, "head-1", "head-2", "head-4"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "success" || !landed(t, r) {
+			t.Fatalf("failures on merged heads %v; head-3 %q head-4 %q; staging=%+v", got, g.check("head-3"), g.check("head-4"), r.first(t))
 		}
 		var merged int
 		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and staging=$2 and (layers->0->>'number')::integer in (1,2) and confirmed_at is not null`,
 			stagingRepo, r.first(t).ID).Scan(&merged); err != nil || merged != 2 {
-			t.Fatalf("the journal holds %d confirmed merges of #1 and #2 after the stop (%v)", merged, err)
+			t.Fatalf("the journal holds %d confirmed merges of #1 and #2 after #3 left (%v)", merged, err)
 		}
 	})
 	t.Run("a lower layer merged by another token while the stack call was pending", func(t *testing.T) {
@@ -264,10 +260,11 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 		}
 		g.mu.Unlock()
 		r.step(t)
-		holdNewStagings(r)
 		r.step(t)
-		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || landed(t, r) {
-			t.Fatalf("failures on merged heads %v; head-3 %q; staging=%+v", got, g.check("head-3"), r.first(t))
+		d := departures(t, r, r.first(t).ID)[3]
+		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || !landed(t, r) ||
+			d.reason != mergebot.LeftRefused || !strings.Contains(d.test, "Merge conflict") {
+			t.Fatalf("failures on merged heads %v; head-3 %q; #3 departure %+v; staging=%+v", got, g.check("head-3"), d, r.first(t))
 		}
 	})
 	t.Run("a stack call that resolves merged", func(t *testing.T) {
@@ -419,12 +416,14 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 				return
 			}
 			if change == "head" {
-				if !a.StackCall || a.Action != mergebot.MergeSuccessPosted || !a.ConfirmedAt.IsZero() || a.FailurePlan.Reason != "" {
-					t.Fatalf("a different top head without a recorded push must leave the stack in doubt: %+v", a)
+				r.landSteps(t, g, 1)
+				d := departures(t, r, r.first(t).ID)[3]
+				if d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, "at another head than head-3") || !landed(t, r) ||
+					!slices.Contains(g.merges(), "merge #4 head-4") || g.check("head-2") != "success" {
+					t.Fatalf("#3 merged at another head: departure %+v, head-2 %q, merges %v, staging=%+v; want #3 gone, #2 counted and #4 merged",
+						d, g.check("head-2"), g.merges(), r.first(t))
 				}
-				if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "success" {
-					t.Fatalf("the in-doubt stack must keep its successes: head-2 %q, head-3 %q", lower, top)
-				}
+				return
 			}
 			if !discarded(t, r) || slices.Contains(g.merges(), "merge #4 head-4") {
 				t.Fatalf("lost reply did not stop the group: calls=%v staging=%+v", g.calls, r.first(t))
@@ -455,12 +454,23 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	const detail = "the grant this tunnel was opened with has ended"
-	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), detail) ||
-		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) ||
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || landingFailure(t, r) != "" || !r.first(t).EndedAt.IsZero() ||
+		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) || !strings.Contains(r.logs.String(), detail) ||
 		rows[1].Action != mergebot.MergeFailurePosted ||
 		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
 		t.Fatalf("a stack call never sent: head-2 %q head-3 %q (%q) failure=%q row=%+v unsettled=%v",
 			g.check("head-2"), g.check("head-3"), g.text("head-3"), landingFailure(t, r), rows[1], pending)
+	}
+	sent := func() int {
+		return len(slices.DeleteFunc(g.merges(), func(m string) bool { return m != "merge-async #3 head-3" }))
+	}
+	if got := sent(); got != 1 {
+		t.Fatalf("the stack call was sent %d times before its wait ended; calls=%v", got, g.calls)
+	}
+	moveMergeCallsBack(t, r, 16)
+	r.step(t)
+	if got := sent(); got != 2 {
+		t.Fatalf("the stack call was sent %d times after its wait; want it sent again; calls=%v", got, g.calls)
 	}
 }
 
@@ -478,8 +488,11 @@ func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	}
 	g.mu.Unlock()
 	r.step(t)
-	if landed(t, r) || landingFailure(t, r) == "" || g.check("head-2") != "failure" || g.check("head-3") != "failure" {
-		t.Fatalf("failed stack merge: staging=%+v failure=%q head-2 %q head-3 %q", r.first(t), landingFailure(t, r), g.check("head-2"), g.check("head-3"))
+	d := departures(t, r, r.first(t).ID)[2]
+	if !landed(t, r) || landingFailure(t, r) != "" || g.check("head-2") != "failure" || g.check("head-3") != "failure" ||
+		!slices.Contains(g.merges(), "merge #4 head-4") || d.reason != mergebot.LeftRefused || !strings.Contains(d.test, "Merge conflict") {
+		t.Fatalf("failed stack merge: staging=%+v failure=%q head-2 %q head-3 %q merges=%v #2 departure=%+v",
+			r.first(t), landingFailure(t, r), g.check("head-2"), g.check("head-3"), g.merges(), d)
 	}
 }
 
@@ -642,6 +655,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.mu.Lock()
 		g.onMerge = nil
 		g.mu.Unlock()
+		moveMergeCallsBack(t, r, 16)
 		r.landSteps(t, g, 3)
 		if slices.Contains(g.calls, "post #1 head-1 failure") || !landed(t, r) {
 			t.Fatalf("after a restart: calls=%v staging=%+v", g.calls, r.first(t))

@@ -366,17 +366,16 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 			if row.check != "" {
 				requireDesignGateCheck(r, row.check)
 			}
-			r.step(t)
-			if row.merged && len(g.merges()) == 1 {
-				r.readiness.Snapshot.BaseSHA = g.main
-				for i := range r.readiness.Snapshot.PullRequests {
-					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
-				}
-				r.step(t)
+			r.landSteps(t, g, 2)
+			want := []string{"merge #1 head-1", "merge #2 head-2"}
+			if !row.merged {
+				want = want[:1]
 			}
-			merged := len(g.merges()) == len(r.group.Members)
-			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
-				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
+			d := departures(t, r, r.first(t).ID)[2]
+			if !slices.Equal(g.merges(), want) || !landed(t, r) ||
+				!row.merged && (g.check("head-2") == "success" || d.reason != mergebot.LeftNotReady) {
+				t.Fatalf("merges=%v #2 departure=%+v head-2 %q staging=%+v; want merges %v and #2 gone unless its gate is open",
+					g.merges(), d, g.check("head-2"), r.first(t), want)
 			}
 		})
 	}
@@ -601,9 +600,10 @@ func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 	if merges := landing.merges(); len(merges) != 0 || landing.check(ciGateHead) == "success" {
 		t.Fatalf("the bot authorized a merge after the CI read became unavailable at %s: merges=%v check=%q", ciGateHead, merges, landing.check(ciGateHead))
 	}
-	if evidence.failures.Load() == 0 || !strings.Contains(landingFailure(t, r), mergebot.LeftOutFactIssueResults) {
-		t.Fatalf("the final gate did not block on the failed CI read: failed reads=%d landing failure=%q logs=%s",
-			evidence.failures.Load(), landingFailure(t, r), r.logs.String())
+	if d := departures(t, r, r.first(t).ID)[1]; evidence.failures.Load() == 0 || d.reason != mergebot.LeftNotReady ||
+		!strings.Contains(d.test, mergebot.LeftOutFactIssueResults) {
+		t.Fatalf("the final gate did not take #1 out on the failed CI read: failed reads=%d departure=%+v landing failure=%q logs=%s",
+			evidence.failures.Load(), d, landingFailure(t, r), r.logs.String())
 	}
 }
 

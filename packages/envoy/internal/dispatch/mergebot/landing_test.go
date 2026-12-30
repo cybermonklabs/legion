@@ -1010,14 +1010,10 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 1
 	r.step(t)
-	want := []string{"read main", "post #1 head-1 success", "merge #1 head-1", "read main"}
+	want := []string{"read main", "post #1 head-1 success", "merge #1 head-1", "read main",
+		"post #2 head-2 success", "post #3 head-3 success", "merge-async #3 head-3"}
 	if !slices.Equal(g.calls, want) || landed(t, r) {
 		t.Fatalf("first step calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
-	}
-	r.landSteps(t, g, 1)
-	want = append(want, "read main", "post #2 head-2 success", "post #3 head-3 success", "merge-async #3 head-3")
-	if !slices.Equal(g.calls, want) || landed(t, r) {
-		t.Fatalf("stack request calls = %v, want %v", g.calls, want)
 	}
 	r.step(t)
 	r.landSteps(t, g, 1)
