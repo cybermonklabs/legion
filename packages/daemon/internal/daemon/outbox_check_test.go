@@ -1235,7 +1235,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 	}
 	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
 	runner := &outbox{pool: pool, project: project, dispatchProject: issue.Project, records: records, handlers: []intake.Handler{engine}, supervisor: sup,
-		log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		trees: outboxTreeStore(t, pool), log: quietLogger(), now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
 		runs: func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }}
 	row := leaseCheckWake(t, pool, records, issue.Key, now, record.CheckWakeDue{
 		Look: check.Looks, OpenedAt: check.OpenedAt, RecheckHold: true, Reason: "start hold recheck",
