@@ -585,7 +585,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 			s.catchUps.request(write.artifactID, catchUpAsked)
 		}
 	}()
-	s.hooks.parkLiveWrite(s.logger, write.artifactID, PauseAfterCommit)
+	s.hooks.parkAfterCommit(s.logger, write.artifactID)
 	defer s.closeShadow(write)
 	if s.beforePublish != nil {
 		s.beforePublish(write)

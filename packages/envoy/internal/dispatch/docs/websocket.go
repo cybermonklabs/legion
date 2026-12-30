@@ -311,7 +311,7 @@ func validateUpdate(update []byte, maxPending int) error {
 }
 
 func decodeStoredState(doc *crdt.Doc, state []byte) error {
-	countStoredWork(StoredDecode, len(state))
+	countStoredDecode(len(state))
 	return crdt.ApplyUpdateV1(doc, state, nil)
 }
 

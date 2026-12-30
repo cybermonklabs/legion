@@ -93,7 +93,7 @@ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBac
 }
 
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	countWork(&readBacks, len(markdown))
+	countReadBack(len(markdown))
 	back, err := ParseRendering(markdown)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }

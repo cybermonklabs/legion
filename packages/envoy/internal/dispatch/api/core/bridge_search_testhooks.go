@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -660,8 +661,6 @@ const (
 	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL
 )
 
-type CrossProjectOutcomeForTest = crossProjectOutcome
-
 type RelatedCandidateForTest = relatedCandidate
 
 type RelatedMatchesForTest = relatedMatches
@@ -727,7 +726,7 @@ func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
 
 func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
 
-func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome crossProjectOutcome) {
+func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{
 		source:      source,
 		suggestions: suggestions,
