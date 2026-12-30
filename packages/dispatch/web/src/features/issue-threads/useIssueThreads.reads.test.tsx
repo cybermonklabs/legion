@@ -1286,6 +1286,23 @@ test("a scroll draws the held rows on the screen and two screens above it before
     });
     expect(scroller.scrollTop).toBe(scroller.scrollHeight);
     expect(end.defaultPrevented, "the browser does not also scroll").toBe(true);
+    act(() => {
+      row.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          key: "Home",
+        })
+      );
+    });
+    expect(scroller.scrollTop, "Ctrl+Home goes to the top as Home does").toBe(0);
+    act(() => {
+      row.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "End" })
+      );
+    });
+    expect(scroller.scrollTop, "Ctrl+End goes to the end as End does").toBe(scroller.scrollHeight);
   } finally {
     Element.prototype.getBoundingClientRect = measure;
     control.restore();
@@ -1367,7 +1384,13 @@ test("All's newest row on screen for a second marks the issue read through its n
     expect(putIssueState.mock.calls).toEqual([[ISSUE.key, { last_read_seq: 7 }, keyedAttempt]]);
     view.unmount();
 
-    drawThreads(client, "&section=waiting");
+    putIssueState.mockClear();
+    const unreadAgain = seededClient({
+      comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+      replies: [unread("message", "healthy-message")],
+    });
+    readSeeds(unreadAgain);
+    drawThreads(unreadAgain, "&section=waiting");
     const waiting = await rowDrawn("reply:healthy-message");
     await act(async () => {});
     jest.useFakeTimers();
@@ -1377,7 +1400,7 @@ test("All's newest row on screen for a second marks the issue read through its n
     } finally {
       realClock();
     }
-    expect(putIssueState).toHaveBeenCalledTimes(1);
+    expect(putIssueState).not.toHaveBeenCalled();
   } finally {
     putIssueState.mockRestore();
     viewport.restore();
@@ -1583,4 +1606,52 @@ test("sorted by Type, the newest thread's row is the one watched for the read ma
   const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
   act(() => jumpTo.click());
   expect(document.activeElement).toBe(newest);
+});
+
+test("with the issue's newest thread filtered out, Jump to latest takes the reader to the newest thread the list shows, not to its first row", async () => {
+  const newest = commentThread("closed-newest", 5);
+  const client = seededClient({
+    comments: [
+      { ...newest, comment: { ...newest.comment, resolved: true } },
+      commentThread("shown-newest", 4),
+    ],
+  });
+  const read = askBody as unknown as AskRead;
+  client.setQueryData(
+    issueAskThreadsQuery(ISSUE.key).queryKey,
+    page(
+      [
+        {
+          ...read.ask,
+          approval: undefined,
+          block_artifact: undefined,
+          id: "older-ask",
+          issue_key: ISSUE.key,
+          last_activity_at: "2026-11-26T12:03:00Z",
+          last_reply: null,
+          thread: { ...read, replies: [] },
+        },
+      ],
+      false
+    )
+  );
+  readSeeds(client);
+  drawThreads(client, "&sort=type&state=open");
+  await waitFor(() =>
+    expect(
+      [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      )
+    ).toEqual(["older-ask", "reply:shown-newest"])
+  );
+  const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  if (scroller === null) throw new Error("the tab has no list scroller");
+  scroller.scrollTo = (() => undefined) as typeof scroller.scrollTo;
+  Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 600 });
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  const jumpTo = await screen.findByRole("button", { name: /^Jump to latest/u });
+  act(() => jumpTo.click());
+  expect(document.activeElement).toBe(await rowDrawn("reply:shown-newest"));
 });

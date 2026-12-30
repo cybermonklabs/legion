@@ -126,20 +126,21 @@ function focusFell(): boolean {
   return active === null || active === document.body || !active.isConnected;
 }
 
-function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): void {
+function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): string | undefined {
+  const [inFocus, setInFocus] = useState<string | undefined>(undefined);
   const focused = useRef<string | undefined>(undefined);
   const drawn = useRef(ids);
   useEffect(() => {
     if (box === null) return;
     const note = (event: FocusEvent) => {
-      const row =
-        event.target instanceof Element
-          ? event.target.closest<HTMLElement>("[data-inbox-row]")
-          : null;
-      focused.current = row?.dataset.inboxRow;
+      const target =
+        event.target instanceof Element && box.contains(event.target) ? event.target : null;
+      const id = target?.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
+      if (target !== null) focused.current = id;
+      setInFocus(id);
     };
-    box.addEventListener("focusin", note);
-    return () => box.removeEventListener("focusin", note);
+    document.addEventListener("focusin", note);
+    return () => document.removeEventListener("focusin", note);
   }, [box]);
   useLayoutEffect(() => {
     const was = drawn.current;
@@ -157,23 +158,7 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): vo
         : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(next)}"]`);
     (row ?? listOf(box))?.focus({ preventScroll: true });
   });
-}
-
-function useRowInFocus(box: HTMLElement | null): string | undefined {
-  const [id, setId] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    if (box === null) return;
-    const note = (event: FocusEvent) => {
-      const row =
-        event.target instanceof Element && box.contains(event.target)
-          ? event.target.closest<HTMLElement>("[data-inbox-row]")
-          : null;
-      setId(row?.dataset.inboxRow);
-    };
-    document.addEventListener("focusin", note);
-    return () => document.removeEventListener("focusin", note);
-  }, [box]);
-  return id;
+  return inFocus;
 }
 
 function useSingleView(
@@ -551,18 +536,17 @@ export default function ThreadsTab({
     atOf,
     factsOf
   );
-  useFocusKeptInList(box, shown.map(threadsRowId));
-  const inFocus = useRowInFocus(box);
+  const inFocus = useFocusKeptInList(box, shown.map(threadsRowId));
   const rowAt = (row: ThreadsRow) => (row.kind === "handoff" ? row.handoff.created_at : atOf(row));
-  const newestId = list.rows.reduce<{ readonly at: string; readonly id: string } | undefined>(
-    (newest, entry) => {
-      const at = rowAt(entry.row);
+  const newestOf = (rows: readonly ThreadsRow[]) =>
+    rows.reduce<{ readonly at: string; readonly id: string } | undefined>((newest, row) => {
+      const at = rowAt(row);
       return newest === undefined || compareTimestamps(at, newest.at) > 0
-        ? { at, id: threadsRowId(entry.row) }
+        ? { at, id: threadsRowId(row) }
         : newest;
-    },
-    undefined
-  )?.id;
+    }, undefined)?.id;
+  const newestId = newestOf(list.rows.map((entry) => entry.row));
+  const newestShownId = newestOf(shown);
   const newestShown = shown.some((row) => threadsRowId(row) === newestId);
   const readsNewest =
     view.section === "all" && !list.pending && list.settled && !list.detailFailed && newestShown;
@@ -728,7 +712,7 @@ export default function ThreadsTab({
                 const drawn = [
                   ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
                 ];
-                const newest = drawn.find((row) => row.dataset.inboxRow === newestId);
+                const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
                 if (newest === undefined || newest === drawn[0]) {
                   box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
                   drawn[0]?.focus({ preventScroll: true });
