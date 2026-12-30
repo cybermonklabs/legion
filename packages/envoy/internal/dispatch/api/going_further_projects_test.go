@@ -18,15 +18,14 @@ import (
 // TestARunKeepsTheFurtherProjectOfAConversation: what a session wrote, and what was sent to it, takes the project that
 // the session used, beside the conversation that owns it. A run that copies such words takes the project too, so once it
 // is private its asker loses the run with the project. A run reads as an agent, which sees no private project, so it
-// copies while this project is public and another one is private.
+// copies while the project is being prepared.
 func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	runner := newSourceRunner(t, rig)
 	seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
-	requireTaken(t, "create "+secondPrivateProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
-		map[string]any{"key": secondPrivateProject, "name": secondPrivateProject}), http.StatusCreated)
-	rig.hideProjects(t, secondPrivateProject)
+	seedExec(t, rig.database, "begin to make the project private", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+		values ($1, 1, 'preparing', 'alice', now())`, privateTestProject)
 	const session = "ses-launch"
 	useSession(t, rig.database, session, brokerTestPerson, privateTestProject)
 

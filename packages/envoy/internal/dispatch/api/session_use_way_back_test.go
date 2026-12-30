@@ -84,9 +84,8 @@ func TestAWaitingEntryIsReadOnceTheLastProjectIsPublicAgain(t *testing.T) {
 	requireTaken(t, "a use of the session", rig.send(t, token, http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
 	rig.makePrivate(t)
 	requireHubSaysAfterACheck(t, guard, rig.database, envoybus.PrivacyAnswerRestricted)
-	sent := postAgentMessage(t, rig.handler, unsealedSender, map[string]any{"body": handedWords, "delivery": "aside"}, brokerTestPerson)
-	requireTaken(t, "a message to the session", sent, http.StatusCreated)
-	message := handedItem{id: createdID(t, sent), kind: receivedKinds[0]}
+	message := handedItem{kind: receivedKinds[0], id: insertedID(t, rig.database, `insert into messages (target, author, body)
+		values ('session:' || $1::text, '{"kind":"user","id":"alice","proven":true}', $2)`, unsealedSender, handedWords)}
 	requireReads := func(when string, want int) {
 		t.Helper()
 		if cause := handedItemWaitsFor(t, rig.database, message); cause != "uses" {
