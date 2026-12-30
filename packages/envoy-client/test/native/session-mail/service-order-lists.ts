@@ -1,6 +1,7 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { SESSION } from "./bench";
 import { type ServiceAnswer, type ServiceRestore, text } from "./service-order-events";
+import { coversList } from "./service-order-gaps";
 import type { Moment, StoredList } from "./types";
 
 /** @internal What fan-out has read, worked out from the order's events and not from the place that the service keeps. */
@@ -36,10 +37,13 @@ export function readOn(reader: Reader, moment: Moment): Reader {
 }
 
 export function gapsIn({ records }: Moment): Map<string, SessionMailPageGap> {
-  return new Map((records.sessions.get(SESSION)?.gaps ?? []).map((gap) => [text(gap), gap]));
+  return new Map((records.sessions.get(SESSION)?.gaps ?? []).map((gap) => {
+    const { open_start: _, ...name } = gap;
+    return [text(name), gap];
+  }));
 }
 
-function counted({ log, records }: Moment): StoredList | undefined {
+export function counted({ log, records }: Moment): StoredList | undefined {
   const logged = log.lists.get(SESSION);
   const copy = records.lists.get(SESSION);
   if (logged === undefined || copy === undefined) return logged ?? copy;
@@ -103,7 +107,8 @@ export class ConfirmedLists {
     after: Moment,
     answer: ServiceAnswer,
     shown: ReadonlySet<Watch>,
-    isNamed: boolean
+    isNamed: boolean,
+    nowAt: number
   ): boolean {
     for (const { log_seq, write_before, write_id } of listsIn(after)) {
       if (log_seq <= before.log.last || write_before === undefined) continue;
@@ -116,13 +121,20 @@ export class ConfirmedLists {
       isNamed || shown.has(watch) || watch.pending !== undefined || !isLost(before, watch);
     const found = this.#watches.filter((watch) => !isLogged(after, watch) && isProven(watch));
     const fresh = [...now.keys()].filter((name) => !old.has(name));
+    const lastFanout = after.mailboxes.entries.get(SESSION)?.filter((entry) =>
+      entry.type === "gap").at(-1);
+    const fanoutAt = lastFanout?.type === "gap" ? lastFanout.first_at : undefined;
     this.told = new Map(
       [...now.keys()].map((name) => [
         name,
         fresh.includes(name)
           ? new Set([
               ...joined.flatMap((one) => [...(this.told.get(one) ?? [])]),
-              ...found.map(({ confirmed }) => confirmed),
+              ...found.filter((watch) => {
+                const gap = now.get(name);
+                return gap !== undefined && coversList(
+                  gap, nowAt, watch.isRenewed, watch.pending === undefined ? undefined : fanoutAt);
+              }).map(({ confirmed }) => confirmed),
             ])
           : (this.told.get(name) ?? new Set()),
       ])
