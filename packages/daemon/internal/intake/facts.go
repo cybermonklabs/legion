@@ -1272,6 +1272,10 @@ type ListenerWake struct {
 
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
+func (w ListenerWake) NamesSession() bool {
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed
+}
+
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"

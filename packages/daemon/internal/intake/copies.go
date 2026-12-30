@@ -62,6 +62,54 @@ func (r consumerRun) remember(metadata *jetstream.MsgMetadata, decoded decodedMe
 	}
 }
 
+type earlyEnd int
+
+const (
+	endsNotEarly earlyEnd = iota
+	endsAsDuplicate
+	endsUnmarked
+)
+
+func (r consumerRun) readEarly(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) (earlyEnd, error) {
+	if wake, ok := decoded.Fact.(ListenerWake); ok {
+		return r.readWake(ctx, position, decoded, wake)
+	}
+	if r.appliedCopy(ctx, metadata, position, decoded) {
+		return endsAsDuplicate, nil
+	}
+	return endsNotEarly, nil
+}
+
+func (r consumerRun) readWake(ctx context.Context, position *streamPosition, decoded decodedMessage, wake ListenerWake) (earlyEnd, error) {
+	read, cancel := context.WithTimeout(ctx, r.spec.AckWait)
+	defer cancel()
+	var end earlyEnd
+	if err := store.Transact(read, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		end = endsNotEarly
+		ended, err := record.NewStore().ProcessedOrDiscarded(ctx, tx, r.spec.Project, wakeConsumerNames(r.spec.Project),
+			storetext.Text(decoded.Source), storetext.Text(decoded.EventID))
+		if err != nil {
+			return err
+		}
+		if ended {
+			end = endsAsDuplicate
+			return position.record(ctx, tx)
+		}
+		if r.spec.KnowsSession == nil || !wake.NamesSession() {
+			return nil
+		}
+		known, err := r.spec.KnowsSession(ctx, tx, wake.Session)
+		if err != nil || known {
+			return err
+		}
+		end = endsUnmarked
+		return position.record(ctx, tx)
+	}); err != nil {
+		return endsNotEarly, err
+	}
+	return end, nil
+}
+
 func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) bool {
 	if decoded.EventID == "" || factApplies(decoded.Fact, false) {
 		return false
