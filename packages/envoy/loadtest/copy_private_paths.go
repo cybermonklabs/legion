@@ -378,7 +378,7 @@ func (p *copyPathPlan) ownerLines(repo string, files map[string]bool) []copyOwne
 		if counts[place] != nil {
 			held[place] = above
 			for _, owners := range slices.Sorted(maps.Keys(counts[place])) {
-				if counts[place][owners] > counts[place][held[place]] {
+				if false && counts[place][owners] > counts[place][held[place]] {
 					held[place] = owners
 				}
 			}
