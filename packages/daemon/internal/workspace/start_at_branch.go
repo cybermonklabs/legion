@@ -23,6 +23,11 @@ type WorkingCopyStart struct {
 	Clock                          Clock
 	Log                            func(line string)
 	Deadline                       time.Time
+	// RunDirect runs a command as Prepare's run does, without the pod's git includes, as a push
+	// reads git's configuration (GitPushEnvironment), so git reads GitHub without the git cache's
+	// route. A command that cannot reach the cache's front runs again through it at once
+	// (directPastGitCache). Nil leaves each command to run alone.
+	RunDirect func(args ...string) (string, error)
 }
 
 func CheckedWorkingCopy(issueDir, dir string) (Workspace, error) {
@@ -57,6 +62,7 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 	if s.Clock == nil || s.Log == nil || s.Deadline.IsZero() {
 		return StartedAt{}, errors.New("the working copy start needs a clock, a log and a deadline for its fetch retries")
 	}
+	run = runPastGitCache(s.Log, run, s.RunDirect)
 	issue, err := locationOf(dir)
 	if err != nil {
 		return StartedAt{}, err
@@ -315,6 +321,27 @@ func needOriginCommit(ctx context.Context, git func(args ...string) (string, err
 		return fmt.Errorf("fetch commit %s from origin: %w", id, err)
 	}
 	return nil
+}
+
+// runPastGitCache is run, except that a command that could not reach the git cache's front, or
+// resolve its name, runs again at once and once through direct (directPastGitCache). A command
+// that reads no remote never fails so, so it runs once as before.
+func runPastGitCache(log func(string), run, direct func(args ...string) (string, error)) func(args ...string) (string, error) {
+	if direct == nil {
+		return run
+	}
+	return func(args ...string) (string, error) {
+		var out string
+		through := func(runner func(args ...string) (string, error)) func() (Result, error) {
+			return func() (Result, error) {
+				var err error
+				out, err = runner(args...)
+				return exitOf(err), err
+			}
+		}
+		_, err := directPastGitCache(log, filepath.Base(args[0])+" "+strings.Join(args[1:], " "), through(run), through(direct))
+		return out, err
+	}
 }
 
 const startedAtTemplate = `commit_id ++ "|" ++ parents.map(|c| c.commit_id()).join(",")`

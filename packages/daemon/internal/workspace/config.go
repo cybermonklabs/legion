@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +52,9 @@ type Command struct {
 	Timeout     time.Duration
 	stdoutLimit int64
 	Clone       string
+	// withoutPodIncludes leaves out of a pod runner's git configuration the includes the pod's
+	// container named (PodGitIncludesEnv), as a push leaves them out (GitPushEnvironment).
+	withoutPodIncludes bool
 }
 
 var exitedHook atomic.Pointer[func(Command, *os.ProcessState)]
@@ -270,6 +274,11 @@ func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func
 	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
 	if err != nil {
 		return nil, nil, err
+	}
+	if command.withoutPodIncludes {
+		if env, err = GitPushEnvironment(env); err != nil {
+			return nil, nil, err
+		}
 	}
 	child.Env = env
 	graceNow := r.graceNow
@@ -523,6 +532,13 @@ func RoleGitEnvironment(container, launch []string) ([]string, error) {
 	return env, nil
 }
 
+// GitPushEnvironment is env without the git includes the pod's container named (PodGitIncludesEnv),
+// so git reads GitHub without the git cache's route. A routed pod's admission adds that route as an
+// include, /etc/git-cache/routes.gitconfig (agent-infra cluster-grants/internal/core/cachedefaults.go),
+// and every section of the route names the cache's host alone: its insteadOf of https://github.com/,
+// its certificate authority, its credential helper and its namespace header. The GIT_CONFIG pair
+// itself goes: a further `-c include.path=/dev/null` adds an include and leaves the route's
+// (TestOnlyLeavingThePairOutTakesTheRouteAway). env itself is not changed.
 func GitPushEnvironment(env []string) ([]string, error) {
 	var marker string
 	for _, entry := range env {
@@ -548,10 +564,36 @@ func GitPushEnvironment(env []string) ([]string, error) {
 	pairs = slices.DeleteFunc(pairs, func(pair [2]string) bool {
 		return strings.EqualFold(pair[0], "include.path") && slices.Contains(includes, pair[1])
 	})
-	base := slices.DeleteFunc(env, func(entry string) bool {
+	base := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 		return isGitConfigPair(entry) || strings.HasPrefix(entry, PodGitIncludesEnv+"=")
 	})
 	return appendGitConfig(base, 0, pairs), nil
+}
+
+// gitCacheFrontHost is the host of the git cache's front, where the route a routed pod includes
+// sends every https://github.com/ URL (lattice gitcache/client/routes.on.gitconfig).
+const gitCacheFrontHost = "git-cache.git-cache.svc.cluster.local"
+
+// gitCacheFrontUnreached matches git's report that it could not connect to the cache's front, or
+// could not resolve its name. curl prints the first for a refused connection and for a connect that
+// timed out alike. jj passes git's report on after a line of its own and exits 1, where git exits 128.
+var gitCacheFrontUnreached = regexp.MustCompile(`unable to access '[^']*': (?:Failed to connect to ` +
+	regexp.QuoteMeta(gitCacheFrontHost) + ` port |Could not resolve host: ` + regexp.QuoteMeta(gitCacheFrontHost) + `(?:\s|$))`)
+
+// directPastGitCache runs one attempt through the pod's git configuration, the git cache's route
+// among it. When git could not connect to the cache's front, or could not resolve its name, it runs
+// direct, the same attempt without the pod's includes (GitPushEnvironment), at once and once, and
+// returns what that gives. So a caller's transientRetries backs off only on a failure of the
+// direct attempt, or on a failure of the route other than an unreached front: a timeout, a cut
+// stream or a 5xx. A nil direct leaves the routed attempt's result.
+func directPastGitCache(log func(string), verb string, routed, direct func() (Result, error)) (Result, error) {
+	result, err := routed()
+	if err == nil || direct == nil || result.TimedOut || result.ExitCode == 0 || !gitCacheFrontUnreached.MatchString(result.Stderr) {
+		return result, err
+	}
+	log(fmt.Sprintf("%s could not reach the git cache's front at %s; running it again at once without the pod's git includes: %s",
+		verb, gitCacheFrontHost, strings.ReplaceAll(strings.TrimSpace(result.Stderr), "\n", " | ")))
+	return direct()
 }
 
 func mergeGitConfigEnvironment(base, command []string) ([]string, error) {
