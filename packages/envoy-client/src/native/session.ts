@@ -62,7 +62,7 @@ export function newSession(inputs: {
     up: false,
     barred: false,
     version: 0,
-    follows: newFollows(inputs.options),
+    follows: newFollows(inputs.session, inputs.options),
     mailbox: newMailbox(inputs.session),
     row: EMPTY_ROW,
     refusals: { pending: new Map(), reasons: new Map() },

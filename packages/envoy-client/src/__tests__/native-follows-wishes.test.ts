@@ -3,6 +3,7 @@ import {
   answer,
   follow,
   list,
+  newFollows,
   nextList,
   saved,
   send,
@@ -12,7 +13,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import { change, newFollows } from "../native/follows";
+import { change } from "../native/follows";
 import { saveNews } from "../native/list-save";
 
 describe("a wish and its own answer", () => {

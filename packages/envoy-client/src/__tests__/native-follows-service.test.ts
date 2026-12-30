@@ -4,6 +4,7 @@ import {
   follow,
   knownMail,
   list,
+  newFollows,
   nextList,
   saved,
   signed,
@@ -11,7 +12,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import { change, endSent, heartbeat, newFollows, signIn } from "../native/follows";
+import { change, endSent, heartbeat, signIn } from "../native/follows";
 
 describe("service words and size", () => {
   test("FO7: a too-large call sends its ends, then follows singly in host order", () => {

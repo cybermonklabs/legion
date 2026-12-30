@@ -9,6 +9,7 @@ import {
   knownMail,
   type ListAnswer,
   list,
+  newFollows,
   nextList,
   remembered,
   saved,
@@ -18,7 +19,7 @@ import {
   takeAnswer,
   unfollow,
 } from "../../test/native/follows-bench";
-import { change, endSent, heartbeat, newFollows, retryList, signIn } from "../native/follows";
+import { change, endSent, heartbeat, retryList, signIn } from "../native/follows";
 import { saveNews } from "../native/list-save";
 
 test("FO12: an unsaved taken-off notice holds back no unrelated change", () => {

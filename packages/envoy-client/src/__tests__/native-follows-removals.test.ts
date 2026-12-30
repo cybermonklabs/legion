@@ -9,6 +9,7 @@ import {
   type KnownMail,
   knownMail,
   list,
+  newFollows,
   nextList,
   remembered,
   restarted,
@@ -19,14 +20,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  newFollows,
-  reconnect,
-  retryList,
-} from "../native/follows";
+import { change, type Follows, heartbeat, reconnect, retryList } from "../native/follows";
 import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 

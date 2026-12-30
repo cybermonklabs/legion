@@ -7,6 +7,7 @@ import {
   hostList,
   knownMail,
   list,
+  newFollows,
   nextList,
   remembered,
   saved,
@@ -15,15 +16,7 @@ import {
   takeAnswer,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  isHostAsked,
-  newFollows,
-  retryList,
-  signIn,
-} from "../native/follows";
+import { change, type Follows, heartbeat, isHostAsked, retryList, signIn } from "../native/follows";
 import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 
