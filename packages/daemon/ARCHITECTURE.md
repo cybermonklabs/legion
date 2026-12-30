@@ -55,6 +55,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
+  Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
@@ -76,6 +77,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   This path takes the pool's fact gate before it borrows a connection.
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
+
+- Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
+  A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
+  Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
+  These locks keep such a write apart from both.
+  One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
+  A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
+  Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
+
+- A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
+  `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
+  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
@@ -197,6 +211,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
   A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
+  Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
@@ -387,22 +403,44 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
   Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
+  Ownership covers four files: the transcript, its source-session list, the phase reminder and the handled-message record.
   A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
   For the same reason each of its saves leaves the row longer than it was.
   After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
   A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
-  In the same transaction the opening adds the whole lines of the transcript and of the host-record file that the row lacks, up to the first one that is not valid UTF-8 or holds a zero byte, and before the agent starts it writes the row to the file.
+  A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
+  In the same transaction the opening reconciles source evidence against the original saved transcript and list before adding whole local transcript lines.
+  Missing, shortened or divergent source evidence beside retained unsaved transcript bytes becomes durably incomplete before those bytes enter the table.
+  An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore; so does an unreadable local list whose row holds entries.
+  An ownership upgrade that first adds the source list, or a detected unfenced transcript write, also invalidates completeness.
+  The source callback reports local bytes and how the local transcript compares with its saved row; `ReconcileKeeperSources` in `internal/ompsessions/keeper_sources.go` decides valid prefixes, pending reservations and durable loss.
+  It uses bytes read before the transaction, so disk work holds no database lock.
+  The opening then adds whole transcript and host-record lines that the row lacks, up to the first invalid UTF-8 or zero-byte line, and restores the rows before the agent starts.
   So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
   Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
   The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
   At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
   Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
-  The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
-  The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
+  A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
+
+- The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
   The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
   A start writes the saved records back where the local file is missing or does not begin with them.
   A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
+  Every periodic, final or requested save reads the transcript's new bytes first, then reads and saves their source evidence, then saves exactly those captured transcript bytes before the records.
+  Adopting a pending transcript write rechecks its full prefix digest and repeats that entire read-and-save order.
+  A failed or unconfirmed source write leaves the transcript unchanged for that pass.
+  Detecting a transcript rewrite ends its append state before the source write, so a failed source save cannot make a later pass append to the old beginning.
+  Transcript writes and transcript-byte confirmations compare the source row's length with the launcher's last confirmed length in the same transaction, locking sources before the transcript.
+  The plugin writes each source entry durably to disk before the words it describes, and the launcher relies on that ordering.
+  Source entries survive restore and append; the launcher strips the row's empty fencing lines before writing source files locally.
+  A never-written source reservation stays unknown until the hook's first valid list.
+  A lost list gets a `complete:false` entry that cannot be erased by a later owned rewrite, adoption or takeover.
+  Source-file reads are bounded at 1 MiB plus one byte; an oversized file retains known entries and records incomplete evidence.
+  A valid source-list extension read after the acquisition snapshot survives restore and stays remembered even if the file is cut before the next save.
+  A shortened running list records incomplete evidence before transcript bytes advance; a shorter list can be restored as whole only when the saved transcript already covers the local transcript.
+  An unfenced keeper saves and restores no source list and removes the local list only when it restores a transcript from its row.
 
 - Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
   On one connection it reads back only the records behind the prefix that it confirmed last, where the new prefix extends that one; a new connection starts again from the first byte, since it can reach a restored database.
@@ -518,9 +556,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A failed forward or receipt timeout queues the notice again at most three times.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
-  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
-  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
 - Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
   The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
@@ -531,6 +568,21 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
+  The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
+  The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.
+  The first one owes again only what the daemon forgot for that catch-up, which its settlement records (`record.KeptForgottenSource`).
+  That a catch-up told a decision does not say so: the issue can move to another tree while the catch-up is on its way, and then a message of that tree tells the decision.
+  What the daemon did not forget for it is still owed, or another message told it.
+  A mark written with a new told mark says that this record is kept (`record.MarkKeptTold`).
+  Without it an older daemon told the catch-up, or a rollback came in between and its way back deleted the mark.
+  Then all that the catch-up told is owed again, with a warning in the log.
+  A kept approval can outlast the run of the tree that was told it.
+  A settlement of an earlier run forgets it only while its own row claims it.
+  An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
+  Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
+  A late report of the listener about it queues no copy either.
+  An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
@@ -589,8 +641,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Repository role files cannot remove that text.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
   the controller reads its repository's skills at the same commit as its role files.
-  A launch reads the commit the default branch's head names and its role file at that commit;
-  a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
+  A launch reuses a role file held at the branch head the daemon knows.
+  The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
+  The daemon receives only these cache notifications on its GitHub subscription.
+  Both checks run on demand and also run after their time bounds when notifications are unavailable.
+  A 404 saying GitHub knows no such commit is read once more and then fails the read.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 - Legion holds a configured Claude Code role's model destination and proxy to the host's route.

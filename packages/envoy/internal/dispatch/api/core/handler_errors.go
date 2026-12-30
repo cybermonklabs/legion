@@ -20,7 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -220,6 +221,16 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
+	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
+	var staleEpoch *legion.StaleEpochError
+	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
+		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		return
+	}
+	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
+		WriteError(w, r, apicode.InternalError, "internal server error")
+		return
+	}
 	var apiErr *apicode.Refused
 	if errors.As(err, &apiErr) {
 		if apiErr.RetryAfter > 0 {
@@ -254,6 +265,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &fileBase) {
 		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
 		WriteJSON(w, status, body)
+		return
+	}
+	var nodeRefusal *conversationnodes.Refusal
+	if errors.As(err, &nodeRefusal) {
+		writeNodeRefusal(w, r, nodeRefusal)
 		return
 	}
 	var deleted *ArtifactDeletedRefusal
@@ -477,9 +493,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	if errors.Is(err, identity.ErrSignInUnavailable) {
-		code, message := identity.Refusal(err)
-		WriteError(w, r, code, message)
+	if writeSignInUnavailable(w, r, err) {
 		return
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")

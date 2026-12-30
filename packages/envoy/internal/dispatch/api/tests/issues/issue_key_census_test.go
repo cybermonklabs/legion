@@ -48,6 +48,11 @@ var issueKeyPathAnswers = map[string]struct {
 	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/tasks/{task}/take":                       {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":              {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":               {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 }
 
 // The census parts below send each write that takes an issue key the next key of a project, which
@@ -725,6 +730,10 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("POST /api/v2/going-lines", "context.issue", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
+		refused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			only(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+			}}})),
 	)
 	return rows
 }

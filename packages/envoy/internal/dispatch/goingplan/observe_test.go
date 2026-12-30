@@ -176,6 +176,16 @@ func TestE3ObservePlainCreateUsesReturnedKey(t *testing.T) {
 	checkE3JSON(t, "after (returned)", landed.After, `{"key":"DSP-106","title":"New parent","status":"triage","assignee":"owner@example.test"}`)
 }
 
+func TestAPlannedIssueShowsItsNamedAssignee(t *testing.T) {
+	t.Parallel()
+	row := e3Row("dispatch_issue", `{"project":"DSP","title":"New parent","assignee":"other@example.test"}`)
+	shown, err := Observe(e3Context(t), newE3Lookups(t, e3ReadFixtures()), row, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkE3JSON(t, "after (proposed)", shown.After, `{"title":"New parent","assignee":"other@example.test"}`)
+}
+
 func TestE3ObserveRejectsUnsuccessfulCreate(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusOK, http.StatusConflict} {

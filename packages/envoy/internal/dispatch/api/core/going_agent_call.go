@@ -279,9 +279,13 @@ func noteRunReader(ctx context.Context, person model.Actor) {
 	accesslog.Note(ctx, accesslog.KindUser, person.ID)
 }
 
+func withGoingCaller(ctx context.Context, caller ResolvedCaller) context.Context {
+	return accesslog.WithCaller(context.WithValue(ctx, ResolvedCallerKey{}, caller), accesslog.KindUser, caller.Actor.ID)
+}
+
 func (a *AgentListener) serveRead(ctx context.Context, caller ResolvedCaller, path string) agentwire.CallAnswer {
 	caller.forRun = true
-	ctx = context.WithValue(ctx, ResolvedCallerKey{}, caller)
+	ctx = withGoingCaller(ctx, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.S.Deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

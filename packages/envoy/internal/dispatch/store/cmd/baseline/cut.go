@@ -418,9 +418,6 @@ func madeObjects(class, object, schema string) string {
 	return object + " >= 16384 and " + userSchema(schema) + " and " + noExtensionMember(class, object)
 }
 
-// userSchema is the condition that schema, an SQL expression of a schema's name, names a schema
-// that is no system schema: every schema but information_schema and those named pg_*, which
-// Postgres reserves for its own (pg_catalog, pg_toast and the temporary schemas).
 func userSchema(schema string) string {
 	return schema + " <> 'information_schema' and " + schema + " !~ '^pg_'"
 }

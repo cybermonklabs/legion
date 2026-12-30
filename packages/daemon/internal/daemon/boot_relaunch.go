@@ -211,20 +211,16 @@ func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) b
 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
-// taskProcessSearchOwed answers whether the reservation that records this claim's standalone
-// recovery notice is bound to the generation the claim now stands at, while the claim runs nothing
-// and holds no locator. The claim's own launch write and the bind its preparation makes are two
-// writes, so a process may still have been made at that generation and left no locator anywhere: a
-// nil locator is not absence, and the binding is cleared only after the runtime's own search
-// answers for that exact generation. No other bound native launch is probed on its account.
+// A start held after its first preparation leaves a launch bound to a generation that has no
+// process, and so does a process that was made and never recorded. A nil locator is therefore not
+// absence: the binding is cleared only after the runtime's own search answers for that generation.
 func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) bool {
-	if c.Locator != nil || c.Generation == 0 || c.Pending == nil || c.Pending.ID == "" ||
-		!slices.Contains(supervise.RunsNothingStates(), c.State) {
+	if c.Locator != nil || c.Generation == 0 || !slices.Contains(supervise.RunsNothingStates(), c.State) {
 		return false
 	}
 	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
-		return l.RecoveryNotice == c.Pending.ID && l.ProcessGeneration == c.Generation &&
-			l.ProcessLocator == nil && l.Session == "" && l.EndedAt == nil && !isOutsideTaskLaunch(l)
+		return !isOutsideTaskLaunch(l) && l.ProcessGeneration == c.Generation && l.ProcessLocator == nil && l.Session == "" && l.EndedAt == nil &&
+			(c.State == supervise.StateQueued || c.Pending != nil && c.Pending.ID != "" && l.RecoveryNotice == c.Pending.ID)
 	})
 }
 

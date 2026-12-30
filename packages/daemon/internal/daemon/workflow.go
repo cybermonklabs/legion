@@ -521,6 +521,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	var refused []string
 	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
 			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)

@@ -4,6 +4,7 @@ import {
   expectedRoles,
   measureTargets,
   openControls as open,
+  openPage,
   pointers,
   SCHEMES,
   seriousAxeFindings,
@@ -694,6 +695,28 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
 }
 
 for (const scheme of SCHEMES) {
+  test(`the linked theme paints the background and readable text in ${scheme}`, async ({
+    page,
+  }) => {
+    await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
+    const swatch = page.locator('[data-role="bg"]');
+    await expect(swatch).toBeVisible();
+    const sheet = await swatch.evaluate((node) => {
+      const root = getComputedStyle(document.documentElement);
+      return {
+        background: root.backgroundColor,
+        linked: [...document.styleSheets].some((css) => css.href && css.cssRules.length > 0),
+        swatch: getComputedStyle(node).backgroundColor,
+        token: root.getPropertyValue("--color-bg").trim(),
+      };
+    });
+    expect(sheet.linked).toBe(true);
+    expect(sheet.token).not.toBe("");
+    expect(sheet.swatch).not.toBe("rgba(0, 0, 0, 0)");
+    expect(sheet.swatch).toBe(sheet.background);
+    expect(await renderedContrast(page.locator("html"), "text")).toBeGreaterThanOrEqual(4.5);
+  });
+
   test(`attention Count text contrast in ${scheme}`, async ({ page }) => {
     await open(page, 1440, scheme);
     const count = page.locator('[data-row="labels"]').getByText(/^\d+$/).nth(1);

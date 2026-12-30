@@ -188,6 +188,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-workspace.e2e.ts",
             "e2e/going-bar.e2e.ts",
+            "e2e/going-bar-new-tab.e2e.ts",
         ],
     },
     {

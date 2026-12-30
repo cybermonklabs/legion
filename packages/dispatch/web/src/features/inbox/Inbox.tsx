@@ -4522,7 +4522,7 @@ function InboxBody({
             filled={blockedOnYou}
             icon={{
               count: inboxSwitch.parts[1].count,
-              text: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
+              words: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
             }}
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}

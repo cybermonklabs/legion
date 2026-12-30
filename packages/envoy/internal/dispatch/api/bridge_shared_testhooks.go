@@ -84,6 +84,8 @@ type BroadcastTargetForTest = broadcastTarget
 
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
+var CallerHeaderValueForTest = callerHeaderValue
+
 var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
@@ -629,6 +631,8 @@ type RelayedAttemptForTest = relayedAttempt
 
 const RequestKeyAgentTokenForTest = requestKeyAgentToken
 
+var RequestKeyMalformedRefusalForTest = requestKeyMalformedRefusal
+
 type ResolvedMentionFieldsForTest struct {
 	Delivery         string
 	ResolveError     string
@@ -679,6 +683,8 @@ func SendOutcomeQueuedForTest(v *sendOutcome) bool { return v.queued }
 var ServedAtForTest = servedAt
 
 var ServerActingPersonForTest = (*server).ActingPerson
+
+var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
 
 func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, string) error {
 	return &v.AdviceQueryHook
@@ -751,6 +757,8 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
+
+func ServerDeploysRefusalForTest(v *server) *string { return &v.DeploysRefusal }
 
 func ServerDepsForTest(v *server) *core.Deps { return &v.Deps }
 
@@ -966,6 +974,10 @@ func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketC
 
 var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
 
+func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
+	return &v.StatusChangeAfterStep
+}
+
 var ServerSubscribersOfForTest = (*server).SubscribersOf
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
@@ -1032,7 +1044,7 @@ var SweepGoingRequestsForTest = sweepGoingRequests
 
 var SweepRequestKeysForTest = sweepRequestKeys
 
-const TaggedAnswerCacheControlForTest = taggedAnswerCacheControl
+const TaggedAnswerCacheControlForTest = core.TaggedAnswerCacheControl
 
 type TaskGateResultFieldsForTest struct {
 	Basis      workflowstore.MergeEvidenceBasis

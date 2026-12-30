@@ -135,13 +135,15 @@ type Counts struct {
 	ByType                                             map[string]int
 }
 
-// Page is what Read answers.
+// Page is what Read answers. Viewer is the present project access the statements read to
+// choose their rows, including on a read at a past cut.
 type Page struct {
 	Entries []Entry
 	Asks    []AskRow
 	Threads []ThreadRow
 	Agents  []AgentRow
 	Plans   []PlanRow
+	Viewer  model.Viewer
 	// Gates are the approval gates of the issues of the page's asks, and under StateInbox of its
 	// threads; Titles the stored names of its agent rows' sessions
 	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts

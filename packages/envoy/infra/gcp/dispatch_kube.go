@@ -349,6 +349,10 @@ func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
 		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume,
 			files: oneFile("token", func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret })})
 	}
+	if s.webSearch.key {
+		mounted = append(mounted, dispatchMountedSecret{input: "webSearchKeySecret", volume: dispatchWebSearchKeyVolume,
+			files: oneFile(dispatchWebSearchKeyFile, func(a *DispatchArgs) pulumi.StringInput { return a.WebSearchKeySecret })})
+	}
 	if len(s.legionStateTokens) > 0 {
 		mounted = append(mounted, dispatchMountedSecret{input: "legionStateTokens", volume: dispatchLegionStateTokensVolume,
 			files: func(a *DispatchArgs) []dispatchSecretFile {
@@ -873,6 +877,18 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
 		appVolumes = append(appVolumes, token.csiVolume(s))
 		appGrants = append(appGrants, database.chatTokenAccessor)
+	}
+	if s.webSearch.kind != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_WEB_SEARCH_KIND", s.webSearch.kind))
+		if args.WebSearchEndpoint != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_WEB_SEARCH_ENDPOINT"), Value: refuseDispatchSeed(args.WebSearchEndpoint, dispatch, "webSearchEndpoint")})
+		}
+	}
+	if key, ok := secrets.byVolume(dispatchWebSearchKeyVolume); ok {
+		appEnv = append(appEnv, valueEnv("DISPATCH_WEB_SEARCH_KEY_FILE", dispatchWebSearchKeyDir+"/"+dispatchWebSearchKeyFile))
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(key.volume), MountPath: pulumi.String(dispatchWebSearchKeyDir), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, key.csiVolume(s))
+		appGrants = append(appGrants, database.webSearchKeyAccessor)
 	}
 	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATE_TOKEN_DIR", dispatchLegionStateTokenDir),

@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 
+import { issueOfPage, scopeOfPage, scopeOfProject } from "../search/bar-scope";
 import {
   buildIssuePath,
   type IssueRoute,
   type IssueTab,
   issueTabForRoute,
   parseIssuePath,
+  routeHasMargin,
   threadsTabOn,
   threadsTabRoute,
   unknownToShell,
@@ -100,15 +102,26 @@ test("the Threads route opens the Threads tab", () => {
 
 test("today's page knows the Threads route only behind ?threads=1", () => {
   const path = `/issues/ACME-1/threads/${RECORD}`;
-  expect(unknownToShell(path)).toBe(true);
-  expect(unknownToShell(path, false, "?threads=0")).toBe(true);
-  expect(unknownToShell(path, false, "?threads=1")).toBe(false);
-  expect(unknownToShell(path, false, "?q=x&threads=1")).toBe(false);
-  expect(unknownToShell(path, true)).toBe(false);
-  expect(unknownToShell("/issues/ACME-1/conversation", false, "")).toBe(false);
+  expect(unknownToShell(path, "")).toBe(true);
+  expect(unknownToShell(path, "?threads=0")).toBe(true);
+  expect(unknownToShell(path, "?threads=1")).toBe(false);
+  expect(unknownToShell(path, "?q=x&threads=1")).toBe(false);
+  expect(unknownToShell(path, "", true)).toBe(false);
+  expect(unknownToShell("/issues/ACME-1/conversation", "")).toBe(false);
   expect(threadsTabOn("?threads=1")).toBe(true);
   expect(threadsTabOn("?threads=true")).toBe(false);
   expect(threadsTabRoute(path, "?threads=1")).toBe(true);
   expect(threadsTabRoute("/issues/ACME-1/conversation", "?threads=1")).toBe(false);
   expect(threadsTabRoute(path, "")).toBe(false);
+});
+
+test("behind ?threads=1 the Threads route keeps its issue's search scope and project, and like the Inbox draws no margin", () => {
+  const path = `/issues/ACME-1/threads/${RECORD}`;
+  expect(routeHasMargin(path, "?threads=1")).toBe(false);
+  expect(issueOfPage(path, "?threads=1")).toBe("ACME-1");
+  expect(scopeOfPage(path, "?threads=1", undefined)).toEqual({ lead: "", name: "ACME-1" });
+  expect(scopeOfProject(path, "?threads=1")).toEqual({ lead: "the project ", name: "ACME" });
+  expect(issueOfPage(path, "")).toBeUndefined();
+  expect(scopeOfPage(path, "", undefined)).toBeUndefined();
+  expect(scopeOfProject(path, "")).toBeUndefined();
 });

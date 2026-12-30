@@ -13,8 +13,6 @@ type GoingDepsInput struct {
 	// Decider serves typed decisions; see Deps.Decider.
 	Decider *core.Decider
 	// ChangeWriter writes a planned change's missing words; see Deps.ChangeWriter.
-	ChangeWriter core.ChangeWriter
-	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
-	GoingFrozenSearch *core.GoingFrozenSearch
-	GoingRunEvents    *core.GoingRunEventSignal
+	ChangeWriter   core.ChangeWriter
+	GoingRunEvents *core.GoingRunEventSignal
 }

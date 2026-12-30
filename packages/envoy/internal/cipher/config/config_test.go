@@ -316,7 +316,7 @@ func TestGoogleMintSourceConfiguration(t *testing.T) {
 			}
 			continue
 		}
-		if got := cfg.GoogleMintSources["READER"]; err != nil || got != tc.want {
+		if got := cfg.PolicyConfiguration.GoogleMintSources["READER"]; err != nil || got != tc.want {
 			t.Errorf("Load with mint source %q = %q, %v; want %q", tc.setting, got, err, tc.want)
 		}
 	}

@@ -37,7 +37,7 @@ const (
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *core.LiveSocket {
 	ctx, cancel := context.WithCancel(ctx)
-	return &core.LiveSocket{
+	socket := &core.LiveSocket{
 		Conn:       conn,
 		Ctx:        ctx,
 		Cancel:     cancel,
@@ -45,11 +45,12 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		Queue:      make(chan any, core.LiveSocketQueue),
 		Stream:     make(chan core.LiveStreamFrame, liveSocketStream),
 		Full:       make(chan struct{}),
-		Shut:       make(chan struct{}),
 		Closed:     make(chan struct{}),
 		Subs:       map[string]*core.LiveSub{},
 		Clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
+	socket.Shut.Open()
+	return socket
 }
 
 type liveSocketReadKey struct{}
@@ -180,7 +181,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if kind != gws.TextMessage {
-			socket.Send(core.LiveRefusal("", "INVALID_FRAME", "a frame is one JSON object in a text message"))
+			socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "a frame is one JSON object in a text message"))
 			continue
 		}
 		s.liveSocketFrame(socket, data)
@@ -199,7 +200,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 		Sub  string `json:"sub"`
 	}
 	if err := json.Unmarshal(data, &head); err != nil {
-		socket.Send(core.LiveRefusal("", "INVALID_FRAME", "a frame is one JSON object with a string type and sub: "+err.Error()))
+		socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "a frame is one JSON object with a string type and sub: "+err.Error()))
 		return
 	}
 	sub := head.Sub
@@ -207,7 +208,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 		if !text.Storable(sub) {
 			sub = ""
 		}
-		socket.Send(core.LiveRefusal(sub, refusal.Code.V1Name(), refusal.Message))
+		socket.Send(core.LiveRefusal(sub, refusal.Code, refusal.Message))
 		return
 	}
 	if (head.Type == "subscribe" || head.Type == "unsubscribe") && socket.Ctx.Err() != nil {
@@ -217,12 +218,12 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 	case "subscribe":
 		var frame LiveSubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(core.LiveRefusal(sub, "INVALID_FRAME", "a subscribe frame: "+err.Error()))
+			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame: "+err.Error()))
 			return
 		}
 		if frame.View.Query != nil {
 			if refusal := unstorableQuery(*frame.View.Query); refusal != nil {
-				socket.Send(core.LiveRefusal(sub, refusal.Code.V1Name(), refusal.Message))
+				socket.Send(core.LiveRefusal(sub, refusal.Code, refusal.Message))
 				return
 			}
 		}
@@ -230,31 +231,19 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 	case "unsubscribe":
 		var frame LiveUnsubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(core.LiveRefusal(sub, "INVALID_FRAME", "an unsubscribe frame: "+err.Error()))
+			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "an unsubscribe frame: "+err.Error()))
 			return
 		}
 		if frame.Sub == "" {
-			socket.Send(core.LiveRefusal("", "INVALID_FRAME", "an unsubscribe frame names its sub"))
+			socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "an unsubscribe frame names its sub"))
 			return
 		}
 		s.unsubscribeLive(socket, frame.Sub)
 	default:
-		socket.Send(core.LiveRefusal(sub, "INVALID_FRAME", "type must be subscribe or unsubscribe"))
+		socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "type must be subscribe or unsubscribe"))
 	}
 }
 
 func decodeSocketClientFrame(data []byte, frame any) error {
 	return json.Unmarshal(data, frame)
-}
-
-func (s *server) disconnectLiveSockets(w http.ResponseWriter, r *http.Request) {
-	s.shutLiveSockets(w, r, core.HookDisconnectSockets)
-}
-
-func (s *server) rotateLiveSockets(w http.ResponseWriter, r *http.Request) {
-	s.shutLiveSockets(w, r, core.HookRotateSockets)
-}
-
-func (s *server) shutLiveSockets(w http.ResponseWriter, r *http.Request, hook string) {
-	s.RunTestHookEverywhere(w, r, core.TestHookCall{Hook: hook})
 }

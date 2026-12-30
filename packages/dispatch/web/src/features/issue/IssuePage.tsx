@@ -78,7 +78,7 @@ export function IssuePage(): ReactNode {
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  if (unknownToShell(pathname, false, search)) return <NotFoundPage />;
+  if (unknownToShell(pathname, search)) return <NotFoundPage />;
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
       <Navigate

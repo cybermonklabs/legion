@@ -199,7 +199,7 @@ test("a follow-up on an earlier result of a conversation starts a new request in
     const heading = runView().querySelector<HTMLElement>("[data-plan-turn]");
     expect(heading?.querySelector("h2")?.textContent).toBe("and DEMO-16 too");
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
-      "Not carried: the earlier turns of this conversation. Dispatch reads only what you say here."
+      `Not carried: “${ASKED}”. This request does not include it.`
     );
   } finally {
     bar.restore();

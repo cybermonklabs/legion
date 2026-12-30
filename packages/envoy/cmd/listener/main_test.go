@@ -215,7 +215,7 @@ func TestTheStartRetriesOnlyNATSConnectionErrors(t *testing.T) {
 		{name: "JetStream temporarily unavailable", err: &natsgo.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}, retry: true},
 		{name: "the server ended the handshake at its auth timeout", err: serverProtocolError("Authentication Timeout"), retry: true},
 		{name: "the version read found the connection closed", err: closedVersion, retry: true},
-		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, errors.New("nats: key-value requires at least server version 2.6.2")), retry: true},
+		{name: "a request sent while nats.go reconnects", err: fmt.Errorf("open envoy_listener KV bucket: KV_envoy_listener STREAM.INFO: bus: %w: %w", bus.ErrReconnecting, bus.ErrNoServerVersion), retry: true},
 		{name: "a refused credential", err: natsgo.ErrAuthorization},
 		{name: "a remote NATS refused", err: fmt.Errorf("%w: nats.example.test", bus.ErrRemoteNATS)},
 		{name: "a JetStream refusal", err: &natsgo.APIError{Code: http.StatusBadRequest, ErrorCode: 10058, Description: "stream name already in use"}},
@@ -2166,7 +2166,7 @@ func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *nat
 	}); err != nil {
 		t.Fatalf("create the durable as the old build: %v", err)
 	}
-	holder, err := old.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
+	holder, err := old.JS().Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable as the old build: %v", err)
 	}
@@ -3303,16 +3303,13 @@ func TestHealthzConsumerLag(t *testing.T) {
 	defer bustest.Close(t, client)
 
 	consumerName := "listener-test-machine"
-	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
 	durable := natsgo.ConsumerConfig{Durable: consumerName, DeliverSubject: client.Connection().NewInbox(), AckPolicy: natsgo.AckExplicitPolicy, FilterSubjects: bus.StreamSubjects()}
 	if _, err := client.JS().AddConsumer(bus.Stream, &durable); err != nil {
 		t.Fatalf("failed to create the consumer: %v", err)
 	}
-	_, err = client.Subscribe("", bus.Stream, consumerName, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
-	if err != nil {
+	if _, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumerName}, func(msg *natsgo.Msg) { _ = msg.Ack() }); err != nil {
 		t.Fatalf("failed to create subscription: %v", err)
 	}
-	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
 
 	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
 	if err != nil {

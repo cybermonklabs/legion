@@ -121,6 +121,13 @@ const tables = [
   "embedding_window_states",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "embedding_queue",
+  "search_upkeep_marks",
+  "search_upkeep_mark_texts",
+  "search_upkeep_enqueues",
+  "search_upkeep_counts",
+  "search_upkeep_issues",
+  "search_upkeep_window_ages",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
@@ -135,6 +142,7 @@ const tables = [
   "block_grammar_owed",
   "doc_compaction_owed",
   "request_keys",
+  "request_invocations",
   "session_moves",
   "session_owners",
   "session_projects",
@@ -196,7 +204,6 @@ const tables = [
   "repository_default_branches",
   "repository_default_branch_read_retries",
   "workflow_task_readiness_base_tips",
-  "workflow_task_readiness_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
   "check_run_verdicts",
@@ -225,6 +232,9 @@ const tablesIfPresent = [
   "pull_request_item_heads",
   "pull_request_items",
   "live_undelivered_marks_owed",
+  "session_use_restore_jobs",
+  "session_use_waiting",
+  "session_use_propagation",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -299,6 +309,7 @@ const rewrites = [
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
+  { table: "search_upkeep_state", set: "marking = true, activated_at = NULL" },
   {
     table: "artifact_version_pass_sweep",
     set: "after_artifact = NULL, marked = 0, finished_at = now(), left_rows = NULL, left_at = NULL",
@@ -335,18 +346,24 @@ const kept: Readonly<Record<string, string>> = {
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  server_process_fence_protocols:
+    "each live server process's registration that it checks the Legion fence (migration 20261202165325), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before the fence, and every raise of a fence would answer 503 FENCE_NOT_CHECKED (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_process_rank_lock_order:
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
+  server_process_search_upkeep:
+    "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+  search_upkeep_window_slots:
+    "the 65,536 slots migration 20261224030048 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
+  workflow_task_readiness_repositories:
+    "the repositories each live server process's GitHub readiness reader watches, which it writes at boot from DISPATCH_MERGE_WINDOW_REPOS (cmd/dispatch/startup_database.go), keyed by no row a scenario writes: emptied, no readiness would be owed and no base tip advanced for a watched repository until a process restarted",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
-  owner_lock_legacy_mark:
-    "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_lease_generations:
@@ -361,7 +378,7 @@ const kept: Readonly<Record<string, string>> = {
     "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
-    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
+    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/queue.go, reserveTokens)",
   search_items_bm25_terms_fill: keptFillRecord,
   workflow_step_order: keptWorkflowStepOrder,
   workflow_step_groups: keptWorkflowStepOrder,
@@ -427,6 +444,22 @@ const keptIfPresent: Readonly<Record<string, string>> = {
     "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
   server_process_session_recording:
     "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  session_use_state:
+    "the session-use record's one row, which its migration inserts: without it every read of the record fails and no use gets a number",
+  session_use_census:
+    "the session census's one row, which its migration inserts: without it the census never ends, and ReadSessionUseState, which joins it to session_use_state, finds no row",
+  session_use_broker_records:
+    "the broker's numbered rows: session_use_state keeps the newest number held, and the broker sends only later rows, so an emptied row does not come back",
+  session_use_historical_accounts:
+    "the projects of each account that a kept broker row names, gathered over time: the broker sends only those of now, so an emptied row loses the earlier ones",
+  session_use_own_records:
+    "Dispatch's own numbered rows: the hub's list names those the broker has not confirmed, so an emptied row reads as lost in a restore and can close its session",
+  session_use_floor_losses:
+    "the rows asked of the broker: it repeats its answer until Dispatch accepts it, and Dispatch refuses an answer to a row that is not here",
+  session_use_closures:
+    "the sessions closed for good: agent_sessions keeps restore_closed, and a replayed closing is not applied again",
+  session_use_sessions:
+    "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
   row_security_switch:
     "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   github_repository_identity_cursor:

@@ -6,8 +6,7 @@ import {
   type NativeHeaders,
   parseSequence,
 } from "./envoy-native-frames";
-import { requestId } from "./envoy-native-heartbeat";
-import { RecordReader } from "./envoy-native-record-reader";
+import { RecordReader, requestId } from "./envoy-native-record-reader";
 import {
   answerText,
   count,
@@ -174,8 +173,8 @@ export interface SessionNewerCopy extends SessionCopyName {
 
 /**
  * A copy that could be named and not read, and why. A session refuses it alone, but for a live copy with a
- * wrong header (`decodeSessionLiveCopy`). `word` is its kind where that could be read. `before` and
- * `list_seq` are absent where they could not.
+ * wrong header (`decodeSessionLiveCopy`), and for one of `given_again`, which a receipt names. `word` is its
+ * kind where that could be read. `before` and `list_seq` are absent where they could not.
  */
 export interface SessionUnreadableCopy extends SessionCopyId {
   readonly before?: bigint;

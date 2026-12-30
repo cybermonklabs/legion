@@ -389,7 +389,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select e.kind, e.id, e.type, e.at from entries e
 		order by e.at desc, e.id desc
 	)`
-	columns := []string{`array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
+	columns := []string{viewer, `array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
 	var gateKeys string
 	if asks {
 		askColumns, askCTEs, err := buildAskParts(ctx, &b, login, snoozeColumn, snoozeJoin, atCut)

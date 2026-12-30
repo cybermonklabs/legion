@@ -69,6 +69,10 @@ notifications.github.<owner>.<repo>.readiness                an event that can c
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
+The webhook listener also publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
+The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
+The daemon subscribes to this subject so it can recheck the affected value on demand.
+
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
 names that kind in the kind position, the token after the repository. For example,
 `notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository
@@ -1053,9 +1057,11 @@ which no session may follow and which the publish route refuses. A session that 
 given a new consumer starting where the old one stopped: at the lower of the resume point its own
 plugin kept and that record, or at the record alone when the plugin has none, as after a `/clear`
 or a fresh install, and never past the stream's end. So it is handed what was published while it
-was away. Its plugin's delivery ledger drops a message it already wrote, so each message is
-written once, within the ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS`
-and `DELIVERY_LEDGER_LIMIT` in `packages/envoy-client/src/delivery-ledger.ts`).
+was away. Its plugin drops a message it already wrote, so each message is written once. An
+Oh My Pi session finds it in the records of its own transcript, which stay as long as the
+conversation. A Claude Code or Codex session finds it in its delivery ledger, within the ledger's
+limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
+`packages/envoy-client/src/delivery-ledger.ts`).
 
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
   messages, Dispatch deliveries, and the forwards of role messages to a role it holds), and the
@@ -1107,13 +1113,20 @@ notification topic.
   starts no turn at all: an Oh My Pi session shows it as one inert notice once it is idle (a turn
   running when it comes back ends first), and a Claude Code session passes it over.
 - **Once:** the session records what it was shown, in its transcript (Oh My Pi) or in a state
-  file per session (Claude Code), so a restart or resume does not show a message again (up to
-  20,000 messages shown in 72 hours). An Oh My Pi session counts a message shown only once its
+  file per session (Claude Code), so a restart or resume does not show a message again. Oh My Pi's
+  records stay as long as the conversation; Claude Code's file holds up to 20,000 messages shown in
+  72 hours. An Oh My Pi session counts a message shown only once its
   transcript holds it: a message handed over while a turn runs waits in memory until the turn
-  takes it, and one still waiting when the session stopped is shown after the restart. A crash
-  between showing a message and recording it can show that message twice; it is never lost. A
+  takes it, and one still waiting when the session stopped is shown after the restart. A
   message the session fails to show three times is replaced by one notice naming it and saying
   how to read it.
+- **A repeat after a crash:** a crash can make the session show a message again; it is never lost.
+  An Oh My Pi session shows a message again where its transcript did not hold it yet, and adds a line that begins `This may be a repeat`.
+  A task subagent also gets a saved message again if it had not answered it, with the same repeat line.
+  A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
+  The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
+  A Claude Code or Codex session shows again a message that it had shown and not yet recorded, and adds no line.
+  An agent can act twice on a message that shows again, for example send a mail twice.
 - **A person's message once:** a Claude Code session records each attempt it has handled in
   `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
   attempt and kept across a restart, so a frame that names a recorded attempt arrives as a card
@@ -1290,16 +1303,17 @@ What the daemon does depends on the original message:
   keeps the key it published each such notice under for 7 days, so it still matches a notice that
   comes after 72 hours.
   Where that notice was a catch-up that named a person's decision or approval, nobody read it, so
-  the daemon owes the architect that decision again. After `expired` it queues one new catch-up that
-  names it. After `recipient_refused`, and for a tree whose architect can hear nothing now, as one
-  that is done or waits for its slot, the architect's next start names it. While the tree is in the
-  run that sent the catch-up, a decision that a newer approval has replaced does not come back as
-  long as that approval stands. A request for changes on a later version ends it, and the older
-  request may then come back beside the newer one. Once the tree was admitted again, and until its
-  design step is registered again, the daemon no longer holds what may have replaced a decision:
-  every request for changes and every answer comes back, and the catch-up tells the architect to
-  read each. The approval does not come back once the tree was admitted again, since the admission
-  has already kept the one that stands.
+  the daemon owes the architect that decision again, unless a later message has told it since. After
+  `expired` it queues one new catch-up that names it. After `recipient_refused`, and for a tree
+  whose architect can hear nothing now, as one that is done or waits for its slot, the architect's
+  next start names it. While the tree is in the run that sent the catch-up, a decision that a newer
+  approval has replaced does not come back as long as that approval stands. A request for changes on
+  a later version ends it, and the older request may then come back beside the newer one. Once the
+  tree was admitted again, and until its design step is registered again, the daemon no longer holds
+  what may have replaced a decision: every request for changes, every answer and every approval that
+  was kept as a decision comes back, and the catch-up tells the architect to read each. The approval
+  that the admission keeps does not come back then: it stands already. An approval of a step that was
+  not registered at the admission comes back, since the admission did not decide on it.
 - **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
   architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,
@@ -1324,8 +1338,9 @@ role messages through three durable consumers per project.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
 
-With `scoped_nats_intake` the daemon opens five more consumers for those Dispatch project events
-and its own private subjects, each under its own filter.
+With `scoped_nats_intake` the daemon opens five more consumers, each under its own filter.
+`legion-go-<project>-project` and `-project-access` read those Dispatch project events, and
+`-private-dispatch`, `-private-project` and `-private-wake` read the daemon's own private subjects.
 The daemon acknowledges each message once it has handled it.
 
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
@@ -1840,7 +1855,7 @@ pod left are back, for at most 7 seconds. Each session still gets its events in 
 exception: after a lost node, an idle session can get its next message about a minute late and behind
 later ones, because the NATS server keeps the lost pod's pull request for up to 30 seconds.
 A pod that stops while it restarts a session's consumer can also leave that session without messages
-until its next registration. A session that registers without a resume point can lose them.
+until its next registration. The messages stored meanwhile then arrive late.
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant to run beside a standby;
 without it the listener logs an error naming the bucket and runs as the machine's only deliverer, so

@@ -51,19 +51,43 @@ type ExpiryAccessRule struct {
 }
 
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
-// session's access can change between the walk and its return, and no content of the message.
+// session's access can change between the walk and its return, and no content of the message. Asks is
+// nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
+// message asks.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
+	Asks             *ExpiryAsks        `json:"asks,omitempty"`
+}
+
+// ExpiryAsks is what a Dispatch event asks of its reader beside the projects it is of and refers to. Unplaced says that
+// it names another session, or an item whose project it does not tell. Results are the projects that its results were
+// recorded in, and Undelivered those of the event that reached no session. Neither names the event's own project, and
+// "" stands for one that the event does not tell. ResultsUnread is why the event cannot be shown without one of its
+// results, so that only a reader from whom one is hidden does not get it.
+type ExpiryAsks struct {
+	Unplaced      bool     `json:"unplaced,omitempty"`
+	Results       []string `json:"results,omitempty"`
+	ResultsUnread string   `json:"results_unread,omitempty"`
+	Undelivered   []string `json:"undelivered,omitempty"`
 }
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread &&
 		slices.Equal(f.EdgeRules, other.EdgeRules) &&
-		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread
+		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
+		f.Asks.equal(other.Asks)
+}
+
+func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
+	if a == nil || other == nil {
+		return a == other
+	}
+	return a.Unplaced == other.Unplaced && slices.Equal(a.Results, other.Results) && a.ResultsUnread == other.ResultsUnread &&
+		slices.Equal(a.Undelivered, other.Undelivered)
 }
 
 type ExpiryCandidate struct {

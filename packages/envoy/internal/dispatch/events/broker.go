@@ -104,6 +104,10 @@ type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
 }
 
+type optionalOwnerClosedAtPayload interface {
+	TakesOwnerClosedAt() bool
+}
+
 type ownerEligibilityPayload interface {
 	WithEligibility(unmet []string) any
 }
@@ -124,6 +128,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		return fmt.Errorf("event broker required")
 	}
 	if _, err := eventOwnerKey(e); err != nil {
+		return err
+	}
+	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
 		return err
 	}
 	if logins != nil {
@@ -179,7 +186,10 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
 	}
 	_, takesClosedAt := e.Payload.(ownerClosedAtPayload)
-	takesClosedAt = takesClosedAt && e.Type == "issue.closed"
+	if takesClosedAt && e.Type != "issue.closed" {
+		stamped, ok := e.Payload.(optionalOwnerClosedAtPayload)
+		takesClosedAt = ok && stamped.TakesOwnerClosedAt()
+	}
 	if takesClosedAt {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
@@ -508,6 +518,8 @@ func targetedMessage(payload any) bool {
 	case map[string]any:
 		_, targeted := message["target"].(string)
 		return targeted
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(message, "target") != ""
 	default:
 		return false
 	}

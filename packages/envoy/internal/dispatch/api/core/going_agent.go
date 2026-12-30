@@ -423,12 +423,22 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	if req.Kind == agentwire.StepPerson || req.Kind == agentwire.StepReview {
 		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "only the server records plan reviews")
 	}
+	if body, ok := goingWithoutServerNames(req.Body); ok {
+		req.Body = body
+	}
 	var whole *string
 	if len(req.Whole) != 0 {
 		text := string(req.Whole)
 		whole = &text
 	}
 	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames)}
+	if req.Kind == agentwire.StepTool {
+		body, refusal := a.keptToolNames(ctx, req)
+		if refusal != nil {
+			return agentwire.StepAnswer{}, refusal
+		}
+		step.Body = body
+	}
 	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool { return f.Name == GoingReplyFrame }) {
 		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
@@ -444,6 +454,56 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	}
 	seq, err := goingrun.Step(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, step)
 	return agentwire.StepAnswer{Sequence: seq}, goingWorkerError(agentwire.CallStep, req.Run, err)
+}
+
+func goingWithoutServerNames(raw json.RawMessage) (json.RawMessage, bool) {
+	var body map[string]json.RawMessage
+	if json.Unmarshal(raw, &body) != nil || body == nil {
+		return nil, false
+	}
+	_, read := body[goingReadNames]
+	_, mentioned := body[goingMentionedNames]
+	if !read && !mentioned {
+		return nil, false
+	}
+	delete(body, goingReadNames)
+	delete(body, goingMentionedNames)
+	kept, err := json.Marshal(body)
+	return kept, err == nil
+}
+
+func (a *AgentListener) keptToolNames(ctx context.Context, req agentwire.StepRequest) (json.RawMessage, *agentwire.Error) {
+	var body map[string]json.RawMessage
+	if json.Unmarshal(req.Body, &body) != nil || body == nil {
+		return req.Body, nil
+	}
+	var result string
+	if raw, held := body["result"]; held && json.Unmarshal(raw, &result) != nil {
+		result = string(raw)
+	}
+	named := goingNamesIn(string(body["call"]) + "\n" + string(req.Whole) + "\n" + result)
+	if len(named) == 0 {
+		return req.Body, nil
+	}
+	caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
+	if refusal != nil {
+		return req.Body, nil
+	}
+	seen, _, err := a.S.namesSeen(ctx, caller.Actor, named)
+	if err != nil {
+		return nil, goingWorkerError(agentwire.CallStep, req.Run, err)
+	}
+	if saved, err := agentwire.ReadSavedResult(req.Body); err == nil && saved.Status/100 == 2 && saved.Tool == "dispatch_read" {
+		seen = append(seen, goingNamesIn(string(saved.Arguments))...)
+	}
+	if body[goingReadNames], err = json.Marshal(goingNamesList(seen)); err != nil {
+		return nil, goingAgentFailed(agentwire.CallStep, err)
+	}
+	kept, err := json.Marshal(body)
+	if err != nil {
+		return nil, goingAgentFailed(agentwire.CallStep, err)
+	}
+	return kept, nil
 }
 
 func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest) (agentwire.FramesAnswer, *agentwire.Error) {

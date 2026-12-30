@@ -519,7 +519,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), refs.ItemMessage, id)
+		blocks, err := s.itemBlocks(r.Context(), s.RequestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

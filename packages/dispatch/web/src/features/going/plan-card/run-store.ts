@@ -1,12 +1,13 @@
 import type { Choices } from "./plan-review";
+import type { TurnFacts } from "./plan-turns";
 import type { RunContext } from "./run-api";
 
 export interface KeptRun {
   readonly context?: RunContext;
   readonly draft?: string;
+  readonly facts?: TurnFacts;
   readonly id: string;
   readonly login: string;
-  readonly turns?: readonly string[];
   readonly typed: string;
 }
 
@@ -62,7 +63,19 @@ export function forgetRun(id: string): void {
   if (kept.some((run) => run.id === id)) told(kept.filter((run) => run.id !== id));
 }
 
+const stopsOwed = new Set<string>();
+
+export function stopOwed(id: string): boolean {
+  return stopsOwed.has(id);
+}
+
+export function owesStop(id: string, owed: boolean): void {
+  if (owed) stopsOwed.add(id);
+  else stopsOwed.delete(id);
+}
+
 export function resetKeptRun(): void {
   choices = new Map();
+  stopsOwed.clear();
   told(NONE);
 }

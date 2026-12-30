@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
@@ -117,8 +117,9 @@ test("other words put the Do row on top unchosen, where Enter opens the first hi
   }
 });
 
-test("Mod+Enter opens the highlighted row, as Enter does", async () => {
+test("Mod+Enter on a highlighted hit opens it in a new tab and starts no run", async () => {
   const bar = openBar({ hits: [astrolabe] });
+  const open = spyOn(window, "open").mockImplementation(() => null);
   try {
     await typeWords(bar, ASKED);
     expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
@@ -126,9 +127,27 @@ test("Mod+Enter opens the highlighted row, as Enter does", async () => {
     expect(screen.getAllByRole("option")[1]?.getAttribute("aria-selected")).toBe("true");
     await bar.user.keyboard("{Control>}{Enter}{/Control}");
     await flush();
+    expect(open.mock.calls).toEqual([[astrolabe.href, "_blank", "noopener"]]);
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
-    expect(bar.onClose).toHaveBeenCalled();
+    expect(bar.onClose).not.toHaveBeenCalled();
   } finally {
+    open.mockRestore();
+    bar.restore();
+  }
+});
+
+test("Mod+Enter on the Do row plans the change, as Enter does, and opens no tab", async () => {
+  const bar = openBar({ hits: [astrolabe] });
+  const open = spyOn(window, "open").mockImplementation(() => null);
+  try {
+    await typeWords(bar, ASKED);
+    expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
+    await bar.user.keyboard("{Meta>}{Enter}{/Meta}");
+    await flush();
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toHaveLength(1);
+    expect(open.mock.calls).toEqual([]);
+  } finally {
+    open.mockRestore();
     bar.restore();
   }
 });

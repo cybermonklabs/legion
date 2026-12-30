@@ -107,7 +107,7 @@ func needsAddWaits(adds []string) IssueWaitsInput {
 	return IssueWaitsInput{targets: adds, Provided: true, field: blockedByMember}
 }
 
-func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
+func LockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
@@ -140,7 +140,7 @@ func LockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 		return err
 	}
 	for _, p := range ordered {
-		if err := lockProjectIssueDependencies(ctx, tx, p); err != nil {
+		if err := LockProjectIssueDependencies(ctx, tx, p); err != nil {
 			return err
 		}
 	}

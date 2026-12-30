@@ -64,14 +64,14 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 			call.rankVisibility = access.VisibilityArgument(caller.Viewer)
 		}
 	}
-	read, err := readIssueWrite(ctx, q, call)
+	read, err := ReadIssueWrite(ctx, q, call)
 	if err != nil {
 		return nil, err
 	}
 	if err := originalIssueReferencesReadable(ctx, q, caller, read.parentKey, read.targets); err != nil {
 		return nil, err
 	}
-	var closeEdit *closeBasisEdit
+	var closeEdit *CloseBasisEdit
 	if read.ordinaryClose() {
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
@@ -316,7 +316,7 @@ func closeMoveAtCall(call IssueWriteCall) *RuleAtCall {
 		"so only the call decides whether the plan refuses the move")
 }
 
-func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, edit *closeBasisEdit) (*RuleAtCall, error) {
+func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*RuleAtCall, error) {
 	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil || read.Refusal != nil {
 		return nil, err
@@ -325,7 +325,7 @@ func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, 
 		"moves the sequence; failing close checks stop that save, and the call then answers ISSUE_CHECKS_NOT_PASSING"), nil
 }
 
-func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, edit *closeBasisEdit) (*RuleAtCall, error) {
+func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*RuleAtCall, error) {
 	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil {
 		return nil, err

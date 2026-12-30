@@ -67,6 +67,18 @@ class RoutingTest(unittest.TestCase):
         self.assert_parts(programs=['//packages/envoy/cmd/dispatch-seed:test', listener],
                           api=[API], tools=['//:check'], scripts=['//packages/envoy/scripts:smoke_test'], other=[])
 
+    def test_listener_with_cipherd_dispatch_and_api(self):
+        cipherd = '//packages/envoy/cmd/cipherd:login_test'
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_kill_delivery_test'
+        delivery = '//packages/envoy/cmd/dispatch:event_store_delivery_test'
+        self.assert_parts(programs=[cipherd, delivery], api=[listener, API],
+                          vets=['//packages/envoy:go_vet_linux'], other=['//packages/envoy/internal/session:test'])
+        for sibling in (cipherd, delivery, listener):
+            labels = [label.replace(':', '-tools:') if label == sibling else label
+                      for label in (cipherd, delivery, listener, API)]
+            parts = ROUTER['plan']({label[2:].partition(':')[0] for label in labels})
+            self.assertNotIn('api', parts)
+
     def test_listener_with_infrastructure_and_client(self):
         listener = 'packages/envoy/cmd/listener'
         client = 'packages/envoy-client'

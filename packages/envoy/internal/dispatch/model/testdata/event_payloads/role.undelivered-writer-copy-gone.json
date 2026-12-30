@@ -1,0 +1,12 @@
+{
+  "type": "role.undelivered",
+  "payload": {
+    "event_id": 902,
+    "event_type": "issue.updated",
+    "role": "legion-acme-planner",
+    "keeps": 1,
+    "kept_at": "2026-12-20T10:00:00Z",
+    "dropped_at": "2026-12-20T11:00:00Z",
+    "reason": "copy_gone"
+  }
+}

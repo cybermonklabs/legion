@@ -6,8 +6,6 @@ import { setModelRules } from "./fake-model-helpers";
 import {
   ask,
   bar,
-  box,
-  closeBar,
   issuesOf,
   needsStandIns,
   openBar,

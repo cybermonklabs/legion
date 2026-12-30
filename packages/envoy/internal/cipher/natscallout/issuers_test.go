@@ -213,6 +213,7 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 	as := func(user, token string) Request {
 		req := serviceRequest(token)
 		req.User = user
+		req.Received = now
 		return req
 	}
 	for _, row := range []struct {
@@ -228,7 +229,7 @@ func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err, "%s as %s", row.token, row.user)
 		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
-		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now)
 		require.Nil(t, refused, "%s", row.name)
 		require.Equal(t, row.grant, natsgrant.Permissions{
 			Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,

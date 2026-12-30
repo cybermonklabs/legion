@@ -42,11 +42,13 @@ export function useBarScope(): BarScope {
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
   const [pageProject] = useState(() =>
-    unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
+    unknownToShell(address.pathname, address.search, newPage)
+      ? undefined
+      : routeProjectOf(address.pathname)
   );
   const [cursor] = useState(scopeAtCursor);
   const blockScope = cursor?.name;
-  const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
+  const [projectScope] = useState(() => scopeOfProject(address.pathname, address.search, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
   const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));

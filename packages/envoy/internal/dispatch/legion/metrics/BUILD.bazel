@@ -61,7 +61,7 @@ go_test(
     embed = [":metrics"],
     services = ["postgres_dispatch"],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",

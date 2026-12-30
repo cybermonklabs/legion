@@ -33,6 +33,8 @@ var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 
 type AgentResponseForTest = AgentResponse
 
+var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
 const ChangeOnlyReplyForTest = changeOnlyReply
 
 type ChangeWorkFieldsForTest struct {
@@ -40,11 +42,17 @@ type ChangeWorkFieldsForTest struct {
 	Run agentwire.ClaimedRun
 }
 
+type ChangeWorkForTest = changeWork
+
 var ChangeWorkReadForTest = (*changeWork).read
 
 var ChangeWorkReplyForTest = (*changeWork).reply
 
 var ChangeWorkRecordReadForTest = (*changeWork).recordRead
+
+var ChangeWorkRequestForTest = (*changeWork).request
+
+var ChangeWorkRetriedForTest = (*changeWork).retried
 
 var ChangeWorkShowForTest = (*changeWork).show
 

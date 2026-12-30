@@ -71,6 +71,8 @@ var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 func ServerAgentSocketsForTest(v *server) *atomic.Int64 { return &v.AgentSockets }
 
+var ReleaseShortCardForTest = releaseShortCard
+
 var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
 
 var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
@@ -92,6 +94,8 @@ func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites
 var ServerHiddenSourcesForTest = (*server).HiddenSources
 
 var ServerHidesRunWordsForTest = (*server).HidesRunWords
+
+var ServerHoldShortCardForTest = (*server).holdShortCard
 
 var ServerKeepRefusedGoingUndoForTest = (*server).keepRefusedGoingUndo
 

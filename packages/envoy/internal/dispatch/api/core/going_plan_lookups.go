@@ -24,13 +24,16 @@ import (
 )
 
 type PlanBackend struct {
-	server     *Server
-	Q          Queryer `json:"-" dispatch:"private"`
-	viewer     model.Viewer
-	visibility []byte
-	Writer     IssueWriter       `json:"-" dispatch:"private"`
-	Lookups    goingplan.Lookups `json:"-" dispatch:"private"`
-	issues     map[string]model.Issue
+	server        *Server
+	Q             Queryer `json:"-" dispatch:"private"`
+	viewer        model.Viewer
+	visibility    []byte
+	Writer        IssueWriter       `json:"-" dispatch:"private"`
+	Lookups       goingplan.Lookups `json:"-" dispatch:"private"`
+	issues        map[string]model.Issue
+	Run           string `json:"-" dispatch:"private"`
+	mentions      []string
+	mentionsKnown bool
 }
 
 func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {

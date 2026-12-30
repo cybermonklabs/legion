@@ -144,6 +144,13 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if !request.CountsOnly {
+		ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	body, err := s.shapeMeInbox(ctx, page, request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -30,20 +30,32 @@ var stopReachedCauses = map[string]record.StopCause{
 }
 
 // decodeStopReached builds the fact the cross-project stop handler takes. Every refusal here is an
-// error rather than a silent skip: a dropped stop leaves an issue running that a person stopped,
-// and the three fields below have no safe default. `by_seq` is the shape that most needs saying so
-// — a missing number decodes as 0, and the recipient's fence keys on `by_seq` being newer than the
-// one it holds, so a zero would read as "already seen" against a second zero and drop the stop.
+// error rather than a silent skip: a dropped stop leaves an issue running that a person stopped.
+// `by` and `by_seq` are both absent where Dispatch does not show this daemon the stopped issue; the
+// fact then names record.HiddenAncestor at the notice's own sequence. One of them alone, or an empty
+// one, has no safe default. `by_seq` is the shape that most needs saying so — a missing number
+// decodes as 0, and the recipient's fence keys on `by_seq` being newer than the one it holds, so a
+// zero would read as "already seen" against a second zero and drop the stop.
 func decodeStopReached(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		By    string `json:"by"`
 		BySeq int64  `json:"by_seq"`
 		Cause string `json:"cause"`
 	}
-	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+	var source struct {
+		By    json.RawMessage `json:"by"`
+		BySeq json.RawMessage `json:"by_seq"`
+	}
+	err := json.Unmarshal(event.Payload, &payload)
+	if err == nil {
+		err = json.Unmarshal(event.Payload, &source)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("decode Dispatch stop payload of %s: %w", event.IssueKey, err)
 	}
-	if payload.By == "" || !claim.IsIssueKey(payload.By) {
+	if source.By == nil && source.BySeq == nil {
+		payload.By, payload.BySeq = record.HiddenAncestor, event.Seq
+	} else if !claim.IsIssueKey(payload.By) {
 		return nil, fmt.Errorf("the stop reaching %s names no issue it is the stop of: by %q", event.IssueKey, payload.By)
 	}
 	cause, named := stopReachedCauses[payload.Cause]

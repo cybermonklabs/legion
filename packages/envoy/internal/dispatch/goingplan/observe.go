@@ -84,7 +84,7 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 		shown.Item = change.project
 		made := pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
 		if made["assignee"] == nil {
-			made["assignee"] = lookups.Person.ID
+			made["assignee"] = argumentString(lookups.Person.ID)
 		}
 		after = made
 	case goingtools.Link:
@@ -115,7 +115,10 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 			}
 		} else {
 			before = issueValues(issue, shown.Fields)
-			after = proposedIssueValues(issue, shown.Fields, change.body)
+			after, err = proposedIssueValues(issue, shown.Fields, change.body)
+			if err != nil {
+				return Observation{}, err
+			}
 		}
 	}
 	shown.Before, err = json.Marshal(before)
@@ -216,7 +219,7 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
-func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args map[string]any, answer *Response) (Observation, error) {
+func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args arguments, answer *Response) (Observation, error) {
 	shown := row.Observation
 	if shown.Item == "" {
 		return Observation{}, refusal("observe the change before reading its response")
@@ -292,7 +295,7 @@ func followingValue(following bool) map[string]bool {
 	return map[string]bool{"following": following}
 }
 
-func observedFields(tool string, class goingtools.WriteClass, args map[string]any) []string {
+func observedFields(tool string, class goingtools.WriteClass, args arguments) []string {
 	switch class {
 	case goingtools.CreatePlain:
 		return []string{"issue"}
@@ -325,33 +328,43 @@ func observedFields(tool string, class goingtools.WriteClass, args map[string]an
 	return fields
 }
 
-func proposedIssueValues(issue *issueSnapshot, fields []string, body map[string]any) map[string]any {
+func proposedIssueValues(issue *issueSnapshot, fields []string, body arguments) (arguments, error) {
 	after := pickFields(body, fields...)
-	if added, ok := body["labels_add"].([]any); ok {
+	if added, ok := argumentList[string](body["labels_add"]); ok {
 		labels := append([]string{}, issue.Labels...)
-		for _, value := range added {
-			label := value.(string)
+		for _, label := range added {
 			if !slices.Contains(labels, label) {
 				labels = append(labels, label)
 			}
 		}
-		after["labels"] = labels
+		if err := after.put("labels", labels); err != nil {
+			return nil, err
+		}
 	}
-	if added, ok := body["needs_add"].([]string); ok {
+	if added, ok := argumentList[string](body["needs_add"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		for _, key := range added {
 			if !slices.Contains(blockers, key) {
 				blockers = append(blockers, key)
 			}
 		}
-		after["blocked_by"] = blockers
+		if err := after.put("blocked_by", blockers); err != nil {
+			return nil, err
+		}
 	}
-	if removed, ok := body["needs_remove"].([]string); ok {
+	if removed, ok := argumentList[string](body["needs_remove"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
-		after["blocked_by"] = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
+		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
+		if err := after.put("blocked_by", blockers); err != nil {
+			return nil, err
+		}
 	}
 	if ids, ok := body["advances"]; ok {
-		after["advances"] = map[string]any{"ids": ids}
+		if err := after.put("advances", struct {
+			IDs json.RawMessage `json:"ids"`
+		}{ids}); err != nil {
+			return nil, err
+		}
 	}
-	return after
+	return after, nil
 }
