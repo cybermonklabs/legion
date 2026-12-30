@@ -144,10 +144,10 @@ A plugin pair from before the change keeps every live delivery, because its card
 
 | Var | Required | Notes |
 | --- | --- | --- |
-| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata, and the name of the listener's durable consumer (`listener-<machine id>`). A space in the id is a hyphen in that name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, whose durable is the reserved `listener-ci-repairs`, or whose durable name is over NATS's 255-byte limit. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is `listener-<machine id>~` and 22 characters, so the start refuses an id whose fresh name is over that limit, a plain id over 223 bytes, naming the mode. |
+| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata and the fixed durable consumer name (`listener-<machine id>`). Pods for the same machine share that consumer; in a leased deployment only the holder receives from it. A space in the ID becomes a hyphen in the name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses IDs containing `%`, producing the reserved durable name `listener-ci-repairs`, or producing a durable name longer than the NATS limit of 255 bytes. The fresh naming mode appends `~` and 22 characters to the durable name, so an unescaped ID may be at most 223 bytes. |
 | `NATS_URLS` | yes | Comma-separated NATS URLs. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`; otherwise the start refuses the list, naming the URL by its position. |
-| `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach a NATS that is not this host's own. Without this the start refuses a non-loopback `NATS_URLS`, naming the URL by its position (`NATS server URL 1 of 2 names another machine`). `compose/listener.compose.yml` sets it. Point it only at the intended deployment, because a stream-owning listener can reconcile shared topology. |
-| `NATS_NKEY_SEED_FILE` | no | A file holding the NATS nkey user seed this process connects as (trimmed); wins over `NATS_NKEY_SEED`. A set but empty, missing, unreadable, blank or non-user-seed value refuses startup naming the variable; a file that could not be read is named by the variable and the system's reason, never its path, and one that was read by its path too. Neither set connects without a credential. A NATS server that refuses the seed's user at start, as a hub does until its servers reload a new nkey, or whose grant refuses the `ENVOY_NOTIFICATIONS` stream's reconcile, is waited out for up to 180 seconds from the start's first try (each wait doubling from 1 to 10 seconds), at the main connect and at the role lane's and the session consumers' connects that follow it, while `/healthz` answers `503` naming the refusal and `/livez` `204`, until that connect gets in. A try in progress at 180 seconds may still succeed, and none begins after it on a refusal; when the last try begun by then is refused, the listener exits `1`, its last line naming the user's public key and the last refusal. A dial that fails for another reason still gets ten tries a second apart, however near the 180 seconds it starts. A reconcile that fails for another reason, or a step after a connect that got in, ends the start at once, and its last line names the step, and the user only when a server refused it. An edge listener (`ENVOY_EDGE_PROJECTS`) only reads the stream: it waits out a refused user, and a grant that refuses that read, the same way, and a stream the server does not hold, a read that times out or any other failure of the read ends its start at once. |
+| `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach NATS on another host. Otherwise the listener refuses a non-loopback entry in `NATS_URLS` and names its position. `compose/listener.compose.yml` sets it. Point it only at the intended deployment, because a stream-owning listener can reconcile shared topology. |
+| `NATS_NKEY_SEED_FILE` | no | Path to a file holding the NATS user seed. The listener trims its contents and uses it instead of `NATS_NKEY_SEED`. An empty path, an unreadable file or contents that are not a user seed refuses startup. An unreadable file is reported without its path; the listener never logs the seed. With `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE` set, the listener uses that identity instead, and it refuses startup when a seed setting stands beside it. With none of the four set, it connects without a credential. Startup waits up to 180 seconds for NATS to accept a refused credential, measured from the first attempt. A credential still refused at the end of that wait stops the listener. A connection that gets in but lacks a required grant is a separate case; see [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out). |
 | `NATS_NKEY_SEED` | no | The NATS nkey user seed itself, when `NATS_NKEY_SEED_FILE` is unset. |
 | `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It reads no list of private projects either, so it may take no broker token. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
 | `ENVOY_LISTENER_PORT` | no | Defaults to `9020`. |
@@ -222,7 +222,7 @@ The listener refuses to bind a durable that has an idle heartbeat, or an ack pol
 setting.
 
 What a delete costs: a listener that finds no durable creates one at deliver policy `new`
-(`startListenerSubscription` in `cmd/listener/durable.go`). That durable reads only the messages
+(`createListenerDurable` in `cmd/listener/durable.go`). That durable reads only the messages
 the stream stores after the create. It never reads a message stored before the create, and that
 includes each message the old durable had not acknowledged. Each session's own consumer still
 delivers such a message to its session. But this listener's own decision on the message goes with
@@ -233,9 +233,9 @@ interest row names this listener (`session.AgentOwnedElsewhere`). With no other 
 decide the message, its wake is lost, and the released pod that it would wake stays released.
 
 To keep the durable's cursor, recreate it from its own config at one past its ack floor. Do it
-while no listener runs for that machine. A listener that reads the durable between the delete and
-the add, at its start or in its self-health rebuild, creates it again at deliver policy `new`
-before the add can recreate it at its cursor.
+while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and
+reads the durable between the delete and the add creates it again at deliver policy `new` before
+the add can recreate it at its cursor.
 
 For a `listener`, `webhook-listener` or `edge-listener` machine, use that machine's own listener credential.
 It keeps the create and delete of its own durable; another machine's credential and the operator's credential are denied both.
@@ -251,10 +251,11 @@ nats consumer rm ENVOY_NOTIFICATIONS "$d" -f
 nats consumer add ENVOY_NOTIFICATIONS --config "$d.recreate.json"
 ```
 
-The listener's next start applies the rest of its consumer policy to the recreated durable (its
-filter subjects, ack wait, max ack pending, max deliver and inactive threshold) and binds it. It
-keeps the durable's start. The durable then delivers again each message past the ack floor that
-the old durable had acknowledged out of order.
+The next holder of the machine's delivery lease, or the next listener that runs without one, applies the rest of its consumer policy to the
+recreated durable (its filter, the full wildcard `>`, ack wait, max ack pending, max deliver and
+inactive threshold) and subscribes to its deliver subject. It keeps the durable's start. The
+durable then delivers again each message past the ack floor that the old durable had acknowledged
+out of order.
 
 ## Dispatch configuration
 
