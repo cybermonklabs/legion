@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,9 @@ import { readGitHubArchitecture } from "../../../skills/owner-proxy/scripts/kind
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import readerTools from "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repository = "example/remote";
 const revision = "a".repeat(40);
@@ -15,7 +18,7 @@ const component = "## Design principles\n- Keep store writes atomic.\n";
 
 test("facts bind the remote root and changed component architecture to the judged revision", async () => {
   const paths: string[] = [];
-  const read: GitHubRead = async (_config, scope, path) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, scope, path) => {
     expect(scope).toBe(repository);
     paths.push(path);
     if (path.endsWith(`/git/commits/${revision}`)) {
@@ -25,7 +28,7 @@ test("facts bind the remote root and changed component architecture to the judge
     if (path.endsWith(`/contents/store/ARCHITECTURE.md?ref=${revision}`))
       return new Response(component);
     return new Response(null, { status: 404 });
-  };
+  });
   const records = await readGitHubArchitecture(read, {} as ProxyConfig, repository, revision, [
     "store/config.ts",
     "store/table.ts",

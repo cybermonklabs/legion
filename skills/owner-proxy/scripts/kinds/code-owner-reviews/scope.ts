@@ -72,6 +72,26 @@ export class ReviewScanDeadline extends Error {
   }
 }
 
+export interface ReviewReadProgress {
+  unread: Set<string>;
+  failures: Set<string>;
+  deadline: boolean;
+}
+
+export function recordReviewReadFailure(
+  progress: ReviewReadProgress,
+  label: string,
+  error: unknown
+): undefined {
+  if (error instanceof ReviewScanDeadline) progress.deadline = true;
+  else {
+    const cause = error instanceof Error ? error.message : String(error);
+    progress.failures.add(`${label}: ${cause}`);
+    progress.unread.delete(label);
+  }
+  return undefined;
+}
+
 export function boundedRead(read: GitHubRead): GitHubRead {
   const deadline = performance.now() + 4 * 60_000;
   return async (...args) => {

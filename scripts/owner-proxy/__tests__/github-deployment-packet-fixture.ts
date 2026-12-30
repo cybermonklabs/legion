@@ -10,6 +10,7 @@ import {
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
 
 export const repo = "example/service";
 export const base = `/repos/${repo}`;
@@ -127,18 +128,19 @@ export function jobProof(runId: number, jobId: number, head: string, status = "w
 
 export async function packets(table: Record<string, unknown>, work = item) {
   const unexpected: string[] = [];
-  const read: GitHubRead = async (_config, repository, path) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, repository, path) => {
     expect(repository).toBe(repo);
     const value = table[path];
-    const body = typeof value === "function" ? value() : value;
+    const body = typeof value === "function" ? value(path) : value;
     if (body === undefined) {
       unexpected.push(path);
       return new Response(null, { status: 404 });
     }
-    return body instanceof Response ? body : Response.json(body);
-  };
-  const directory = await prepareDeploymentPackets(work, config, read);
+    return body instanceof Response ? body.clone() : Response.json(body);
+  });
+  let directory: string | undefined;
   try {
+    directory = await prepareDeploymentPackets(work, config, read);
     const rawFacts = await readFile(join(directory, "facts.json"), "utf8");
     const rawArgument = await readFile(join(directory, "argument.json"), "utf8");
     const parsed: {
@@ -153,6 +155,7 @@ export async function packets(table: Record<string, unknown>, work = item) {
       verdict: deploymentVerdict(parsed.facts.deploymentFacts),
     };
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    if (directory) await rm(directory, { recursive: true, force: true });
+    assertGitHubWireRequests();
   }
 }

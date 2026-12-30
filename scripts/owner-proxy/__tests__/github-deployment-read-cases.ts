@@ -1,7 +1,11 @@
 import { expect } from "bun:test";
+import { prepareDeploymentPackets } from "../../../skills/owner-proxy/scripts/kinds/deployments/packets.ts";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
 import { verdictFor } from "../../../skills/owner-proxy/scripts/kinds/github/judgement.ts";
-import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
+import {
+  type GitHubRead,
+  githubRequest,
+} from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
@@ -17,6 +21,7 @@ import {
   originalRun,
   packets,
   pending,
+  pinnedPreview,
   preview,
   prHead,
   repo,
@@ -25,6 +30,11 @@ import {
   zip,
 } from "./github-deployment-packet-fixture.ts";
 import { addPriorMerge, routes } from "./github-deployment-packet-routes.ts";
+import { recordGitHubFault, recordGitHubFetch, recordGitHubRead } from "./github-wire-fixture.ts";
+import {
+  checkGitHubPacketCutoff,
+  type GitHubPacketCutoffTransport,
+} from "./github-wire-packet-cutoff.ts";
 
 type Fault = "failure" | "malformed" | "slow";
 type Routes = Record<string, unknown>;
@@ -59,7 +69,11 @@ const config = {
 const scope: SourceScope = { config, projects: ["EXAMPLE"], mode: () => "shadow" };
 
 function responseFault(fault: Fault, malformed: unknown = null): unknown {
-  if (fault === "malformed") return malformed;
+  if (fault === "malformed")
+    return (path: string) => {
+      recordGitHubFault(path, "malformed");
+      return malformed;
+    };
   if (fault === "failure") return () => new Response(null, { status: 503 });
   return () => {
     throw new Error("GitHub owner read timed out");
@@ -81,14 +95,17 @@ function sourceFixture(table: Routes, options: { slow?: boolean; repositories?: 
   const repositories = options.repositories ?? [repo];
   const calls: string[] = [];
   let time = 0;
-  const read: GitHubRead = async (_config, repository, path) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, repository, path) => {
     expect(repositories).toContain(repository);
     calls.push(path);
     const value = table[path];
-    const body = typeof value === "function" ? value() : value;
-    if (options.slow) time += 80_000;
+    const body = typeof value === "function" ? value(path) : value;
+    if (options.slow) {
+      time += 80_000;
+      if (time === 4 * 60_000) recordGitHubFault(path, "cutoff");
+    }
     return body instanceof Response ? body : Response.json(body);
-  };
+  });
   const source = createDeploymentSource(
     read,
     async () => new Map(repositories.map((repository) => [repository, "EXAMPLE"])),
@@ -243,6 +260,10 @@ const mandatoryReads: readonly {
     fixture: () => ({
       ...routes(),
       [`${base}/branches/main`]: { name: "main", commit: { sha: olderHead } },
+      [`${base}/compare/${runHead}...${olderHead}?per_page=1`]: {
+        status: "behind",
+        merge_base_commit: { sha: olderHead },
+      },
     }),
   },
   {
@@ -279,6 +300,124 @@ const mandatoryReads: readonly {
   ).map(([name, endpoint]) => ({ name, endpoint, fixture: priorDeploymentRoutes })),
 ];
 
+const workflowContents = `${base}/contents/${workflow}?ref=${olderHead}`;
+function workflowRoutes() {
+  const table = replacementRoutes();
+  table[order] = workflowRuns({ ...next, status: "completed", event: "push" });
+  table[gateReads[0]] = [];
+  const yaml = `jobs:\n  deploy:\n    name: ${job}\n    environment: sandbox\n`;
+  table[workflowContents] = {
+    type: "file",
+    path: workflow,
+    encoding: "base64",
+    size: yaml.length,
+    content: Buffer.from(yaml).toString("base64"),
+  };
+  return table;
+}
+
+const signedDownload = "https://results.actions.githubusercontent.com/artifact.zip?sig=fixture";
+function redirectedArtifact(visit: (url: string) => void) {
+  const send = recordGitHubFetch(
+    Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        visit(url.href);
+        if (url.pathname === "/user") return Response.json({ login: "owner" });
+        if (url.pathname === archive)
+          return new Response(null, { status: 302, headers: { location: signedDownload } });
+        expect(url.href).toBe(signedDownload);
+        expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+        return zip(pinnedPreview);
+      },
+      { preconnect: fetch.preconnect }
+    )
+  );
+  return githubRequest("owner", "fixture", archive, undefined, send);
+}
+
+const packetCutoffRoutes: readonly {
+  name: string;
+  endpoint: string;
+  fixture?: () => Routes;
+  previousPage?: string;
+  transport?: GitHubPacketCutoffTransport;
+}[] = [
+  ...mandatoryReads,
+  ...gateReads.map((endpoint) => ({
+    name: `deployment gate proof ${endpoint}`,
+    endpoint,
+    fixture: replacementRoutes,
+  })),
+  {
+    name: "deployment replacement approvals",
+    endpoint: `${base}/actions/runs/41/approvals?per_page=100`,
+    fixture: replacementRoutes,
+  },
+  { name: "deployment workflow file", endpoint: workflowContents, fixture: workflowRoutes },
+  ...["issues", "pulls"].map((route) => ({
+    name: `deployment ${route} comments`,
+    endpoint: `${base}/${route}/4/comments?per_page=100`,
+  })),
+  ...["ARCHITECTURE.md", ".github/ARCHITECTURE.md", ".github/workflows/ARCHITECTURE.md"].map(
+    (file) => ({
+      name: `deployment packet ${file}`,
+      endpoint: `${base}/contents/${file}?ref=${runHead}`,
+    })
+  ),
+  { name: "deployment architecture commit", endpoint: `${base}/git/commits/${runHead}` },
+  {
+    name: "deployment order page",
+    endpoint: `${order}&page=2`,
+    previousPage: order,
+    fixture: () => ({
+      ...replacementRoutes(),
+      [order]: page(order, { ...workflowRuns(originalRun), total_count: 2 }),
+      [`${order}&page=2`]: { ...workflowRuns({ ...next, status: "completed" }), total_count: 2 },
+    }),
+  },
+  ...(
+    [
+      ["owner identity inside a deployment packet", "https://api.github.com/user"],
+      ["signed archive inside a deployment packet", signedDownload],
+    ] as const
+  ).map(([name, url]) => ({
+    name,
+    endpoint: archive,
+    transport: { url, respond: redirectedArtifact },
+  })),
+];
+
+export const deploymentPacketCutoffCases = packetCutoffRoutes.map(
+  (route) =>
+    [
+      route.name,
+      () => {
+        const table = route.fixture?.() ?? routes();
+        return checkGitHubPacketCutoff({
+          config: {
+            ...config,
+            owner: { github: "owner", email: "owner@example.com" },
+            github: {
+              deploy_repositories: [{ repository: repo, preview_artifact: "release-diff" }],
+            },
+          } as ProxyConfig,
+          work: item,
+          target: route.endpoint,
+          previousPage: route.previousPage,
+          transport: route.transport,
+          prepare: (config, read) => prepareDeploymentPackets(item, config, read),
+          response: async (_config, _repository, path) => {
+            if (!Object.hasOwn(table, path)) throw new Error(`Unexpected GitHub request ${path}`);
+            const value = table[path];
+            const body = typeof value === "function" ? value(path) : value;
+            return body instanceof Response ? body.clone() : Response.json(body);
+          },
+        });
+      },
+    ] as const
+);
+
 export const deploymentReadCases: readonly {
   name: string;
   check: (fault: Fault) => Promise<void>;
@@ -288,7 +427,11 @@ export const deploymentReadCases: readonly {
     async check(fault) {
       const table = discoveryRoutes();
       if (fault === "slow") {
-        table[waiting] = page(waiting, { ...workflowRuns(originalRun), total_count: 2 });
+        const firstPage = page(waiting, { ...workflowRuns(originalRun), total_count: 2 });
+        table[waiting] = (path: string) => {
+          recordGitHubFault(path, "cutoff");
+          return firstPage();
+        };
         table[`${waiting}&page=2`] = { ...workflowRuns(next), total_count: 2 };
         const calls = await checkSlowDiscovery(table);
         expect(calls.filter((path) => path === waiting)).toHaveLength(1);
@@ -298,7 +441,7 @@ export const deploymentReadCases: readonly {
       if (fault === "failure") {
         table[waiting] = page(waiting, { ...workflowRuns(originalRun), total_count: 2 });
         table[`${waiting}&page=2`] = responseFault(fault);
-      } else table[waiting] = workflowRuns(null, originalRun);
+      } else table[waiting] = responseFault(fault, workflowRuns(null, originalRun));
       for (const method of ["readWaiting", "readFull"] as const) {
         const { source } = sourceFixture(table);
         const result = await source[method](scope);
@@ -407,7 +550,7 @@ export const deploymentReadCases: readonly {
       let reads = 0;
       const fail = responseFault(fault);
       table[run40] = () =>
-        ++reads === 1 ? originalRun : typeof fail === "function" ? fail() : fail;
+        ++reads === 1 ? originalRun : typeof fail === "function" ? fail(run40) : fail;
       const result = await packets(table);
       expect(reads).toBe(2);
       expect(result.facts.deploymentFacts.preview.status).toBe("unreadable");
@@ -419,7 +562,7 @@ export const deploymentReadCases: readonly {
     async check(fault) {
       const table = replacementRoutes();
       const approved = { ...next, status: "completed" };
-      if (fault === "malformed") table[order] = workflowRuns(null, approved);
+      if (fault === "malformed") table[order] = responseFault(fault, workflowRuns(null, approved));
       else {
         table[order] = page(order, { ...workflowRuns(approved), total_count: 2 });
         table[`${order}&page=2`] = responseFault(fault);
@@ -567,7 +710,12 @@ export const deploymentReadCases: readonly {
         table[`${base}/contents/${other}?ref=${runHead}`] = () =>
           new Response("Apply the separately readable principle.");
         table[`${base}/contents/${path}?ref=${runHead}`] =
-          fault === "malformed" ? () => new Response(new Uint8Array([0xff])) : responseFault(fault);
+          fault === "malformed"
+            ? (url: string) => {
+                recordGitHubFault(url, "malformed");
+                return new Response(new Uint8Array([0xff]));
+              }
+            : responseFault(fault);
         const result = await packets(table);
         const { facts } = JSON.parse(result.rawFacts);
         expect(facts.cannotRead).toContain(path);

@@ -1,83 +1,38 @@
 import type { ProxyConfig } from "../../lib/config.ts";
-import { field, stringField } from "../../lib/json.ts";
-import { type ArchitectureAtRevision, readGitHubArchitecture } from "../github/architecture.ts";
+import { field } from "../../lib/json.ts";
+import type { ArchitectureAtRevision } from "../github/architecture.ts";
+import { type PacketReads, withGitHubPacketReads } from "../github/packet-reads.ts";
 import { type ArgumentEntry, writeGitHubPackets } from "../github/packets.ts";
 import { type GitHubRead, readAsGitHubOwner } from "../github/transport.ts";
 import type { WorkItem } from "../registry.ts";
-import {
-  configuredDeployments,
-  DeploymentReads,
-  deploymentRepository,
-  deploymentUrl,
-  pendingEnvironments,
-  pendingGate,
-  positiveId,
-  runOf,
-  sha,
-} from "./api.ts";
+import { configuredDeployments, DeploymentReads, pendingEnvironments, pendingGate } from "./api.ts";
 import { unreadable } from "./candidate-gate.ts";
 import { readDeploymentComparison } from "./compare.ts";
 import { readOrder } from "./order.ts";
+import { readDeploymentArchitecture } from "./packet-architecture.ts";
+import { boundDeployment, readBoundRun, recheckDeploymentBinding } from "./packet-binding.ts";
 import { readPreview } from "./preview.ts";
 import type { ReviewEvidence } from "./reviews.ts";
 import type { Comparison, DeploymentFacts, Order, Preview } from "./rule.ts";
 import { packetGateJob } from "./workflow-job.ts";
-
-function readArchitectureDocuments(read: GitHubRead, failures: string[]): GitHubRead {
-  return async (...args) => {
-    const [, , path, accept] = args;
-    if (accept !== "application/vnd.github.raw+json") return read(...args);
-    try {
-      const response = await read(...args);
-      if (response.status === 404) return response;
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
-      return new Response(text);
-    } catch (error) {
-      failures.push(unreadable(path, error));
-      return new Response(null, { status: 404 });
-    }
-  };
-}
-
-function boundDeployment(work: WorkItem) {
-  const runId = positiveId(field(work.revision, "run_id"));
-  const attempt = positiveId(field(work.revision, "run_attempt"));
-  const environmentId = positiveId(field(work.revision, "environment_id"));
-  const environment = stringField(work.revision, "environment");
-  const head = sha(field(work.revision, "head"));
-  const repository = deploymentRepository(work.item);
-  if (
-    !repository ||
-    !runId ||
-    !attempt ||
-    !environmentId ||
-    !environment ||
-    !head ||
-    work.item !== deploymentUrl(repository, runId, environmentId)
-  ) {
-    throw new Error("The deployment work item does not bind a GitHub run and environment revision");
-  }
-  return {
-    repository,
-    runId,
-    attempt,
-    environment: { id: environmentId, name: environment },
-    head,
-  };
-}
 
 export async function prepareDeploymentPackets(
   work: WorkItem,
   config: ProxyConfig,
   read: GitHubRead = readAsGitHubOwner
 ): Promise<string> {
+  return withGitHubPacketReads(work, config, read, (reads) => prepare(work, config, reads));
+}
+
+async function prepare(work: WorkItem, config: ProxyConfig, reads: PacketReads): Promise<string> {
+  const { read, live, failures, check } = reads;
   const subject = { item: work.item, revision: work.revision };
   const bound = boundDeployment(work);
   const artifact = configuredDeployments(config).get(bound.repository);
   if (artifact === undefined)
     throw new Error(`Deployment reads are not configured for ${bound.repository}`);
   const api = new DeploymentReads(config, bound.repository, read);
+  const liveApi = new DeploymentReads(config, bound.repository, live);
   const args: ArgumentEntry[] = [];
   const readErrors: string[] = [];
   let architecture: ArchitectureAtRevision[] = [];
@@ -89,16 +44,8 @@ export async function prepareDeploymentPackets(
   let order: Order = { status: "unknown", reason: "unreadable gate evidence" };
   let comparison: Comparison;
   try {
-    const run = runOf(await api.json(`/actions/runs/${bound.runId}`));
-    if (
-      run.id !== bound.runId ||
-      run.attempt !== bound.attempt ||
-      run.head !== bound.head ||
-      run.status !== "waiting"
-    ) {
-      throw new Error("the waiting run no longer matches the bound revision");
-    }
-    const environments = await pendingEnvironments(api, run.id);
+    const run = await readBoundRun(liveApi, bound);
+    const environments = await pendingEnvironments(liveApi, run.id);
     readErrors.push(
       ...environments.failures.map(
         ({ reason }) => `unreadable pending deployments for run ${run.id}: ${reason}`
@@ -107,8 +54,9 @@ export async function prepareDeploymentPackets(
     const pending = pendingGate(environments, bound.environment);
     if (!pending?.owned)
       throw new Error("the named environment is no longer waiting for this owner");
+    await reads.bind();
     pendingVerified = true;
-    preview = await readPreview(api, run, artifact, work.item);
+    preview = await readPreview(api, run, artifact, work.item, liveApi);
     if (preview.status === "unreadable") readErrors.push(preview.reason);
     comparison = {
       status: "incomplete",
@@ -157,8 +105,8 @@ export async function prepareDeploymentPackets(
         }
         if (comparison.status !== "unreviewed") {
           order = await readOrder(api, run, { ...bound.environment, job: gate.job }, artifact);
+          readErrors.push(...(order.unread ?? []));
           if (order.status !== "newest") {
-            readErrors.push(...(order.unread ?? []));
             for (const candidate of order.candidates ?? []) {
               if (candidate.reason) readErrors.push(`${candidate.item}: ${candidate.reason}`);
             }
@@ -171,17 +119,14 @@ export async function prepareDeploymentPackets(
       comparison = { status: "incomplete", reason, evidence: comparison.evidence };
     }
     const architectureErrors: string[] = [];
-    try {
-      architecture = await readGitHubArchitecture(
-        readArchitectureDocuments(read, architectureErrors),
-        config,
-        bound.repository,
-        bound.head,
-        [run.workflowFile, ...paths]
-      );
-    } catch (error) {
-      architectureErrors.push(unreadable("architecture revision", error));
-    }
+    architecture = await readDeploymentArchitecture(
+      read,
+      config,
+      bound.repository,
+      bound.head,
+      [run.workflowFile, ...paths],
+      architectureErrors
+    );
     if (architectureErrors.length) {
       readErrors.push(...architectureErrors);
       cannotRead = `Could not read the repository principles: ${architectureErrors.join("\n")}`;
@@ -192,6 +137,18 @@ export async function prepareDeploymentPackets(
     preview = { status: "unreadable", artifact, link: work.item, reason };
     comparison = { status: "incomplete", reason, evidence: [] };
   }
+  failures.push(...readErrors);
+  check();
+  if (judgedJob && cannotRead === undefined && config.path && config.ledger) {
+    try {
+      await recheckDeploymentBinding(liveApi, bound, judgedJob, failures);
+    } catch (error) {
+      cannotRead = unreadable("deployment binding", error);
+      failures.push(cannotRead);
+    }
+    if (cannotRead === undefined) await reads.recheck();
+  }
+  check();
   const deploymentFacts: DeploymentFacts = {
     subject,
     preview,

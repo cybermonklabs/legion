@@ -129,7 +129,8 @@ export async function readOrder(
     let latest: { run: Run; job: GateJob; sourceJob?: GateJob; eligible: boolean } | undefined;
     for (const candidate of sorted) {
       const decision = await candidateGate(api, candidate, gate);
-      if (!decision) continue;
+      if (decision.unread) unread.push(...decision.unread);
+      if (decision.state === "none") continue;
       const item = deploymentUrl(api.repository, candidate.id, gate.id);
       const waiting =
         decision.state === "unknown" ? decision.waiting : decision.state === "waiting";
@@ -173,11 +174,12 @@ export async function readOrder(
       else if (newerRun(candidate, latest.run) === undefined) uncertainty ??= unboundGate;
     }
     if (uncertainty) return unknownOrder(uncertainty);
-    if (!latest) return { status: "newest" };
+    if (!latest) return { status: "newest", ...(unread.length && { unread }) };
     const item = deploymentUrl(api.repository, latest.run.id, gate.id);
     const revision = deploymentRevision(latest.run, gate, latest.job);
     const unconfirmed = (reason: string, evidence?: readonly Evidence[]): Order => ({
       status: "newer",
+      ...(unread.length && { unread }),
       replacement: {
         item,
         revision,
@@ -186,27 +188,35 @@ export async function readOrder(
         ...(evidence && { evidence }),
       },
     });
+    const unreadableReplacement = (reason: string, evidence?: readonly Evidence[]): Order => {
+      if (!unread.includes(reason)) unread.push(reason);
+      return unconfirmed(reason, evidence);
+    };
     if (!latest.eligible)
       return unconfirmed(
         "rule with no clause: the newer gate does not request an eligible review from the owner"
       );
     const preview = await readPreview(api, latest.run, artifact, item);
     if (preview.status !== "readable")
-      return unconfirmed(`unreadable newer preview (${preview.artifact}): ${preview.reason}`);
+      return unreadableReplacement(
+        `unreadable newer preview (${preview.artifact}): ${preview.reason}`
+      );
     let comparison: Comparison;
     try {
-      ({ comparison } = await readDeploymentComparison(
+      const result = await readDeploymentComparison(
         api,
         latest.run,
         { ...gate, job: latest.job },
         preview,
         false
-      ));
+      );
+      comparison = result.comparison;
+      unread.push(...result.review.readErrors);
     } catch (error) {
-      return unconfirmed(unreadable("newer run comparison", error));
+      return unreadableReplacement(unreadable("newer run comparison", error));
     }
     if (comparison.status === "incomplete")
-      return unconfirmed(comparison.reason, comparison.evidence);
+      return unreadableReplacement(comparison.reason, comparison.evidence);
     if (comparison.status === "unreviewed")
       return unconfirmed(
         "rule with no clause: the newer preview includes an unreviewed change",
@@ -219,6 +229,7 @@ export async function readOrder(
       );
     return {
       status: "newer",
+      ...(unread.length && { unread }),
       replacement: {
         item,
         revision,

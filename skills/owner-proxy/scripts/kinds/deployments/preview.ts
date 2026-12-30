@@ -7,7 +7,8 @@ export async function readPreview(
   api: DeploymentReads,
   run: Run,
   artifact: string,
-  item: string
+  item: string,
+  liveApi = api
 ): Promise<Preview> {
   let link = item;
   try {
@@ -39,7 +40,7 @@ export async function readPreview(
       throw new Error("the preview artifact is expired or its retention is unknown");
     const archive = await api.get(`/actions/artifacts/${id}/zip`);
     const text = decodePreviewArchive(await boundedPreviewArchive(archive));
-    const currentRun = runOf(await api.json(`/actions/runs/${run.id}`));
+    const currentRun = runOf(await liveApi.json(`/actions/runs/${run.id}`));
     if (
       currentRun.id !== run.id ||
       currentRun.head !== run.head ||

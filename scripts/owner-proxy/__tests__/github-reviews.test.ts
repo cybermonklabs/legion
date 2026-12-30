@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +15,9 @@ import {
   type WakeEntry,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repository = "example/managed";
 const item = "https://github.com/example/managed/pull/23";
@@ -104,12 +107,12 @@ const issueEvents = `/repos/${repository}/issues/23/events?per_page=100`;
 
 function github(routes: Record<string, unknown>) {
   const calls: string[] = [];
-  const read: GitHubRead = async (_config, _repository, request) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, _repository, request) => {
     calls.push(request);
     if (!Object.hasOwn(routes, request)) throw new Error(`Unexpected GitHub read ${request}`);
     const value = routes[request];
     return value instanceof Response ? value.clone() : Response.json(value);
-  };
+  });
   return { read, calls };
 }
 

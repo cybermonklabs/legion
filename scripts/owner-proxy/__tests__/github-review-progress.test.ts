@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
 import {
   keepJudgement,
@@ -8,6 +8,13 @@ import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/githu
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { judgeInStages } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import {
+  assertGitHubWireRequests,
+  recordGitHubFault,
+  recordGitHubRead,
+} from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repository = "example/managed";
 const requested = "2026-12-01T00:19:00Z";
@@ -90,14 +97,17 @@ test("a six-page GitHub search resumes at page six after the four-minute cutoff"
   let elapsed = 0;
   const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
   const reads: number[] = [];
-  const reader: GitHubRead = async (_config, _bound, path) => {
+  const reader: GitHubRead = recordGitHubRead(async (_config, _bound, path) => {
     const request = new URL(path, "https://api.github.com");
     if (request.pathname === "/search/issues") {
       if (!request.searchParams.get("q")?.includes("team-review-requested:"))
         return Response.json(page(0, []));
       const n = Number(request.searchParams.get("page") ?? 1);
       reads.push(n);
-      if (reads.length === 5) elapsed = 4 * 60_000;
+      if (reads.length === 5) {
+        recordGitHubFault(path, "cutoff");
+        elapsed = 4 * 60_000;
+      }
       if (n < 6) request.searchParams.set("page", String(n + 1));
       const headers = n < 6 ? { Link: `<${request.href}>; rel="next"` } : undefined;
       return Response.json(
@@ -112,7 +122,7 @@ test("a six-page GitHub search resumes at page six after the four-minute cutoff"
     if (path.includes("/pulls/") && n > 0) return Response.json(pull(n, n === 1 || n === 600));
     if (path.includes("/events?") && (n === 1 || n === 600)) return Response.json(arrival);
     throw new Error(`Unexpected GitHub request ${path}`);
-  };
+  });
   try {
     const before = await reviewSource(reader).readWaiting(scope);
     expect(before).toMatchObject({ ok: true, partial: { unread: expect.any(Array) } });
@@ -137,7 +147,7 @@ function independentSearches({
   failPull = false,
   teamPull = 23,
 } = {}): GitHubRead {
-  return async (_config, _bound, path) => {
+  return recordGitHubRead(async (_config, _bound, path) => {
     const request = new URL(path, "https://api.github.com");
     if (request.pathname === "/search/issues") {
       const isTeam = request.searchParams.get("q")?.includes("team-review-requested:");
@@ -151,7 +161,7 @@ function independentSearches({
     if (request.pathname === `/repos/${repository}/issues/${teamPull}/events`)
       return Response.json(unknownArrival ? [] : arrival);
     throw new Error(`Unexpected GitHub request ${path}`);
-  };
+  });
 }
 
 test("a healthy team search delivers its review when the independent direct search fails", async () => {

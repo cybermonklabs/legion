@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,9 @@ import {
 } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const repository = process.env.OWNER_PROXY_TEST_SHARED_REPOSITORY ?? "example/machcsl-riscv";
 const organization = repository.split("/")[0];
@@ -101,7 +104,7 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
   const scope = () => sourceScopeForMode(config, mode);
   const calls: string[] = [];
   const records: WakeEntry[] = [start];
-  const read: GitHubRead = async (_config, _repo, path) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, _repo, path) => {
     calls.push(path);
     if (path.startsWith("/search/issues?")) {
       const excluded = new URL(path, "https://api.github.com").searchParams
@@ -133,7 +136,7 @@ function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow
       ]);
     }
     throw new Error(`Unexpected GitHub call ${path}`);
-  };
+  });
   const source = createReviewSource({
     read,
     projects: async () => projects,

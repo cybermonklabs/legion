@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createDeploymentSource } from "../../../skills/owner-proxy/scripts/kinds/deployments/source.ts";
 import { verdictFor } from "../../../skills/owner-proxy/scripts/kinds/github/judgement.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
@@ -22,6 +22,9 @@ import {
   workflow,
 } from "./github-deployment-packet-fixture.ts";
 import { routes } from "./github-deployment-packet-routes.ts";
+import { assertGitHubWireRequests, recordGitHubRead } from "./github-wire-fixture.ts";
+
+afterEach(assertGitHubWireRequests);
 
 const timestamp = "2026-12-01T00:24:00Z";
 const approved = {
@@ -65,11 +68,11 @@ test("a failed later pending-gate read leaves an earlier valid deployment availa
     [`${base}/actions/runs/40/pending_deployments`]: pending,
     [`${base}/actions/runs/42/pending_deployments`]: new Response(null, { status: 503 }),
   } as Record<string, unknown>;
-  const read: GitHubRead = async (_config, _repository, path) => {
+  const read: GitHubRead = recordGitHubRead(async (_config, _repository, path) => {
     if (!Object.hasOwn(table, path)) throw new Error(`Unexpected GitHub request ${path}`);
     const value = table[path];
     return value instanceof Response ? value.clone() : Response.json(value);
-  };
+  });
   const config = {
     owner: { github: "owner" },
     github: { deploy_repositories: [repo] },
