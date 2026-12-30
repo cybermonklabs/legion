@@ -676,7 +676,6 @@ var (
 	DuplicateScoreQueryForTest               = duplicateScoreQuery
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
-	PresentSearchTxForTest                   = presentSearchTx
 	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
 	ReadBM25AsForTest                        = readBM25As
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
@@ -689,7 +688,6 @@ var (
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
-	RelatedTermReadOptionsForTest            = relatedTermReadOptions
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery

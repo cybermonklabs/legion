@@ -77,7 +77,7 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if !held {
 		var found bool
 		var err error
-		if token, found, err = s.Deps.IdentityCache.JoinToken(ctx, hash, s.LookUpPersonalToken); err != nil || !found {
+		if token, found, err = s.Deps.IdentityCache.JoinToken(ctx, hash, s.lookUpPersonalToken); err != nil || !found {
 			return model.Actor{}, err
 		}
 	}
@@ -124,7 +124,7 @@ func personalTokenCredential(token identity.KeptToken) *model.Credential {
 // the cache keeps apart, which may each read the use as due, send it once between them. A write
 // that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
 // never fresher than a minute, then lags by at most one minute more.
-func (s *Server) LookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
+func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
 	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)

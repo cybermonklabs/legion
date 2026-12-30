@@ -180,7 +180,7 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("%s: %v", core.SearchBM25ReadPlanSettingsForTest, err)
 	}
 	_, names := core.SearchParametersBm25ReadForTest(parameters, path)
-	rows, err := tx.Query(ctx, bm25ReadText(t, read, parameters, engine, names))
+	rows, err := tx.Query(ctx, testserver.Bm25ReadText(t, read, parameters, engine, names))
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
