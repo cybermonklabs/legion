@@ -8,13 +8,14 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { conversationTreeKey } from "../conversation-tree/conversation-wire";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
+import { scopeWords } from "./bar-scope";
 import { useBarScope } from "./useBarScope";
 
 function Scope(): ReactNode {
-  const scope = useBarScope("");
+  const scope = useBarScope();
   return (
     <>
-      <div data-testid="label">{scope.header}</div>
+      <div data-testid="label">{scope.chip && scopeWords(scope.chip.scope)}</div>
       <output data-testid="context">{JSON.stringify(scope.context)}</output>
       <output data-testid="targets">{JSON.stringify(scope.targets)}</output>
     </>
@@ -55,8 +56,10 @@ test("on a child's Threads tab the tree draws, the bar opened before the tree an
     expect(JSON.parse(screen.getByTestId("context").textContent ?? "")).toEqual({
       block: "",
       issue: "",
+      issues: [],
       path: "/issues/CORE-1/threads",
       project: "",
+      session: "",
     });
 
     act(() => {
@@ -70,7 +73,7 @@ test("on a child's Threads tab the tree draws, the bar opened before the tree an
       });
     });
 
-    expect(screen.getByTestId("label").textContent).toContain("Acting on CORE-1");
+    expect(screen.getByTestId("label").textContent).toBe("CORE-1");
     expect(JSON.parse(screen.getByTestId("targets").textContent ?? "")).toEqual({
       issue: "CORE-1",
       project: "CORE",
@@ -78,8 +81,10 @@ test("on a child's Threads tab the tree draws, the bar opened before the tree an
     expect(JSON.parse(screen.getByTestId("context").textContent ?? "")).toEqual({
       block: "",
       issue: "CORE-1",
+      issues: [],
       path: "/issues/CORE-1/threads",
       project: "CORE",
+      session: "",
     });
   } finally {
     view.unmount();
@@ -97,10 +102,12 @@ test("an address that settles with a replace under the open bar leaves its label
     expect(JSON.parse(screen.getByTestId("context").textContent ?? "")).toEqual({
       block: "",
       issue: "CORE-1",
+      issues: [],
       path: "/issues/OPS-4/spec",
       project: "CORE",
+      session: "",
     });
-    expect(screen.getByTestId("label").textContent).toContain("Acting on CORE-1");
+    expect(screen.getByTestId("label").textContent).toBe("CORE-1");
   } finally {
     view.unmount();
   }

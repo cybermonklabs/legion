@@ -40,6 +40,7 @@ go_test(
         "going_link_words_test.go",
         "going_plan_caller_test.go",
         "going_plan_membership_age_test.go",
+        "going_plan_near_copy_test.go",
         "going_plan_questions_test.go",
         "going_plan_review_grant_test.go",
         "going_plan_store_test.go",
