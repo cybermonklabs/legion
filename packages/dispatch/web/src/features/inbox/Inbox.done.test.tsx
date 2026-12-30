@@ -1171,7 +1171,15 @@ test("Done does not say nothing is there while Retry reads answers that failed w
     expect(retry).toHaveTextContent("Retrying…");
     await act(async () => answer.resolve(answersPage([])));
     await waitFor(() => expect(screen.getByText(DONE_WORDS.empty)).toBeVisible());
-    expect(screen.getByRole("button", { name: "New message" })).toHaveFocus();
+    const landed = screen.getByRole("button", { name: "New message" });
+    expect(landed).toHaveFocus();
+    const heard: boolean[] = [];
+    landed.addEventListener("keydown", ({ repeat }) => heard.push(repeat));
+    for (const repeat of [true, false]) {
+      const init = { bubbles: true, cancelable: true, key: "Enter", repeat };
+      act(() => void landed.dispatchEvent(new KeyboardEvent("keydown", init)));
+    }
+    expect(heard).toEqual([false]);
   } finally {
     unmount();
   }

@@ -86,7 +86,7 @@ import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
-import { useFollowLatest } from "./use-follow-latest";
+import { NEWEST_TURN_SELECTOR, useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
 interface ConversationTabProps {
@@ -372,7 +372,7 @@ export const ConversationTab = memo(function ConversationTab({
   useFootInset(jumpRef, jumpShown, "top");
   useFloatEdges(jumpRef, jumpShown);
   const jumpLeft = useFocusHandOff(() => {
-    const newest = turnList?.querySelector<HTMLElement>("[data-turn]") ?? turnList;
+    const newest = turnList?.querySelector<HTMLElement>(NEWEST_TURN_SELECTOR) ?? turnList;
     return newest !== null && focusLost() ? ownStopOf(newest) : null;
   });
 

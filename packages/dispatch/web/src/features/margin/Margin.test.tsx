@@ -1266,8 +1266,12 @@ test("the margin keeps an external answer when overlapping cached lists disagree
   const wholeStarted = Promise.withResolvers<void>();
   const spec = Promise.withResolvers<IssueAskRow[]>();
   const whole = Promise.withResolvers<IssueAskRow[]>();
+  let refused = false;
   const lists = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) => {
     if (document === specArtifact.id) {
+      if (refused) {
+        return Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "not a member" }));
+      }
       specStarted.resolve();
       return spec.promise;
     }
@@ -1308,6 +1312,17 @@ test("the margin keeps an external answer when overlapping cached lists disagree
     expect(staleCard()).toBeNull();
     expect(pendingCard).toBeInTheDocument();
     await marginAskCard(anchoredAsk.id, "decided");
+
+    refused = true;
+    await act(() => client.refetchQueries({ exact: true, queryKey: specAsks }));
+    await screen.findByText("Could not load this document's asks.");
+    await marginAskCard(pending.id, "needs-you");
+    expect(document.querySelector(`[data-margin-item="${anchoredAsk.id}"]`)).toBeNull();
+
+    refused = false;
+    await act(() => client.refetchQueries({ exact: true, queryKey: specAsks }));
+    await marginAskCard(anchoredAsk.id, "decided");
+    expect(staleCard()).toBeNull();
   } finally {
     spec.resolve([]);
     whole.resolve([]);

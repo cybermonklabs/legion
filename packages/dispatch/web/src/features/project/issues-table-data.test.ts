@@ -6,6 +6,7 @@ import { createElement, type ReactNode } from "react";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
+import { listingFirstPageQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueSummary } from "../../api/types";
@@ -154,6 +155,39 @@ test("the rows of a whole read stay when a later page of the next one gets no an
   expect(asked().whole).toEqual([0, 249, 0, 249, 0, 249, 0, 249, 0, 249]);
 });
 
+test("a first page that Dispatch refuses while the whole read is out is refused, also once the whole read gets no answer, until the whole is read", async () => {
+  const whole = Promise.withResolvers<IssueSummary[]>();
+  answerReads([() => whole.promise, async () => rows]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { result } = renderPages(client);
+  await waitFor(() => expect(result.current.data?.length).toBe(200));
+  const seen: unknown[] = [];
+  const see = () => seen.push([result.current.kind, result.current.replaced]);
+  const pages = spyOn(api, "listIssuePage");
+  const answer = pages.getMockImplementation();
+  pages.mockImplementation(async (options) => {
+    if (answer === undefined || !readsWhole(options)) throw refusal();
+    return answer(options);
+  });
+  await act(() =>
+    client.refetchQueries({
+      exact: true,
+      queryKey: listingFirstPageQuery({ advances: "ship-it" }, true).queryKey,
+    })
+  );
+  see();
+  await act(async () => whole.reject(noAnswer()));
+  see();
+  await act(async () => result.current.refetch());
+  see();
+  expect(seen).toEqual([
+    ["refused", true],
+    ["refused", true],
+    ["current", false],
+  ]);
+  expect(keys(result.current.data)).toEqual(keys(rows));
+});
+
 test("a refresh while the whole read is in flight reads it again after it lands, and never the first page once it is in", async () => {
   const first = Promise.withResolvers<IssueSummary[]>();
   const asked = answerReads([() => first.promise, async () => rows, async () => rows]);
@@ -161,7 +195,10 @@ test("a refresh while the whole read is in flight reads it again after it lands,
   const { result } = renderPages(client);
   await waitFor(() => expect(result.current.data?.length).toBe(200));
   expect(asked().whole).toEqual([0]);
-  const refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
+  let refreshed = Promise.resolve();
+  act(() => {
+    refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
+  });
   expect(asked().whole).toEqual([0]);
   expect(result.current.allIn).toBe(false);
   await act(async () => first.resolve(rows.slice(0, 449)));

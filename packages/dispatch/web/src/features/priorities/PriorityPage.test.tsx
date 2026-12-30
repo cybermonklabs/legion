@@ -25,7 +25,12 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
-import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
+import {
+  advancesIssuesQuery,
+  listingFirstPageQuery,
+  prioritiesQuery,
+  priorityHistoryQuery,
+} from "../../api/queries";
 import type {
   Issue,
   IssueSummary,
@@ -940,6 +945,47 @@ test("a list of the work that Dispatch refuses to read again takes its keys out 
   refused = false;
   await user.click(within(work).getByRole("button", { name: "Retry loading issues" }));
   expect(await within(line).findByRole("link", { name: "Open in CORE" })).toBeDefined();
+  await description();
+});
+
+test("a first page of the work that Dispatch refuses while the whole list is unread takes its rows and its links away, and the whole list brings them back", async () => {
+  const user = userEvent.setup();
+  let answers = false;
+  const gate = async () => {
+    if (!answers) throw noAnswer();
+  };
+  const { client, description, pages } = page(
+    "rocq-lean",
+    manyIssues(150),
+    true,
+    "",
+    gate,
+    appQueryClient
+  );
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  const line = linksLine(work);
+  await within(line).findByRole("link", { name: "Open in CORE" });
+  await waitFor(() => expect(drawnKeys(work)).not.toEqual([]));
+
+  const served = pages.getMockImplementation();
+  pages.mockImplementation(async (options) => {
+    if (served === undefined || !readsWhole(options)) throw refusal();
+    return served(options);
+  });
+  await act(() =>
+    client.refetchQueries({
+      exact: true,
+      queryKey: listingFirstPageQuery({ advances: "rocq-lean" }, true).queryKey,
+    })
+  );
+  expect(drawnKeys(work)).toEqual([]);
+  expect(within(line).queryAllByRole("link")).toHaveLength(0);
+  expect((await within(work).findByRole("alert")).textContent).toContain("Could not load issues.");
+
+  answers = true;
+  await user.click(within(work).getByRole("button", { name: "Retry loading issues" }));
+  expect(await within(line).findByRole("link", { name: "Open in CORE" })).toBeDefined();
+  expect(drawnKeys(work)).not.toEqual([]);
   await description();
 });
 

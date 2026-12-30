@@ -107,13 +107,19 @@ export function useAnsweredAsks(
       : preferredAt <= alternateLandedAt;
   const preferredAnswers = answers(preferEvery ? reachedEvery : scoped);
   const alternateAnswers = answers(preferEvery ? scoped : reachedEvery);
+  const [hidden, hiddenState] = preferEvery ? [query, scopedState] : [every, everyState];
+  const refused = overlapping && hiddenState.replaced ? hidden.data : undefined;
   const { all, listed, listedReadAt, listedAnswered } = useMemo(() => {
+    const answeredInRefused = new Set(
+      refused?.flatMap((ask) => (ask.state === "answered" && ask.answer !== null ? [ask.id] : []))
+    );
     if (alternate === undefined) {
       return {
         all: preferred,
         listed: preferred,
         listedReadAt: () => preferredAt,
-        listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
+        listedAnswered: (id: string) =>
+          answeredInRefused.has(id) || preferredAnswers?.has(id) === true,
       };
     }
     const byId = new Map(preferred.map((ask) => [ask.id, ask]));
@@ -134,6 +140,7 @@ export function useAnsweredAsks(
       listed: overlapping ? all : preferred,
       listedReadAt: (id: string) => (fromAlternate.has(id) ? alternateAt : preferredAt),
       listedAnswered: (id: string) =>
+        answeredInRefused.has(id) ||
         (fromAlternate.has(id) ? alternateAnswers : preferredAnswers)?.has(id) === true,
     };
   }, [
@@ -144,6 +151,7 @@ export function useAnsweredAsks(
     preferred,
     preferredAnswers,
     preferredAt,
+    refused,
   ]);
   const asks = useMemo(
     () =>
