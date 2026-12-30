@@ -53,6 +53,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A priority that an event or a listing shows is recorded under the same barrier, with the admission lock taken after it (`store.TransactKept`): a transaction that asked for the barrier while it held the admission lock could deadlock with a fact.
   An admission pass holds no barrier, so before it writes an issue it locks the row and checks its copy against it, or reads the issue again.
   It waits for no row that a fact holds, because that fact can wait for the admission lock in turn; the issue is read again once the pass commits.
+  A fact whose handler can write a queued root, or a root whose wait a person's answer ended, takes the admission lock before that handler reads the root, because a pass admits the one and resumes the other.
 
 - `intake.ApplyFact` commits a processed event mark in the same transaction as its handlers' changes before the delivery is acknowledged.
   Delivery is at least once and unordered across topics.
@@ -71,7 +72,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
-  `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
+  `asksAdmission` names these facts, together with the stop and the gate registration, which write a root that a pass can admit or resume.
+  An event of a document takes the lock only where a gate names the document as its own or as its basis, which most documents are not.
+  Such an event changes the gates that it listed, and a pass can copy one of them to a re-admitted root meanwhile.
+  A project-wide pass takes the same lock before its first row.
   Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
   Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 

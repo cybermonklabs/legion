@@ -5,6 +5,12 @@ body: |-
   when it committed while the daemon recorded a priority from an event or from Dispatch's listing,
   and the priority could be lost in the reverse order. A listing that shows another change of a
   queued issue no longer undoes an answer either.
+
+  A root that the daemon admits or resumes also keeps that decision when a stop from another
+  project, a design gate registration or an event of its own document arrives at the same moment.
+  Before, its status could fall back to `todo`, or its architect could be started twice. An approval
+  that ends while the daemon gives a child a tree of its own no longer leaves the child's design
+  gate open.
 time: 2026-12-29T23:05:00Z
 custom:
   Issue: INFRA-8537

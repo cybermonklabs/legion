@@ -32,8 +32,11 @@ func (l *lateAdmission) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (in
 func (*lateAdmission) OpenFact(ctx context.Context) context.Context { return ctx }
 
 func (l *lateAdmission) SettleFact(ctx context.Context, tx pgx.Tx) error {
-	if l.fact == nil || asksAdmission(l.fact) {
+	if l.fact == nil {
 		return nil
+	}
+	if asks, err := (admissionFirst{record.NewStore()}).asks(ctx, tx, l.fact); err != nil || asks {
+		return err
 	}
 	var before, after int
 	const held = "select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted"
