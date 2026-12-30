@@ -348,10 +348,11 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"notifications.envoy.fanout.>",
 	}
 	wantReleasedAlone := []string{
-		"$KV.envoy_presence._listeners", "$KV.envoy_session_marks.complete", "notifications.envoy.control", "notifications.envoy.control.fanout",
-		"notifications.envoy.fanout.owner", "notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
-		"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", "notifications.envoy.mark.*",
-		"notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
+		"$KV.envoy_presence._listeners", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_session_marks.complete", "$KV.envoy_waiting_items",
+		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.fanout.owner", "notifications.envoy.kept.cutoff",
+		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
+		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier",
+		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
 	}
 	identities := map[string]string{
 		"Listener": IdentityListener, "ListenerHost": IdentityListener,

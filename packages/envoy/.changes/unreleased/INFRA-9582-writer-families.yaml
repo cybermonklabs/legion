@@ -8,7 +8,8 @@ body: |-
   From this upgrade on, at any login level, each login that is not one of their named writers is
   denied more subjects, and a new login level promises these denies: a
   daemon's instructions, GitHub's rate reports, refused-message ends, session and role
-  mailboxes, the keys of the stores that only named services write, the barrier keys with which a
+  mailboxes, the cutoffs that only the move of a role writes, the keys of the stores that only named
+  services write (the items that wait for an answer among them), the barrier keys with which a
   hold marks a store, and the lanes that only listeners write (kept role messages and their
   cursors, resumes, takeovers, delivery exceptions, relay frames and receipts, and the shared
   wake). It also protects the consumers `catchup-topic-1` to `catchup-topic-12` and
