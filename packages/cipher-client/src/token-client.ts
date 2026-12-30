@@ -45,6 +45,7 @@ import {
   FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
+  isPathPlace,
   knownListParts,
   PATH_TRY_AGAIN,
   PLACEHOLDER_PREFIX,
@@ -79,6 +80,7 @@ export interface BrokerToken {
     readonly verificationUri?: string;
   } | null;
   readonly path: string;
+  readonly pathPlace: number | null;
   readonly pathProblem: string;
   readonly listDiffers: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
@@ -776,6 +778,12 @@ export class BrokerTokenClient {
         `the broker at ${endpoint} answered a ${name} that is no text`
       );
     };
+    const pathPlace = answered["envoy_path_place"] ?? null;
+    if (pathPlace !== null && !isPathPlace(pathPlace)) {
+      throw new BrokerTradeFailedError(
+        `the broker at ${endpoint} answered an envoy_path_place that is no count`
+      );
+    }
     const request = answered["approve_request"];
     const approveRequest =
       typeof request === "object" &&
@@ -804,6 +812,7 @@ export class BrokerTokenClient {
       scope: answered.scope ?? "",
       approveRequest,
       path: told("envoy_path"),
+      pathPlace,
       pathProblem: told("envoy_path_problem"),
       listDiffers: knownListParts(told("envoy_list_differs")),
       authority: decodeSignInAuthority(raw.text) ?? null,
