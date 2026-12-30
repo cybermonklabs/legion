@@ -253,6 +253,11 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	seedPeople(t, raw, drivePerson)
 	drive.mintTokens(t)
 	drive.seed(t)
+	ask := createAskForEventRead(t, drive.rig.handler, drive.values["issue"], "What does the caller answer?", "alice")
+	drive.as(t, "alice", http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
+	drive.values["answeredAsk"] = ask.ID
+	drive.values["askOpenedEvent"] = fmt.Sprint(*ask.OpenedEventID)
 	drive.seedReportReads(t)
 	seedAsksAtOdds(t, drive.rig.handler, raw, driveProject)
 	awaitSettledDocuments(t, raw)

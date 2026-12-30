@@ -617,8 +617,11 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	}, http.StatusCreated)
 	answered := openAskAs(t, w.rig.handler, issue.Key, session, "Shall the session go on?")
 	w.values["followedAsk"] = answered
+	w.values["answeredAsk"] = answered
 	w.as(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
 	w.values["ask"] = openAnchoredAsk(t, w.rig.handler, issue.Key, "spec", "after it", "Is the cut in the right place?")
+	eventAsk := createAskForEventRead(t, w.rig.handler, issue.Key, "Which question event does the drive read?", ada)
+	w.values["askOpenedEvent"] = fmt.Sprint(*eventAsk.OpenedEventID)
 	var definition string
 	if err := w.raw.Pool.QueryRow(context.Background(), `
 		insert into definitions (id, person, ask_id, project, words, inputs, definitions, calls)
