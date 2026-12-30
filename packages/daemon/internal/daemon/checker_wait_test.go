@@ -69,6 +69,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		if standing == "done" {
 			checkerWaitMirrorChildren(t, r, r.issues[1:])
+			checkerWaitDelegate(t, r, r.issues[0], r.issues[1:])
 		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
 		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
@@ -269,6 +270,45 @@ func checkerWaitMirrorChildren(t *testing.T, r *idleWakeRig, children []idleRigI
 	}
 }
 
+// checkerWaitDelegate writes what a tree holds once it hands work to its children, as Dispatch and the daemon wrote
+// it: the tree's plan delegates each child's work by child_issue, which binds the child to that task of its parent;
+// the tree's design gate is approved at its latest version; and the tree's architect and every worker of the tree,
+// each started after that approval, have been told it (workflow.Engine.putGateTold's BaselineTold and a start's
+// baselineTold).
+func checkerWaitDelegate(t *testing.T, r *idleWakeRig, parent idleRigIssue, children []idleRigIssue) {
+	t.Helper()
+	tasks := make([]any, 0, len(children))
+	members := []string{parent.key}
+	for _, child := range children {
+		tasks = append(tasks, map[string]any{
+			"id": child.key, "role": string(claim.RoleImplementer), "type": "implementation", "child_issue": child.key, "merges": false,
+		})
+		members = append(members, child.key)
+	}
+	r.board.mu.Lock()
+	setOnce(r.board.plans, parent.key, "checker-wait-plan-"+parent.key, map[string]any{"generation": 1, "source": "owner", "tasks": tasks})
+	r.board.mu.Unlock()
+	artifact, approved := "checker-wait-spec-"+parent.key, 1
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent.key, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
+			return err
+		}
+		now := time.Now()
+		if err := r.records.BaselineTold(ctx, tx, parent.key, parent.key, now); err != nil {
+			return err
+		}
+		for _, key := range members {
+			if err := r.records.BaselineAgentTold(ctx, tx, key, record.ToldAgent{}, parent.key, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("record the approved design gate of %s and its told workers: %v", parent.key, err)
+	}
+	r.board.approve(artifact, approved, 1)
+}
+
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
 	t.Helper()
 	at, status := phase.Done, "done"
@@ -283,7 +323,7 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	if issue.key == issue.tree {
 		r.board.show(issue.key, status)
 	} else {
-		r.board.place(issue.key, status, issue.tree, false)
+		r.board.place(issue.key, status, issue.tree, true)
 	}
 	r.board.mu.Lock()
 	if r.board.unreadChecks == nil {

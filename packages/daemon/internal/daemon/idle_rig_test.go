@@ -431,7 +431,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 	if !root {
 		tree, above = parent, &parent
 	}
-	r.board.place(key, "in_progress", parent, root)
+	// Each issue carries the legion label, a child too: Dispatch admits a child's task work only while it is labelled
+	// (admit.ReadTaskAdmission reads snapshot.Labeled).
+	r.board.place(key, "in_progress", parent, true)
 	r.board.mu.Lock()
 	revision := r.board.lastSeq(key)
 	r.board.mu.Unlock()
@@ -445,7 +447,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			DispatchStatus: "in_progress", HandedOver: root, Rank: "U", LastDispatchSeq: revision,
+			DispatchStatus: "in_progress", HandedOver: true, Rank: "U", LastDispatchSeq: revision,
 		}, phase.Implementing); err != nil {
 			return err
 		}
