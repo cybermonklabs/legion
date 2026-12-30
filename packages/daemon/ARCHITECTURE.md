@@ -44,20 +44,34 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
+  A saved report goes to the daemon as its file has it, again and again until it has a final answer.
+  `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
+  The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
-  The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered wait is deleted only after that.
+  The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
+  A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
+  When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
-  The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
+
+- The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
 Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
+  A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
+  An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
+  A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
+  A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
+  A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
+  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
+  Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
+  An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
@@ -651,7 +665,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
   the controller reads its repository's skills at the same commit as its role files.
   A launch reuses a role file held at the branch head the daemon knows.
-  The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
+  Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, it sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
   The daemon receives only these cache notifications on its GitHub subscription.
   Both checks run on demand and also run after their time bounds when notifications are unavailable.
   A 404 saying GitHub knows no such commit is read once more and then fails the read.
