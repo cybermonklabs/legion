@@ -2995,7 +2995,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     order: 4300,
     example: { query: "astrolabe" },
     description:
-      "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
+      "Search issues, documents, uploaded text files, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
       "An issue key alone puts that issue first.\n\n" +
       "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +

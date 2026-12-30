@@ -48,6 +48,8 @@ type Store struct {
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
 	searchItemsQueueRows           atomic.Int64
+	searchItemsQueueFiles          atomic.Int64
+	searchItemsQueueFilesFirst     atomic.Bool
 }
 
 func (s *Store) clk() clock.Clock {

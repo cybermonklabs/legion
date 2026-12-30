@@ -112,6 +112,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"events_issue_sessions_truncated":                      {},
 	"events_issue_sessions_updated":                        {},
 	"events_session_title":                                 {},
+	"file_text_search_items_queue":                         {},
 	"finish_qualified_need_activation":                     {},
 	"graph_nodes_question_revisions":                       {},
 	"graph_nodes_scope_marks":                              {},
