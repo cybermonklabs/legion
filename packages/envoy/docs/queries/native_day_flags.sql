@@ -17,13 +17,15 @@
 -- A day is flagged by a head in any counted read, where it has not exactly one counted terminal read,
 -- or by a gap of 72 hours or more. A gap runs from D - 72 hours, or from the start of the earlier
 -- counted read, to the completion of the next one, the terminal read included.
--- A response is read only where each field it holds has its type in the API, so a malformed
--- success or stream-not-found answer is unread, never an answer with no head.
--- A row leaves its whole observation unread where it lacks its start or its completion time, where
--- its account is a declared reader's and its store account is not that reader's, or where its mode
--- is not that of the declaration: paired with a reader account for each of the store accounts
--- JETSTREAM and STORE, static or single without. So a store account whose name this file does not
--- know never turns a pair into a single connection.
+-- A response is read only where each field it holds has its type in the API: config, state and
+-- state.subjects are objects, config.name and cluster.leader are strings, and error.err_code and the
+-- count of each subject are integers. So a malformed success or stream-not-found answer is unread,
+-- never an answer with a head or with none.
+-- A row leaves its whole observation unread where it lacks its read_id, its start or its completion
+-- time, where its account is a declared reader's and its store account is not that reader's, or where
+-- its mode is not that of the declaration: paired with a reader account for each of the store
+-- accounts JETSTREAM and STORE, static or single without. So a store account whose name this file
+-- does not know never turns a pair into a single connection.
 -- A gap can hide a context that registered and retired between reads: a head remains at least
 -- 72 hours after retirement, so a gap of that length cannot prove a candidate day non-native.
 -- The terminal read closes the interval after midnight; a last ordinary read cannot replace it.
@@ -61,10 +63,12 @@ raw_reads AS (
 checked_reads AS (
     SELECT *,
         coalesce(result = 'response'
+            AND coalesce(json_type(response, '$.config'), 'OBJECT') = 'OBJECT'
             AND coalesce(json_type(response, '$.config.name'), 'VARCHAR') = 'VARCHAR'
             AND coalesce(json_type(response, '$.cluster.leader'), 'VARCHAR') = 'VARCHAR'
             AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'
             AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'
+            AND coalesce(list_bool_and(list_transform(json_type(response, '$.state.subjects.*'), lambda t: t IN ('UBIGINT', 'BIGINT'))), true)
             AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT'), false) AS well_formed
     FROM raw_reads
 ),
@@ -80,7 +84,7 @@ answers AS (
         coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.STORE', '') IS NOT NULL, false)
             AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'STORE') AS paired,
         array_length(store_accounts) = 1 AND list_contains(store_accounts, store_account) AS single_store_reached,
-        coalesce(completed_at >= started_at AND list_contains(store_accounts, store_account)
+        coalesce(read_id <> '' AND completed_at >= started_at AND list_contains(store_accounts, store_account)
             AND (account IS DISTINCT FROM reader_accounts->>'$.JETSTREAM' OR store_account = 'JETSTREAM')
             AND (account IS DISTINCT FROM reader_accounts->>'$.STORE' OR store_account = 'STORE')
             AND CASE WHEN paired THEN mode = 'paired' ELSE mode IN ('static', 'single') END, false) AS valid_row

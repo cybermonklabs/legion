@@ -331,8 +331,6 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		if answers == 0 {
 			t.Fatalf("UNKNOWN: the server answered no read of the listener's durable by the listener with 10014; it answered %v", clients)
 		}
-		// The bind reads the missing durable once and its create reads it once more. What is left is
-		// the start's read, which refuses a wrong durable.
 		want := map[string]int{"Client.ConsumerInfoWithTime": 1, "refusalReads.AddConsumer": 1, "durableInfo": answers - 2}
 		got := map[string]int{}
 		for caller := range want {

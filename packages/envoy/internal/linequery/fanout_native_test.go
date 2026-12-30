@@ -162,10 +162,13 @@ var (
 	nativeLastOrdinary      = control{"use the last ordinary read instead of the terminal head", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}
 	nativeUncheckedNotFound = control{"read stream-not-found without the type check of each field", []edit{{"coalesce(well_formed AND try_cast(", "coalesce(result = 'response' AND try_cast("}}}
 	nativeUntypedName       = control{"read an answer whose config.name is no string", []edit{{"\n            AND coalesce(json_type(response, '$.config.name'), 'VARCHAR') = 'VARCHAR'", ""}}}
+	nativeUntypedConfig     = control{"read an answer whose config is no object", []edit{{"\n            AND coalesce(json_type(response, '$.config'), 'OBJECT') = 'OBJECT'", ""}}}
 	nativeUntypedLeader     = control{"read an answer whose cluster.leader is no string", []edit{{"\n            AND coalesce(json_type(response, '$.cluster.leader'), 'VARCHAR') = 'VARCHAR'", ""}}}
 	nativeUntypedState      = control{"read an answer whose state is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state'), 'OBJECT') = 'OBJECT'", ""}}}
 	nativeStatelessSuccess  = control{"read a success with no state", []edit{{"\n            AND json_type(response, '$.state') IS NOT NULL", ""}}}
 	nativeUntypedSubjects   = control{"read an answer whose state.subjects is no object", []edit{{"\n            AND coalesce(json_type(response, '$.state.subjects'), 'OBJECT') = 'OBJECT'", ""}}}
+	nativeUntypedCount      = control{"read a subject's count that is no integer", []edit{{"\n            AND coalesce(list_bool_and(list_transform(json_type(response, '$.state.subjects.*'), lambda t: t IN ('UBIGINT', 'BIGINT'))), true)", ""}}}
+	nativeAnyReadID         = control{"read rows without a read_id as one observation", []edit{{"coalesce(read_id <> '' AND completed_at", "coalesce(completed_at"}}}
 	nativeUntypedErrCode    = control{"read an err_code that is no integer", []edit{{"\n            AND coalesce(json_type(response, '$.error.err_code'), 'UBIGINT') IN ('UBIGINT', 'BIGINT')", ""}}}
 
 	nativeMissing         = nativeRow("answer", "2026-12-03T12:00:00Z", json.RawMessage(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`))
@@ -269,9 +272,22 @@ func TestTheFanOutNumbersOfNativeDayUnreadableAnswerClasses(t *testing.T) {
 		{"decoded 10059 with a near-miss decimal err_code", malformed(nativeMissing, `{"error":{"code":404,"err_code":10059.0000000000001,"description":"stream not found"}}`), staysUnread, []control{nativeUntypedErrCode}},
 		{"decoded 10059 with an exponent err_code", malformed(nativeMissing, `{"error":{"code":404,"err_code":10059e0,"description":"stream not found"}}`), staysUnread, []control{nativeUntypedErrCode}},
 		{"decoded 10059 with a number config.name", malformed(nativeMissing, `{"config":{"name":5},"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), staysUnread, []control{nativeUntypedName}},
+		{"decoded 10059 with a string config", malformed(nativeMissing, `{"config":"malformed","error":{"code":404,"err_code":10059,"description":"stream not found"}}`), staysUnread, []control{nativeUntypedConfig}},
 		{"decoded 10059 with a string state", malformed(nativeMissing, `{"error":{"code":404,"err_code":10059,"description":"stream not found"},"state":"malformed"}`), staysUnread, []control{nativeUncheckedNotFound, nativeUntypedState}},
 		{"timeout", []linequery.NativeRead{nativeUnread("timeout")}, staysUnread, nil},
 		{"refused", []linequery.NativeRead{nativeUnread("refused")}, staysUnread, nil},
 		{"malformed", []linequery.NativeRead{nativeUnread("malformed")}, staysUnread, nil},
+	})
+	stringCount := malformed(nativeOmittedSubjects, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":{"$KV.envoy_context_records.h.session.context":"1"}}}`)
+	jetstream, store := nativePairRow(natslayout.JetStreamAccount), nativePairRow(natslayout.StoreAccount)
+	noID := nativeAcrossGap([]linequery.NativeRead{jetstream, store})
+	for i := range noID.NativeReads {
+		if noID.NativeReads[i].Mode == "paired" {
+			noID.NativeReads[i].ReadID = ""
+		}
+	}
+	runCases(t, "native_day_flags.sql", []queryCase{
+		{name: "decoded success with a string count of a head between clean reads", in: nativeBetweenReads(stringCount), want: nativeClear, controls: []control{nativeUntypedCount}},
+		{name: "two half reads without a read_id across a gap", in: noID, want: nativeFlagged, controls: []control{nativeAnyReadID}},
 	})
 }

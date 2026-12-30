@@ -15,7 +15,8 @@
 //	  -f webhooks.sql
 //
 // The measurement runs each file unchanged, with the DuckDB release that bazel/tools/pins.yaml
-// pins. The tests run that release and fail without it.
+// pins. Under Bazel the tests run that release and fail without it. A direct go test runs the program
+// that DUCKDB names.
 //
 // Each input is JSON lines, one object a line. The read_json calls of a file name the top-level keys
 // that it reads, with their types; the file reads no other top-level key, and its text shows which
@@ -182,7 +183,8 @@
 //
 // One row for each request. In paired mode an observation has one row for each reader, also for one
 // that did not answer.
-//   - read_id: string, one id for the requests of one observation, unique across observations.
+//   - read_id: string, one id for the requests of one observation, unique across observations. A row
+//     without one is unread.
 //   - kind: string, ordinary or terminal.
 //   - day: string, the UTC day YYYY-MM-DD of a terminal read; empty for an ordinary one.
 //   - started_at, completed_at: strings, the request's start, rounded down to the microsecond, and
@@ -198,9 +200,9 @@
 //   - result: string, response where the API's JSON arrived, else no_responders, timeout, refused or
 //     malformed.
 //   - response: object, the API's own answer, unchanged; null where none was decoded. The query reads
-//     config.name and cluster.leader as strings, state and state.subjects as objects, and
-//     error.err_code as an integer, so 10059.0 is none, and takes an answer with another type as
-//     unread.
+//     config, state and state.subjects as objects, config.name and cluster.leader as strings, and
+//     error.err_code and each subject's count as integers, so 10059.0 is none, and takes an answer
+//     with another type as unread.
 //
 // The flags only remove days. A head that registers just after midnight can flag the day before, and
 // a retired head or its delete marker can flag later ones.
