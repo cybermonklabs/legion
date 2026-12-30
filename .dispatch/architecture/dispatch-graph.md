@@ -30,9 +30,9 @@ paths:
   - packages/envoy/internal/dispatch/model/graph_model.go
   - packages/envoy/internal/dispatch/api/apicode/graph_codes.go
   - packages/envoy/internal/dispatch/api/apicode/graph_conditions.go
-  - packages/envoy/dispatchwire/graph
-  - packages/envoy/dispatchwire/events/graph.go
   - packages/envoy/internal/dispatch/api/deps_graph.go
+  - packages/envoy/internal/dispatch/api/core/deps_graph.go
   - packages/envoy/internal/dispatch/api/server_questions_state.go
-  - packages/envoy/internal/dispatch/api/testserver_graph_test.go
+  - packages/envoy/internal/dispatch/api/core/server_questions_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_graph.go
 ---

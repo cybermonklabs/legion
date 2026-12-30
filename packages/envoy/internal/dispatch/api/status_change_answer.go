@@ -9,16 +9,17 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
+func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
 	s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) {
-	if contextAPIVersion(ctx) == apiV1 {
+func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) {
+	if core.ContextAPIVersion(ctx) == core.ApiV1 {
 		if issue != nil {
 			issue.IssueEligibility = model.IssueEligibility{}
 		}
@@ -28,7 +29,7 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 			}
 		}
 	}
-	if (issue == nil && len(changed) == 0) || !viewerHidesRows(ctx) {
+	if (issue == nil && len(changed) == 0) || !core.ViewerHidesRows(ctx) {
 		return
 	}
 	fields := make([]**string, 0, 2+3*len(changed))
@@ -45,39 +46,39 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 			lists = append(lists, &entry.Issue.UnmetBlockers)
 		}
 	}
-	projectIssueKeys(ctx, s.deps.Store.Pool, lists, fields...)
+	core.ProjectIssueKeys(ctx, s.Deps.Store.Pool, lists, fields...)
 }
 
 // It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
-func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
+func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
 	s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
-		changed = []statusChangeEntry{}
+		changed = []core.StatusChangeEntry{}
 	}
-	var conflict *parentStatusConflict
+	var conflict *core.ParentStatusConflict
 	if errors.As(err, &conflict) {
-		writeBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {
-			body := conflict.body(name)
-			return statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed}
+		core.WriteBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {
+			body := conflict.Body(name)
+			return core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed}
 		})
 		return
 	}
-	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
-	s.writeHandlerError(refused, r, err)
-	var body errorBody
-	if decodeErr := json.Unmarshal(refused.body.Bytes(), &body); decodeErr != nil {
+	refused := &core.ErrorAnswer{Outer: w, HeaderForAPI: http.Header{}, Status: http.StatusOK}
+	s.WriteHandlerError(refused, r, err)
+	var body core.ErrorBody
+	if decodeErr := json.Unmarshal(refused.Body.Bytes(), &body); decodeErr != nil {
 		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return
 	}
-	maps.Copy(w.Header(), refused.header)
-	writeBody(w, r, refused.code, refused.callStatus, func(name string) any {
-		return statusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
+	maps.Copy(w.Header(), refused.HeaderForAPI)
+	core.WriteBody(w, r, refused.Code, refused.CallStatus, func(name string) any {
+		return core.StatusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
 	})
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
+	var point core.StatusChangeRecovery
 	if recovery != nil {
 		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
 			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
