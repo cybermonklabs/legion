@@ -1,0 +1,133 @@
+import { beforeAll, expect, test } from "bun:test";
+import { screen, within } from "@testing-library/react";
+
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import type { Ask, AskRead, Comment } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskCard, type AskCardHead } from "./AskCard";
+import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+installAskCardApiMocks();
+
+const HEAD: AskCardHead = {
+  issue: { status: "in_progress", title: "Release train" },
+  priority: { priority: null, priority_from: null, resolved_priority: null },
+};
+
+const FOLLOWED = [{ session_id: "0123456789abcdef", since: "2026-09-14T10:00:00Z" }];
+
+function followedThread(ask: Ask): AskRead {
+  return { ...thread(ask), followers: FOLLOWED };
+}
+
+const withdrawn = answeredAsk({
+  answer: null,
+  resolution: {
+    actor: { id: "session-1", kind: "session" },
+    at: "2026-10-08T03:00:00Z",
+    kind: "withdrawn",
+    reason: "Settled elsewhere.",
+  },
+  state: "resolved",
+});
+
+function reply(id: string, createdAt: string): Comment {
+  return {
+    anchor: null,
+    ask_id: "ask-1",
+    author: { id: "session-1", kind: "session" },
+    body: `Reply ${id}`,
+    created_at: createdAt,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...commentDeliveryFields(),
+  };
+}
+
+for (const [state, ask] of [
+  ["open", answeredAsk({ answer: null, state: "open" })],
+  ["answered", answeredAsk()],
+  ["withdrawn", withdrawn],
+] as const) {
+  test(`a framed card's ${state} ask marks each unread reply as the comment and agent threads do`, async () => {
+    const read = {
+      ...thread(ask),
+      replies: [reply("reply-1", "2026-10-08T01:00:00Z"), reply("reply-2", "2026-10-08T02:00:00Z")],
+    };
+    const { view } = renderCard(
+      <AskCard ask={ask} head={HEAD} initialThread={read} unread={new Set(["reply-2"])} />
+    );
+    try {
+      const replyOf = async (id: string) => {
+        const words = await screen.findByText(`Reply ${id}`);
+        const drawn = words.closest<HTMLElement>("[data-reply]");
+        if (drawn === null) throw new Error(`${id} is drawn outside a reply`);
+        return drawn;
+      };
+      expect(within(await replyOf("reply-2")).getByRole("img", { name: "Unread" })).toBeTruthy();
+      expect(within(await replyOf("reply-1")).queryByRole("img", { name: "Unread" })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+for (const [state, ask] of [
+  ["answered", answeredAsk()],
+  ["withdrawn", withdrawn],
+] as const) {
+  test(`a framed card's ${state} ask draws Reaches on its reply box's control line`, async () => {
+    const { view } = renderCard(
+      <AskCard ask={ask} head={HEAD} initialThread={followedThread(ask)} />
+    );
+    try {
+      const reply = await screen.findByRole("textbox", { name: "Reply" });
+      const form = reply.closest("form");
+      if (form === null) throw new Error("the reply box stands in no form");
+      const reaches = await within(form).findByRole("button", { name: "Reaches 1" });
+      const line = reaches.closest<HTMLElement>("[data-ask-box-controls]");
+      if (line === null) throw new Error("Reaches stands on no control line");
+      expect(within(line).getByRole("button", { name: /^Reply$/ })).toBeTruthy();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a framed card's Change answer draws Reaches on the line of Save answer and Cancel", async () => {
+  const ask = answeredAsk();
+  const { view } = renderCard(
+    <AskCard ask={ask} head={HEAD} initialThread={followedThread(ask)} mode="change" />
+  );
+  try {
+    const save = await screen.findByRole("button", { name: "Save answer" });
+    const line = save.closest<HTMLElement>("[data-ask-box-controls]");
+    if (line === null) throw new Error("Save answer stands on no control line");
+    expect(await within(line).findByRole("button", { name: "Reaches 1" })).toBeTruthy();
+    expect(within(line).getByRole("button", { name: "Cancel" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an unframed card's answered ask keeps main's reply box, with no Reaches beside it", async () => {
+  const ask = answeredAsk();
+  const { view } = renderCard(<AskCard ask={ask} initialThread={followedThread(ask)} />);
+  try {
+    await screen.findByRole("textbox", { name: "Reply" });
+    expect(screen.queryByRole("button", { name: /^Reaches/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});

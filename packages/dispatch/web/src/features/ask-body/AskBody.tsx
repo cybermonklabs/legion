@@ -55,7 +55,7 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
-import { AskRecipients } from "../inbox/AskRecipients";
+import { AskReaches } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
 import { clarificationFailure } from "../inbox/answer-failure";
@@ -555,10 +555,14 @@ export function AskBody({
         </RefusableButton>
       </fieldset>
     ) : changing ? (
-      <div className="flex gap-2">
+      <div
+        className={framed ? "flex flex-wrap items-center gap-x-2 gap-y-3" : "flex gap-2"}
+        data-ask-box-controls={framed ? "" : undefined}
+      >
+        {framed ? <AskReaches ask={displayedAsk} thread={threadQuery.data} /> : null}
         <RefusableButton
           busy={answerBusy}
-          className="min-h-11"
+          className={framed ? "ml-auto min-h-11" : "min-h-11"}
           held={refusing}
           onRefusedPress={refusedPress.answer}
           refusal={answerRefusal}
@@ -594,16 +598,7 @@ export function AskBody({
         }
         data-ask-box-controls=""
       >
-        <AskRecipients
-          askId={displayedAsk.id}
-          claimant={threadQuery.data?.claimant ?? null}
-          disclosure
-          followers={threadQuery.data?.followers ?? []}
-          owner={displayedAsk}
-          route={threadQuery.data?.route ?? null}
-          routeHolder={threadQuery.data?.route_holder ?? null}
-          routeStatus={threadQuery.data?.route_status ?? null}
-        />
+        <AskReaches ask={displayedAsk} thread={threadQuery.data} />
         {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
           // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button

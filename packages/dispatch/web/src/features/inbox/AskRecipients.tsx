@@ -4,7 +4,7 @@ import { type ReactNode, useContext, useState } from "react";
 
 import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
-import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
+import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -171,6 +171,27 @@ type Confirming = { askId: string; sessionId: string } & (
   | { kind: "follower" }
   | { kind: "subscriber"; subscription: OwnerSubscription }
 );
+
+export function AskReaches({
+  ask,
+  thread,
+}: {
+  ask: AskOwner & Pick<Ask, "id">;
+  thread: AskRead | undefined;
+}): ReactNode {
+  return (
+    <AskRecipients
+      askId={ask.id}
+      claimant={thread?.claimant ?? null}
+      disclosure
+      followers={thread?.followers ?? []}
+      owner={ask}
+      route={thread?.route ?? null}
+      routeHolder={thread?.route_holder ?? null}
+      routeStatus={thread?.route_status ?? null}
+    />
+  );
+}
 
 export function AskRecipients({
   askId,
