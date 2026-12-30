@@ -36,7 +36,7 @@ func TestAHostsListenerReadsTheStreamAndMakesNone(t *testing.T) {
 	}
 
 	t.Setenv(bus.NkeySeedEnvVar, ownerSeed)
-	shared, err := connectListenerBus(config.Service{NATSURLs: []string{uri}}, nil, "hub-a", newNATSStart(hostStartWait))
+	shared, err := connectListenerBus(config.Service{MachineID: "host-stream-owner", NATSURLs: []string{uri}}, nil, "hub-a", newNATSStart(hostStartWait))
 	if err != nil {
 		t.Fatalf("connect the listener that owns the stream: %v", err)
 	}
