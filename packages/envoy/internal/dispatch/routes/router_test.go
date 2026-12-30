@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -1973,44 +1974,85 @@ func requirePagePolicy(t *testing.T, what, host, scripts, frame string, fallback
 			seen[name] = true
 		}
 	}
-	require := func(policy, name string, sources ...string) {
+	expectedScriptCode := strings.Fields(scripts)
+	scriptResources := func(policy string) []string {
 		t.Helper()
-		want := append([]string{name}, sources...)
-		got := strings.Fields(policyDirective(policy, name))
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: policy directive %q, want %q", what, got, want)
+		actual := policySources(policy, "script-src")
+		for _, code := range expectedScriptCode {
+			if !slices.Contains(actual, code) {
+				t.Errorf("%s: script policy does not authorize %q", what, code)
+			}
 		}
+		return slices.DeleteFunc(actual, func(source string) bool {
+			return slices.Contains(expectedScriptCode, source)
+		})
 	}
-
-	script := strings.Fields(scripts)
 	if fallback {
-		require(policies[0], "script-src", append(slices.Clone(script), "'self'", "'self'")...)
-		require(policies[0], "worker-src", "'self'", "'self'")
-		require(policies[1], "script-src", append(script, fallbackAssetSources("/assets/", "/push-label.js")...)...)
-		require(policies[1], "worker-src", fallbackAssetSources("/assets/", "/sw.js")...)
-		if media := policyDirective(policies[1], "media-src"); media != "" {
-			t.Errorf("%s: fallback script and worker policy also limits media: %q", what, media)
+		ordinary := policySources(policies[0], "default-src")
+		scripts := slices.Compact(scriptResources(policies[0]))
+		workers := slices.Compact(policySources(policies[0], "worker-src"))
+		if len(ordinary) == 0 || !slices.Equal(scripts, ordinary) || !slices.Equal(workers, ordinary) {
+			t.Errorf("%s: the first fallback policy must restrict scripts and workers to the document's default sources, got scripts %q, workers %q, default %q", what, scripts, workers, ordinary)
+		}
+		requireResourcePaths(t, what, "script-src", scriptResources(policies[1]), "", "/assets/", "/push-label.js")
+		requireResourcePaths(t, what, "worker-src", policySources(policies[1], "worker-src"), "", "/assets/", "/sw.js")
+		for _, directive := range []string{"media-src", "default-src"} {
+			if media := policyDirective(policies[1], directive); media != "" {
+				t.Errorf("%s: fallback script and worker policy also limits media through %q", what, media)
+			}
 		}
 	} else {
-		require(policies[0], "script-src", append(script, host+"/assets/", host+"/push-label.js")...)
-		require(policies[0], "worker-src", host+"/assets/", host+"/sw.js")
+		requireResourcePaths(t, what, "script-src", scriptResources(policies[0]), host, "/assets/", "/push-label.js")
+		requireResourcePaths(t, what, "worker-src", policySources(policies[0], "worker-src"), host, "/assets/", "/sw.js")
 	}
 	if got := policyDirective(policies[0], "frame-ancestors"); got != frame {
 		t.Errorf("%s: frame policy is %q, want %q", what, got, frame)
 	}
-	requireMediaSources(t, what, policies[0])
 }
 
-func fallbackAssetSources(paths ...string) []string {
-	var sources []string
-	for _, path := range paths {
-		sources = append(sources, "http://*:*"+path, "https://*:*"+path)
+func requireResourcePaths(t *testing.T, what, directive string, sources []string, host string, paths ...string) {
+	t.Helper()
+	type resource struct{ protocol, path string }
+	seen := make(map[resource]bool)
+	for _, source := range sources {
+		protocol, address, explicit := strings.Cut(source, "://")
+		if !explicit {
+			protocol, address = "", source
+		}
+		authority, path, hasPath := strings.Cut(address, "/")
+		path = "/" + path
+		matchesHost := !explicit && authority == host
+		if host == "" {
+			name, port, err := net.SplitHostPort(authority)
+			matchesHost = err == nil && name == "*" && port == "*" && (protocol == "http" || protocol == "https")
+		}
+		key := resource{protocol, path}
+		if !matchesHost || !hasPath || !slices.Contains(paths, path) || seen[key] {
+			t.Errorf("%s: unexpected resource in %s: %q", what, directive, source)
+			continue
+		}
+		seen[key] = true
 	}
-	return sources
+	protocols := []string{""}
+	if host == "" {
+		protocols = []string{"http", "https"}
+	}
+	for _, protocol := range protocols {
+		for _, path := range paths {
+			if !seen[resource{protocol, path}] {
+				t.Errorf("%s: %s lacks the resource at %q for protocol %q", what, directive, path, protocol)
+			}
+		}
+	}
+}
+
+func policySources(policy, name string) []string {
+	return strings.Fields(strings.TrimPrefix(policyDirective(policy, name), name))
 }
 
 func policyDirective(policy, name string) string {
-	for directive := range strings.SplitSeq(policy, "; ") {
+	for text := range strings.SplitSeq(policy, ";") {
+		directive := strings.TrimSpace(text)
 		if directive == name || strings.HasPrefix(directive, name+" ") {
 			return directive
 		}

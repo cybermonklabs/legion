@@ -56,8 +56,12 @@ func TestTheGitHubLinkRelayPageServesItsScriptToABrowserThatSendsNoCredential(t 
 			}
 			onward := httptest.NewRecorder()
 			handler.ServeHTTP(onward, start)
-			if onward.Code != http.StatusOK || !strings.Contains(onward.Body.String(), `<meta http-equiv="refresh"`) {
-				t.Fatalf("the link start's onward page: %d %s, want 200 and a page that continues to GitHub", onward.Code, onward.Body.String())
+			location := onwardDestination(t, onward)
+			if location.Scheme+"://"+location.Host != linkSettings.WebOrigin || location.Path != "/login/oauth/authorize" {
+				t.Fatalf("the link start sent the browser to %q, want the configured GitHub authorization page", location)
+			}
+			if strings.Contains(onward.Body.String(), "<script") {
+				t.Fatal("the onward page contains a script")
 			}
 			requirePagePolicy(t, "the onward page without an inline script", address.host, "", framedByNoSite.policy, address.fallback, onward.Header())
 		})

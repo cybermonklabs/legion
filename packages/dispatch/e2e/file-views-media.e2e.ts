@@ -539,7 +539,8 @@ for (const number of [1, 2]) {
           bucket === undefined ||
           !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)))
     ) {
-      throw new Error("the media access test requires a disposable loopback harness");
+      test.skip(true, "session revocation requires a harness-owned database and local file store");
+      return;
     }
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Synthetic session revocation" });

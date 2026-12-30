@@ -3,12 +3,15 @@ package routes
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
-	"strings"
 	"testing"
 )
+
+var videoSource = regexp.MustCompile(`<video src="([^"]+)"`)
 
 func TestThePagePolicyLetsMediaPlayFromBlob(t *testing.T) {
 	t.Parallel()
@@ -33,19 +36,27 @@ func TestThePagePolicyLetsMediaPlayFromBlob(t *testing.T) {
 			if len(policies) != 1 {
 				t.Fatalf("GET %s: want one enforced policy, got %q", path, policies)
 			}
-			requireMediaSources(t, path, policies[0])
+			source := videoSource.FindStringSubmatch(response.Body.String())
+			if len(source) != 2 {
+				t.Fatalf("GET %s: the served fixture has no video source", path)
+			}
+			request, err := url.Parse(source[1])
+			if err != nil || request.Scheme == "" {
+				t.Fatalf("GET %s: cannot parse the fixture's media URL %q: %v", path, source[1], err)
+			}
+			requireMediaSources(t, path, policies[0], request.Scheme+":")
 		})
 	}
 }
 
-func requireMediaSources(t *testing.T, what, policy string) {
+func requireMediaSources(t *testing.T, what, policy, scheme string) {
 	t.Helper()
-	inherited := strings.Fields(strings.TrimPrefix(policyDirective(policy, "default-src"), "default-src"))
+	inherited := policySources(policy, "default-src")
 	if len(inherited) == 0 {
 		t.Errorf("%s: the page lacks a default source policy", what)
 	}
-	media := strings.Fields(strings.TrimPrefix(policyDirective(policy, "media-src"), "media-src"))
-	index := slices.Index(media, "blob:")
+	media := policySources(policy, "media-src")
+	index := slices.Index(media, scheme)
 	if index < 0 {
 		t.Errorf("%s: media cannot play an object URL: %q", what, media)
 		return

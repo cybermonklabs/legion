@@ -255,6 +255,80 @@ async function expectWithheldMedia(page: Page): Promise<void> {
   }
 }
 
+// SLOW(>=2s): navigates an isolated control and the app, then probes both responses.
+test("the app refuses a new base, a same-origin object, and an off-origin form", async ({ page }) => {
+  const controlAddress = new URL("/csp-document-control", baseUrl).href;
+  const objectAddress = new URL("/csp-object-probe", baseUrl).href;
+  const form = new URL("/csp-form-probe", baseUrl);
+  form.hostname = "localhost";
+  const formAddress = form.href;
+  expect(form.origin).not.toBe(new URL(baseUrl).origin);
+
+  const objects: string[] = [];
+  const submissions: string[] = [];
+  const context = page.context();
+  await context.route(controlAddress, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Policy control</title>" })
+  );
+  await context.route(objectAddress, (route) => {
+    objects.push(route.request().method());
+    return route.fulfill({ contentType: "text/html", body: "<p>Synthetic object</p>" });
+  });
+  await context.route(formAddress, (route) => {
+    submissions.push(route.request().method());
+    return route.fulfill({ contentType: "text/html", body: "<p>Synthetic form answer</p>" });
+  });
+
+  const addCanaries = (target: Page) =>
+    target.evaluate(
+      ({ objectAddress, formAddress }) => {
+        const base = document.createElement("base");
+        base.href = formAddress;
+        document.head.append(base);
+        const object = document.createElement("object");
+        object.type = "text/html";
+        object.data = objectAddress;
+        document.body.append(object);
+        const form = document.createElement("form");
+        form.action = formAddress;
+        form.method = "post";
+        const submit = document.createElement("button");
+        submit.textContent = "Submit policy probe";
+        form.append(submit);
+        document.body.append(form);
+      },
+      { objectAddress, formAddress }
+    );
+
+  const control = await context.newPage();
+  try {
+    await control.goto(controlAddress);
+    await addCanaries(control);
+    expect(await control.evaluate(() => document.baseURI)).toBe(formAddress);
+    await expect.poll(() => objects).toEqual(["GET"]);
+    await control.getByRole("button", { name: "Submit policy probe" }).click();
+    await expect.poll(() => submissions).toEqual(["POST"]);
+  } finally {
+    await control.close();
+  }
+
+  await page.addInitScript(recordViolations);
+  await page.goto("/");
+  const originalBase = await page.evaluate(() => document.baseURI);
+  await addCanaries(page);
+  await page.getByRole("button", { name: "Submit policy probe" }).click();
+  await expect
+    .poll(async () =>
+      (await violationsOf(page))
+        .filter(({ disposition }) => disposition === "enforce")
+        .map(({ directive }) => directive)
+    )
+    .toEqual(expect.arrayContaining(["base-uri", "object-src", "form-action"]));
+  expect(await page.evaluate(() => document.baseURI)).toBe(originalBase);
+  expect(objects).toEqual(["GET"]);
+  expect(submissions).toEqual(["POST"]);
+});
+
 test.afterAll(() => {
   const stale = knownReports
     .filter((report) => visitedHere.has(report.route) && !matchedHere.has(knownKey(report)))
