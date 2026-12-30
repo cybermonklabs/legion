@@ -16,12 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -71,13 +73,13 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 			var proofs sync.Mutex
 			var launcherKey, sessionKey string
 			seenProofs := map[string]bool{}
-			verifier := proof.Verifier{
+			verifier := ciphertest.ProofVerifier{
 				Skew: time.Minute,
 				LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 					return launcherKey, id == "launcher-1" && launcherKey != "", nil
 				},
-				Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
-					return proof.Enrollment{Thumbprint: sessionKey}, id == "enrollment-1" && sessionKey != "", nil
+				Lookup: func(_ context.Context, id string) (ciphertest.ProofEnrollment, bool, error) {
+					return ciphertest.ProofEnrollment{Thumbprint: sessionKey}, id == "enrollment-1" && sessionKey != "", nil
 				},
 				Replay: func(_ context.Context, jti string, _ time.Time) (bool, error) {
 					fresh := !seenProofs[jti]
@@ -110,7 +112,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 						fmt.Fprint(w, `{"code":"ACCOUNT_NOT_LISTED","error":"wrong projected account"}`)
 						return
 					}
-					object, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+					object, err := ciphertest.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
 					if err != nil || object.Service() != comparisonTestService || len(object.Details) != 1 || object.Details[0].Identifier != "pod-uid" {
 						t.Errorf("login did not sign the configured service and pod UID: %v", err)
 					}
@@ -135,7 +137,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 					writeComparisonBrokerAnswer(t, w, map[string]any{"lease_expires_at": time.Now().Add(time.Hour)})
 				case "/v1/requests":
 					body := readComparisonBrokerBody(t, r)
-					object, err := record.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
+					object, err := ciphertest.VerifyRequestObject(body["request"], "http://"+r.Host, time.Minute, time.Now())
 					if err != nil || len(object.Details) != 1 || object.Details[0].Identifier != comparisonTestProfile ||
 						!slices.Equal(object.Details[0].Locations, []string{comparisonTestTarget}) || object.Thumbprint != sessionKey {
 						t.Errorf("grant request did not sign the configured profile and exact target: %v", err)
@@ -316,6 +318,118 @@ func TestGitHubComparisonReaderRefusesBothCredentialModes(t *testing.T) {
 	app, err := appContextFor(t, boot, routes.AppContextOptions{App: &auth.AppConfig{PEM: "unused"}})
 	if app != nil || err == nil || !strings.Contains(err.Error(), "DISPATCH_GITHUB_READ_BROKER_PROFILE") {
 		t.Fatalf("both credential modes: app built=%v, error=%v", app != nil, err)
+	}
+}
+
+func TestResultsReaderOnlyReconcileRetriesParkedGitHubAuthority(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	var externalCalls atomic.Int32
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		externalCalls.Add(1)
+		t.Errorf("authority replay sent an external request %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(external.Close)
+	boot := resolveWith(t, map[string]string{
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE":           comparisonTestProfile,
+		"DISPATCH_GITHUB_READ_REPOSITORY":               comparisonTestRepo,
+		"DISPATCH_GITHUB_READ_BROKER_SERVICE":           comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL":                    external.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":     writeFile(t, "projected-token", comparisonPodToken("example-reader")),
+		"DISPATCH_GITHUB_API_BASE":                      external.URL,
+		"DISPATCH_MERGE_WINDOW_REPOS":                   comparisonTestRepo,
+		"DISPATCH_MERGE_WINDOW_WORKER_URL":              external.URL,
+		"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": "EXAMPLE_CONTENTS_READ",
+	})
+	app, err := appContextFor(t, boot, routes.AppContextOptions{Store: database, Lifetime: ctx})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := startupState{appCtx: app, mergeWindow: boot.MergeWindowRepos}
+	if app.GitHub() != nil || app.APIDeps().ResultsGitHub == nil ||
+		state.deliveryGitHubReader() != app.APIDeps().ResultsGitHub {
+		t.Fatal("control: expected the configured merge window to give intake a results reader without an App client")
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token)
+			values ('https://issuer.example', 'octocat', 'connected', 42, 'octocat', 'gh1:fixture');
+		insert into github_reader_proofs
+			(issuer, subject, github_user_id, connection_generation, token_generation, repository, repository_generation, granted, validated_at)
+			select issuer, subject, github_user_id, connection_generation, token_generation, 'example/widgets', 0, true, clock_timestamp()
+			from github_connections;
+		insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, owed_since)
+			values ('keyless-revocation', 'notifications.github.authorization',
+				'{"kind":"github_app_authorization","action":"revoked","github_user_id":"42"}',
+				'github_app_authorization', 'revoked', now() - interval '35 days'),
+			('keyless-pull', 'notifications.github.example.widgets.pr.7',
+				'{"kind":"pr","action":"closed","repo":"example/widgets","number":"7","merged":"true"}',
+				'pr', 'closed', now() - interval '1 day');
+		alter table github_reader_proofs rename to github_reader_proofs_unavailable
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcile := delivery.NewReconcile(database.Pool, app.GitHub(), events.NewBroker(), delivery.NewAttributor()).
+		FirstPassAtStart().TickEvery(200 * time.Millisecond)
+	leases := storetest.Leases(t, database.Pool)
+	running, stop := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		reconcile.Run(running, leases)
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the delivery reconcile to stop", stopped)
+	}()
+	testwait.Eventually(t, "the keyless delivery reconcile to record a failed authority attempt", func() bool {
+		select {
+		case <-stopped:
+			t.Fatal("the delivery reconcile exited before attempting the parked revocation")
+		default:
+		}
+		var attempts int
+		var connection string
+		if err := database.Pool.QueryRow(ctx, `select attempts, (select state from github_connections where subject = 'octocat')
+			from delivery_owed_envelopes where delivery_guid = 'keyless-revocation'`).Scan(&attempts, &connection); err != nil {
+			t.Fatal(err)
+		}
+		if connection != "connected" {
+			t.Fatalf("an incomplete revocation changed the connection to %s", connection)
+		}
+		return attempts > 0
+	})
+	if _, err := database.Pool.Exec(ctx, `alter table github_reader_proofs_unavailable rename to github_reader_proofs`); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the delivery reconcile to discharge the revocation after PostgreSQL recovers", func() bool {
+		var owed bool
+		if err := database.Pool.QueryRow(ctx, `select exists(select 1 from delivery_owed_envelopes where delivery_guid = 'keyless-revocation')`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		return !owed
+	})
+	var connection string
+	var token, pullUntouched, fullPassRan bool
+	var proofs, effects int
+	if err := database.Pool.QueryRow(ctx, `select state, access_token is not null,
+		(select count(*) from github_reader_proofs where github_user_id = 42),
+		(select count(*) from applied_deliveries where delivery_id = 'keyless-revocation' and effect = 'github_authority'),
+		exists(select 1 from delivery_owed_envelopes where delivery_guid = 'keyless-pull' and attempts = 0),
+		exists(select 1 from duty_passes where lease = 'delivery-reconcile')
+		from github_connections where subject = 'octocat'`).Scan(&connection, &token, &proofs, &effects, &pullUntouched, &fullPassRan); err != nil {
+		t.Fatal(err)
+	}
+	if connection != "reconnect_required" || token || proofs != 0 || effects != 1 {
+		t.Errorf("revocation recovery left the connection %s with token=%t, %d proofs and %d effects", connection, token, proofs, effects)
+	}
+	if !pullUntouched || fullPassRan {
+		t.Errorf("keyless reconcile left PR debt untouched=%t and ran full reconcile=%t, want only authority debt replay", pullUntouched, fullPassRan)
+	}
+	if got := externalCalls.Load(); got != 0 {
+		t.Errorf("authority replay made %d external requests, want zero", got)
 	}
 }
 

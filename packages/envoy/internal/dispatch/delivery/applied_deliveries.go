@@ -24,6 +24,7 @@ const (
 	effectGitHubAuthority = "github_authority"
 	effectMergeWindow     = "merge_window"
 	effectPushHandOff     = "push_hand_off"
+	effectPushLostClose   = "push_lost_close"
 )
 
 func workflowEffect(effect string, kind DeliveryRunKind) string {

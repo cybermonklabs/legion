@@ -8,13 +8,17 @@
 // a type for it, and a shape that changes cannot quietly disagree with the handler that answers it.
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
-// with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both ignored aggregates and their committed
-// per-path/component entries; --check holds those entries to the emitter.
+// with no test hook (routes() of a server with the hooks off) and reflection over the Go types its
+// routes name are the whole input of the two public documents, in both builds. The testhooks build
+// renders a third, the test hooks' own (openapi_testhooks.go), which the production build holds
+// no line of.
+// `envoy-dispatch openapi` writes the ignored aggregates and their committed per-path/component
+// entries for the documents of its build; --check holds those entries to the emitter.
 package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,19 +35,24 @@ import (
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs,
-// from the repository root. Their committed entries live in the directories
-// with the same names without .json.
+// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs for /api/v1
+// and /api/v2, from the repository root. OpenAPITestHooksDocumentPath is the test hooks'
+// aggregate, which only the testhooks build renders (RenderOpenAPI). All three documents'
+// committed entries live in the directories with the same names without .json.
 const (
-	OpenAPIDocumentPath   = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
+	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 )
 
 const SchemaPrefix = "#/components/schemas/"
@@ -52,8 +61,8 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
-// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version,
-// aggregate output path, and bytes.
+// OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
+// describes (0 for the test hooks of both versions), its aggregate output path, and its bytes.
 type OpenAPIFile struct {
 	Version int
 	Path    string
@@ -61,17 +70,18 @@ type OpenAPIFile struct {
 }
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
-// each of every route that version mounts with its test hooks in, two spaces to the level and a
-// newline at its end. Two runs on one tree write identical bytes: every map it walks is sorted
-// and every list it writes is the table's own order. Both are rendered in one call because the
-// emitter's own tables serve both, and a row of them is stale only
-// when neither document reads it.
+// each of every route that version mounts with no test hook, and after them, in the testhooks
+// build alone, the test hooks' own document (renderOpenAPIHooks), each two spaces to the level and
+// a newline at its end. So the two public documents are the same bytes in both builds. Two runs on
+// one tree write identical bytes: every map it walks is sorted and every list it writes is the
+// table's own order. The public documents are rendered in one call because the emitter's own
+// tables serve both, and a row of them is stale only when neither document reads it.
 func RenderOpenAPI() ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments()
 	if err != nil {
 		return nil, err
 	}
-	files := make([]OpenAPIFile, 0, len(documents))
+	files := make([]OpenAPIFile, 0, len(documents)+1)
 	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
 		rendered, err := encodeOpenAPISpec(version, documents[version].spec)
 		if err != nil {
@@ -79,18 +89,30 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
 	}
-	return files, nil
+	hooks, err := renderOpenAPIHooks()
+	if err != nil {
+		return nil, err
+	}
+	return append(files, hooks...), nil
 }
 
-func encodeOpenAPISpec(version core.ApiVersion, spec *openapi31.Spec) ([]byte, error) {
+func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
 	var rendered bytes.Buffer
 	encoder := json.NewEncoder(&rendered)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(spec); err != nil {
-		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+		return nil, err
 	}
 	return rendered.Bytes(), nil
+}
+
+func encodeOpenAPISpec(version core.ApiVersion, spec *openapi31.Spec) ([]byte, error) {
+	rendered, err := encodeOpenAPI(spec)
+	if err != nil {
+		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+	}
+	return rendered, nil
 }
 
 func openAPIDocumentPathOf(version core.ApiVersion) string {
@@ -233,6 +255,7 @@ func openAPIRequestBodyTypes(routes []core.ApiRoute) (map[reflect.Type]bool, []r
 
 	}
 	openAPIReach(reflect.TypeFor[core.ErrorBody](), response, nil)
+	openAPIReach(reflect.TypeFor[dispatchwire.Problem](), response, nil)
 
 	var bothDirections []reflect.Type
 	for _, body := range bodies {
@@ -302,7 +325,7 @@ func openAPIYieldObjectFields(t reflect.Type, yield func(rawFieldKeyOf, reflect.
 			continue
 		}
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" {
+		if name == "-" || field.Tag.Get("jsonschema") == "-" {
 			continue
 		}
 		if field.Anonymous && name == "" {
@@ -335,6 +358,9 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 }
 
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
+	if p.Field.Tag.Get("jsonschema") == "-" {
+		return jsonschema.ErrSkipProperty
+	}
 	if !p.Processed {
 		if e.version == core.ApiV1 && openAPIIssueEligibility(openAPIStructOf(p.ParentSchema.ReflectType), p.Field) {
 			return jsonschema.ErrSkipProperty
@@ -425,7 +451,10 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	for goType.Kind() == reflect.Pointer {
 		goType = goType.Elem()
 	}
-	if goType.Kind() != reflect.Struct || e.requestBodies[goType] || openAPIMarshalsItself(goType) {
+	if goType.Kind() != reflect.Struct || e.requestBodies[goType] {
+		return false, nil
+	}
+	if openAPIMarshalsItself(goType) && goType != reflect.TypeFor[legion.Admission]() {
 		return false, nil
 	}
 	closed := false
@@ -671,13 +700,13 @@ func openAPIIndirect(t reflect.Type) reflect.Type {
 	return t
 }
 
-func (e *openAPIEmitter) operation(route core.ApiRoute, hook bool) (*openapi31.Operation, error) {
+func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, error) {
 	name := route.Method + " " + route.Pattern
 	shape := route.ShapeForAPI()
 	operation := &openapi31.Operation{}
 	operation.WithID(OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
-	facts := routeFactsOf(route, hook)
+	facts := routeFactsOf(route)
 	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
 
 	parameters, err := e.parameters(route, shape)
@@ -713,7 +742,6 @@ type RouteFacts struct {
 	Method            string
 	V2                bool
 	Decoded           bool
-	TestHook          bool
 	ApproveStates     []string
 	List              *core.RouteIndexList
 	Offset            bool
@@ -726,6 +754,7 @@ type RouteFacts struct {
 	Tagged            bool
 	ReportsRecipients bool
 	AmbiguousID       bool
+	Problem           bool
 }
 
 func Extensions(p core.Policy, facts RouteFacts) map[string]any {
@@ -738,9 +767,6 @@ func Extensions(p core.Policy, facts RouteFacts) map[string]any {
 	}
 	if alternative := callerRuleAlternative(p.Caller); alternative != core.NoScopeRule {
 		extensions["x-oauth-alternative"] = alternative.String()
-	}
-	if facts.TestHook {
-		extensions["x-test-hook"] = true
 	}
 	if facts.V2 && facts.Decoded {
 		maps.Copy(extensions, v2Extensions(p, facts))
@@ -803,10 +829,16 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
-	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
-	for _, refusal := range p.Refusals {
-		codes = append(codes, refusal.Code)
+	named := map[string]any{}
+	for _, code := range operationCodes(p, facts) {
+		named[code.Name()] = CodeStatus(code)
 	}
+	return named
+}
+
+func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
+	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
+		routeOwnRefusalCodes(p, facts)...)
 	if !p.CallerIntrospection {
 		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
@@ -835,9 +867,6 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
 	gated := len(callerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0
-	if !core.CallerKindFactsOf(p.Caller.Kind).NoCredential || gated {
-		codes = append(codes, CallerCodes()...)
-	}
 	if facts.List != nil {
 		codes = append(codes, apicode.InvalidLimit)
 	}
@@ -886,6 +915,9 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)
 		}
+		if !callerRuleRaisesFence(p.Caller) {
+			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
+		}
 	}
 	if facts.AddressesSessions {
 		codes = append(codes, apicode.SessionScope)
@@ -913,17 +945,16 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	if facts.BodyNamesWriter || facts.ActsAsPerson {
-		codes = append(codes, apicode.ActorSessionMismatch)
+	if facts.Problem {
+		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
+		if core.CallerKindFactsOf(p.Caller.Kind).NoCredential {
+			codes = append(codes, apicode.Unauthorized)
+		}
+		if p.RefusesCut && !p.CallerIntrospection {
+			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
 	}
-	if facts.BodyNamesWriter && !facts.ActsAsPerson {
-		codes = append(codes, apicode.ActorKind)
-	}
-	named := map[string]any{}
-	for _, code := range codes {
-		named[code.Name()] = CodeStatus(code)
-	}
-	return named
+	return codes
 }
 
 func mountedPolicy(route core.ApiRoute) core.Policy {
@@ -932,14 +963,15 @@ func mountedPolicy(route core.ApiRoute) core.Policy {
 	return policy
 }
 
-func routeFactsOf(route core.ApiRoute, hook bool) RouteFacts {
+func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
-		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), TestHook: hook,
+		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
 		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
+		Problem: route.RefusalFormForAPI() == apirefusal.V2Problem,
 	}
 	if query, err := core.CompileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")
@@ -965,21 +997,21 @@ func CodeStatus(code apicode.Code) any {
 	return code.Status()
 }
 
-func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
-	codes := map[string]any{}
-	for _, code := range apicode.All() {
+func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec, codes []apicode.Code) {
+	listed := map[string]any{}
+	for _, code := range codes {
 		if !code.InV2() {
 			continue
 		}
 		status := CodeStatus(code)
-		if listed, named := codes[code.Name()]; named && listed != status {
-			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), listed, status)
+		if held, named := listed[code.Name()]; named && held != status {
+			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), held, status)
 		}
-		codes[code.Name()] = status
+		listed[code.Name()] = status
 	}
 	spec.WithMapOfAnythingItem("components", map[string]any{
 		"schemas":         spec.ComponentsEns().Schemas,
-		"x-refusal-codes": codes,
+		"x-refusal-codes": listed,
 	})
 	spec.Components = nil
 }
@@ -1441,6 +1473,8 @@ type ResponseEntry struct {
 	Description  string
 	ContentTypes []string
 	Headers      map[string]string
+	MediaType    string
+	Problem      map[string]any
 }
 
 const DefaultRefusalDescription = "A refusal: its code and its message, which every refusal this route does " +
@@ -1507,28 +1541,80 @@ func (e *openAPIEmitter) responses(route core.ApiRoute, shape core.RouteShape, f
 	if err != nil {
 		return nil, err
 	}
-	stepped := facts.V2 && facts.Keyed
-	if stepped {
-		if plain, err = e.invocationSteppedRefusal(plain); err != nil {
+
+	set := answerSetOf(shape)
+	keptRefusals := map[int][]map[string]any{}
+	if facts.Problem {
+		set.Refusals = nil
+		for _, refusal := range shape.Refusals {
+			if refusal.Status >= http.StatusBadRequest {
+				set.Refusals = append(set.Refusals, refusal)
+				continue
+			}
+			schema, err := e.schema(refusal.Body)
+			if err != nil {
+				return nil, err
+			}
+			keptRefusals[refusal.Status] = append(keptRefusals[refusal.Status], schema)
+		}
+	}
+	var problem map[string]any
+	if e.version == core.ApiV2 {
+		var problemBody dispatchwire.Problem
+		if problem, err = e.schema(problemBody); err != nil {
 			return nil, err
 		}
 	}
+	stepped := facts.V2 && facts.Keyed
+	if stepped && !facts.Problem {
+		if plain, err = e.invocationSteppedRefusal(plain, apirefusal.V2); err != nil {
+			return nil, err
+		}
+	}
+
 	responses := &openapi31.Responses{}
-	for _, entry := range ResponseSet(answerSetOf(shape), facts) {
-		response, err := e.response(entry, plain, stepped && entry.Status >= http.StatusBadRequest)
+	for _, entry := range ResponseSet(set, facts) {
+		switch {
+		case facts.Problem && entry.Status >= http.StatusBadRequest:
+			entry.MediaType = apirefusal.ProblemContentType
+		case facts.Problem && entry.Status/100 == 2 && entry.Status != http.StatusNoContent && facts.Keyed:
+			if entry.Problem, err = e.keptRefusalProblem(keptRefusals[entry.Status], problem); err != nil {
+				return nil, fmt.Errorf("%s %s's %d: %w", route.Method, route.Pattern, entry.Status, err)
+			}
+			delete(keptRefusals, entry.Status)
+		}
+		response, err := e.response(entry, plain, problem, stepped && entry.Status >= http.StatusBadRequest)
 		if err != nil {
 			return nil, err
 		}
 		responses.WithMapOfResponseOrReferenceValuesItem(
 			fmt.Sprintf("%d", entry.Status), openapi31.ResponseOrReference{Response: response})
 	}
+	if len(keptRefusals) > 0 {
+		return nil, fmt.Errorf("%s %s declares a refusal at %d, a status below 400 at which only the ANSWER_NOT_KEPT of a keyed write in the problem form is a refusal",
+			route.Method, route.Pattern, slices.Sorted(maps.Keys(keptRefusals))[0])
+	}
+	refusal := map[string]openapi31.MediaType{"application/json": {Schema: plain}}
+	description := DefaultRefusalDescription
+	if facts.Problem {
+		defaultProblem := problem
+		if stepped {
+			if defaultProblem, err = e.invocationSteppedRefusal(problem, apirefusal.V2Problem); err != nil {
+				return nil, err
+			}
+		}
+		refusal = map[string]openapi31.MediaType{apirefusal.ProblemContentType: {Schema: defaultProblem}}
+		description = "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does " +
+			"not give a richer body writes (writeError)."
+	}
 	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
-		Content: map[string]openapi31.MediaType{"application/json": {Schema: plain}},
-	}).WithDescription(DefaultRefusalDescription)})
+		Headers: openAPIAnswerHeaders(),
+		Content: refusal,
+	}).WithDescription(description)})
 	return responses, nil
 }
 
-func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any, stepped bool) (*openapi31.Response, error) {
+func (e *openAPIEmitter) response(entry ResponseEntry, plain, problem map[string]any, stepped bool) (*openapi31.Response, error) {
 	bodies := make([]map[string]any, 0, len(entry.Bodies))
 	for index, body := range entry.Bodies {
 		schema, err := e.advisedAnswer(body.Body, body.Advice, body.OtherAdvice)
@@ -1543,18 +1629,46 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any, ste
 				return nil, err
 			}
 		}
-		if stepped {
-			if schema, err = e.invocationSteppedRefusal(schema); err != nil {
+		if stepped && entry.MediaType != apirefusal.ProblemContentType {
+			if schema, err = e.invocationSteppedRefusal(schema, apirefusal.V2); err != nil {
 				return nil, err
 			}
 		}
 		bodies = append(bodies, schema)
 	}
+	if entry.MediaType == apirefusal.ProblemContentType {
+		for index, body := range bodies {
+			schema, err := e.problemSchema(body, problem)
+			if err != nil {
+				return nil, err
+			}
+			if stepped {
+				if schema, err = e.invocationSteppedRefusal(schema, apirefusal.V2Problem); err != nil {
+					return nil, err
+				}
+			}
+			bodies[index] = schema
+		}
+		plain = problem
+		if stepped {
+			var err error
+			if plain, err = e.invocationSteppedRefusal(problem, apirefusal.V2Problem); err != nil {
+				return nil, err
+			}
+		}
+	}
 	object, err := StatusResponse(entry, bodies, plain)
 	if err != nil {
 		return nil, err
 	}
-	return openAPIResponse(object)
+	response, err := openAPIResponse(object)
+	if err != nil {
+		return nil, err
+	}
+	headers := openAPIAnswerHeaders()
+	maps.Copy(headers, response.Headers)
+	response.Headers = headers
+	return response, nil
 }
 
 // StatusResponse is the response object of one status as JSON, from its entry, the schema of
@@ -1603,9 +1717,10 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 	}
 	response := map[string]any{"description": description}
 	content := map[string]any{}
+	mediaType := cmp.Or(entry.MediaType, "application/json")
 	switch {
 	case len(schemas) == 1:
-		content["application/json"] = map[string]any{"schema": schemas[0]}
+		content[mediaType] = map[string]any{"schema": schemas[0]}
 	case len(schemas) > 1:
 		shapes := make([]any, 0, len(schemas))
 		for _, schema := range schemas {
@@ -1615,7 +1730,10 @@ func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[stri
 		if entry.Plain {
 			combinator = "anyOf"
 		}
-		content["application/json"] = map[string]any{"schema": map[string]any{combinator: shapes}}
+		content[mediaType] = map[string]any{"schema": map[string]any{combinator: shapes}}
+	}
+	if entry.Problem != nil {
+		content[apirefusal.ProblemContentType] = map[string]any{"schema": entry.Problem}
 	}
 	for _, contentType := range entry.ContentTypes {
 		if _, modelled := content[contentType]; modelled {
@@ -1690,6 +1808,14 @@ func AdviceSchema(advices []map[string]any) map[string]any {
 	return map[string]any{"anyOf": arms}
 }
 
+const openAPICallerHeaderText = "The identity and cut GET /api/v2/me answers for the request's credential, every " +
+	"member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved."
+
+func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
+	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
+	return map[string]openapi31.HeaderOrReference{callerHeader: {Header: header}}
+}
+
 func AdvisedV1(payload, advice map[string]any) map[string]any {
 	return map[string]any{"allOf": []any{
 		payload,
@@ -1730,17 +1856,17 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 	return map[string]any{"$ref": SchemaPrefix + name}, nil
 }
 
-func (e *openAPIEmitter) invocationSteppedRefusal(schema map[string]any) (map[string]any, error) {
+func (e *openAPIEmitter) invocationSteppedRefusal(schema map[string]any, form apirefusal.Form) (map[string]any, error) {
 	step, err := e.schema(invocations.Step{})
 	if err != nil {
 		return nil, err
 	}
-	return e.steppedSchema(schema, map[string]any{"type": "array", "items": step})
+	return e.steppedSchema(schema, apirefusal.InvocationStepsMember(form), map[string]any{"type": "array", "items": step})
 }
 
-func (e *openAPIEmitter) steppedSchema(schema, steps map[string]any) (map[string]any, error) {
+func (e *openAPIEmitter) steppedSchema(schema map[string]any, member string, steps map[string]any) (map[string]any, error) {
 	if reference, named := schema["$ref"].(string); named {
-		return e.steppedComponent(strings.TrimPrefix(reference, SchemaPrefix), steps)
+		return e.steppedComponent(strings.TrimPrefix(reference, SchemaPrefix), member, steps)
 	}
 	for _, union := range []string{"anyOf", "oneOf"} {
 		choices, held := schema[union].([]any)
@@ -1753,7 +1879,7 @@ func (e *openAPIEmitter) steppedSchema(schema, steps map[string]any) (map[string
 			if !isSchema {
 				return nil, fmt.Errorf("a refusal's %s has a branch that is no schema", union)
 			}
-			stepped, err := e.steppedSchema(branch, steps)
+			stepped, err := e.steppedSchema(branch, member, steps)
 			if err != nil {
 				return nil, err
 			}
@@ -1767,17 +1893,17 @@ func (e *openAPIEmitter) steppedSchema(schema, steps map[string]any) (map[string
 	if !isObject {
 		return nil, fmt.Errorf("a refusal of a keyed /api/v2 write is no object with room for its invocation steps: %v", schema)
 	}
-	if _, clash := own["steps"]; clash {
+	if _, clash := own[member]; clash {
 		return schema, nil
 	}
 	copied := maps.Clone(schema)
 	properties := maps.Clone(own)
-	properties["steps"] = steps
+	properties[member] = steps
 	copied["properties"] = properties
 	return copied, nil
 }
 
-func (e *openAPIEmitter) steppedComponent(name string, steps map[string]any) (map[string]any, error) {
+func (e *openAPIEmitter) steppedComponent(name, member string, steps map[string]any) (map[string]any, error) {
 	stepped := name + "WithInvocationSteps"
 	if owner, taken := e.schemaOwners[stepped]; taken {
 		return nil, fmt.Errorf("the refusal schema %s is a name %s already takes", stepped, GoTypeName(owner))
@@ -1792,7 +1918,7 @@ func (e *openAPIEmitter) steppedComponent(name string, steps map[string]any) (ma
 		if err := json.Unmarshal(encoded, &copied); err != nil {
 			return nil, fmt.Errorf("copy the schema %s: %w", name, err)
 		}
-		widened, err := e.steppedSchema(copied, steps)
+		widened, err := e.steppedSchema(copied, member, steps)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}

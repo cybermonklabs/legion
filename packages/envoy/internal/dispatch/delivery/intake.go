@@ -24,8 +24,6 @@
 // push marks it, so a hand-off the intake did not see commit is handed back as well, under the
 // head write's bound (errPushNotHandedOver). A push whose delivery was handed over before is not
 // handed over again (handlePushEnvelope).
-//
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -149,12 +147,11 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // without `refs/heads/`. The delivery package declares it rather than importing the importer, so
 // that it depends on no architecture package.
 //
-// Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, inside tx,
-// the transaction in which the intake also claims the push's delivery and writes its lost-close
-// check (handlePushEnvelope). It marks each source of the push for the importer's next pass in tx,
-// and writes through nothing but tx: the intake holds tx's connection while Pushed runs. It
-// answers start, which begins the import of the marked sources; a nil start begins nothing. The
-// intake runs start only once tx has committed, so no import starts for a hand-off that did not
+// Pushed runs on the push's key's goroutine (intakeKey) under the source hand-off's own deadline.
+// It marks each source for the importer's next pass and writes through nothing but tx, the
+// transaction that claims the hand-off. It answers start, which begins importing the marked
+// sources. A nil start begins nothing.
+// The intake runs start only once tx has committed, so no import starts for a hand-off that did not
 // commit, and a push the intake acknowledges is imported by the importer's pass even when the
 // process stops before start runs. The message holds one of the intake's in-flight slots
 // (intakeMaxAckPending) until its handler returns, so start returns without waiting for the
@@ -165,6 +162,8 @@ type PushImports interface {
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
+
+const pushSourceTimeout = 5 * time.Second
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
@@ -226,8 +225,9 @@ func (in *Intake) Run(ctx context.Context) {
 	in.records.running.Wait()
 }
 
-func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
-	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), envelopeReceivedAt(envelope))
+func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, err error) {
+	receivedAt := envelopeReceivedAt(envelope)
+	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), receivedAt)
 	raw := envelope.Payload
 	if raw == "" {
 		return false, in.applyWindow(ctx, envelope, nil, nil)
@@ -251,7 +251,8 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		err = in.handlePushEnvelope(ctx, payload)
+		source := withWebhookEvent(withReceivedAt(withDeliveryID(handling, envelope.SourceEventID), receivedAt), kind)
+		err = in.handlePushEnvelope(ctx, source, payload)
 	case "checks":
 		err = in.handleChecksEnvelope(ctx, payload)
 	case "review", "merge_group":
@@ -300,7 +301,9 @@ func (in *Intake) leftToReconcile(ctx context.Context, kind string, payload map[
 		raw, awaitingRedelivery, readErr := matchingOwedWorkflow(read, in.pool, guid, payload)
 		owed, err = raw != "" && !awaitingRedelivery, readErr
 	} else {
-		_, owed, err = owedSince(read, in.pool, guid)
+		var parked time.Time
+		parked, err = owedSince(read, in.pool, guid)
+		owed = !parked.IsZero()
 	}
 	if err != nil {
 		in.tuning.log.Warn("dispatch delivery: could not read whether the delivery was left to the reconcile; it is handled as new",
@@ -314,49 +317,51 @@ func (in *Intake) leftToReconcile(ctx context.Context, kind string, payload map[
 	return owed
 }
 
-// handlePushEnvelope hands a push of a branch over once per GitHub delivery, in one transaction it
-// begins through the intake's fence (beginWindowWrite), so a former holder of the durable writes
-// none of it: the claim of the delivery's effectPushHandOff, the lost-close check's write
-// (Attributor.LeaveClosedHeadsUnread) and the importer's mark of the branch's sources
-// (PushImports.Pushed). It starts the import Pushed answers only once that transaction has
-// committed, and returns only then, so deliver acknowledges a push only after its claim and its
-// marks are stored. A delivery whose claim a delivery before committed (a NATS replay from an
-// older position, or GitHub's redelivery) is logged and left: handing it over again would read
-// every source of the branch from GitHub again for no new commit. A failure of a write answers
-// errPushNotHandedOver with nothing committed and no import started, and deliver hands the
-// envelope back. A failure of the commit answers errPushNotHandedOver too and starts no import,
-// though PostgreSQL may have committed before its reply was lost. That case is safe: the
-// redelivery finds the claim stored and starts no import, and the importer's periodic pass takes
-// the source the commit marked due. Past the deliveries allowed (headWriteMaxDeliveries) deliver
-// acknowledges the push at ERROR, unclaimed and with nothing marked unless such a commit landed, a
-// limit. A push with no delivery id claims nothing and is handed over each time it comes.
+// handlePushEnvelope uses separate fenced transactions for the lost-close check and the source
+// hand-off. The lost-close write and its receipt commit before the hand-off, so a retry of a
+// refused hand-off leaves any head mark that already committed alone. A refused lost-close write
+// is logged, and a committed hand-off ends the delivery even if that write failed.
+// The source hand-off starts its own deadline under the live hold after the lost-close write.
+// The hand-off receipt also covers historical deliveries that committed both writes together.
+// A push with no delivery ID claims neither effect.
 //
 // A process that stops after the commit and before the import runs, and an import that fails,
 // leave the sources marked: the importer's five-minute pass reads a source whose mark no import
 // covered, and a replay of the delivery finds the claim and starts nothing. An import that records
 // a refusal of a source's notes clears the mark, as one that succeeds does, so the pass leaves
 // that source until its next push or a person's sync, a limit.
-func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
+func (in *Intake) handlePushEnvelope(head, source context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {
 		return nil
 	}
-	repo := payload["repo"]
+	repo, after, subject := payload["repo"], payload["after"], payload["head_subject"]
+	if commitid.Zero(after) || pushMergedNumber(subject) != 0 {
+		left, err := in.recordPushLostClose(head, repo, branch, after, subject)
+		switch {
+		case errors.Is(err, duty.ErrFenced):
+			return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
+		case err != nil:
+			in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "repo", repo, "branch", branch, "error", err)
+		case left > 0:
+			in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
+				"repo", repo, "branch", branch, "heads", left)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(source, pushSourceTimeout)
+	defer cancel()
 	tx, err := beginWindowWrite(ctx, in.pool)
 	if err != nil {
 		return fmt.Errorf("%w: begin its transaction: %w", errPushNotHandedOver, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer rollbackOnItsOwnContext(ctx, tx)
 	if claimed, err := claimEffect(ctx, tx, effectPushHandOff); err != nil {
 		return fmt.Errorf("%w: claim its delivery: %w", errPushNotHandedOver, err)
 	} else if !claimed {
 		in.tuning.log.Info("dispatch delivery: a push's delivery was applied before",
 			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "branch", branch)
 		return nil
-	}
-	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, tx, repo, branch, payload["after"], payload["head_subject"])
-	if err != nil {
-		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 	}
 	var start func()
 	if in.pushes != nil {
@@ -367,14 +372,29 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: commit its hand-off: %w", errPushNotHandedOver, err)
 	}
-	if left > 0 {
-		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
-			"repo", repo, "branch", branch, "heads", left)
-	}
 	if start != nil {
 		start()
 	}
 	return nil
+}
+
+func (in *Intake) recordPushLostClose(ctx context.Context, repo, branch, after, subject string) (int64, error) {
+	tx, err := beginWindowWrite(ctx, in.pool)
+	if err != nil {
+		return 0, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if handedOff, err := effectClaimed(ctx, tx, effectPushHandOff); err != nil || handedOff {
+		return 0, err
+	}
+	if claimed, err := claimEffect(ctx, tx, effectPushLostClose); err != nil || !claimed {
+		return 0, err
+	}
+	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, tx, repo, branch, after, subject)
+	if err != nil {
+		return 0, err
+	}
+	return left, tx.Commit(ctx)
 }
 
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
@@ -546,6 +566,7 @@ func consumerGenerationMetadata() map[string]string {
 
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
+	handling = githubrate.WithCaller(in.withDeliveryMetadata(handling, msg), IntakeCaller)
 	end := deliverAcknowledge
 	defer func() {
 		if handling.Err() != nil {
@@ -562,9 +583,8 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			d.acknowledge(msg, eventline.AckAck)
 		}
 	}()
-	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
+	ctx, cancel := in.clock.WithTimeout(handling, in.tuning.messageTimeout)
 	defer cancel()
-	ctx = in.withDeliveryMetadata(ctx, msg)
 
 	envelope := message.envelope
 	if envelope == nil {
@@ -579,7 +599,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		envelope = &decoded
 	}
-	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	handled, err := in.routeWithinHold(ctx, handling, in.settings.Load(), envelope)
 	if fencedOut(handling) {
 		return
 	}
@@ -656,7 +676,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"delivery_guid", envelope.SourceEventID)
 		return
 	case errors.Is(err, errGitHubAuthorityNotApplied):
-		if in.githubAuthorityHandBack(ctx, msg, envelope, err) {
+		if in.githubAuthorityHandBack(handling, msg, envelope, err) {
 			end = deliverHandBack
 		}
 		return
@@ -709,12 +729,12 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // githubAuthorityHandBack hands back a GitHub authority event whose transaction failed while the
 // envelope's age, the time since the stream stored it, is below envelopeParkAge (pastParkAge). The
 // first failed delivery at or past that age parks the envelope in delivery_owed_envelopes, where
-// the reconcile applies it through the same transaction (replayOwedDelivery), so a revocation still
+// the reconcile applies it through the same transaction (replayOwedAuthority), so a revocation still
 // takes effect once Postgres takes it, and has the envelope acknowledged, so the durable's ack
 // floor does not wait on it. An envelope it could not park is handed back again: acknowledging it
-// would lose the authority change it carries. An envelope whose row a delivery before wrote (its
-// acknowledgement did not reach the server) is acknowledged again, and neither logged at ERROR nor
-// counted a second time.
+// would lose the authority change it carries. A repeat park acknowledges the envelope without
+// another error log or count. If this attempt could not read the parked revocation's cutoff,
+// the intake hands it back so the next attempt can apply it.
 //
 // The age is the stream's, the same on every delivery of the envelope from any consumer, so a
 // take-over that creates the consumer again, which counts its deliveries from 1, does not hold the
@@ -723,25 +743,33 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // (store.GitHubAuthorityChange.ConnectionsWrittenBy).
 //
 // envelopeParkAge is when an envelope becomes parkable, not when it is parked. It is parked on the
-// first failed delivery at or past that age whose park write succeeds within the delivery's
-// budget. That delivery can start later than envelopeParkAge: it waits behind the other handlers
+// first failed delivery at or past that age whose park write succeeds within its own budget.
+// That delivery can start later than envelopeParkAge: it waits behind the other handlers
 // of its key (keyedRunner) before its budget starts, and the broker brings it headWriteRedeliverAfter
 // after the hand-back before it. An acknowledgement or a hand-back that does not reach the server
-// adds the consumer's AckWait before the next delivery, which finds the row and acknowledges the
-// envelope again. A park write that fails, because Postgres or delivery_owed_envelopes refuses it,
-// hands the envelope back as any delivery before the park age does, so the floor waits for as long
-// as the refusal lasts, since nothing parks an envelope outside Postgres. The age is the intake's
+// adds the consumer's AckWait before redelivery. If Postgres refuses the park write, the intake
+// hands the envelope back. The floor waits until a park commits or the event applies. The age is the intake's
 // clock less the NATS server's (or the listener's, for IssuedAt), so a skew between the two moves
 // the park by as much. A delivery whose age is unknown (pastParkAge) never parks, so it holds the
 // floor for good, logged at ERROR on each delivery.
 //
-// ctx is the delivery's own budget (messageTimeout), and the park is written within it. On a
-// delivery that can park, the authority transaction spends at most half of that budget
-// (Intake.applyGitHubAuthority, which asks the same pastParkAge), so the park keeps the other half
-// as far as ctx still has it; every delivery before it gives the transaction the whole budget. The
-// parked counter counts new rows in delivery_owed_envelopes, not acknowledgements.
+// ctx carries the intake hold and the stream metadata. The authority transaction gets the full
+// message budget and the park write gets its own deadline within that hold.
+// The parked counter counts new rows in delivery_owed_envelopes.
 func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, cause error) bool {
 	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	var cutoff *gitHubRevocationCutoffError
+	if errors.As(cause, &cutoff) {
+		settled, err := in.keepPendingGitHubRevocation(ctx, envelope, cutoff.userID)
+		if err != nil {
+			in.tuning.log.Error("dispatch delivery: could not retain the revocation while its cutoff is unreadable",
+				"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "error", err)
+			return true
+		}
+		if settled {
+			return false
+		}
+	}
 	age, parkable, err := in.pastParkAge(ctx, envelope)
 	if err != nil {
 		in.tuning.log.Error("dispatch delivery: neither the stream nor the envelope says when a GitHub authority envelope was received, so it cannot be parked; handing the envelope back",
@@ -759,14 +787,23 @@ func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, 
 		return true
 	}
 	fields, _ := readOwedPayload(envelope.Payload)
-	saved, err := saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, msg.Subject, envelope.Payload, cause.Error(), envelopeReceivedAt(envelope))
+	saved, settled, err := in.parkGitHubAuthority(ctx, envelope, msg.Subject, cause)
 	if err != nil {
 		in.tuning.log.Error("dispatch delivery: a GitHub authority delivery could not be parked past the cap; handing the envelope back, still holding an in-flight slot",
 			"subject", msg.Subject, "kind", fields.Kind, "delivery_guid", envelope.SourceEventID, "deliveries", delivered, "age", age,
 			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", cause, "park_error", err)
 		return true
 	}
+	if settled {
+		return false
+	}
 	if !saved {
+		if cutoff != nil {
+			in.tuning.log.Warn("dispatch delivery: handing back a revocation whose parked cutoff could not be read",
+				"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "delivery", delivered,
+				"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", cause)
+			return true
+		}
 		in.tuning.log.Info("dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again",
 			"subject", msg.Subject, "kind", fields.Kind, "delivery_guid", envelope.SourceEventID, "deliveries", delivered, "error", cause)
 		return false
@@ -791,14 +828,10 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 	return meta.NumDelivered, meta.NumDelivered >= allowed
 }
 
-// envelopeParkAge is the age of an envelope, the time since the stream stored it, from which a
-// delivery that fails stops handing the envelope back (pastParkAge): a GitHub authority envelope is
-// parked (githubAuthorityHandBack), and an envelope of the merge window that did not decode and
-// whose gap was not recorded is acknowledged (windowUndecodable). It is when an envelope becomes
-// parkable, not a bound on when it is parked: the first failed delivery at or past it parks. It is
-// the time the deliveries allowed take at the defaults, headWriteMaxDeliveries ×
-// (intakeMessageTimeout + headWriteRedeliverAfter), but counted from the stream, so it does not
-// start again with a consumer created again.
+// envelopeParkAge is the age from which an authority envelope whose transaction fails is eligible
+// for parking (githubAuthorityHandBack), counted from when the stream stored it.
+// At the defaults this is headWriteMaxDeliveries × (intakeMessageTimeout + headWriteRedeliverAfter).
+// The age survives recreation of the consumer.
 const envelopeParkAge = 35 * time.Minute
 
 var errEnvelopeAgeUnknown = errors.New("neither the message's metadata nor the envelope gives a time it was stored or received")
@@ -828,10 +861,8 @@ func knownTime(at time.Time) bool {
 	return at.After(time.Unix(0, 0))
 }
 
-// pastParkAge is the age of the message being handled, by the intake's clock (intakeTuning.clock),
-// and whether that age has reached envelopeParkAge. It is the one rule for whether a delivery that
-// fails stops handing its envelope back (githubAuthorityHandBack, windowUndecodable) and for
-// whether the authority transaction gets half the delivery's budget (Intake.applyGitHubAuthority).
+// pastParkAge gives the message's age by the intake clock (intakeTuning.clock) and whether that
+// age has reached envelopeParkAge.
 // The age counts from the time the stream stored the message (withStoredAt). Where ctx carries no
 // such time after the epoch (knownTime), because the delivery's metadata did not read, gave a
 // timestamp that is not a time, or the call comes from outside a delivery, it counts from the
@@ -1195,15 +1226,22 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
 // two pull requests of one read whose commits are of one head and base compare once.
+//
+// Its flights are no singleflight group, which forgets a call when it ends: a caller that comes after
+// a read ended takes that read's answer, or its error.
 type CommitMessageReads struct {
-	mu       sync.Mutex
-	reads    map[pullRequestKey]*commitMessageRead
-	compares map[comparedCommits]*commitMessageRead
+	reads    commitMessageMemo[pullRequestKey]
+	compares commitMessageMemo[comparedCommits]
 }
 
 type comparedCommits struct {
 	repo       string
 	base, head string
+}
+
+type commitMessageMemo[K comparable] struct {
+	mu    sync.Mutex
+	reads map[K]*commitMessageRead
 }
 
 type commitMessageRead struct {
@@ -1212,16 +1250,12 @@ type commitMessageRead struct {
 	err  error
 }
 
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
-	if m == nil {
-		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
-	}
-	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
+func (m *commitMessageMemo[K]) read(ctx context.Context, key K, fetch func() (githubapp.CommitList, error)) (githubapp.CommitList, error) {
 	m.mu.Lock()
 	held, found := m.reads[key]
 	if !found {
 		if m.reads == nil {
-			m.reads = map[pullRequestKey]*commitMessageRead{}
+			m.reads = map[K]*commitMessageRead{}
 		}
 		held = &commitMessageRead{done: make(chan struct{})}
 		m.reads[key] = held
@@ -1234,12 +1268,22 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 			return githubapp.CommitList{}, ctx.Err()
 		}
 	} else {
-		held.list, held.err = fetchCommitList(ctx, waits, client, token, owner, repo, number)
+		held.list, held.err = fetch()
 		close(held.done)
 	}
 	list := held.list
 	list.Messages = slices.Clip(list.Messages)
 	return list, held.err
+}
+
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
+	fetch := func() (githubapp.CommitList, error) {
+		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
+	}
+	if m == nil {
+		return fetch()
+	}
+	return m.reads.read(ctx, pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}, fetch)
 }
 
 func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
@@ -1267,30 +1311,7 @@ func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, clien
 	if m == nil {
 		return fetch()
 	}
-	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}
-	m.mu.Lock()
-	held, found := m.compares[key]
-	if !found {
-		if m.compares == nil {
-			m.compares = map[comparedCommits]*commitMessageRead{}
-		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.compares[key] = held
-	}
-	m.mu.Unlock()
-	if found {
-		select {
-		case <-held.done:
-		case <-ctx.Done():
-			return githubapp.CommitList{}, ctx.Err()
-		}
-	} else {
-		held.list, held.err = fetch()
-		close(held.done)
-	}
-	list := held.list
-	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return m.compares.read(ctx, comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}, fetch)
 }
 
 func sessionTrailers(messages []string) []string {

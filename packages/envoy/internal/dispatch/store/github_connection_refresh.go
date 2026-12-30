@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
@@ -18,6 +20,13 @@ const (
 	githubRefreshPoll           = 50 * time.Millisecond
 )
 
+// GitHubRevocationPendingError carries the snippet policy that stopped a refresh.
+type GitHubRevocationPendingError struct {
+	CachedAppOnly bool
+}
+
+func (*GitHubRevocationPendingError) Error() string { return "the GitHub user's revocation is pending" }
+
 func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, provider GitHubProvider) (GitHubConnection, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
 	for {
@@ -27,6 +36,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 			set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + make_interval(secs => $7)
 			where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
 			and state = 'connected' and (refresh_claim_until is null or refresh_claim_until <= clock_timestamp())
+			and not exists (select from github_revocations_pending p where p.github_user_id = $3)
 			returning `+githubConnectionColumns+`, refresh_token`,
 			c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration, claimant, githubRefreshLease.Seconds()),
 			principal, &sealed)
@@ -60,20 +70,21 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 
 func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection) (GitHubConnection, bool, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return c, false, ctx.Err()
-		case <-timer.C:
+	for wait := time.Duration(0); ; wait = githubRefreshPoll {
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return c, false, err
 		}
 		var claimHeld bool
+		var cachedAppOnly *bool
 		next, err := scanGitHubConnection(s.pool.QueryRow(ctx, `select `+githubConnectionColumns+`,
-			coalesce(refresh_claim_until > clock_timestamp(), false)
-			from github_connections where issuer = $1 and subject = $2`, c.Issuer, c.Subject), principal, &claimHeld)
+			coalesce(refresh_claim_until > clock_timestamp(), false),
+			(select bool_or(p.cached_app_only) from github_revocations_pending p where p.github_user_id = c.github_user_id)
+			from github_connections c where issuer = $1 and subject = $2`, c.Issuer, c.Subject), principal, &claimHeld, &cachedAppOnly)
 		if err != nil {
 			return c, false, fmt.Errorf("read the GitHub connection another process refreshes: %w", err)
+		}
+		if cachedAppOnly != nil {
+			return next, false, &GitHubRevocationPendingError{CachedAppOnly: *cachedAppOnly}
 		}
 		if next.State != GitHubConnected || next.ReaderKey != c.ReaderKey {
 			return next, false, nil
@@ -81,7 +92,6 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 		if !claimHeld {
 			return next, true, nil
 		}
-		timer.Reset(githubRefreshPoll)
 	}
 }
 

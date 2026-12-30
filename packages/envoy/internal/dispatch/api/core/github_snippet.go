@@ -3,10 +3,11 @@ package core
 import (
 	"context"
 	"errors"
-
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/commitid"
 
@@ -30,22 +31,15 @@ type gitHubSnippetBranch struct {
 	at           time.Time
 }
 
-type gitHubSnippetRead struct {
-	done chan struct{}
-	file GitHubSnippetFile
-	err  error
-}
-
 type GitHubSnippetFiles struct {
 	once        sync.Once
 	mu          sync.Mutex
 	files       *bytelru.Cache[string, string]
 	undrawable  *bytelru.Cache[string, string]
 	branches    map[string]gitHubSnippetBranch
-	reads       map[string]*gitHubSnippetRead
+	reads       singleflight.Group
 	generations map[string]int64
 	now         func() time.Time
-	joined      func(key string)
 	lost        func(key string)
 	compared    func()
 }
@@ -55,7 +49,6 @@ func (c *GitHubSnippetFiles) init() {
 		c.files = bytelru.New[string, string](store.GitHubSnippetFilesBytes)
 		c.undrawable = bytelru.New[string, string](store.GitHubSnippetUndrawableBytes)
 		c.branches = map[string]gitHubSnippetBranch{}
-		c.reads = map[string]*gitHubSnippetRead{}
 		c.generations = map[string]int64{}
 		if c.now == nil {
 			c.now = time.Now
@@ -158,6 +151,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 			if err != nil {
 				return GitHubSnippetFile{}, err
 			}
+			reader.CachedAppOnly = a.Reader.CachedAppOnly
 			if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Deny {
 				return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
 			}
@@ -180,8 +174,24 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 				_ = backing.Release(ctx, claim)
 				return GitHubSnippetFile{}, err
 			}
+			reader.CachedAppOnly = a.Reader.CachedAppOnly
+			if verdict, _ := githubauthority.Judge(a.State); verdict == githubauthority.Deny {
+				_ = backing.Release(ctx, claim)
+				return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
+			}
 			credential := as
-			if credential.GitHubUserID() == 0 {
+			if !a.Reader.Linked {
+				credential = githubapp.Credential{}
+			}
+			switch {
+			case a.Reader.CachedAppOnly:
+				token, ok := github.CachedRepositoryToken(owner, name)
+				if !ok {
+					_ = backing.Release(ctx, claim)
+					return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
+				}
+				credential = githubapp.InstallationCredential(token)
+			case credential.GitHubUserID() == 0:
 				token, tokenErr := github.RepositoryToken(ctx, owner, name)
 				if tokenErr != nil {
 					_ = backing.Release(ctx, claim)
@@ -192,12 +202,21 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 			found, fetchErr := github.FileAtRefs(ctx, credential, owner, name, candidates)
 			var limited *githubapp.RateLimitError
 			if credential.GitHubUserID() != 0 && errors.As(fetchErr, &limited) {
+				a, err = backing.Authority(ctx, repository, reader)
+				if err != nil {
+					_ = backing.Release(ctx, claim)
+					return GitHubSnippetFile{}, err
+				}
+				if verdict, _ := githubauthority.Judge(a.State); a.Reader.CachedAppOnly || verdict == githubauthority.Deny {
+					_ = backing.Release(ctx, claim)
+					return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
+				}
 				if token, tokenErr := github.RepositoryToken(ctx, owner, name); tokenErr == nil {
 					credential = githubapp.InstallationCredential(token)
 					found, fetchErr = github.FileAtRefs(ctx, credential, owner, name, candidates)
 				}
 			}
-			publication := GitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
+			publication := GitHubSnippetPublication(claim, a.Generation, a.Reader, credential, found.Repository, fetchErr)
 			file := GitHubSnippetFile{}
 			if found.Commit != "" {
 				file = GitHubSnippetFile{Commit: found.Commit, Path: candidates[found.Candidate].Path, Content: found.Content, resolvedAt: c.now()}
@@ -261,39 +280,33 @@ func (c *GitHubSnippetFiles) Shared(
 	keep func(GitHubSnippetFile, error),
 	fetch func(context.Context) (GitHubSnippetFile, error),
 ) (GitHubSnippetFile, error) {
-	c.mu.Lock()
-	if file, held, err := kept(); held {
-		c.mu.Unlock()
+	look := func() (GitHubSnippetFile, bool, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return kept()
+	}
+	if file, held, err := look(); held {
 		return file, err
 	}
-	read, joined := c.reads[key]
-	if !joined {
-		if err := ctx.Err(); err != nil {
-			c.mu.Unlock()
-			return GitHubSnippetFile{}, err
+	if err := ctx.Err(); err != nil {
+		return GitHubSnippetFile{}, err
+	}
+	read := c.reads.DoChan(key, func() (any, error) {
+		if file, held, err := look(); held {
+			return file, err
 		}
-		read = &gitHubSnippetRead{done: make(chan struct{})}
-		c.reads[key] = read
-		go func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
-			defer cancel()
-			file, err := fetch(readCtx)
-			c.mu.Lock()
-			keep(file, err)
-			delete(c.reads, key)
-			read.file, read.err = file, err
-			c.mu.Unlock()
-			close(read.done)
-		}()
-	}
-	c.mu.Unlock()
-	if joined && c.joined != nil {
-		c.joined(key)
-	}
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+		defer cancel()
+		file, err := fetch(readCtx)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		keep(file, err)
+		return file, err
+	})
 	select {
 	case <-ctx.Done():
 		return GitHubSnippetFile{}, ctx.Err()
-	case <-read.done:
-		return read.file, read.err
+	case answer := <-read:
+		return answer.Val.(GitHubSnippetFile), answer.Err
 	}
 }

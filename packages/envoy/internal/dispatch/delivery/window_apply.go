@@ -53,7 +53,8 @@ const (
 	windowRepairMergeable     = "mergeable"
 )
 
-const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond'`
+const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
+	reason = case when excluded.reason = '` + windowRepairMergeable + `' then excluded.reason else merge_window_repairs.reason end`
 
 type streamSeqKey struct{}
 
@@ -378,7 +379,14 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 }
 
 func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	err := applyWindowSourceTx(ctx, pool, ci, check, log, source, queueAt)
+	runs, err := windowLegacyCheckRuns(ctx, pool, source.repo, ci, log, source.p, source.fields)
+	switch {
+	case errors.Is(err, errWindowMalformed):
+	case err != nil:
+		err = fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+	default:
+		err = applyWindowSourceTx(ctx, pool, runs, check, source, queueAt)
+	}
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
 		return &windowBaseMoveOwed{ref: branch, err: err}
 	}
@@ -394,7 +402,7 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
-func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheckRuns, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -407,7 +415,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 	if !claimed {
 		return nil
 	}
-	if err := writeWindowSource(ctx, tx, ci, check, log, source, queueAt); err != nil {
+	if err := writeWindowSource(ctx, tx, runs, check, source, queueAt); err != nil {
 		if errors.Is(err, errWindowMalformed) {
 			return err
 		}
@@ -422,7 +430,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 	return nil
 }
 
-func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
@@ -450,7 +458,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	}
 	var journal []windowEvent
 	if !created {
-		if journal, err = windowJournal(ctx, tx, ci, log, e, formerBase, queueAt); err != nil {
+		if journal, err = windowJournal(ctx, tx, runs, e, formerBase, queueAt); err != nil {
 			return err
 		}
 	}
@@ -605,6 +613,11 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 const windowParkWait = 5 * time.Second
 
 func (in *Intake) windowNotRecorded(msg *natsgo.Msg, err error) deliverEnd {
+	if errors.Is(err, errWindowLegacyUnread) {
+		in.tuning.log.Warn("dispatch delivery: the merge window needs legacy CI completion times that were not read; handing the envelope back",
+			"subject", msg.Subject, "error", err)
+		return deliverHandBack
+	}
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if spent {
 		return deliverAcknowledge
@@ -627,20 +640,8 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	return in.parkWindowSource(parkCtx, source, reason, window.err)
 }
 
-// windowUndecodable records the gap an envelope of a merge window repository that did not decode
-// leaves, so the repository owes a cold start (windowColdStartOwed), and has the envelope
-// acknowledged. envelope is the decoded envelope whose payload did not decode, or nil when the
-// envelope itself did not. While the gap cannot be recorded, it hands the envelope back as long as
-// the envelope's age, the time since the stream stored it, is below envelopeParkAge, or unknown
-// (pastParkAge). The first such delivery at or past that age has the envelope acknowledged with no
-// gap, logged at ERROR, so the durable's ack floor does not wait on it: the window event the
-// envelope carried is lost. That delivery can come later than envelopeParkAge, as a park of an
-// authority envelope can (githubAuthorityHandBack). Once the floor is past the envelope, the window
-// reconcile's repair takes the durable as caught up (caughtUp) and reads nothing for it; the slow
-// reconcile owes the repository a whole read once its last complete read is windowColdReadAge old,
-// or after windowColdReadPeriods repair passes (windowColdStartOwed), and makes it on a later pass
-// whose reads succeed. A refusal of the gap write longer than envelopeParkAge loses such an event
-// in this way.
+// windowUndecodable records the gap an undecodable merge window envelope leaves, so the
+// repository owes a cold start. It hands the envelope back until the gap write succeeds.
 func (in *Intake) windowUndecodable(ctx context.Context, subject string, envelope *contracts.Envelope, cause error) deliverEnd {
 	repo, _, ok := windowSubjectOf(in.windowRepos, subject)
 	if !ok {
@@ -651,18 +652,8 @@ func (in *Intake) windowUndecodable(ctx context.Context, subject string, envelop
 		in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repository owes a cold start", "subject", subject, "repo", repo, "error", cause)
 		return deliverAcknowledge
 	}
-	age, past, ageErr := in.pastParkAge(ctx, envelope)
-	if ageErr != nil {
-		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
-			"subject", subject, "error", err, "age_error", ageErr)
-		return deliverHandBack
-	}
-	if !past {
-		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
-			"subject", subject, "age", age, "park_age", in.tuning.envelopeParkAge, "error", err)
-		return deliverHandBack
-	}
-	in.tuning.log.Error("dispatch delivery: an envelope of the merge window that did not decode reached the park age, and its gap could not be recorded; acknowledging it: the window event it carried is lost, and the slow reconcile owes the repository a whole read once its last complete read is an hour old",
-		"subject", subject, "repo", repo, "age", age, "error", cause, "gap_error", err)
-	return deliverGiveUp
+	age, _, ageErr := in.pastParkAge(ctx, envelope)
+	in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
+		"subject", subject, "repo", repo, "age", age, "park_age", in.tuning.envelopeParkAge, "error", err, "age_error", ageErr)
+	return deliverHandBack
 }

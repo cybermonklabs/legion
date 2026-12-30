@@ -42,13 +42,16 @@ type snippetAuthorityArrival struct {
 	file  bool
 }
 type snippetAuthorityGitHub struct {
-	mu         sync.Mutex
-	visibility string
-	denied     map[string]bool
-	arrivals   []snippetAuthorityArrival
-	holdToken  string
-	arrived    chan struct{}
-	release    chan struct{}
+	mu                  sync.Mutex
+	visibility          string
+	denied              map[string]bool
+	arrivals            []snippetAuthorityArrival
+	holdToken           string
+	arrived             chan struct{}
+	release             chan struct{}
+	installationLookups atomic.Int64
+	installationMints   atomic.Int64
+	totalRequests       atomic.Int64
 }
 
 func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
@@ -56,8 +59,10 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/installation"):
+			g.installationLookups.Add(1)
 			fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read"}}`)
 		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			g.installationMints.Add(1)
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case r.URL.Path == "/login/oauth/access_token":
@@ -147,7 +152,10 @@ type snippetAuthorityRig struct {
 func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRig {
 	t.Helper()
 	fake := &snippetAuthorityGitHub{visibility: visibility, denied: map[string]bool{}}
-	base := githubtest.Server(t, githubtest.Spec{Handle: fake.Serve(t)})
+	base := githubtest.Server(t, githubtest.Spec{
+		Record: func(*http.Request) { fake.totalRequests.Add(1) },
+		Handle: fake.Serve(t),
+	})
 	person := &snippetPrincipalIdentity{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base, Identity: person, TestHooks: true,
@@ -436,4 +444,80 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	if visibility == string(githubauthority.Public) {
 		t.Fatal("late read restored PUBLIC authority")
 	}
+}
+
+func TestPublicSnippetUsesTheSameColdInstallationReadsDuringRevocationCutoffOutage(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+
+	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
+	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
+	t.Logf("public snippet with a cold App installation made %d lookups, %d mints and %d GraphQL requests (%d with Alice's token)",
+		lookupCount, mintCount, graphQLCount, userCount)
+	if lookupCount != 1 || mintCount != 1 || graphQLCount != 1 || userCount != 0 {
+		t.Error("want one installation lookup, one token mint and one App-token GraphQL request")
+	}
+	restore()
+	acknowledged()
+}
+
+func TestPublicSnippetKeepsColdAppReadsWhenACutoffOutageInterruptsRefresh(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+
+	apitest.SeedExec(t, rig.database, "expired access with another process holding the refresh", `
+		update github_connections set access_expires_at = clock_timestamp() - interval '1 second',
+			refresh_claimant = '00000000-0000-0000-0000-000000000001',
+			refresh_claim_until = clock_timestamp() + interval '2 minutes'
+		where subject = 'alice'`)
+	ctx := testwait.Context(t)
+	observer, err := rig.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Release()
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, graphQL := rig.github.totalRequests.Load(), rig.github.Count()
+
+	response := httptest.NewRecorder()
+	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "cold.go", 10, 12), nil, "alice")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.handlers[1].ServeHTTP(response, request.WithContext(ctx))
+	}()
+	testwait.Eventually(t, "the cold snippet to wait for the held refresh", func() bool {
+		var waiting bool
+		if err := observer.QueryRow(ctx, `select exists (
+			select from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+			and position($1 in query) > 0
+		)`, "coalesce(refresh_claim_until > clock_timestamp(), false)").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	testwait.Receive(t, "the cold snippet after the refresh is blocked by revocation", done)
+	restore()
+	acknowledged()
+
+	if got := rig.github.totalRequests.Load() - total; got != 3 {
+		t.Errorf("the interrupted refresh made %d GitHub HTTP requests, want three App requests", got)
+	}
+	if lookupCount, mintCount, queryCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints, rig.github.Count()-graphQL; lookupCount != 1 || mintCount != 1 || queryCount != 1 {
+		t.Errorf("the interrupted refresh made %d lookups, %d mints and %d GraphQL requests, want one of each", lookupCount, mintCount, queryCount)
+	}
+	answer, _ = snippetAnswer(t, response)
+	requireLines(t, answer, snippetCommit, 10, 12)
 }
