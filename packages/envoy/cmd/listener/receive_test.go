@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,7 +111,7 @@ func newReceiverRigAs(t *testing.T, busURI, stateURI, seed, machineID, instance 
 		t.Fatalf("open the listener state bucket for %s: %v", instance, err)
 	}
 	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter(machineID, logs)
+	logger := logging.NewWithWriter(machineID, logs, logging.WithLevel(slog.LevelDebug))
 	rig := &receiverRig{
 		client:   client,
 		lease:    newLease(kv, machineID, instance, leaseTiming, time.Now, logger, nil),
