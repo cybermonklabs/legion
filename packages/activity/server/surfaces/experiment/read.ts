@@ -131,7 +131,7 @@ const shortCoverageText = (sessions: number) => {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 };
 
-type WorkGap = "short" | "recovery" | "transcript";
+export type WorkGap = "short" | "recovery" | "transcript";
 type WorkGaps = Record<WorkGap, number>;
 const noWorkGaps = (): WorkGaps => ({ short: 0, recovery: 0, transcript: 0 });
 
@@ -181,7 +181,15 @@ function workSessionGapText(gap: WorkGap): string {
   }
 }
 
-type CallGap = {
+/**
+ * Why a session's work is unknown, in the reader's words: the one wording of each gap, for a
+ * session of a role's top and for one the top leaves out.
+ */
+export function sessionWorkReason(gaps: Iterable<WorkGap>): string {
+  return hostList.format([...gaps].map(workSessionGapText));
+}
+
+export type CallGap = {
   unpriced: number;
   uncosted: number;
   negative: number;
@@ -285,6 +293,14 @@ function costGap(
   if (scope === "window") return `The window has ${text}, so the model cost is unknown.`;
   if (scope === "others") return `the other sessions have ${text}`;
   return `this ${scope} has ${text}`;
+}
+
+/**
+ * Why a session's cost is unknown, in the reader's words, or null when it has no gap: the one
+ * wording of each gap, for a session of a role's top and for one the top leaves out.
+ */
+export function sessionCostReason(gap: Partial<CallGap>): string | null {
+  return costGap({ ...noGap(), ...gap }, "session");
 }
 
 function callCoverage(costed: Extract<CostedHours, { state: "partial" }>, read?: ExperimentRead) {
@@ -717,7 +733,7 @@ export function readExperimentWithCost(
         ? callsReadReason({ state: "notRead", hosts: [host] }, read, held)
         : gap === undefined
           ? null
-          : costGap(gap, "session"));
+          : sessionCostReason(gap));
     return shownCost(costs.get(key) ?? 0, reason);
   };
   const roleCost = (role: string): Total => {
@@ -748,9 +764,7 @@ export function readExperimentWithCost(
     const cost = sessionCost(row.host, row.sessionId);
     const sessionGaps = workGapsBySession.get(`${row.host}\u0000${row.sessionId}`);
     const workReason =
-      sessionGaps === undefined
-        ? (cutCoverage?.detail ?? null)
-        : hostList.format([...sessionGaps].map(workSessionGapText));
+      sessionGaps === undefined ? (cutCoverage?.detail ?? null) : sessionWorkReason(sessionGaps);
     const through = cutoffByHost.get(row.host);
     role.top.push({
       measured: parts?.work ?? 0,

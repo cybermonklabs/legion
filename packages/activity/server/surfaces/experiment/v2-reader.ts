@@ -24,16 +24,20 @@ import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
 import {
+  type CallGap,
   labelTieLegionSql,
   readExperiment,
   readExperimentList,
   readMissingCallGaps,
   readWorkGaps,
+  sessionCostReason,
+  sessionWorkReason,
+  type WorkGap,
 } from "./read";
 import { hourMs } from "./storage";
 import { itemGrades } from "./v2-grades";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
-import { exactMs, type Known, type Ms, partNames, windowText } from "./v2-item";
+import { exactMs, type Known, type Ms, partNames, publishedHours, windowText } from "./v2-item";
 import { type ExperimentRead, type ExperimentSelection, withExperimentSelection } from "./window";
 
 /*
@@ -207,6 +211,7 @@ const recordReason = "this server reads no MLflow record of the experiment yet";
 // are unknown (API design: "A tied session with no publication has null `hours`", and "A tied
 // session with no published hours has unknown call counts").
 const noHourReason = "no hour of this session in the window is published in this data set";
+const noHourRead = "the read used no published session hour of the window";
 
 const readerParts: Partial<Record<(typeof partNames)[number], keyof TimeParts>> = {
   work: "work",
@@ -436,24 +441,6 @@ function cutOf(sessions: readonly SeamSession[]): string | undefined {
   return notes.length === 0 ? undefined : notes.join("; ");
 }
 
-// The reader's own words for a session's gaps (`workSessionGapText` and `costGap` in `read.ts`,
-// which it does not export), for a session beyond the 8 a role's top gives with the reader's text.
-const readerList = new Intl.ListFormat("en", { type: "conjunction" });
-const sessionGapText = {
-  short:
-    "work certification does not cover all the time this session may have been active in the window",
-  recovery: "the work recovery read failed for this session",
-  transcript: "this session's host has no confirmed transcript cutoff",
-} as const;
-const callGapText = {
-  uncosted: "tool calls and no model call in the window or the hour before",
-  unrecorded:
-    "no model or tool call in the window and no complete transcript read proving it was idle",
-  messagesWithoutCalls: "messages and no model or tool call in the window",
-} as const;
-const unpricedText = (calls: number) =>
-  `unpriced calls (${calls === 1 ? "1 model call" : `${calls.toLocaleString("en-US")} model calls`} with no price)`;
-
 type MemberRow = {
   host: string;
   sessionId: string;
@@ -533,7 +520,7 @@ function readSessions(
     list.push(entry);
     work.set(sessionKey(host, sessionId), list);
   }
-  const workGaps = new Map<string, Set<keyof typeof sessionGapText>>();
+  const workGaps = new Map<string, Set<WorkGap>>();
   for (const { host, sessionId, gap } of readWorkGaps(db, `SELECT * FROM ${sessions}`, bindings)) {
     const gaps = workGaps.get(sessionKey(host, sessionId)) ?? new Set();
     gaps.add(gap);
@@ -547,7 +534,7 @@ function readSessions(
     string,
     { usd: number; unpriced: number; negative: number; calls: number }
   >();
-  const callGaps = new Map<string, keyof typeof callGapText>();
+  const callGaps = new Map<string, keyof CallGap>();
   if (callsReason === null) {
     for (const row of db
       .query<
@@ -620,12 +607,6 @@ function readSessions(
   }
   const nsPerMs = 1_000_000n;
   const fromHour = Math.floor(window.from / hourMs) * hourMs;
-  // The reader gives its per-session reasons only for its role tops; those are sent as it words them.
-  const readerTops = new Map(
-    item.roles
-      .flatMap(({ top }) => top)
-      .map((session) => [sessionKey(session.host, session.sessionId), session])
-  );
   const published = [...bySession].map(([key, periods]): SeamSession => {
     const [first] = periods as [MemberRow, ...MemberRow[]];
     const spanned = first.spanFrom !== null && first.spanTo !== null;
@@ -649,11 +630,10 @@ function readSessions(
     const workRows = work.get(key) ?? [];
     const workUnknown = !workCurrent || gaps !== undefined;
     const parts = workUnknown ? null : partsOfRows(workRows);
-    const listed = readerTops.get(key);
     const partsReason = !workCurrent
       ? "work sums are unavailable for this read model generation"
       : gaps !== undefined
-        ? (listed?.workMsReason ?? readerList.format([...gaps].map((gap) => sessionGapText[gap])))
+        ? sessionWorkReason(gaps)
         : "no work of this session is recorded";
     const statesNs = new Map<string, bigint>();
     if (parts !== null)
@@ -661,18 +641,13 @@ function readSessions(
     const toolRows = callsReason === null ? (tools.get(key) ?? []) : null;
     const cost = costs.get(key);
     const gap = callGaps.get(key);
-    const causes = [
-      ...(cost !== undefined && cost.negative > 0 ? ["a negative model cost in the source"] : []),
-      ...(cost !== undefined && cost.unpriced > 0 ? [unpricedText(cost.unpriced)] : []),
-      ...(gap === undefined ? [] : [callGapText[gap]]),
-    ];
     const costReason =
       callsReason ??
-      (listed !== undefined
-        ? (listed.usdReason ?? null)
-        : causes.length === 0
-          ? null
-          : `this session has ${readerList.format(causes)}`);
+      sessionCostReason({
+        negative: cost?.negative ?? 0,
+        unpriced: cost?.unpriced ?? 0,
+        ...(gap === undefined ? {} : { [gap]: 1 }),
+      });
     const cut = cutNotes.get(key);
     // A session's calls are figures of its hours (API design: each session-hour row gives
     // `model_calls` and `unpriced`), so a cut that leaves its hours unknown leaves them unknown.
@@ -1053,6 +1028,16 @@ export function readItemFromExperimentReader(
         if (own !== null) roleWorkNs.set(role.role, own.work);
       }
       const { cost, others, sources } = item;
+      // API design: "`version` names the newest publication that the server read for the window:
+      // the newest `published_at` of the session-hour rows for `sessions` and `calls`". This read
+      // model publishes its hours as one generation, so that is the generation's time once the
+      // read used an hour of the window, and the calls' rows are of it only when their surface
+      // was prepared in it.
+      const hourPublication = sessions.some(
+        ({ facts }) => (publishedHours(facts.hours.rows, window) ?? 0) > 0
+      )
+        ? item.receipt.publishedAt
+        : null;
       const unpublished = sessions.find((session) => session.unpublished !== null);
       const unknownCalls = sessions.find(({ facts }) => facts.calls.reason !== null)?.facts.calls;
       return {
@@ -1129,13 +1114,13 @@ export function readItemFromExperimentReader(
         sources: {
           sessions: timedSource(
             sources.sessions.observedAt,
-            item.receipt.publishedAt,
-            sources.sessions.reason
+            hourPublication,
+            hourPublication === null ? noHourRead : sources.sessions.reason
           ),
           calls: timedSource(
             sources.calls.observedAt,
-            sources.calls.observedAt,
-            sources.calls.reason
+            sources.calls.reason === null ? hourPublication : null,
+            sources.calls.reason ?? (hourPublication === null ? noHourRead : null)
           ),
           merges: {
             observed_at: sources.merges.observedAt,

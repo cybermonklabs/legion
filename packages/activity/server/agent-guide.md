@@ -80,7 +80,7 @@ curl --fail-with-body "$ACTIVITY_URL/api/v2/projects/ACME/activity/experiments/e
 
   Until the scoped grade read `events.experiment_grade_facts_scoped` is deployed, every grade on the live store is unknown, and `grades.reason` and `sources.grades.reason` give that read's own reason. Report an unknown grade with its reason: not as 0, and not as a grade from another read.
 - `record`: the experiment's MLflow record, or null with the reason in `sources.record.reason`.
-- `sources`: for each source, when it was read and the publication it read. Report a source's age from its `published_at`.
+- `sources`: for each source, when it was read and the publication it read. Report a source's age from its `published_at`. The prototype's publication is its read-model generation, so `sources.sessions` and `sources.calls` give that generation's `published_at` when the read used a published session hour of the window, and null with a reason when it did not.
 
 ### The comparison
 

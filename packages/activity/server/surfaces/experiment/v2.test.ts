@@ -26,6 +26,8 @@ import {
   read as readExperimentItem,
   sessionOf,
   toolHour,
+  uncounted,
+  unmeasured,
   workHour,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
@@ -729,6 +731,36 @@ test("a session's cost and work reasons are the reader's own words", async () =>
     part: "work",
     reason: "the work recovery read failed for this session",
   });
+});
+
+test("a session beyond the reader's tops has the same words for the same cause as a session the tops list", async () => {
+  using model = experimentModel();
+  withProject(model);
+  prepared(model, experimentSurface, "g", day.to);
+  model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  // The reader's role tops list `measured` and `uncounted`, whose work it reads; `unmeasured` has
+  // no work, so the reader words none of its reasons. It shares the recovery gap with
+  // `uncounted`, and 2 unpriced calls with `measured`.
+  workHour(model, measured, day.from);
+  workHour(model, uncounted, day.from);
+  costHour(model, measured, day.from, 21, 2);
+  costHour(model, unmeasured, day.from, 7, 2);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const rowOf = (id: string) =>
+    served.body.sessions.find(({ session_id }: { session_id: string }) => session_id === id);
+  const workReason = (id: string) =>
+    rowOf(id).parts_unknown.find(({ part }: { part: string }) => part === "work")?.reason;
+  const experiment = readExperimentItem(model);
+  expect(sessionOf(experiment, "unmeasured")).toBeUndefined();
+  const unlisted = [rowOf("unmeasured").usd_unknown, workReason("unmeasured")];
+  // Both are reasons, so the comparisons below cannot pass on two absent values.
+  expect(unlisted).toEqual([expect.any(String), expect.any(String)]);
+  expect(unlisted).toEqual([
+    sessionOf(experiment, "measured")?.usdReason,
+    sessionOf(experiment, "uncounted")?.workMsReason,
+  ]);
+  expect([rowOf("measured").usd_unknown, workReason("uncounted")]).toEqual(unlisted);
 });
 
 test("a session the cut could not establish sends no hour count, in the model's own words, and names the parts its hours feed", async () => {
@@ -1605,6 +1637,81 @@ test.each([
     );
   }
 );
+
+test("a notice of a member with a reason leaves the reason in the reader's words, and stands among the notes", async () => {
+  using model = measuredDay();
+  costHour(model, measured, day.from + 2 * hour, 1, 1);
+  model.db.run(
+    "INSERT INTO coverage VALUES ('transcripts.usage', NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)"
+  );
+  const served = await get(model, idItem, window);
+  expect(served.status).toBe(200);
+  expect([served.body.cost.usd, served.body.cost.usd_unknown]).toEqual([
+    null,
+    "The window has unpriced calls (1 model call with no price), so the model cost is unknown.",
+  ]);
+  expect(served.body.notes).toContain(
+    "transcripts.usage. Replica status unavailable. Results may be incomplete."
+  );
+});
+
+// The fixture's generation is published 5 minutes after the day it holds, and `measuredDay`
+// reads the calls at the day's end.
+const generationPublished = "2026-12-27T00:05:00.000Z";
+const callsRead = "2026-12-27T00:00:00.000Z";
+
+test("the sessions and calls sources name the generation's publication once the read used a published hour, never the time the calls were read", async () => {
+  using model = measuredDay();
+  const served = await get(model, idItem, window);
+  expect(served.status).toBe(200);
+  const { sessions, calls } = served.body.sources;
+  expect(sessions).toMatchObject({
+    version: generationPublished,
+    published_at: generationPublished,
+    reason: null,
+  });
+  expect(calls).toEqual({
+    observed_at: callsRead,
+    version: generationPublished,
+    published_at: generationPublished,
+    reason: null,
+  });
+});
+
+test("while the calls surface is of an older generation, the calls source names no publication and the sessions source still does", async () => {
+  using model = measuredDay();
+  prepared(model, experimentSurface, "older", day.to, "the calls refresh failed");
+  const served = await get(model, idItem, window);
+  expect(served.status).toBe(200);
+  expect(served.body.sources.calls).toMatchObject({
+    version: null,
+    published_at: null,
+    reason: "the calls refresh failed",
+  });
+  expect(served.body.sources.sessions).toMatchObject({
+    version: generationPublished,
+    published_at: generationPublished,
+  });
+});
+
+test("with no published session hour in the window, the sessions and calls sources name no publication, with the reason", async () => {
+  using model = measuredDay();
+  withProject(model);
+  // The label keeps its tie, whose session now has no span and so no published hour.
+  model.db.run(`DELETE FROM ${sessionSpans(model.db, "g")} WHERE session_id = 'measured'`);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  const unread = {
+    version: null,
+    published_at: null,
+    reason: "the read used no published session hour of the window",
+  };
+  const { total, sources } = served.body;
+  expect([total.sessions, total.hours]).toEqual([1, null]);
+  const { observed_at: _sessionsRead, ...sessionsSource } = sources.sessions;
+  const { observed_at: _callsRead, ...callsSource } = sources.calls;
+  expect([sessionsSource, callsSource]).toEqual([unread, unread]);
+});
 
 test("the Experiment surface serves only paths under /api/v2", () => {
   using model = experimentModel();

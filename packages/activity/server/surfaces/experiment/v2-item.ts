@@ -311,9 +311,6 @@ export interface Notices {
   usd?: string;
 }
 
-const noted = (own: string | null, notice: string | undefined) =>
-  notice === undefined ? own : own === null ? notice : `${own} ${notice}`;
-
 /** The item answer of `facts`; `sessions` is present with `include=sessions` alone. */
 export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): Item {
   const { read, cost, others, delivered, window, notices = {} } = facts;
@@ -352,20 +349,29 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
   // sessions, hours and calls, with reasons."
   const calls =
     total.sessions_unknown === noTie && cost.calls.reason === null ? { reason: noTie } : cost.calls;
+  // A reason passes through as its reader words it, so a notice of a member that already has a
+  // reason stands among the notes instead.
+  const displaced = (
+    [
+      [total.sessions_unknown, notices.sessions],
+      [total.tools_unknown, notices.tools],
+      [usd.reason, notices.usd],
+    ] as const
+  ).flatMap(([own, notice]) => (own !== null && notice !== undefined ? [notice] : []));
   return {
     experiment: facts.experiment,
     label: facts.label,
     window: windowText(window),
     total: {
       ...total,
-      sessions_unknown: noted(total.sessions_unknown, notices.sessions),
-      tools_unknown: noted(total.tools_unknown, notices.tools),
+      sessions_unknown: total.sessions_unknown ?? notices.sessions ?? null,
+      tools_unknown: total.tools_unknown ?? notices.tools ?? null,
     },
     roles,
     ...(include.includes("sessions") && { sessions: rows }),
     cost: {
       usd: usd.value,
-      usd_unknown: noted(usd.reason, notices.usd),
+      usd_unknown: usd.reason ?? notices.usd ?? null,
       ...(calls.reason === null
         ? {
             model_calls: calls.model_calls,
@@ -390,6 +396,6 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
     grades: facts.grades,
     record: facts.record,
     sources: facts.sources,
-    notes: facts.notes,
+    notes: [...facts.notes, ...displaced],
   };
 }
