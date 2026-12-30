@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionListResult, SessionMailPage } from "@legion/contracts/envoy-native";
 import {
   ack,
+  beat,
   copy,
   currentReceipt,
   gap,
@@ -614,4 +615,92 @@ test("rule 13: no_list again and again to the whole list repeats it with growing
     expect(rig.last("list").request).toEqual(request);
   }
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+});
+
+const asked = (rig: Rig) => rig.last("list").request.request;
+const wish = (rig: Rig, id: string, topic: string, kind: "follow" | "unfollow" = "follow") =>
+  rig.event({ kind: "changes", changes: [{ id, topic, kind }] }).run();
+
+/** The next list with these topics beside T is stored. */
+function stores(rig: Rig, more: readonly string[] = []) {
+  const list_seq = (rig.state.follows.base?.list_seq ?? 1n) + 1n;
+  rig.answer("list", { ...STORED, list: { ...list, list_seq, topics: ["T", ...more] } });
+  saveAll(rig);
+}
+
+/** An ordinary list hears `no_list`, and the whole list that follows it is stored. */
+function loses(rig: Rig, more: readonly string[] = []) {
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  expect(asked(rig)).toMatchObject({ whole: true });
+  stores(rig, more);
+}
+
+function lostList() {
+  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+  const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
+  stores(rig);
+  return rig;
+}
+
+test.each([
+  ["follow", "A"],
+  ["unfollow", "T"],
+] as const)(
+  "rule 7: a wish to %s that hears no_list again and again waits longer each time, and the whole list goes at once",
+  (kind, topic) => {
+    const rig = lostList().answer("mail", page());
+    wish(rig, "w1", topic, kind);
+    loses(rig);
+    for (const pause of [5_000, 10_000, 20_000, 30_000, 30_000]) {
+      expect(asked(rig)).toMatchObject({ whole: false });
+      const { now } = rig;
+      loses(rig);
+      const count = rig.calls("list").length;
+      expect(rig.advance(now + pause - 1).calls("list")).toHaveLength(count);
+      expect(rig.advance(now + pause).calls("list")).toHaveLength(count + 1);
+    }
+  }
+);
+
+test("rule 7: such pauses begin anew once a removal has ended the last wish and nothing is left to send", () => {
+  const rig = lostList();
+  const changes = [{ id: "w1", topic: "A", kind: "follow", wasFollowed: true }] as const;
+  rig.event({ kind: "changes", changes }).run();
+  loses(rig);
+  loses(rig);
+  const taken_off = new Map([["project_removed", ["A"]]]);
+  beat(rig, { ...known(), list_seq: rig.state.follows.base?.list_seq ?? 0n, taken_off });
+  saveAll(rig);
+  expect(asked(rig.advance(5_000))).toMatchObject({ add: [], saved: ["A"] });
+  stores(rig);
+  wish(rig, "w2", "B");
+  loses(rig);
+  expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
+});
+
+test("rule 7: such pauses begin anew once a change is stored, also with another one still to send", () => {
+  const rig = lostList();
+  wish(rig, "w1", "A");
+  loses(rig);
+  loses(rig);
+  wish(rig.advance(5_000), "w2", "B");
+  stores(rig, ["A"]);
+  expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
+  loses(rig, ["A"]);
+  expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
+});
+
+test("rule 7: a whole list that hears no_list itself does not lengthen the pause of the wish behind it", () => {
+  const rig = lostList();
+  wish(rig, "w1", "A");
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  for (const at of [5_000, 15_000]) {
+    rig.answer("list", { status: "no_list" });
+    saveAll(rig);
+    expect(asked(rig.advance(at))).toMatchObject({ whole: true });
+  }
+  stores(rig);
+  expect(asked(rig)).toMatchObject({ add: ["A"], whole: false });
 });

@@ -120,8 +120,8 @@ export class RemovalJudge {
     const { holds, isAdded, place, sent } = how;
     const removal = this.#told.get(topic);
     if (removal === undefined) return "no";
-    const { last, savedAt = Infinity, isMaybeOver } = removal;
-    if (isAdded || sent.at > savedAt) return "yes";
+    const { last, savedAt = Infinity, toldAt, isMaybeOver } = removal;
+    if (isAdded || sent.at > savedAt || (holds && sent.at > toldAt)) return "yes";
     const before = last.filter((one) => holds && isNewer(place, one));
     if (before.length === last.length) return "yes";
     return isMaybeOver || before.length > 0 ? "may" : "no";

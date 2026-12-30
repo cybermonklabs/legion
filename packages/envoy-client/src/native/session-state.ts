@@ -17,7 +17,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
-import { type Mailbox, type ReadCall, type ReceiptCall, TRY_MS } from "./mailbox";
+import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
 import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
 import type { SessionNews, TopicChange } from "./session-news";
@@ -91,6 +91,7 @@ export type SessionEvent =
       readonly kind: "live-unreadable";
       readonly mailbox?: { readonly id: string; readonly seq: bigint };
       readonly own: boolean;
+      readonly connection?: number;
     }
   | { readonly kind: "answer"; readonly call: number; readonly answer: SessionAnswer }
   | { readonly kind: "malformed"; readonly call: number }
@@ -148,10 +149,9 @@ export type Attempt = { readonly call: number; readonly pages: number } & (
 
 export type Lane = "list" | "mail" | "receipt" | "end";
 
-/** A try whose answer a newer one has made needless. It can still be the first to name another mailbox. */
+/** A try whose answer a newer one or another mailbox has made needless. It can still be the first to name a mailbox, and a wait in it holds the refusal of its message. */
 interface PastTry {
-  readonly naming: Naming | undefined;
-  readonly pages: number;
+  readonly attempt: Attempt;
   readonly until: number;
 }
 
@@ -181,11 +181,11 @@ export interface Session {
     readonly live: number;
     readonly page: number;
     readonly dropped: number;
-    readonly reads: Readonly<Record<string, number>>;
+    readonly reads: Readonly<Partial<Record<ReadReason, number>>>;
   };
   readonly movedAt?: number;
   readonly hostPause?: number;
-  /** @internal When the host put off a copy of a mailbox that was left, whose message the present one has not shown. */
+  /** @internal When the host put off each message whose five seconds still run. */
   readonly putAside: ReadonlyMap<string, number>;
   readonly gapDemand?: number;
   readonly unknownSince?: number;
@@ -197,6 +197,8 @@ export interface Session {
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
+  /** @internal How many lists in a row have heard `no_list`, without the whole lists that followed. */
+  readonly lostTries: number;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -291,8 +293,7 @@ export function outdate(turn: Turn, which: (attempt: Attempt) => boolean): void 
   const until = turn.now + TRY_MS;
   const past = new Map([...turn.state.past].filter(([, one]) => turn.now < one.until));
   for (const attempt of turn.state.attempts)
-    if (which(attempt))
-      past.set(attempt.call, { naming: namingOf(attempt), pages: attempt.pages, until });
+    if (which(attempt)) past.set(attempt.call, { attempt, until });
   update(turn, { past, attempts: turn.state.attempts.filter((attempt) => !which(attempt)) });
 }
 
