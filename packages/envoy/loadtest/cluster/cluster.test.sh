@@ -11761,7 +11761,9 @@ jq -e '.largest_graph == null and (.largest_graph_note | test("names index=meani
 [ "$(grep -c '^psql dispatch select (select count(\*) from pg_locks ' "$fake/pod-calls")" = 1 ] &&
   [ "$(grep -c -- ' logs deployment/dispatch-fill -c envoy-dispatch$' "$fake/kubectl.log")" = 1 ] ||
   fail "prepare whose dispatch-fill logs its search index build's failure with no build on dispatch did not stop dispatch-fill at that reading, its first: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(grep -c 'logs deployment/dispatch-fill' "$fake/kubectl.log") log reads"
-in_order "fill-done=$(kline 'from public.meaning_vectors_fill where singleton' last)" "search-build-read=$(kline 'pg_stat_progress_create_index')" \
+# The copy's own dispatch has the fill read once more after it starts, so dispatch-fill's last reading is sought before that.
+in_order "fill-done=$(awk -v up="$(kline 'scale deployment dispatch --replicas 1')" 'NR < up + 0 && index($0, "from public.meaning_vectors_fill where singleton") { n = NR } END { print n }' "$fake/kubectl.log")" \
+  "search-build-read=$(kline 'pg_stat_progress_create_index')" \
   "search-build-log=$(kline 'logs deployment/dispatch-fill -c envoy-dispatch')" "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')"
 local failed_tail=' error="build the search index search_items_search_next: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)" built=[] retry=1m0s'
 local failed_msg='level=ERROR msg="dispatch: the background build of the search indexes failed; trying again later"'
