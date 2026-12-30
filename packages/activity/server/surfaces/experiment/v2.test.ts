@@ -2476,6 +2476,22 @@ test("others counts a session tied to two of the project's issues once", async (
   ]);
 });
 
+test("others leave out the experiment's own session, also when it is tied to another issue of the project", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
+  otherSession(model, ["box-1", "helper"], [{ issue: "ACME-9" }], 2);
+  model.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('ACME-9', ?, ?, NULL, 'helper', ?, NULL, '["title"]')`,
+    [...measured, day.from]
+  );
+  costHour(model, measured, day.from + 2 * hour, 3);
+  const served = await get(model, liveItem, window);
+  const { sessions, usd } = served.body.others;
+  expect([sessions, usd]).toEqual([1, 2]);
+});
+
 test("others leaves time shared with an issue not proved to be in the project unattributed, with a reason that names nothing of that issue", async () => {
   using model = measuredDay();
   withProject(model);
