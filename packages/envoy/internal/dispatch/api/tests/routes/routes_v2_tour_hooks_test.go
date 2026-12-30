@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -51,14 +52,16 @@ import (
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
+		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
 		for _, step := range steps {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
 				tour, request := step.SetupMethod(t, tour)
 				response := tour.Send(t, route, request, "")
+				visits.Add(route)
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
@@ -69,7 +72,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		testserver.EnsureRelayBeside(t, tour.Database)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
@@ -112,7 +115,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -153,7 +156,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
@@ -193,7 +196,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		sent := map[string]bool{}
 		for _, step := range testserver.TourSteps() {
 			for _, missing := range step.Missing {
@@ -222,7 +225,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		var daemonWrites []string
-		for _, route := range testserver.ReadOnlyTable() {
+		for _, route := range apptest.ReadOnlyTable() {
 			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
@@ -236,7 +239,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
@@ -257,7 +260,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
@@ -300,7 +303,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		steps := testserver.TourSteps()
 		held := 0
 		for _, step := range steps {

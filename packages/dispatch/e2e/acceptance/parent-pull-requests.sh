@@ -30,6 +30,7 @@ readonly stamp
 readonly session="parent-pull-requests-$stamp"
 readonly project=PPR
 readonly fork=acme/fork parent=acme-upstream/widgets
+readonly fork_id=4242
 readonly h1=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 m1=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
 readonly h8=a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8 m8=b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8
 readonly check_control="A wrong head leaves no pass standing."
@@ -122,8 +123,9 @@ heads_of() {
 }
 
 
-jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" \
-  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", commits: [$h], parent: $p},
+jq -cn --arg f "$fork" --arg p "$parent" --arg h "$h1" --argjson id "$fork_id" \
+  '{($f): {installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC", database_id: $id,
+           commits: [$h], parent: $p},
     ($p): {installation_missing: true, installation_id: 2, contents: "read", visibility: "PUBLIC"}}' \
   >"$work/fixture.json"
 
@@ -185,6 +187,7 @@ send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjs
   '{key: $k, name: "Parent pull requests", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
 pass setup "created the project $project"
+record_fixture_repository_id "$project" "$fork" "$fork_id"
 
 printf 'The parent-pull-requests acceptance run of a pull request of a fork'"'"'s parent.\n' >"$work/spec.md"
 run setup "create the issue" issue --project "$project" --title "A pull request of a fork's parent" \

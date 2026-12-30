@@ -7,6 +7,8 @@ go_library(
         "acceptance.go",
         "attestations.go",
         "daemon_proof_census.go",
+        "listed_native_step_keys.go",
+        "listed_native_steps.go",
         "people.go",
         "people_asks.go",
         "people_notices.go",

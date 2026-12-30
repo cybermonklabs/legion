@@ -138,6 +138,8 @@ type DispatchArgs struct {
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
+	SignInClientSecretName    string             `pulumi:"signInClientSecretName,optional"`
+	SignInClientSecretKey     string             `pulumi:"signInClientSecretKey,optional"`
 	SignInDomain              string             `pulumi:"signInDomain,optional"`
 	SignInWorkspaceDomains    []string           `pulumi:"signInWorkspaceDomains,optional"`
 	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
@@ -232,9 +234,16 @@ type DispatchArgs struct {
 	ConsumerNames           string `pulumi:"consumerNames,optional"`
 	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
 
-	SigningKeyGenerations []int `pulumi:"signingKeyGenerations,optional"`
+	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
+	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
 
 	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
+
+	PushKeySecretName    string `pulumi:"pushKeySecretName,optional"`
+	PushKeySecretKey     string `pulumi:"pushKeySecretKey,optional"`
+	KeepGeneratedPushKey bool   `pulumi:"keepGeneratedPushKey,optional"`
+
+	ListenerSharedToken *bool `pulumi:"listenerSharedToken,optional"`
 
 	AppCpu                *string `pulumi:"appCpu,optional"`
 	AppMemory             *string `pulumi:"appMemory,optional"`
@@ -314,6 +323,25 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.SigningKeys,
+		"The ordered key set of DISPATCH_SIGNING_KEY. "+
+			"The first entry signs and seals, and every entry verifies and opens. "+
+			"An entry is a generation, which the component generates, or the name and key of an existing Secret. "+
+			"The list holds one generation at most. "+
+			"Beside a list without a generation, signingKeyGenerations keeps replaced keys for one more update, and no new pod reads them.")
+	an.Describe(&a.PushKeySecretName,
+		"The existing Secret that holds the Web Push key, set together with pushKeySecretKey. "+
+			"Set, the component generates no Web Push key unless keepGeneratedPushKey is true.")
+	an.Describe(&a.KeepGeneratedPushKey,
+		"Whether the component keeps the Web Push key that it generated beside the one that pushKeySecretName names. "+
+			"Set it in the update that sets pushKeySecretName, and unset it in the next. "+
+			"No new pod reads the kept key, and Pulumi no longer protects it.")
+	an.Describe(&a.SignInClientSecretName,
+		"The existing Secret that holds the sign-in client's secret, set together with signInClientSecretKey. "+
+			"Beside it, signInClientSecret only stays in the component's Secret for one more update, and no new pod reads it there.")
+	an.Describe(&a.ListenerSharedToken,
+		"Whether the listener accepts a shared bearer token, which Dispatch also holds. True when unset. "+
+			"When false, the component generates no such token, and the listener admits only the service-account token of Dispatch.")
 	an.Describe(&a.SessionMoveConsumers,
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
@@ -440,6 +468,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
+		{"signInClientSecretName", args.SignInClientSecretName},
+		{"signInClientSecretKey", args.SignInClientSecretKey},
 		{"signInDomain", args.SignInDomain},
 		{"publicOrigin", args.PublicOrigin},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName},
@@ -461,6 +491,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"appPrivateKeySecretKey", args.AppPrivateKeySecretKey},
 		{"githubLinkClientSecretName", args.GitHubLinkClientSecretName},
 		{"githubLinkClientSecretKey", args.GitHubLinkClientSecretKey},
+		{"pushKeySecretName", args.PushKeySecretName},
+		{"pushKeySecretKey", args.PushKeySecretKey},
 		{"cancelAppClientId", args.CancelAppClientId},
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
@@ -475,6 +507,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
 		if bus.HoldsSeed(f.value) {
 			return f.path, true
+		}
+	}
+	for i, key := range args.SigningKeys {
+		if bus.HoldsSeed(key.SecretName) || bus.HoldsSeed(key.SecretKey) {
+			return fmt.Sprintf("signingKeys[%d]", i), true
 		}
 	}
 	for i, tag := range args.Tags {
@@ -761,7 +798,10 @@ type dispatchSettings struct {
 	consumerNames                               string
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
+	signingKeys                                 []dispatchSecretKey
 	sharedAgentToken                            bool
+	pushKey, signInClientSecret                 dispatchSecretKey
+	generatedPushKey, listenerSharedToken       bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
 	apiV1End                                    string
@@ -1025,9 +1065,17 @@ func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput
 }
 
 func dispatchSignInInputs(args *DispatchArgs) []dispatchInput {
+	secret := "signInClientSecret"
+	switch {
+	case args.SignInClientSecret != nil:
+	case args.SignInClientSecretName != "":
+		secret = "signInClientSecretName"
+	case args.SignInClientSecretKey != "":
+		secret = "signInClientSecretKey"
+	}
 	return []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
-		{"signInClientSecret", args.SignInClientSecret != nil},
+		{secret, args.SignInClientSecret != nil || args.SignInClientSecretName != "" || args.SignInClientSecretKey != ""},
 		{"signInDomain", args.SignInDomain != ""},
 	}
 }
@@ -1126,7 +1174,12 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
+		{"signingKeys", len(args.SigningKeys) > 0},
 		{"sharedAgentToken", args.SharedAgentToken != nil},
+		{"pushKeySecretName", args.PushKeySecretName != ""},
+		{"pushKeySecretKey", args.PushKeySecretKey != ""},
+		{"keepGeneratedPushKey", args.KeepGeneratedPushKey},
+		{"listenerSharedToken", args.ListenerSharedToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
 		{"proxyCpu", args.ProxyCpu != nil},
@@ -1367,6 +1420,8 @@ func refuseDispatchIAP(args *DispatchArgs) error {
 	for _, in := range []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
 		{"signInClientSecret", args.SignInClientSecret != nil},
+		{"signInClientSecretName", args.SignInClientSecretName != ""},
+		{"signInClientSecretKey", args.SignInClientSecretKey != ""},
 	} {
 		if in.set {
 			return core.InputErrorf(in.input, signIn, in.input, in.input)
@@ -1391,7 +1446,7 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name%s", args.SignInDomain, clause)
 	}
-	if args.SignInClientSecret == nil {
+	if args.SignInClientSecret == nil && args.SignInClientSecretName == "" && args.SignInClientSecretKey == "" {
 		return core.InputErrorf("signInClientSecret", "signInClientSecret is required%s", clause)
 	}
 	return nil
@@ -2000,22 +2055,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("appPrivateKeySecretKey", "appPrivateKeySecretKey %q must match %s", args.AppPrivateKeySecretKey, secretKeyRule)
 		}
 	}
-	if args.GitHubLinkClientSecretName != "" || args.GitHubLinkClientSecretKey != "" {
-		if args.GitHubLinkClientSecretName == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName required when githubLinkClientSecretKey is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
-		}
-		if args.GitHubLinkClientSecretKey == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey required when githubLinkClientSecretName is set: githubLinkClientSecretName and githubLinkClientSecretKey are set together or not at all")
-		}
-		if args.AppClientId == "" {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
-		}
-		if !dnsSubdomain(args.GitHubLinkClientSecretName) {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName %q must be a DNS subdomain", args.GitHubLinkClientSecretName)
-		}
-		if !isSecretKey(args.GitHubLinkClientSecretKey) {
-			return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretKey", "githubLinkClientSecretKey %q must match %s", args.GitHubLinkClientSecretKey, secretKeyRule)
-		}
+	githubLink := dispatchSecretKey{args.GitHubLinkClientSecretName, args.GitHubLinkClientSecretKey}
+	if githubLink.name != "" && githubLink.key != "" && args.AppClientId == "" {
+		return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
+	}
+	if err := refuseDispatchSecretKey("githubLinkClientSecretName", "githubLinkClientSecretKey", githubLink); err != nil {
+		return dispatchSettings{}, err
 	}
 	if args.VerdictAppId != nil {
 		if len(appSet) == 0 && githubRead.profile == "" {
@@ -2200,10 +2245,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
-	if s.signingKeyGenerations, err = newDispatchSigningKeyGenerations(args); err != nil {
+	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err
 	}
-	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
