@@ -918,10 +918,12 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 		t.Fatalf("read hand-recorded version 8: %v", err)
 	}
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.MigrateThrough(ctx, 9); err != nil {
 		t.Fatalf("migrate past a hand-recorded version: %v", err)
 	}
-	assertRecordsEveryVersion(t, store)
+	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
+		t.Errorf("recorded versions = %v, want %v", recorded, want)
+	}
 	var appliedAt time.Time
 	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&appliedAt); err != nil {
 		t.Fatalf("read version 8 after migrate: %v", err)
