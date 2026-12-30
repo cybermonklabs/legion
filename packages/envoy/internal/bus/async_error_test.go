@@ -422,6 +422,20 @@ func TestAReplacedConnectionsLateErrorDoesNotHideTheCurrentSubscriptionAnswer(t 
 	}
 }
 
+func TestALateErrorOfTheEarlierConnectionDoesNotHideWhatTheNextOneHeardAtItsStart(t *testing.T) {
+	t.Parallel()
+	earlier, next := &nats.Conn{}, &nats.Conn{}
+	client := &Client{Conn: earlier, installing: next}
+	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, "roles.write")
+	client.onAsyncError(next, refusal)
+	client.onAsyncError(earlier, nats.ErrSlowConsumer)
+	client.Conn, client.installing = next, nil
+	client.onAsyncError(earlier, nats.ErrSlowConsumer)
+	if !SameError(client.coreAnswers[next], refusal) {
+		t.Fatal("the earlier connection's late error replaced what the next one heard while it was installed")
+	}
+}
+
 func TestASubscriptionIsConfirmedAfterTheStartHeardARefusal(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

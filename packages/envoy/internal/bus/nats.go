@@ -847,14 +847,15 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 		ctx, cancel := c.untilStopped()
 		err := c.ensureStreamReported(ctx, ctx, nc, unwatchedJetStream(js), atStart)
 		cancel()
-		c.mu.Lock()
-		c.installing = nil
-		c.mu.Unlock()
 		if err != nil {
+			c.mu.Lock()
+			c.installing = nil
+			c.mu.Unlock()
 			return err
 		}
 	}
 	c.mu.Lock()
+	c.installing = nil
 	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
 	c.markConnected(nc, dialedUp, maxPayload)
 	c.noteSeverable(nc)
@@ -1834,7 +1835,7 @@ func (c *Client) noteCoreAnswer(conn *nats.Conn, err error) {
 	defer c.mu.Unlock()
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	maps.DeleteFunc(c.coreAnswers, func(heard *nats.Conn, _ error) bool { return heard != c.Conn })
+	maps.DeleteFunc(c.coreAnswers, func(heard *nats.Conn, _ error) bool { return heard != c.Conn && heard != c.installing })
 	if c.coreAnswers == nil {
 		c.coreAnswers = make(map[*nats.Conn]error)
 	}
