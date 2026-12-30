@@ -169,9 +169,11 @@ func sameRuleset(a, b windowReadinessPolicy) bool {
 //     written, which clears a conflict mark;
 //   - a deletion the read did not give stays, so that a late edit finds it (recordReadinessPolicy);
 //   - a row of a ruleset the read did not give, recorded by an event since the read began, stays
-//     where it is a ruleset's id alone or its revision is later than the list: the list may not show
-//     it. Where its revision is within the read's seconds, before the list or after it, the copy
-//     keeps the ruleset's id alone, so the next pass reads the rulesets again and settles it;
+//     where its revision is later than the list: the list may not show it. Where its revision is
+//     within the read's seconds, before the list or after it, or where the event named the ruleset's
+//     id alone, the copy keeps the ruleset's id alone marked unordered, so the next pass reads the
+//     rulesets again and settles it, and a later event at such a revision does not fill it
+//     (recordReadinessPolicy);
 //   - each other row of a ruleset the read did not give goes: GitHub no longer applies it.
 //
 // The copy's boundary becomes [started, listed], so that an older event of a ruleset the read did
@@ -211,10 +213,13 @@ func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started,
 				want[p.ID] = windowReadinessPolicy{Action: p.Action, Conflict: true,
 					BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: p.ID, UpdatedAt: p.UpdatedAt}}
 			}
-		case p.Action == "deleted" || since && (p.Enforcement == "" || p.UpdatedAt.After(listed)):
+		case p.Action == "deleted" || since && p.UpdatedAt.After(listed):
 			// stays
-		case since && !p.UpdatedAt.Before(started.Truncate(time.Second)):
-			want[p.ID] = windowReadinessPolicy{Action: p.Action, BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: p.ID, UpdatedAt: p.UpdatedAt}}
+		case since && p.Enforcement == "" && p.Unordered:
+			// stays: the copy holds its id alone, marked unordered already
+		case since && (p.Enforcement == "" || !p.UpdatedAt.Before(started.Truncate(time.Second))):
+			want[p.ID] = windowReadinessPolicy{Action: p.Action, Conflict: p.Conflict, Unordered: true,
+				BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: p.ID, UpdatedAt: p.UpdatedAt}}
 		default:
 			if _, err := tx.Exec(ctx, `delete from merge_window_readiness_policy_fences where repo = $1 and ruleset_id = $2`, repo, p.ID); err != nil {
 				return false, err

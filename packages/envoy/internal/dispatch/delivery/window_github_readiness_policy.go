@@ -31,6 +31,11 @@ type windowReadinessPolicy struct {
 	// and no witness at that revision fills it (recordReadinessPolicy): only a later revision, a
 	// deletion, or a read that began after the conflict (recordWindowRulesRead).
 	Conflict bool `json:"conflict,omitempty"`
+	// Unordered is whether the copy holds the ruleset's id alone because it could not order the event
+	// that named the ruleset against the latest list of the rulesets, which did not give it
+	// (recordReadinessPolicy, recordWindowRulesRead). The copy does not hold such a ruleset: a later
+	// event of it is admitted as for a ruleset with no row.
+	Unordered bool `json:"unordered,omitempty"`
 	githubapp.BranchRulesetSnapshot
 }
 
@@ -46,20 +51,24 @@ type windowReadinessPolicy struct {
 // again and settles it. A further witness at that revision cannot settle it, since it too can be
 // older than the others, so it leaves the mark.
 //
-// A ruleset the copy does not hold whole (no row, or its id alone) is one the latest read at a
-// server start did not list, one GitHub made since, or one an event named without what it requires.
-// Against the copy's boundary (recordWindowRulesRead), the read that began at updated_at and whose
-// list had come back by listed_until, an event that carries such a ruleset is:
+// A ruleset the copy does not hold (no row, or its id alone marked unordered) is one the latest read
+// at a server start did not list, or one GitHub made since. Against the copy's boundary
+// (recordWindowRulesRead), the read that began at updated_at and whose list had come back by
+// listed_until, an event of such a ruleset is:
 //
-//   - older than the second that read began in: not written. The read's list came after it and did
-//     not hold the ruleset, so GitHub had deleted it or applied it to no branch by then;
+//   - older than the second that read began in: not written where it carries the ruleset. The read's
+//     list came after it and did not hold the ruleset, so GitHub had deleted it or applied it to no
+//     branch by then;
 //   - later than listed_until: written. GitHub's list may have come before it;
-//   - else: written as the ruleset's id alone. Whole-second revisions cannot say whether the list
+//   - else, or where it names the ruleset's id alone (its delivery left the ruleset out): written as
+//     the ruleset's id alone, marked unordered. Whole-second revisions cannot say whether the list
 //     came before or after it, and the id alone leaves the copy unable to say what the rules require,
-//     so the next pass reads the rulesets again and settles it.
+//     so the next pass reads the rulesets again and settles it. The mark keeps a later event at such
+//     a revision out as well, so that a second edit in the read's seconds does not bring back a
+//     ruleset the list did not give.
 //
-// A deletion, and a witness of the ruleset's id alone, are written whatever their revision. A
-// ruleset that the copy holds whole is written as above, over an earlier revision.
+// A deletion is written whatever its revision. A ruleset that the copy holds, whole or by an event
+// that named its id alone, is written as above, over an earlier revision.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := rulesetWitness(source)
 	if witness.ID <= 0 {
@@ -79,11 +88,12 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 		(stored.Conflict || whole(stored) && whole(witness) && !sameRuleset(stored, witness))
 	_, err = tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as f (repo, ruleset_id, recorded_at, witness)
 		select $1, $2, clock_timestamp(),
-			case when not e.loose and not e.held and b.since is not null and e.revision <= coalesce(b.until, '-infinity')
-				then $3::jsonb - 'enforcement' - 'rules' else $3::jsonb end
-		from (select $3::jsonb->>'action' = 'deleted' or coalesce($3::jsonb->>'enforcement', '') = '' as loose,
+			case when not e.deletion and not e.held and b.since is not null and e.revision <= coalesce(b.until, '-infinity')
+				then ($3::jsonb - 'enforcement' - 'rules') || '{"unordered": true}'::jsonb else $3::jsonb end
+		from (select coalesce($3::jsonb->>'action', '') = 'deleted' as deletion,
+				coalesce($3::jsonb->>'action', '') = 'deleted' or coalesce($3::jsonb->>'enforcement', '') = '' as loose,
 				exists (select from merge_window_readiness_policy_fences s where s.repo = $1 and s.ruleset_id = $2
-					and coalesce(s.witness->>'enforcement', '') <> '') as held,
+					and not (s.witness ? 'unordered')) as held,
 				($3::jsonb->>'updated_at')::timestamptz as revision) e
 		left join lateral (select (m.witness->>'updated_at')::timestamptz as since, (m.witness->>'listed_until')::timestamptz as until
 			from merge_window_readiness_policy_fences m where m.repo = $1 and m.ruleset_id = $4) b on true
