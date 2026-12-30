@@ -34,6 +34,10 @@ test("words that start with a change verb and say more read as a change", () => 
     "lower its priority",
     "open a bug about the board",
     "open an issue for the parser",
+    "file ten issues: parser, writer, renderer",
+    "file 10 issues: parser, writer, renderer",
+    "create twelve issues for the parser",
+    "add six labels to this",
   ]) {
     expect(readsAsChange(words), words).toBe(true);
   }

@@ -24,6 +24,12 @@ const cases: readonly (readonly [string, boolean, NextStep])[] = [
   ["can you close this", false, "do"],
   ["please set this to P1", false, "do"],
   ["DEMO-7 is blocked by DEMO-8", false, "do"],
+  ["file ten issues: parser, writer, renderer", false, "do"],
+  ["file 10 issues: parser, writer, renderer", false, "do"],
+  ["create twelve issues for the parser", false, "do"],
+  ["close one issue in DEMO", false, "do"],
+  ["release 2", false, "search"],
+  ["file ten", false, "search"],
   ["  ", false, "search"],
   ["what", false, "search"],
 ];
