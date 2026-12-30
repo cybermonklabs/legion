@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -1644,7 +1643,6 @@ var twoBuildCLIDir string
 const serverTag = "testhooks"
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)

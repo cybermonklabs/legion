@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -213,6 +214,54 @@ func TestASessionTokenGetsItsOwnChannel(t *testing.T) {
 				require.NotContains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*")
 			})
 		}
+	}
+}
+
+func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
+	t.Parallel()
+	const most = exchange.MaxSessionBytes
+	unprintable := "ses_\u200ba"
+	require.False(t, exchange.ValidStoredSession(unprintable), "the broker stores no such name")
+	for _, row := range []struct {
+		name    string
+		id      string
+		refused bool
+	}{
+		{name: "the most bytes", id: strings.Repeat("s", most)},
+		{name: "one byte more", id: strings.Repeat("s", most+1), refused: true},
+		{name: "the most bytes in half the characters", id: strings.Repeat("é", most/2)},
+		{name: "one byte more in half the characters", id: strings.Repeat("é", most/2) + "s", refused: true},
+		{name: "a person's pod", id: oauthwire.PersonPodSessionPrefix + "00000000-0000-7000-8000-000000000000"},
+		{name: "a name the broker stores no more", id: unprintable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, short := newSession(t, row.id, 15*time.Minute), newSession(t, "ses_a", 15*time.Minute)
+			deps := Deps{Introspect: introspector(s, short)}
+			inAnAccount := func(req Request) Request {
+				req.ServerTags = []string{natsgrant.PrivateProjectsServerTag, firstHoldTag}
+				return req
+			}
+			decision, err := Decide(t.Context(), deps, nil, inAnAccount(s.request(t, "nonce")))
+			if row.refused {
+				var refused *Refusal
+				require.True(t, errors.As(err, &refused), "%v", err)
+				require.Equal(t, labelBadSessionID, refused.Label)
+				require.Contains(t, refused.Reason, fmt.Sprintf("%d bytes", most))
+				require.NotContains(t, refused.Reason, row.id[:8])
+				require.Empty(t, refused.Session, "the refusal's log line would hold the name")
+				require.NoError(t, refused.Cause)
+				return
+			}
+			require.NoError(t, err)
+			grant, err := natsgrant.Session(row.id)
+			require.NoError(t, err)
+			placed, err := Decide(t.Context(), deps, nil, inAnAccount(short.request(t, "nonce")))
+			require.NoError(t, err)
+			require.NotEmpty(t, placed.Account)
+			require.Equal(t, "session/"+row.id, decision.Name)
+			require.Equal(t, grant, decision.Grant)
+			require.Equal(t, placed.Account, decision.Account)
+		})
 	}
 }
 
