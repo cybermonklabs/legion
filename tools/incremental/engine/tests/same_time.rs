@@ -507,3 +507,75 @@ fn a_unit_that_is_decided_again_in_its_run_goes_by_its_own_record() {
         }
     }
 }
+
+/// `u` read `x`, or got an answer of the plug-in that rests on it, and `v` makes `x` anew later in the same run. Another engine
+/// wrote a record of `u` meanwhile, at the same time or later, whose run did not ask for `x`, and this engine read it. What the
+/// own run stood on shows in its own record alone. So `u` is decided again as it is where nobody else was there. Then it has what
+/// the other engine made, where that holds, and else it starts again; and `t`, which has what `u` gave, starts again for that. A
+/// run that went by the record of the other one would end with a `t` that does not fit.
+#[test]
+fn a_unit_that_stood_on_what_changed_is_decided_again_beside_the_record_of_another_engine() {
+    let others = [None, Some((0, true)), Some((1, true)), Some((0, false)), Some((1, false))];
+    for (is_answer, other) in [false, true].into_iter().flat_map(|is_answer| others.map(|other| (is_answer, other))) {
+        for number in 0..NAMES / 4 {
+            let scratch = Scratch::new();
+            scratch.write("x", "1");
+            let units = vec![unit("w"), unit("z")];
+            let mut plugin = Closures::new(units, |_, asked| yes(asked), |unit| done(unit, Vec::new()));
+            scratch.drive(&mut plugin);
+            drop(plugin);
+            let (ran, claimed) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Own(..) => layer(&scratch.read("x"), &[file("x")]),
+                _ => yes(asked),
+            };
+            let run = |unit: &str| {
+                ran.borrow_mut().push(format!("{unit} {}", scratch.read("x")));
+                match unit {
+                    "u" if is_answer => {
+                        let mut ran = reads(&scratch, unit, &["x"]);
+                        ran.asked = vec![got(own("value", ""), &scratch.read("x"))];
+                        ran
+                    }
+                    "u" => reads(&scratch, unit, &["x"]),
+                    "t" => done(unit, vec![Asked::Alone(Question::Output("u".to_owned(), "text".to_owned()))]),
+                    // The record of `u` is written before the engine waits for this one.
+                    "y" => done(unit, Vec::new()),
+                    _ => {
+                        scratch.write("x", "2");
+                        with_path(done(unit, Vec::new()), "text", "x")
+                    }
+                }
+            };
+            let units =
+                [("u", "z"), ("t", "u"), ("y", "t"), ("w", "y"), ("v", "w")].map(|(unit, need)| needs(unit, &[need]));
+            let units = std::iter::once(unit("z")).chain(units).collect();
+            let mut plugin = Closures::new(units, answer, run);
+            plugin.claim = Some(Box::new(|unit, _| {
+                if !["z", "w"].contains(&unit) || claimed.borrow().contains(&unit.to_owned()) {
+                    return Claim::Mine;
+                }
+                claimed.borrow_mut().push(unit.to_owned());
+                // From `z` on this engine knows that another one is at work, and writes each record at once.
+                if let ("w", Some((after_ms, is_whole))) = (unit, other) {
+                    another_engine_writes(&scratch.store_dir(), after_ms, |other| {
+                        other.outputs.insert("text".to_owned(), Kept::Text(format!("of the other one, {number}")));
+                        // What each record has: that the unit may be kept, and what it asks for.
+                        other.notes = other.notes[..1].iter().map(|list| list[..2].iter().copied().collect()).collect();
+                        if !is_whole {
+                            other.complete = Complete::No("it skipped a part".into());
+                        }
+                    });
+                }
+                Claim::Again
+            }));
+            let ends = scratch.drive(&mut plugin);
+            drop(plugin);
+            let case = format!("an answer {is_answer}, {other:?}: {ends:?}");
+            assert_eq!(claimed.into_inner(), ["z", "w"], "{case}");
+            let has_others = other.is_some_and(|(_, is_whole)| is_whole);
+            let again: &[&str] = if has_others { &["t 2"] } else { &["u 2", "t 2"] };
+            assert_eq!(ran.into_inner(), [&["u 1", "t 1", "y 1", "v 1"], again].concat(), "{case}");
+        }
+    }
+}
