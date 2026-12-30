@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The broker's answer about a token has a member `omitted_projects`: the projects that the token listed
+  and may no longer reach. The broker does not write it yet. A token that names its lost projects gains
+  no rights in Dispatch when its list becomes empty: a `named` one is still refused the writes of the
+  whole deployment, and a restricted member's reaches no project. A token that never named a project
+  keeps its rights.
+time: 2026-12-30T13:00:00Z
+custom:
+    Issue: INFRA-9351
