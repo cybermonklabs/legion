@@ -64,6 +64,8 @@ That test passes over an ordinary migration only when the older release held an 
 It digests the body itself: `pgmigrate.WithoutComments` and `pgmigrate.Statements` read a dollar-quoted string as SQL and can erase a changed literal in it.
 PostgreSQL ends a `--` comment at a carriage return too, so the digest treats what follows one as SQL.
 
+A migration that creates, replaces, renames or drops a function can change which functions write or lock: run `go generate ./internal/dispatch/store` from `packages/envoy` and commit `sqlfunctions_generated.go` ([Statement classes](#statement-classes)).
+
 `go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
 A migration that has run on a deployed database is not changed; a later migration corrects it.
@@ -102,7 +104,8 @@ Its dial for that cancel has no bound of its own, so that a machine that connect
 When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
 That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
-A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the table of an index that such a statement names at the top level or in a `DO` body, outside dynamic SQL.
+A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's inferred SHARE UPDATE EXCLUSIVE lock covers the table of an index that such a statement names at the top level or in a `DO` body, outside dynamic SQL.
+If the first statement is `LOCK TABLE … IN ACCESS SHARE MODE NOWAIT`, the runner executes it before taking the inferred locks and infers those locks from the remaining statements.
 The first lock does not cover a table that only dynamic SQL names, nor one that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
 A routine autovacuum skips a table on which the first lock is held, and an `ANALYZE` waits for that lock.
 A stronger lock that the migration then takes goes ahead of a request that its first lock holds up.
@@ -219,7 +222,7 @@ Stop writing the old shape no earlier than the release after the one that stops 
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
-In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
+In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
   A constant default does not rewrite the table.
@@ -232,6 +235,12 @@ In the release of that code, do not drop or rename a table or column, change a c
   Fill the stored rows and apply the narrowing in a later release.
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
+
+- A table that only database triggers write may become a same-name view in one release if running builds neither write it nor take row locks on it.
+  Replace the table and remove or update every database function that uses the physical table in one transaction that refuses a held lock.
+  Keep the column names, order, types, collations and grants, and list the `security_invoker` view as an asker repository in `table_classes.txt`.
+  Test the roll and image rollback with a shipped build that reads the relation, including a read through a prepared statement opened before the migration.
+  Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
@@ -251,6 +260,7 @@ alter table issues
 Write the release on a line of its own: Squawk reads plain text after `squawk-ignore` on its line as names of rules.
 Squawk does not read a `do` block or the body of a function, so write each removal as a statement of its own.
 The reviewer checks that the named release has already shipped.
+For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the previous release on the new schema, and that release writes a project and an issue there and reads its main pages.
 The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
 A removal needs that pin at the release that its waiver names, or at a newer one.
@@ -258,6 +268,7 @@ If the pin is older, move it in the same pull request.
 `bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
 For a table that no release ever used, the waiver names a release that has already shipped.
 The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
+For a same-name view replacement, run the `previous-release` subtest with a shipped build that uses the view's read interface.
 Neither test uses every table and column, so a pass does not prove that no use is left.
 
 Before the merge, search the migrations that open pull requests add, drafts included, for the name of the removed object.
@@ -287,7 +298,9 @@ The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send
 
 **A migration that adds a table, a partition or a view states its class.**
 Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
-So the same pull request adds the table's line to `table_classes.txt`, whose head lists the classes, and a migration that drops a table takes its line out; `TestEveryTableStatesItsClass` compares the file with the schema.
+Update `table_classes.txt` in the same pull request.
+Add new relation names, remove names that leave the schema, and update the class when an existing name changes to a view.
+`TestEveryTableStatesItsClass` compares the file with the schema.
 If you do not know the class, write `open`: the test passes, and a comment on #14294 tells those who decide it.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
@@ -479,6 +492,22 @@ A write from outside the store's pools, such as the release before's during a ro
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
+
+## Statement classes
+
+`ClassOf` says from a statement's text alone what the statement does to rows: it reads, locks, writes, copies in, or writes only the tables of a request's own bookkeeping.
+It reads the text with the lexer that `asof.Bind` uses, and a text that it cannot read, or a statement that it does not know, is a write.
+
+A select of a function that writes is a write, and one of a function that locks is a lock.
+`cmd/sqlfunctions` lists both kinds from the `create`, `alter ... rename` and `drop function` statements of the migrations, and passes over the baselines, whose files it reads.
+`TestTheFunctionListIsTheMigratedDatabases` reads each function of a migrated database with libpg_query, so it fails where a migration makes or replaces a function in another way, such as an `EXECUTE` of a built string, and the list lacks it or has another class for it.
+
+A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes, and no delete or update of its rows cascades to a table that is not on that list: such a write would not show in the statement's class.
+
+`testdata/classof_sent.tsv.zst` holds the statements that the server sent while its tests ran, each with its class, but none that differs from a shorter one only in a constant or a repeated clause, and no utility statement, such as a `create` or a `savepoint`, that is a write.
+A test holds `ClassOf` to the class and to libpg_query's parse of each one.
+Where that test and `ClassOf` disagree, change the reader and not the record.
+`cmd/classcorpus` writes the file from a list of statements and names the statements that it lacks.
 
 ## Statement bounds
 
