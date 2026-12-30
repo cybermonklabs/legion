@@ -1,0 +1,74 @@
+[
+  {
+    "control": "one-list-for-all-sessions",
+    "base": "b40986ef56c578e16e561fb891a7f379b04260d6",
+    "product": "88613802f56b13973c02aba0202beda5057c15df",
+    "tested": "6f8bce62099231f23584415e6731397eb3c417d7",
+    "green": "6c378dd56b254578aaefe4dcf7c6562adc343f1e",
+    "soleParentIsBase": true,
+    "filesChanged": [
+      "packages/envoy-client/src/host/record-delivery.ts"
+    ],
+    "wholeDiffPatchIdEqualsPatchFile": true,
+    "productToTestedPackagesDiffEmpty": true,
+    "greenBaseToGreenTestedPackagesDiffEmpty": true,
+    "greenTestedToRedTestedDriverDiff": [],
+    "greenTestedToRedTestedOutsidePatch": [
+      "packages/envoy-client/src/host/record-delivery.ts"
+    ]
+  },
+  {
+    "control": "refused-input-not-held-for-stop",
+    "base": "b40986ef56c578e16e561fb891a7f379b04260d6",
+    "product": "d6ae6ac3b30c1574c17da4dcbe9f4ef452266794",
+    "tested": "02cea09770d02f256e6109676dac40c9ba3c1ade",
+    "green": "6c378dd56b254578aaefe4dcf7c6562adc343f1e",
+    "soleParentIsBase": true,
+    "filesChanged": [
+      "packages/pi-envoy/extensions/envoy.ts"
+    ],
+    "wholeDiffPatchIdEqualsPatchFile": true,
+    "productToTestedPackagesDiffEmpty": true,
+    "greenBaseToGreenTestedPackagesDiffEmpty": true,
+    "greenTestedToRedTestedDriverDiff": [],
+    "greenTestedToRedTestedOutsidePatch": [
+      "packages/pi-envoy/extensions/envoy.ts"
+    ]
+  },
+  {
+    "control": "unaccepted-slash-runs",
+    "base": "b40986ef56c578e16e561fb891a7f379b04260d6",
+    "product": "d4aecc78bad899117d7b6151f72cc336a121e611",
+    "tested": "b2d2e5ef7c0a0764842d1d4e1f914c181d5a4d27",
+    "green": "6c378dd56b254578aaefe4dcf7c6562adc343f1e",
+    "soleParentIsBase": true,
+    "filesChanged": [
+      "packages/pi-envoy/extensions/envoy.ts"
+    ],
+    "wholeDiffPatchIdEqualsPatchFile": true,
+    "productToTestedPackagesDiffEmpty": true,
+    "greenBaseToGreenTestedPackagesDiffEmpty": true,
+    "greenTestedToRedTestedDriverDiff": [],
+    "greenTestedToRedTestedOutsidePatch": [
+      "packages/pi-envoy/extensions/envoy.ts"
+    ]
+  },
+  {
+    "control": "line-said-twice",
+    "base": "39c0f76387177241a6ab9036b125da01443b6593",
+    "product": "9f179cdcf0abbcd338750eca59b1a423b092dade",
+    "tested": "99798dbe4a4c21a9e1ad508fe2bb601610d6628c",
+    "green": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+    "soleParentIsBase": true,
+    "filesChanged": [
+      "packages/envoy-client/src/host/records-outage.ts"
+    ],
+    "wholeDiffPatchIdEqualsPatchFile": true,
+    "productToTestedPackagesDiffEmpty": true,
+    "greenBaseToGreenTestedPackagesDiffEmpty": true,
+    "greenTestedToRedTestedDriverDiff": [],
+    "greenTestedToRedTestedOutsidePatch": [
+      "packages/envoy-client/src/host/records-outage.ts"
+    ]
+  }
+]

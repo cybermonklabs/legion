@@ -1,0 +1,204 @@
+{
+  "member": "codex-raw/run/cut-1/issue/scratch/state/implementer/codex/p-9614c5e2-038/1/plugins/data/codex-envoy-legion-plugins/codex-host-records/01a2c31f-bd30-7843-8a18-e94f1db932e6.jsonl",
+  "sha256": "b8ecdb0ec08ae8912f67f5f61e4b6eb6c9b32d26d130d594bd60e01824a4d094",
+  "filteredRecords": [
+    {
+      "format": 1,
+      "required": false,
+      "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "id": "6782a767-3722-4240-b407-ef5ade3ea153",
+      "recordedAt": 1798569969915,
+      "kind": "queued-input",
+      "payload": {
+        "identity": {
+          "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+          "source": "agent",
+          "sessionMail": true,
+          "sender": "host-records-driver",
+          "wordsDigest": "346d1d6186438c32de66d976b4ba613d4fca4d7c78b048620af9049a9f332192",
+          "eventId": "80a0615d-f549-42d7-9842-635e25392278",
+          "sourceEventId": "80a0615d-f549-42d7-9842-635e25392278",
+          "dedupeKey": "host-records-80a0615d-f549-42d7-9842-635e25392278"
+        },
+        "thread": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+        "digest": "9a9a761a858c5046f0c761ba1dc090e5672abfc86589997b9950db9d510322c7",
+        "process": {
+          "pid": 113,
+          "started": "52339",
+          "generation": "2cbb7568-d4d7-42ec-978f-c79ce8a49617"
+        }
+      }
+    },
+    {
+      "format": 1,
+      "required": true,
+      "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "id": "6e038c7e-68c5-418b-9563-c45ab87e58e2",
+      "recordedAt": 1798569970010,
+      "kind": "completion",
+      "payload": {
+        "identity": {
+          "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+          "source": "agent",
+          "sessionMail": true,
+          "eventId": "80a0615d-f549-42d7-9842-635e25392278",
+          "sourceEventId": "80a0615d-f549-42d7-9842-635e25392278",
+          "dedupeKey": "host-records-80a0615d-f549-42d7-9842-635e25392278",
+          "sender": "host-records-driver",
+          "wordsDigest": "346d1d6186438c32de66d976b4ba613d4fca4d7c78b048620af9049a9f332192"
+        },
+        "confirmation": "confirmed",
+        "outcome": {
+          "kind": "conversation",
+          "shown": true,
+          "effect": {
+            "kind": "conversation",
+            "row": {
+              "binding": {
+                "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+                "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6"
+              },
+              "journal": {
+                "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+                "incarnation": "66305:10267151"
+              },
+              "location": {
+                "kind": "bytes",
+                "fileId": "/legion/scratch/state/implementer/codex/p-9614c5e2-038/1/sessions/2026/12/29/rollout-2026-12-29T18-46-06-01a2c31f-bd30-7843-8a18-e94f1db932e6.jsonl",
+                "startByte": 64264,
+                "endByteExclusive": 65718,
+                "digest": "ee1e135eda54c001a5306fac853cc7a1564dbdacd157863a4dbd8cc75468a34f"
+              }
+            },
+            "confirmedAt": 1798569969956,
+            "seenAt": 1798569969952,
+            "receipt": {
+              "binding": {
+                "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+                "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6"
+              },
+              "journal": {
+                "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+                "incarnation": "66305:10267151"
+              },
+              "frontier": {
+                "kind": "bytes",
+                "fileId": "/legion/scratch/state/implementer/codex/p-9614c5e2-038/1/sessions/2026/12/29/rollout-2026-12-29T18-46-06-01a2c31f-bd30-7843-8a18-e94f1db932e6.jsonl",
+                "startByte": 64264,
+                "endByteExclusive": 65718,
+                "digest": "ee1e135eda54c001a5306fac853cc7a1564dbdacd157863a4dbd8cc75468a34f"
+              },
+              "fence": {
+                "kind": "local"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "format": 1,
+      "required": true,
+      "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "id": "b30c10cf-adb2-491a-bb6d-00240c12ef8b",
+      "recordedAt": 1798569979853,
+      "kind": "display-confirmed",
+      "payload": {
+        "completionId": "6e038c7e-68c5-418b-9563-c45ab87e58e2",
+        "effect": {
+          "kind": "conversation",
+          "row": {
+            "binding": {
+              "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+              "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6"
+            },
+            "journal": {
+              "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+              "incarnation": "66305:10275759"
+            },
+            "location": {
+              "kind": "bytes",
+              "fileId": "/legion/scratch/state/implementer/codex/p-9614c5e2-038/1/sessions/2026/12/29/rollout-2026-12-29T18-46-06-01a2c31f-bd30-7843-8a18-e94f1db932e6.jsonl",
+              "startByte": 64264,
+              "endByteExclusive": 65718,
+              "digest": "ee1e135eda54c001a5306fac853cc7a1564dbdacd157863a4dbd8cc75468a34f"
+            }
+          },
+          "confirmedAt": 1798569979853,
+          "seenAt": 1798569969952,
+          "receipt": {
+            "binding": {
+              "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+              "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6"
+            },
+            "journal": {
+              "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+              "incarnation": "66305:10275759"
+            },
+            "frontier": {
+              "kind": "bytes",
+              "fileId": "/legion/scratch/state/implementer/codex/p-9614c5e2-038/1/sessions/2026/12/29/rollout-2026-12-29T18-46-06-01a2c31f-bd30-7843-8a18-e94f1db932e6.jsonl",
+              "startByte": 64264,
+              "endByteExclusive": 65718,
+              "digest": "ee1e135eda54c001a5306fac853cc7a1564dbdacd157863a4dbd8cc75468a34f"
+            },
+            "fence": {
+              "kind": "local"
+            }
+          }
+        }
+      }
+    },
+    {
+      "format": 1,
+      "required": true,
+      "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "id": "62365367-71ff-4b18-9db0-416c0e1d75dc",
+      "recordedAt": 1798569979856,
+      "kind": "relay-position",
+      "payload": {
+        "follows": {
+          "notifications.team.container-cut-3d34c6e4-5043-4227-9606-d7705ad0e444": 1798569969649
+        },
+        "consumer": "d366b3c297c91d374b282ea01d0aa685",
+        "sequence": 4
+      }
+    },
+    {
+      "format": 1,
+      "required": true,
+      "sessionId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "journalId": "01a2c31f-bd30-7843-8a18-e94f1db932e6",
+      "id": "162834d1-4337-4558-a36a-4c438e1ae300",
+      "recordedAt": 1798569979986,
+      "kind": "relay-position",
+      "payload": {
+        "follows": {
+          "notifications.team.container-cut-3d34c6e4-5043-4227-9606-d7705ad0e444": 1798569969649
+        },
+        "consumer": "d366b3c297c91d374b282ea01d0aa685",
+        "sequence": 6
+      }
+    }
+  ],
+  "allRecordCount": 10,
+  "allRecordKinds": {
+    "file-metadata": 1,
+    "initialization": 1,
+    "relay-position": 4,
+    "follow-change": 1,
+    "queued-input": 1,
+    "completion": 1,
+    "display-confirmed": 1
+  },
+  "allCompletions": [
+    {
+      "id": "6e038c7e-68c5-418b-9563-c45ab87e58e2",
+      "eventId": "80a0615d-f549-42d7-9842-635e25392278"
+    }
+  ]
+}

@@ -1,0 +1,219 @@
+[
+  {
+    "patch": "answer-before-record.patch",
+    "sha256": "a1a6d76a2efe9dec4a2e73d8d7f4bb50907c6929ec58829e1cc52ba25a6cc060",
+    "bytes": 969,
+    "selected_rows": [
+      11
+    ]
+  },
+  {
+    "patch": "archived-is-deleted.patch",
+    "sha256": "e5ffe363182093826ca8e913b3aa60f29eca982af370d84897646861e4d6a998",
+    "bytes": 613,
+    "selected_rows": [
+      19
+    ]
+  },
+  {
+    "patch": "codex-host-records-proof.patch",
+    "sha256": "3e3b2d7071fc088e4c24121fbcffce3bf57aa1239a84b93ce54e1b94333f0056",
+    "bytes": 9021,
+    "selected_rows": [
+      4,
+      7,
+      12,
+      13,
+      14
+    ]
+  },
+  {
+    "patch": "current-thread-only.patch",
+    "sha256": "d2464ef1c1a3c71357840ff0bc0e8ca970f9607f97c327062eadd2c59864caf7",
+    "bytes": 1228,
+    "selected_rows": [
+      13
+    ]
+  },
+  {
+    "patch": "interrupted-stays.patch",
+    "sha256": "1c4369ae124e8c2b3cfbf2cc284d731a8d038eba3c874abc0401e6e581174526",
+    "bytes": 459,
+    "selected_rows": [
+      22
+    ]
+  },
+  {
+    "patch": "loss-not-said.patch",
+    "sha256": "639f7a139a9c9717b004917b9b23a1eef1dec620791c1ee356ae608707b87549",
+    "bytes": 557,
+    "selected_rows": []
+  },
+  {
+    "patch": "new-thread-is-a-new-session.patch",
+    "sha256": "e9568cff0a7fcb0d8f357675cbdb4f58fcf690fda333d78f71e04e8e26a9a53d",
+    "bytes": 888,
+    "selected_rows": [
+      15
+    ]
+  },
+  {
+    "patch": "no-adopted-follows.patch",
+    "sha256": "52001646782bb7835443a13aac4e4a5e6f9864c7bbf0b77043231ff7b08b1bc1",
+    "bytes": 429,
+    "selected_rows": [
+      8
+    ]
+  },
+  {
+    "patch": "not-asked.patch",
+    "sha256": "1d7f0a3191b5208950eeedabe777a694005a83ecc4ebe69c925af2e94d3c4252",
+    "bytes": 682,
+    "selected_rows": [
+      25,
+      26,
+      27,
+      28,
+      29
+    ]
+  },
+  {
+    "patch": "notice-at-the-first-refusal.patch",
+    "sha256": "18ffc1c92b438d1612dc4e823d037808f2ac416b7946eb613a5055fe0c2d66be",
+    "bytes": 467,
+    "selected_rows": [
+      1
+    ]
+  },
+  {
+    "patch": "older-end-unmarked.patch",
+    "sha256": "93b52c761ffa17768a2c5e00be07663a397222ae05055d85ef691abdefa0d037",
+    "bytes": 565,
+    "selected_rows": [
+      24
+    ]
+  },
+  {
+    "patch": "older-thread-keeps-the-mail.patch",
+    "sha256": "143c6f2c9a682b538c5e5a701a850f229a71895407d431a420ff46440964f75d",
+    "bytes": 580,
+    "selected_rows": [
+      16
+    ]
+  },
+  {
+    "patch": "one-list-for-all-sessions.patch",
+    "sha256": "2b3f8bba65b9efe6de1612a1c8bee17152bf3b8fa29eb6e29593681e626d7362",
+    "bytes": 1807,
+    "selected_rows": [
+      3
+    ]
+  },
+  {
+    "patch": "own-rows-before-the-start-not-read.patch",
+    "sha256": "1875981d8870a2fbc5b54909045ec66894c478274c6076b6938cec9821875df8",
+    "bytes": 1286,
+    "selected_rows": [
+      7,
+      10,
+      14
+    ]
+  },
+  {
+    "patch": "record-before-notice.patch",
+    "sha256": "0c659fe93e92d0e43c8c4f2ea01daa8a9c82d2a0af97645fab68ff92c307c797",
+    "bytes": 734,
+    "selected_rows": [
+      4
+    ]
+  },
+  {
+    "patch": "records-told-again.patch",
+    "sha256": "a15ba57b828bc6cbe3afb4ca1a33e59dd56d1095b6d84734bdbc0699f9d0f455",
+    "bytes": 469,
+    "selected_rows": [
+      5
+    ]
+  },
+  {
+    "patch": "records-told-at-once.patch",
+    "sha256": "56b7dab64bdded03246bedbf3b82700144183c63ec89d14483aabef6eee692da",
+    "bytes": 485,
+    "selected_rows": [
+      6
+    ]
+  },
+  {
+    "patch": "retry-by-message-id.patch",
+    "sha256": "c9149bd46d6e96619649c9781fd9a6cdb7817dd5fa9e948020388862249de13c",
+    "bytes": 605,
+    "selected_rows": [
+      2
+    ]
+  },
+  {
+    "patch": "row-not-looked-for.patch",
+    "sha256": "b1d640e61bb0534c31f62f2fa2f64b9054e03956ed2ce873326d8b5a4506e611",
+    "bytes": 955,
+    "selected_rows": [
+      30,
+      31
+    ]
+  },
+  {
+    "patch": "sign-in-untold.patch",
+    "sha256": "01fdfd10537589cec6b642d3a1aa1fbe7e9d1100a2ee4247c943307f309d21d4",
+    "bytes": 478,
+    "selected_rows": [
+      9
+    ]
+  },
+  {
+    "patch": "stops-at-a-deleted-thread.patch",
+    "sha256": "13811251aa2e0ca38eb8fe87582e87d4d6fc82b9f2bb313175faf5dfd1eea613",
+    "bytes": 1042,
+    "selected_rows": [
+      18
+    ]
+  },
+  {
+    "patch": "taken-from-loaded.patch",
+    "sha256": "49ccbf823aa04b857142ee351eefe4f8759503beb2c785371de63216145582ad",
+    "bytes": 522,
+    "selected_rows": [
+      21
+    ]
+  },
+  {
+    "patch": "thread-is-the-session.patch",
+    "sha256": "594119c8b62204482a1455fa2a91673b4f4b44bffbf5865e201cb6f4add16872",
+    "bytes": 788,
+    "selected_rows": [
+      12
+    ]
+  },
+  {
+    "patch": "unload-is-not-seen.patch",
+    "sha256": "d5b4f7bd1fd60850c555fa2ac3becd860e3fab9339614b5b5d0e927a66b51f5d",
+    "bytes": 860,
+    "selected_rows": [
+      17
+    ]
+  },
+  {
+    "patch": "unloaded-stays.patch",
+    "sha256": "1611c0458a212bf9cdafe6e23511bed6bce975e547be664fd9b34ed138b56d89",
+    "bytes": 1172,
+    "selected_rows": [
+      23
+    ]
+  },
+  {
+    "patch": "unreadable-is-deleted.patch",
+    "sha256": "d5dfeec584ed668525aba48d31b3fbbd760e8b4c1793150f0ef7e2cb983aa29f",
+    "bytes": 784,
+    "selected_rows": [
+      20
+    ]
+  }
+]

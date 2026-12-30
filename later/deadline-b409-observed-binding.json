@@ -1,0 +1,9 @@
+{
+  "product": "b40986ef56c578e16e561fb891a7f379b04260d6",
+  "heldProduct": "39c0f76387177241a6ab9036b125da01443b6593",
+  "observedProduct": "64a89e88fd2e8f6b03a6425330bbb6b1583b98fb",
+  "driver": "8e51eaae08caf69ef70ae0ec566790a68c1e0ba6",
+  "proofSourceSHA256": "5688a31fc124894bc9ffe7215bbbeeea82b712f4f6092cd7a34c67661269059c",
+  "observationPatchSHA256": "a7abcd2711c7a1e4c5a942bfdb03a8c1d3e88d9b548e91ff4a814b8051f3f662",
+  "status": "source-prepared; no run"
+}

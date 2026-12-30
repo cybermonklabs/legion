@@ -1,0 +1,82 @@
+tester-late: fail AssertionError [ERR_ASSERTION]: A late message showed once, and not as a card
++ actual - expected
+tester-corrected: fail AssertionError [ERR_ASSERTION]: The words that were corrected before the session took them show once more, and not as a card
+    at correctedWords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:781:3)
+    at async claudeCorrectedWords (unknown)
+tester-corrected-bridge: pass 
+tester-late-bridge: pass 
+== tester-corrected corrected-words
+{"step":"seen-then-steer","older":1,"corrected":1}
+{"step":"seen-then-aside","older":1,"corrected":1}
+{"step":"killed-before-the-record","older":1,"corrected":1}
+{"step":"untaken-post","older":1,"corrected":1,"cards":2}
+{"step":"untaken-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":1}
+{"step":"untaken-copies","older":0,"corrected":2,"cards":0}
+{"step":"command-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":2}
+{"step":"command-copies","older":0,"corrected":1}
+{"step":"restarted","corrected":2}
+== tester-corrected-bridge corrected-words
+{"step":"seen-then-steer","older":1,"corrected":1}
+{"step":"seen-then-aside","older":1,"corrected":1}
+{"step":"killed-before-the-record","older":1,"corrected":1}
+{"step":"untaken-post","older":1,"corrected":1,"cards":2}
+{"step":"untaken-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":1}
+{"step":"untaken-copies","older":0,"corrected":2,"cards":1}
+{"step":"command-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":2}
+{"step":"command-copies","older":0,"corrected":1}
+{"step":"restarted","corrected":2}
+== tester-late late
+{"step":"away","state":"signed-out","order":"old","laterMs":739,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"signed-out","order":"old","backMs":50008,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"signed-out","order":"begun","laterMs":534,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"signed-out","order":"begun","backMs":66298,"frames":8,"rows":1,"cards":0}
+{"step":"away","state":"signed-out","order":"begun-long","laterMs":318,"rows":0,"frames":10,"isSettled":false}
+{"step":"back","state":"signed-out","order":"begun-long","backMs":156114,"frames":11,"rows":1,"cards":0}
+{"step":"late-command","state":"signed-out","ran":0,"rows":1,"cards":1,"attempts":[{"attempt":1,"state":"sent","error":null,"isAccepted":false}],"replies":0}
+== tester-late late
+{"step":"away","state":"unavailable","order":"old","laterMs":10238,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"unavailable","order":"old","backMs":50006,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"unavailable","order":"begun","laterMs":373,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"unavailable","order":"begun","backMs":66111,"frames":8,"rows":1,"cards":0}
+== tester-late late
+{"step":"away","state":"silent","order":"old","laterMs":10201,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"silent","order":"old","backMs":50008,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"silent","order":"begun","laterMs":6901,"rows":0,"frames":5,"isSettled":false}
+{"step":"back","state":"silent","order":"begun","backMs":56978,"frames":6,"rows":1,"cards":0}
+== tester-late-bridge late
+{"step":"away","state":"signed-out","order":"old","laterMs":374,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"signed-out","order":"old","backMs":50006,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"signed-out","order":"begun","laterMs":1,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"signed-out","order":"begun","backMs":65852,"frames":8,"rows":1,"cards":1}
+{"step":"away","state":"signed-out","order":"begun-long","laterMs":1,"rows":0,"frames":10,"isSettled":false}
+{"step":"back","state":"signed-out","order":"begun-long","backMs":155913,"frames":11,"rows":1,"cards":1}
+{"step":"late-command","state":"signed-out","ran":0,"rows":1,"cards":1,"attempts":[{"attempt":1,"state":"sent","error":null,"isAccepted":false}],"replies":0}
+== tester-late-bridge late
+{"step":"away","state":"unavailable","order":"old","laterMs":10375,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"unavailable","order":"old","backMs":50006,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"unavailable","order":"begun","laterMs":2,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"unavailable","order":"begun","backMs":65848,"frames":8,"rows":1,"cards":1}
+== tester-late-bridge late
+{"step":"away","state":"silent","order":"old","laterMs":13359,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"silent","order":"old","backMs":50007,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"silent","order":"begun","laterMs":4096,"rows":0,"frames":5,"isSettled":false}
+{"step":"back","state":"silent","order":"begun","backMs":54169,"frames":6,"rows":1,"cards":1}
+--- tester-late: fail AssertionError [ERR_ASSERTION]: A late message showed once, and not as a card
++ actual - expected
+
++ [
++   "signed-out, begun-long: the person's own words, and no card"
++ ]
+- []
+
+    at lateWhileDispatchIsAway (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:991:12)
+--- tester-corrected: fail AssertionError [ERR_ASSERTION]: The words that were corrected before the session took them show once more, and not as a card
+    at correctedWords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:781:3)
+    at async claudeCorrectedWords (unknown)
+    at async inOwnSessions (unknown)
+    at async run (unknown)
+    at async main (unknown)
+--- tester-corrected-bridge: pass 
+--- tester-late-bridge: pass 
+FAIL claude/local/handled/late-while-dispatch-is-away: A late message showed once, and not as a card
+FAIL claude/local/handled/corrected-words: The words that were corrected before the session took them show once more, and not as a card

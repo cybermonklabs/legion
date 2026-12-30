@@ -1,0 +1,4 @@
+own-picture-submitted-companion-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card|
+own-picture-submitted-stop-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-stop|
+own-picture-never-submitted-companion-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card|
+own-picture-never-submitted-stop-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-stop|

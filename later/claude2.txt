@@ -1,0 +1,8 @@
+note|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/killed-after-the-note|
+note-bridge|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/killed-after-the-note-by-bridge|14c6c9e95aa10ac1fcee2afb37e01241dbd866ec
+take-bridge|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/killed-at-the-take-by-bridge|14c6c9e95aa10ac1fcee2afb37e01241dbd866ec
+other-mode-bridge|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade-by-bridge|14c6c9e95aa10ac1fcee2afb37e01241dbd866ec
+corrected|claude||||handled/corrected-words|
+corrected-bridge|claude||||handled/corrected-words-by-bridge handled/retry-with-its-own-key-by-bridge|14c6c9e95aa10ac1fcee2afb37e01241dbd866ec
+late|claude||||handled/late-while-dispatch-is-away|
+late-bridge|claude||||handled/late-while-dispatch-is-away-by-bridge|14c6c9e95aa10ac1fcee2afb37e01241dbd866ec

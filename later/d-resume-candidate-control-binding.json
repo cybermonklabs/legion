@@ -1,0 +1,36 @@
+{
+  "authority": "spec50/Verification42",
+  "rows": [
+    {
+      "product": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+      "driver": "ef5029d605d88602a8b61b331879d4d37842fc8b",
+      "tested": "ed108e9ff823d76f53d32835333019ec34bc7bdc",
+      "workflow": "06df8c2dcb2c8965ff84fdeeb2576e98c01d0df6",
+      "run": 52603807717,
+      "packagesIdentical": true,
+      "fixtureBlobs": {
+        "scripts/e2e/lib/host-records-codex-host.ts": "6b8fb4391d86c313e41e70a030b5d8a097d7df57",
+        "scripts/e2e/lib/host-records-codex-fork-topics.ts": "75fccfba9ad16c722d6620bdb6982e2fca577ec2",
+        "scripts/e2e/lib/host-records-codex-scenarios.ts": "8e783e4ea2949c658b11a2904d6313fb26cdae64"
+      }
+    },
+    {
+      "product": "08a5e8911ce826f89cd210f707768a08ace357b4",
+      "driver": "c68ba9f82aeffa324196822dd1dd407a08c79a42",
+      "tested": "3f0ac0248d100896ecd8604bf70060300806eb28",
+      "workflow": "54956d847f4fb77e7b7ba2cfebfcda000c32798b",
+      "run": 52604577139,
+      "packagesIdentical": true,
+      "fixtureBlobs": {
+        "scripts/e2e/lib/host-records-codex-host.ts": "6b8fb4391d86c313e41e70a030b5d8a097d7df57",
+        "scripts/e2e/lib/host-records-codex-fork-topics.ts": "75fccfba9ad16c722d6620bdb6982e2fca577ec2",
+        "scripts/e2e/lib/host-records-codex-scenarios.ts": "8e783e4ea2949c658b11a2904d6313fb26cdae64"
+      }
+    }
+  ],
+  "sameFixture": true,
+  "fixtureSHA256": "54c02c083771f503cafcbc2a1b5d3d06271f45aac0a2d6fe6d50b9ad36e2824b",
+  "state": "candidate running and control queued by Envoy events; no settled result",
+  "qualification": "runner-gated before hosts; no local build/type pass claimed",
+  "scope": "narrow candidate vs exact-parent diagnostic only"
+}

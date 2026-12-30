@@ -1,0 +1,132 @@
+== tester-take-bridge
+steer  aside  alone  taken=false  rows 1->1  cards 0  first again 0  direct false
+aside  steer  alone  taken=false  rows 1->1  cards 0  first again 0  direct false
+steer  steer  alone  taken=false  rows 1->1  cards 0  first again 0  direct true
+aside  aside  alone  taken=false  rows 1->1  cards 0  first again 0  direct true
+steer  aside  beside  taken=false  rows 2->2  cards 1  first again 1  direct false
+aside  steer  beside  taken=false  rows 2->2  cards 1  first again 1  direct false
+steer  steer  beside  taken=false  rows 1->1  cards 1  first again 1  direct true
+aside  aside  beside  taken=false  rows 1->1  cards 1  first again 1  direct true
+tester-late: fail AssertionError [ERR_ASSERTION]: A late message showed once, and not as a card
++ actual - expected
+tester-note-bridge: fail AggregateError: Capture before-head-1 of session 746e5cbd-5e57-4d29-96cb-02048830c7d3 (generation 1) failed: The operation timed out.; before-head-1-records was not read, because the host had stopped answering; before-head-1-events was not read, because t
+    at raise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:209:15)
+    at capture (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:1075:10)
+tester-note: fail AggregateError: Capture before-head-1 of session 16661265-e980-4f38-b4a7-9a1684e66539 (generation 1) failed: The operation timed out.; before-head-1-records was not read, because the host had stopped answering; before-head-1-events was not read, because t
+    at raise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:209:15)
+    at capture (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:1075:10)
+tester-corrected: fail AssertionError [ERR_ASSERTION]: The words that were corrected before the session took them show once more, and not as a card
+    at correctedWords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:736:3)
+    at async claudeCorrectedWords (unknown)
+tester-take-bridge: pass 
+tester-corrected-bridge: pass 
+tester-corrected-bridge: pass 
+tester-late-bridge: pass 
+tester-other-mode-bridge: fail DeadlineError: Timed out waiting for the released build to run the command (60000 ms); last observed: 1198 reads found nothing
+    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)
+    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)
+== notes tester-note-bridge steer-then-aside-alone
+1 busy=true held=false steer rows=0
+== notes tester-note steer-then-aside-alone
+1 busy=true held=true steer rows=0
+== tester-corrected corrected-words
+{"step":"seen-then-steer","older":1,"corrected":1}
+{"step":"seen-then-aside","older":1,"corrected":1}
+{"step":"killed-before-the-record","older":1,"corrected":1}
+{"step":"untaken-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":1}
+{"step":"untaken-copies","older":0,"corrected":2,"cards":0}
+{"step":"command-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":2}
+{"step":"command-copies","older":0,"corrected":1}
+{"step":"restarted","corrected":2}
+== tester-corrected-bridge corrected-words
+{"step":"seen-then-steer","older":1,"corrected":1}
+{"step":"seen-then-aside","older":1,"corrected":1}
+{"step":"killed-before-the-record","older":1,"corrected":1}
+{"step":"untaken-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":1}
+{"step":"untaken-copies","older":0,"corrected":2,"cards":1}
+{"step":"command-taken","rowsOfTheOlder":0,"rowsOfTheCorrected":2}
+{"step":"command-copies","older":0,"corrected":1}
+{"step":"restarted","corrected":2}
+== tester-corrected-bridge retry-with-its-own-key
+{"kind":"message","counts":[1,2,2]}
+{"kind":"comment","counts":[1,2,2]}
+== tester-late late
+{"step":"away","state":"signed-out","order":"old","laterMs":840,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"signed-out","order":"old","backMs":50005,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"signed-out","order":"begun","laterMs":1,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"signed-out","order":"begun","backMs":66366,"frames":8,"rows":1,"cards":0}
+== tester-late late
+{"step":"away","state":"unavailable","order":"old","laterMs":10208,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"unavailable","order":"old","backMs":50006,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"unavailable","order":"begun","laterMs":321,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"unavailable","order":"begun","backMs":66007,"frames":8,"rows":1,"cards":0}
+== tester-late late
+{"step":"away","state":"silent","order":"old","laterMs":10346,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"silent","order":"old","backMs":50005,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"silent","order":"begun","laterMs":6927,"rows":0,"frames":5,"isSettled":false}
+{"step":"back","state":"silent","order":"begun","backMs":56979,"frames":6,"rows":1,"cards":0}
+== tester-late-bridge late
+{"step":"away","state":"signed-out","order":"old","laterMs":369,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"signed-out","order":"old","backMs":50008,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"signed-out","order":"begun","laterMs":2,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"signed-out","order":"begun","backMs":65898,"frames":8,"rows":1,"cards":1}
+== tester-late-bridge late
+{"step":"away","state":"unavailable","order":"old","laterMs":10372,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"unavailable","order":"old","backMs":50006,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"unavailable","order":"begun","laterMs":2,"rows":0,"frames":7,"isSettled":false}
+{"step":"back","state":"unavailable","order":"begun","backMs":65898,"frames":8,"rows":1,"cards":1}
+== tester-late-bridge late
+{"step":"away","state":"silent","order":"old","laterMs":13340,"rows":1,"frames":1,"isSettled":true}
+{"step":"back","state":"silent","order":"old","backMs":50007,"frames":1,"rows":1,"cards":1}
+{"step":"away","state":"silent","order":"begun","laterMs":3944,"rows":0,"frames":5,"isSettled":false}
+{"step":"back","state":"silent","order":"begun","backMs":54019,"frames":6,"rows":1,"cards":1}
+--- tester-late: fail AssertionError [ERR_ASSERTION]: A late message showed once, and not as a card
++ actual - expected
+
++ [
++   "signed-out, begun: the person's own words, and no card",
++   "unavailable, begun: the person's own words, and no card",
++   "silent, begun: the person's own words, and no card"
++ ]
+- []
+--- tester-note-bridge: fail AggregateError: Capture before-head-1 of session 746e5cbd-5e57-4d29-96cb-02048830c7d3 (generation 1) failed: The operation timed out.; before-head-1-records was not read, because the host had stopped answering; before-head-1-events was not read, because the host had stopped answering; before-head-1-output was not read, because the host had stopped answering
+    at raise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:209:15)
+    at capture (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:1075:10)
+    at async changeBuild (unknown)
+    at async killedAtTheTake (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:470:21)
+    at async claudeKilledAfterTheNote (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-claude-later-copies.ts:248:9)
+    at async inOwnSessions (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:918:13)
+    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:948:18)
+    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)
+--- tester-note: fail AggregateError: Capture before-head-1 of session 16661265-e980-4f38-b4a7-9a1684e66539 (generation 1) failed: The operation timed out.; before-head-1-records was not read, because the host had stopped answering; before-head-1-events was not read, because the host had stopped answering; before-head-1-output was not read, because the host had stopped answering
+    at raise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:209:15)
+    at capture (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:1075:10)
+    at async changeBuild (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:683:16)
+    at async killedAtTheTake (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:470:21)
+    at async claudeKilledAfterTheNote (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-claude-later-copies.ts:248:9)
+    at async inOwnSessions (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:918:13)
+    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:948:18)
+    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)
+--- tester-corrected: fail AssertionError [ERR_ASSERTION]: The words that were corrected before the session took them show once more, and not as a card
+    at correctedWords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:736:3)
+    at async claudeCorrectedWords (unknown)
+    at async inOwnSessions (unknown)
+    at async run (unknown)
+    at async main (unknown)
+--- tester-take-bridge: pass 
+--- tester-corrected-bridge: pass 
+--- tester-corrected-bridge: pass 
+--- tester-late-bridge: pass 
+--- tester-other-mode-bridge: fail DeadlineError: Timed out waiting for the released build to run the command (60000 ms); last observed: 1198 reads found nothing
+    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)
+    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)
+    at async otherModeAfterTheUpgrade (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:222:11)
+    at async claudeOtherModeAfterTheUpgrade (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-claude-later-copies.ts:67:9)
+    at async inOwnSessions (unknown)
+    at async run (unknown)
+    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)
+FAIL claude/local/handled/late-while-dispatch-is-away: A late message showed once, and not as a card
+FAIL claude/local/upgrade/killed-after-the-note-by-bridge: Capture before-head-1 of session 746e5cbd-5e57-4d29-96cb-02048830c7d3 (generation 1) failed: The operation timed out.; before-head-1-records was not read, because the host had stopped answering; before-head-1-events was not read, because the
+FAIL claude/local/upgrade/killed-after-the-note: Capture before-head-1 of session 16661265-e980-4f38-b4a7-9a1684e66539 (generation 1) failed: The operation timed out.; before-head-1-records was not read, because the host had stopped answering; before-head-1-events was not read, because the host had 
+FAIL claude/local/handled/corrected-words: The words that were corrected before the session took them show once more, and not as a card
+FAIL claude/local/upgrade/other-mode-after-the-upgrade-by-bridge: Timed out waiting for the released build to run the command (60000 ms); last observed: 1198 reads found nothing

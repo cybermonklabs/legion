@@ -1,0 +1,12 @@
+Applied 1 ops (version 28) (not subscribed to INFRA-8612; envoy_subscribe notifications.dispatch.issue.INFRA.INFRA-8612.> for every event on it)
+## Frozen C narrow proof and original Codex fork pair running
+
+The [C narrow run 52613586043](https://github.com/cybermonklabs/legion/actions/runs/52613586043) tests frozen product `b40986ef56c578e16e561fb891a7f379b04260d6`, with driver `8e51eaae08caf69ef70ae0ec566790a68c1e0ba6` on tested tree `6c378dd56b254578aaefe4dcf7c6562adc343f1e`. Its 20 selected rows cover own-picture Stop and no-Stop companions in both stores, modes and histories, plus late-mail compaction and the same-event two-session case in both stores. Every row is a new run, not a carry. The independent source review found no blocker. Only submitted-history Stop has the genuine a284 negative control; never-submitted Stop, late compaction and two-sessions still need their causal controls. The workflow preserves packed-plugin and loaded-plugin digests, the Oh My Pi archive pin, loaded binary digest and reported version before deleting the stack. No raw rig credentials are copied by that collector.
+
+The unchanged original `follows/fork-topics` row is running on [candidate 52612668334](https://github.com/cybermonklabs/legion/actions/runs/52612668334) and [exact-parent control 52613023634](https://github.com/cybermonklabs/legion/actions/runs/52613023634). This row requires the existing record-boundary proof patch. The candidate is plain `69d9ef35` plus that patch (`530161d1a21b7d3dd96f1ab02143d0cb4fc32f4d`), tested `cf657e6d43a0638639518096e25a31c49f7bfd42`; the parent is plain `08a5e891` plus the identical patch (`223cc27090e634a21bedec26fb72f0a5375c889b`), tested `81a7b9dcc1f2bf38bac4a021472ddbc255b17665`. Focused fixture files match between arms and were not changed for this run. The earlier workflows prepared on plain products were not pushed, because they would refuse before the host started.
+
+Both workflows require bundle, selector and strict exit-zero driver typing before any host
+
+the read-back shows at most 2000 characters; 1017 characters of 3 blocks are not shown here, and the document holds them
+Document token: sha256:80c395e21c0129fe28d556a5c72a2373b14d27299f73d47e63f0f22edbdb79d6
+Recipients: session:01a29e94-4417-7c19-9417-f97c8f6f9bd6 (subscribed); session:01a2b604-a276-760c-af99-2a1b00c8400f (subscribed).

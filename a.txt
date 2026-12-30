@@ -1,0 +1,3 @@
+pi-on-a|pi|ca3b03bb67ed68d65ec008b7f9ce826cf5cf7d65||HOST_RECORDS_PI_UNCONFIRMED=1|upgrade/legacy-takeover upgrade/cut-command
+codex-on-a|codex|ca3b03bb67ed68d65ec008b7f9ce826cf5cf7d65|||upgrade/legacy-takeover
+claude-on-a|claude|ca3b03bb67ed68d65ec008b7f9ce826cf5cf7d65|||upgrade/legacy-takeover

@@ -1,0 +1,15 @@
+{
+  "baseDriver": "90369dd811277d3a571dcd736844759ed478e319",
+  "driver": "ddbd09fda78cdd8eaa3bc125b9596beacc218186",
+  "fixtureSHA256": "4dea318b39c31a5156fd5f2872fdd2341da4633a665e155aeb02c5f9421a2f14",
+  "hostHelperSHA256": "2576789c33af63cd3ea428318862be8c79d6478a50ca9e5035717cf9987eb05a",
+  "changedSources": {
+    "scripts/e2e/lib/host-records-codex-schedules.ts": "d91689b905cacd39726e2a5f1f1f7c59f9ea5eb22273716c545c5d3c74637455",
+    "scripts/e2e/lib/host-records-codex-role-resume.ts": "4dea318b39c31a5156fd5f2872fdd2341da4633a665e155aeb02c5f9421a2f14",
+    "scripts/e2e/lib/host-records-codex-scenarios.ts": "c9fd1020c52eb8b28247229b9c4229664b070dc52c1d24121e6d388c8ec2abc3",
+    "scripts/e2e/lib/host-records-codex-fork-topics.ts": "00547a58b6ede9aca2d25730e804239943f84c0a38b9d6f012aff4d055456d81",
+    "scripts/e2e/lib/host-records-codex-role-new.ts": "6dec5157a22c3b2c39c48bb794058c154c9563c3368541322f0a7ee728804c9b"
+  },
+  "reader": "ReadRoleResumeFinalCut; no source blocker",
+  "state": "composed; no runtime result"
+}

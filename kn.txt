@@ -1,0 +1,31 @@
+LIST kept-volume {"step":"without-its-last-save","row":[1,0],"file":[1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"receipt":"committed"}
+LIST kept-volume {"step":"confirmed","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":1,"isSame":true,"isFileTheStart":true}
+LIST kept-volume {"step":"at-the-next-start","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":1,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"after-one-more-line","row":[1,1,1,1],"file":[1,1,1,1],"emptyLinesInTheRow":2,"isSame":true,"isFileTheStart":true}
+PASS claude/pod/lost-record/kept-volume
+kept-volume passed
+LIST kept-volume {"step":"rewritten-shorter","row":[1],"file":[1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":true}
+LIST kept-volume {"receipt":"committed"}
+LIST kept-volume {"step":"confirmed","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":60686,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"at-the-next-start","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":60686,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"after-one-more-line","row":[1,1,1,1],"file":[1,1,1,1],"emptyLinesInTheRow":60687,"isSame":true,"isFileTheStart":true}
+PASS claude/pod/lost-record/kept-volume-rewritten
+kept-volume-rewritten passed
+LIST kept-volume {"step":"rewritten-shorter","row":[1,1],"file":[1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":true}
+LIST kept-volume {"receipt":"committed"}
+LIST kept-volume {"step":"confirmed","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":60686,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"at-the-next-start","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":60686,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"after-one-more-line","row":[1,1,1,1],"file":[1,1,1,1],"emptyLinesInTheRow":60687,"isSame":true,"isFileTheStart":true}
+PASS claude/pod/lost-record/kept-volume-before-the-rewrite
+kept-volume-before-the-rewrite passed
+LIST kept-volume {"step":"rewritten-shorter","row":[1,1],"file":[1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"without-its-last-save","row":[1,1,0],"file":[1,1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"at-the-next-start","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"after-one-more-line","row":[1,1,1,1],"file":[1,1,1,1],"emptyLinesInTheRow":55067,"isSame":false,"isFileTheStart":false}
+PASS claude/pod/lost-record/kept-volume-unsaved-rewrite
+kept-volume-unsaved-rewrite passed
+null
+null
+null
+null

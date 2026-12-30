@@ -1,0 +1,226 @@
+handled|pi|||HOST_RECORDS_PI_STORAGE=file|handled/after-answer handled/source-collisions|
+save-capability|pi|||HOST_RECORDS_PI_STORAGE=file|handled/cannot-tell-saves|
+routes|pi|||HOST_RECORDS_PI_STORAGE=file|handled/two-routes handled/later-attempts handled/nats-restore|
+retention|pi|||HOST_RECORDS_PI_STORAGE=file|handled/over-20000-records|
+answers|pi|||HOST_RECORDS_PI_STORAGE=file|handled/answer-waits|
+row-cuts|pi|||HOST_RECORDS_PI_STORAGE=file|handled/kill-at-the-row handled/retry-killed-at-the-row|
+retry|pi|||HOST_RECORDS_PI_STORAGE=file|handled/retry-in-the-other-mode handled/retry-with-its-own-key handled/corrected-words|
+sessions|pi|||HOST_RECORDS_PI_STORAGE=file|follows/restart-backlog follows/session-switch follows/new-session follows/two-sessions|
+startup|pi|||HOST_RECORDS_PI_STORAGE=file|startup/waiting-mail|
+roles|pi|||HOST_RECORDS_PI_STORAGE=file|follows/role-kept follows/role-message follows/role-moved follows/role-released follows/access-changed-role-moved|
+role-refusals|pi|||HOST_RECORDS_PI_STORAGE=file|follows/role-without-holder follows/role-claim-refused|
+follow-access|pi|||HOST_RECORDS_PI_STORAGE=file|follows/listener-only-topic follows/access-changed|
+origin|pi|||HOST_RECORDS_PI_STORAGE=file|origin/session-dispatch-collision|
+stop-copies|pi|||HOST_RECORDS_PI_STORAGE=file|stop/retried-then-stopped stop/stopped-while-asking|
+stop-picture|pi|||HOST_RECORDS_PI_STORAGE=file|stop/behind-a-picture|
+stop-envoy|pi|||HOST_RECORDS_PI_STORAGE=file|stop/still-in-envoy|
+late|pi|||HOST_RECORDS_PI_STORAGE=file|handled/late-while-dispatch-is-away|
+side-away|pi|||HOST_RECORDS_PI_STORAGE=file|handled/side-question-while-away|
+command-restart|pi|||HOST_RECORDS_PI_STORAGE=file|handled/command-delay-restart|
+legacy|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|upgrade/legacy-takeover upgrade/return-and-back upgrade/cut-command|
+upgrade-copies|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+upgrade-nonconfirming|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|upgrade/over-an-older-build|
+picture-kill|pi|||HOST_RECORDS_PI_STORAGE=file|repeat/killed-while-a-picture-loads|
+outage-notice|pi|||HOST_RECORDS_PI_STORAGE=file|handled/outage-line|
+event-restore|pi|||HOST_RECORDS_PI_STORAGE=file|event-restore/database-restore|
+gap|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|gap/told-on-return|
+expiry|pi|||HOST_RECORDS_PI_STORAGE=file|expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|2241f3a06c071653350891e15129c422a19b8de5
+kills|pi|||HOST_RECORDS_PI_STORAGE=file|handled/before-effect handled/effect-before-record handled/record-before-answer|
+messages|pi|||HOST_RECORDS_PI_STORAGE=file|handled/message-kinds handled/side-question handled/shell-command|
+answer|pi|||HOST_RECORDS_PI_STORAGE=file|handled/answer-not-taken|
+read|pi|||HOST_RECORDS_PI_STORAGE=file|outage/before-admission outage/after-exposure conformance/read-failure|
+stop|pi|||HOST_RECORDS_PI_STORAGE=file|stop/stop-not-known-retry|
+line|pi|||HOST_RECORDS_PI_STORAGE=file|outage/line-stops-nothing|
+burst|pi|||HOST_RECORDS_PI_STORAGE=file|handled/burst-admission|
+late-card-cut|pi|||HOST_RECORDS_PI_STORAGE=file|handled/late-command-killed-after-refusal handled/late-command-killed-after-handover|
+records-silent|pi|||HOST_RECORDS_PI_STORAGE=file|outage/records-silent|
+own-picture-companion-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer|stop/own-picture-returned-card|
+own-picture-stop-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer|stop/own-picture-stop|
+own-picture-companion-aside-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside|stop/own-picture-returned-card|
+own-picture-stop-aside-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside|stop/own-picture-stop|
+takeover-github-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/github-source-takeover-file|
+takeover-slack-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/slack-source-takeover-file|
+takeover-person-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/agent-person-key-second-takeover-file|
+accepted-upgrade-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/accepted-before-note upgrade/accepted-command-before-note|
+deadline-edge-file|pi|||HOST_RECORDS_PI_STORAGE=file|handled/command-deadline-hung handled/command-deadline-slow-refusal|
+handled|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/after-answer handled/source-collisions|
+save-capability|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/cannot-tell-saves|
+routes|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/two-routes handled/later-attempts handled/nats-restore|
+retention|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/over-20000-records|
+answers|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/answer-waits|
+row-cuts|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/kill-at-the-row handled/retry-killed-at-the-row|
+retry|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/retry-in-the-other-mode handled/retry-with-its-own-key handled/corrected-words|
+sessions|pi|||HOST_RECORDS_PI_STORAGE=sql|follows/restart-backlog follows/session-switch follows/new-session follows/two-sessions|
+startup|pi|||HOST_RECORDS_PI_STORAGE=sql|startup/waiting-mail|
+roles|pi|||HOST_RECORDS_PI_STORAGE=sql|follows/role-kept follows/role-message follows/role-moved follows/role-released follows/access-changed-role-moved|
+role-refusals|pi|||HOST_RECORDS_PI_STORAGE=sql|follows/role-without-holder follows/role-claim-refused|
+follow-access|pi|||HOST_RECORDS_PI_STORAGE=sql|follows/listener-only-topic follows/access-changed|
+origin|pi|||HOST_RECORDS_PI_STORAGE=sql|origin/session-dispatch-collision|
+stop-copies|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/retried-then-stopped stop/stopped-while-asking|
+stop-picture|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/behind-a-picture|
+stop-envoy|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/still-in-envoy|
+late|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/late-while-dispatch-is-away|
+side-away|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/side-question-while-away|
+command-restart|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/command-delay-restart|
+legacy|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=sql|upgrade/legacy-takeover upgrade/return-and-back upgrade/cut-command|
+upgrade-copies|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=sql|upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+picture-kill|pi|||HOST_RECORDS_PI_STORAGE=sql|repeat/killed-while-a-picture-loads|
+outage-notice|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/outage-line|
+event-restore|pi|||HOST_RECORDS_PI_STORAGE=sql|event-restore/database-restore|
+gap|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=sql|gap/told-on-return|
+expiry|pi|||HOST_RECORDS_PI_STORAGE=sql|expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|2241f3a06c071653350891e15129c422a19b8de5
+database-recovery|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/database-answers-again|
+database-commit-kill|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/killed-in-the-save|
+old-host|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/old-host-fence|
+repeat-notes|pi|||HOST_RECORDS_PI_STORAGE=sql|repeat/killed-after-the-note repeat/killed-before-the-note|
+silent-commands|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/command-delay-store|
+corrected-stop|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/corrected-then-stopped|
+upgrade-nonconfirming-sql|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=sql|upgrade/over-an-older-build-on-the-database|
+kills|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/before-effect handled/effect-before-record handled/record-before-answer|
+messages|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/message-kinds handled/side-question handled/shell-command|
+answer|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/answer-not-taken|
+read|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/before-admission outage/after-exposure conformance/read-failure|
+stop|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/stop-not-known-retry|
+line|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/line-stops-nothing|
+burst|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/burst-admission|
+late-card-cut|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/late-command-killed-after-refusal handled/late-command-killed-after-handover|
+own-picture-companion-steer-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer|stop/own-picture-returned-card|
+own-picture-stop-steer-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer|stop/own-picture-stop|
+own-picture-companion-aside-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside|stop/own-picture-returned-card|
+own-picture-stop-aside-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside|stop/own-picture-stop|
+takeover-github-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/github-source-takeover-sql|
+takeover-slack-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/slack-source-takeover-sql|
+takeover-person-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/agent-person-key-second-takeover-sql|
+accepted-upgrade-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/accepted-before-note-on-the-database upgrade/accepted-command-before-note-on-the-database|
+deadline-edge-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/command-deadline-hung handled/command-deadline-slow-refusal|
+fork-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-fork|2241f3a06c071653350891e15129c422a19b8de5
+fork-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-fork|2241f3a06c071653350891e15129c422a19b8de5
+child-saves|pi|||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-child-save lost-record/pi-ended-child|
+handled-1|codex||||handled/after-answer handled/side-question handled/later-attempts handled/over-20000-records|
+handled-2|codex||||handled/source-collisions handled/answer-waits handled/codex-queue-refused handled/pod-new-thread|
+handled-3|codex||||handled/pod-thread-unloaded handled/pod-thread-unloaded-own-process handled/pod-thread-deleted handled/new-thread-unloaded|
+handled-4|codex||||handled/new-thread-interrupted handled/pod-new-thread-queued handled/pod-new-thread-interrupted handled/new-thread-unloaded-queued|
+handled-5|codex||||handled/pod-thread-unloaded-queued handled/turn-interrupted handled/pod-turn-interrupted handled/new-thread-unloaded-shared|
+handled-6|codex||||handled/kill-at-the-row handled/retry-in-the-other-mode handled/pod-thread-unloaded-queued-shared|
+handled-1-code|codex|||HOST_RECORDS_CODE_MODE=1|handled/burst-admission|
+upgrade-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/legacy-takeover upgrade/return-and-back|
+lost-record-1-code|codex|||HOST_RECORDS_CODE_MODE=1|lost-record/record-deleted|
+lost-record-1|codex||||lost-record/quoted-native-line|
+lost-record-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||lost-record/unseen-post|
+follows-1|codex||||follows/restart-backlog follows/new-session follows/role-message|
+origin-1|codex||||origin/session-dispatch-collision|
+outage-1-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-damaged|
+cut-off-turn|codex||||handled/cut-off-turn|
+fork-new-process|codex||||follows/fork-topics-new-process|
+lost-controller-lane|codex||||follows/lost-controller-lane|
+torn-sent|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/torn-sent-upgrade upgrade/torn-sent-return-and-back|
+claude-cut-off-shared|claude||2.1.311||handled/cut-off-turn|
+words|codex||||handled/corrected-words handled/retry-with-its-own-key|
+late|codex||||handled/late-while-dispatch-is-away|
+upgrade-copies|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+expiry|codex||||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|2241f3a06c071653350891e15129c422a19b8de5
+legacy-retry|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/attempt-two-after-72h|
+legacy-inode|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/replay-inode-follows|
+hook-kill|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/killed-after-the-hook|
+handled-1|codex||||handled/effect-before-record handled/record-before-answer handled/before-effect handled/nats-restore|
+handled-2|codex||||handled/answer-not-taken handled/spilled-message handled/codex-delayed-person handled/codex-first-row-only|
+handled-3|codex||||handled/codex-go-back handled/topic-message handled/pod-restart-and-kills handled/pod-thread-archived|
+handled-1-code|codex|||HOST_RECORDS_CODE_MODE=1|handled/hook-context handled/shared-server handled/custom-endpoint handled/pod-thread-unreadable|
+outage-1|codex||||outage/before-admission outage/after-exposure|
+lost-record-1|codex||||lost-record/marked-card-fork|
+outage-1-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-silent outage/line-stops-nothing|
+read-failure|codex||||conformance/read-failure|
+review-orders|codex||||handled/queued-before-next handled/nats-restore-person-and-topic|
+dropped-hook-0-escape|codex|||HOST_RECORDS_CODE_MODE=0|handled/dropped-hook|
+dropped-hook-0-kill|codex|||HOST_RECORDS_CODE_MODE=0 HOST_RECORDS_DROPPED_HOOK_END=kill|handled/dropped-hook|
+dropped-hook-0-control|codex|||HOST_RECORDS_CODE_MODE=0 HOST_RECORDS_DROPPED_HOOK_CONTROL=1|handled/dropped-hook|
+dropped-hook-1-escape|codex|||HOST_RECORDS_CODE_MODE=1|handled/dropped-hook|
+dropped-hook-1-kill|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_END=kill|handled/dropped-hook|
+dropped-hook-1-control|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_CONTROL=1|handled/dropped-hook|
+code-mode-first-output|codex|||HOST_RECORDS_CODE_MODE=1|handled/code-mode-first-output|
+code-mode-turn-end|codex|||HOST_RECORDS_CODE_MODE=1|handled/code-mode-turn-end|
+code-mode-escape|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_CODE_MODE_INTERRUPT=0|handled/code-mode-escape|
+fork-topics|codex||||follows/fork-topics follows/fork-topics-save-before-register|
+handled-1|claude||2.1.311||handled/after-answer handled/later-attempts handled/over-20000-records|
+handled-2|claude||2.1.311||handled/burst-admission handled/source-collisions handled/two-routes|
+handled-3|claude||2.1.311||handled/answer-waits handled/answer-waits-by-bridge handled/bridge-repeat-echo|
+handled-4|claude||2.1.311||handled/kill-at-the-row handled/saved-cards-kill handled/saved-cards-clear|
+handled-5|claude||2.1.311||handled/saved-cards-resume handled/retry-in-the-other-mode handled/retry-in-the-other-mode-by-bridge|
+upgrade-1-base|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||upgrade/legacy-takeover upgrade/return-and-back upgrade/cut-command|
+upgrade-2-base|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||upgrade/pasted-card|
+lost-record-1|claude||2.1.311||lost-record/record-deleted lost-record/marked-card-fork|
+lost-record-1-base|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||lost-record/unseen-post|
+stop-1|claude||2.1.311||stop/stop-unechoed|
+follows-1|claude||2.1.311||follows/restart-backlog follows/new-session follows/role-message|
+origin-1|claude||2.1.311||origin/session-dispatch-collision|
+outage-1|claude||2.1.311||outage/records-damaged|
+copies-terminal|claude||2.1.311||handled/corrected-words handled/retry-with-its-own-key|
+late-terminal|claude||2.1.311||handled/late-while-dispatch-is-away|
+upgrade-copies-terminal|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+delay-restart-terminal|claude||2.1.311||handled/command-delay-restart|
+delay-store-terminal|claude||2.1.311||handled/command-delay-store|
+delay-turn-terminal|claude||2.1.311||handled/command-delay-turn|
+envoy-stop-terminal|claude||2.1.311||stop/still-in-envoy|
+copies-bridge|claude||2.1.311||handled/corrected-words-by-bridge handled/retry-with-its-own-key-by-bridge|
+late-bridge|claude||2.1.311||handled/late-while-dispatch-is-away-by-bridge|
+upgrade-copies-bridge|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||upgrade/other-mode-after-the-upgrade-by-bridge upgrade/killed-at-the-take-by-bridge|
+delay-restart-bridge|claude||2.1.311||handled/command-delay-restart-by-bridge|
+delay-store-bridge|claude||2.1.311||handled/command-delay-store-by-bridge|
+delay-turn-bridge|claude||2.1.311||handled/command-delay-turn-by-bridge|
+envoy-stop-bridge|claude||2.1.311||stop/still-in-envoy-by-bridge|
+upgrade-database|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||upgrade/return-on-the-database|
+cut-off|claude||2.1.311||handled/cut-off-turn|
+expiry|claude||2.1.311||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|2241f3a06c071653350891e15129c422a19b8de5
+fork-topics|claude||2.1.311||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+handled-1|claude||2.1.311||handled/effect-before-record handled/record-before-answer handled/before-effect|
+handled-2|claude||2.1.311||handled/message-kinds handled/side-question handled/nats-restore|
+handled-3|claude||2.1.311||handled/answer-not-taken handled/answer-not-taken-by-bridge handled/terminal-retained-handle|
+outage-1|claude||2.1.311||outage/before-admission outage/after-exposure outage/records-silent|
+outage-2|claude||2.1.311||outage/line-stops-nothing outage/line-stops-nothing-by-bridge|
+lost-record-1|claude||2.1.311||lost-record/quoted-native-line|
+stop-1|claude||2.1.311||stop/stop-not-known-retry|
+read-failure|claude||2.1.311||conformance/read-failure|
+accept-note|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||upgrade/killed-after-accept-before-note upgrade/killed-after-accept-before-note-by-bridge upgrade/killed-after-accept-before-note-command upgrade/killed-after-accept-before-note-command-by-bridge|
+kill-note|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311||upgrade/killed-after-the-note upgrade/killed-after-the-note-by-bridge|
+handled-1|claude||2.1.358||handled/after-answer handled/later-attempts handled/over-20000-records|
+handled-2|claude||2.1.358||handled/burst-admission handled/source-collisions handled/two-routes|
+handled-3|claude||2.1.358||handled/answer-waits handled/answer-waits-by-bridge handled/bridge-repeat-echo|
+handled-4|claude||2.1.358||handled/kill-at-the-row handled/saved-cards-kill handled/saved-cards-clear|
+handled-5|claude||2.1.358||handled/saved-cards-resume handled/retry-in-the-other-mode handled/retry-in-the-other-mode-by-bridge|
+handled-6|claude||2.1.358||handled/held-card|
+upgrade-1-base|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||upgrade/legacy-takeover upgrade/return-and-back upgrade/cut-command|
+upgrade-2-base|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||upgrade/pasted-card upgrade/waiting-message upgrade/card-in-a-turn|
+lost-record-1|claude||2.1.358||lost-record/record-deleted lost-record/marked-card-fork|
+lost-record-1-base|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||lost-record/unseen-post|
+stop-1|claude||2.1.358||stop/stop-unechoed|
+follows-1|claude||2.1.358||follows/restart-backlog follows/new-session follows/role-message|
+origin-1|claude||2.1.358||origin/session-dispatch-collision|
+outage-1|claude||2.1.358||outage/records-damaged|
+copies-terminal|claude||2.1.358||handled/corrected-words handled/retry-with-its-own-key|
+late-terminal|claude||2.1.358||handled/late-while-dispatch-is-away|
+upgrade-copies-terminal|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+delay-restart-terminal|claude||2.1.358||handled/command-delay-restart|
+delay-store-terminal|claude||2.1.358||handled/command-delay-store|
+delay-turn-terminal|claude||2.1.358||handled/command-delay-turn|
+envoy-stop-terminal|claude||2.1.358||stop/still-in-envoy|
+copies-bridge|claude||2.1.358||handled/corrected-words-by-bridge handled/retry-with-its-own-key-by-bridge|
+late-bridge|claude||2.1.358||handled/late-while-dispatch-is-away-by-bridge|
+upgrade-copies-bridge|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||upgrade/other-mode-after-the-upgrade-by-bridge upgrade/killed-at-the-take-by-bridge|
+delay-restart-bridge|claude||2.1.358||handled/command-delay-restart-by-bridge|
+delay-store-bridge|claude||2.1.358||handled/command-delay-store-by-bridge|
+delay-turn-bridge|claude||2.1.358||handled/command-delay-turn-by-bridge|
+envoy-stop-bridge|claude||2.1.358||stop/still-in-envoy-by-bridge|
+upgrade-database|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||upgrade/return-on-the-database|
+cut-off|claude||2.1.358||handled/cut-off-turn|
+expiry|claude||2.1.358||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|2241f3a06c071653350891e15129c422a19b8de5
+fork-topics|claude||2.1.358||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+handled-1|claude||2.1.358||handled/effect-before-record handled/record-before-answer handled/before-effect|
+handled-2|claude||2.1.358||handled/message-kinds handled/side-question handled/nats-restore|
+handled-3|claude||2.1.358||handled/answer-not-taken handled/answer-not-taken-by-bridge handled/terminal-retained-handle|
+outage-1|claude||2.1.358||outage/before-admission outage/after-exposure outage/records-silent|
+outage-2|claude||2.1.358||outage/line-stops-nothing outage/line-stops-nothing-by-bridge|
+lost-record-1|claude||2.1.358||lost-record/quoted-native-line|
+stop-1|claude||2.1.358||stop/stop-not-known-retry|
+read-failure|claude||2.1.358||conformance/read-failure|
+accept-note|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||upgrade/killed-after-accept-before-note upgrade/killed-after-accept-before-note-by-bridge upgrade/killed-after-accept-before-note-command upgrade/killed-after-accept-before-note-command-by-bridge|
+kill-note|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358||upgrade/killed-after-the-note upgrade/killed-after-the-note-by-bridge|

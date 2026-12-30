@@ -1,0 +1,16 @@
+diff --git a/packages/envoy-client/src/host/record-delivery.ts b/packages/envoy-client/src/host/record-delivery.ts
+index 2a406f909f7b09facd4c5664dae8b9aabe096ad0..a32d2a14da468f7fd6cdd1f0fe4d892505c25370 100644
+--- a/packages/envoy-client/src/host/record-delivery.ts
++++ b/packages/envoy-client/src/host/record-delivery.ts
+@@ -511,6 +511,11 @@
+               return;
+             }
+             if (request.command === undefined) {
++              await persist({
++                kind: "passed-over",
++                shown: false,
++                reason: "message recorded before its conversation effect",
++              });
+               const row = await ask(() => records.findRepeat(binding, identity, now()));
+               if (row.kind === "found") {
+                 open.delete(work);

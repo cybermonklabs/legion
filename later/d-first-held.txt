@@ -1,0 +1,12 @@
+dropped-hook-0-escape|codex|||HOST_RECORDS_CODE_MODE=0|handled/dropped-hook|
+dropped-hook-0-kill|codex|||HOST_RECORDS_CODE_MODE=0 HOST_RECORDS_DROPPED_HOOK_END=kill|handled/dropped-hook|
+dropped-hook-0-control|codex|||HOST_RECORDS_CODE_MODE=0 HOST_RECORDS_DROPPED_HOOK_CONTROL=1|handled/dropped-hook|
+dropped-hook-1-escape|codex|||HOST_RECORDS_CODE_MODE=1|handled/dropped-hook|
+dropped-hook-1-kill|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_END=kill|handled/dropped-hook|
+dropped-hook-1-control|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_CONTROL=1|handled/dropped-hook|
+code-mode-first-output|codex|||HOST_RECORDS_CODE_MODE=1|handled/code-mode-first-output|
+code-mode-turn-end|codex|||HOST_RECORDS_CODE_MODE=1|handled/code-mode-turn-end|
+code-mode-escape|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_CODE_MODE_INTERRUPT=0|handled/code-mode-escape|
+fork-topics|codex||||follows/fork-topics follows/fork-topics-save-before-register|
+effect|codex||||handled/effect-before-record handled/record-before-answer|
+queue-order|codex||||handled/queued-before-next|

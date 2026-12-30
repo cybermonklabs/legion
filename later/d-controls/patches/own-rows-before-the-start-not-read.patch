@@ -1,0 +1,32 @@
+diff --git a/packages/claude-envoy/src/codex/codex-host-records.ts b/packages/claude-envoy/src/codex/codex-host-records.ts
+index 72ed63e4f9918ace28e2d1d8cdae3c6af03fef04..8c8ed83e846118e1d6c595a51adbd4de34f3f915 100644
+--- a/packages/claude-envoy/src/codex/codex-host-records.ts
++++ b/packages/claude-envoy/src/codex/codex-host-records.ts
+@@ -289,6 +289,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
+   const now = options.now ?? Date.now
+   const thread = options.thread ?? binding.sessionId
+   let threads: readonly string[] = [thread]
++  const openedAt = Date.now()
+   const rollouts = createCodexRecordRows({ ...options, thread, threads: () => threads })
+   const contexts = new Map<string, readonly CodexInboxItem[]>()
+   const spills = resolve(options.stateDirectory, "codex-long-messages")
+@@ -384,7 +385,18 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
+   }
+ 
+   const shownRows = (view: RecordView | undefined): Promise<HostRead<readonly CodexRecordRow[]>> =>
+-    rollouts.rows(view === undefined ? [] : recordedRows(view))
++    rollouts
++      .rows(view === undefined ? [] : recordedRows(view))
++      .then((read) =>
++        read.kind === "found"
++          ? {
++              ...read,
++              value: read.value.filter(
++                ({ at, key }) => at >= openedAt || !key.includes(`-${thread}.jsonl:`),
++              ),
++            }
++          : read,
++      )
+ 
+   const threadRecord = (named: string): HostRecord =>
+     hostRecord(binding, "session-thread", { thread: named }, now())

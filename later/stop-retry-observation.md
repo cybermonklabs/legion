@@ -1,0 +1,11 @@
+**The b409 `stop/retried-then-stopped` passes do not prove the required Stop outcome. Does the last typed-Stop/Retry repair batch already cover this exact history?**
+
+[Plain run 52618213561](https://github.com/cybermonklabs/legion/actions/runs/52618213561), product `b40986ef56c578e16e561fb891a7f379b04260d6`, tested `19bf293cda290616bb3cc8ad4cb3a66fb3d280d4`, files and SQL. Independent reader `ReadCPlainRaw` found this limit; the tester checked the fixture and raw per-attempt observations. No rerun was made.
+
+The row starts a real working turn, sends attempt 1, waits for its real Dispatch acceptance, sends Retry attempt 2 in another mode, observes its relay frame, then presses Stop before releasing the working turn. Steer→aside and aside→steer both record zero cards before Stop. After release, attempt 2 shows once. The steer→btw case has already answered the side question before Stop.
+
+For both unshown-card histories, the Stop says `outcome: stopped`, `withdrawn: []`. Attempt 1 remains accepted, not withdrawn, unshown and unanswered in Dispatch. Its host journal has a `withdrawn` record with reason `a Stop withdrew the message before Oh My Pi took it`. Attempt 2's card is written after the Stop. This is not yet classified as a product defect: the row does not establish which attempt the host can still take back at that cut.
+
+The only final assertion is `if (isWithdrawn && (isShown || isAnswered)) ...`. Because no attempt is withdrawn in Dispatch, losing an attempt would also pass. Credit only “Dispatch did not falsely say withdrawn,” not a complete R11/late-Stop result. Source: `scripts/e2e/lib/host-records-later-copies.ts`, `retriedThenStopped`, lines 318–387 in driver `8e51eaae`; product `withdrawnNames` in `packages/pi-envoy/extensions/envoy.ts:6076–6085` selects only the newest attempt.
+
+R11 says an outcome is not known when the host cannot confirm that the message did not run, and that such a message must not return by itself. The check says the late-Stop message must not show by itself. Please decide on the issue whether this history requires a stronger outcome/card oracle now, or is already an affected Stop/Retry row that the last batch and its rerun will resolve. No new scope is proposed. I will not use these two row passes as proof of that requirement meanwhile.

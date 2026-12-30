@@ -1,0 +1,26 @@
+{
+  "run": 52566286199,
+  "workflow": "0f50682f47d283b2e4d7f569660f4cfd404a9662",
+  "testedCommit": "a80b5f8c8fb55e271040a0939a51e038d1f6a8cd",
+  "productAndParent": "ca10871684dcb8448c7228ff380c0e92161795f7",
+  "driver": "a97a1d9a21e47f818397dd29cd4cae82d9651ff8",
+  "versions": {
+    "2.1.311": "qualified expected failure at no-host-records assertion",
+    "2.1.358": "qualified expected failure at no-host-records assertion"
+  },
+  "command": "python3 d-upgrade-boundary.py read-control ev-d-records-on-ca108-original --build ca10871684dcb8448c7228ff380c0e92161795f7",
+  "qualificationExit": 0,
+  "setupComplete": true,
+  "stackExit": 0,
+  "halfComplete": false,
+  "reason": "AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code",
+  "qualifiesOnly": "no-host-records assertion, no D behavior credit",
+  "negativeReaderControl": {
+    "input": "same evidence with --rig efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+    "exit": 1,
+    "reason": "records-on testedCommit is not one driver commit on rig"
+  },
+  "redundantRun52568324349": "cancelled, as confirmed by Envoy completed/cancelled event 78b4f9d9f150bd6a5a48ec056e9b6284; contributes no result",
+  "reviewedDriverSourceBinding": "records-on-source-binding.json",
+  "independentEvidenceReader": "ReadRecordsOnEvidence: expected failure supported for local return-and-back, one session, both versions; own-file naming not reached"
+}

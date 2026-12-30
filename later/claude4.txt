@@ -1,0 +1,4 @@
+cmd-b-bridge|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade-by-bridge|72d7dc19acadc8086193e880052f7d597e033f7e
+cmd-main-bridge|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade-by-bridge|a42a01bc43a6fd2a63a8c226335e6c8e3605a841
+note|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/killed-after-the-note|
+note-bridge|claude|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/killed-after-the-note-by-bridge|72d7dc19acadc8086193e880052f7d597e033f7e

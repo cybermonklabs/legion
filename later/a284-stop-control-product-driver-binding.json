@@ -1,0 +1,40 @@
+{
+  "run": 52598708944,
+  "product": "a284c746e1291d489bf8e5fdcd6be17253790366",
+  "driver": "2881663c9a932a57d2b44d083d9f204b86297f0e",
+  "tested": "74dc66aa597f46fb7fd0c11424db1cca5f0b3e63",
+  "packagesIdentical": true,
+  "bindings": [
+    {
+      "path": "scripts/e2e/host-records-relay.ts",
+      "driverBlob": "3555e49ae4bc6894968523bbb183fc8092b73c79",
+      "testedBlob": "3555e49ae4bc6894968523bbb183fc8092b73c79"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-pi-own-picture-stop.ts",
+      "driverBlob": "382c5e41e7593b72b2cf8475aa1f2906121d683a",
+      "testedBlob": "382c5e41e7593b72b2cf8475aa1f2906121d683a"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-pi-host.ts",
+      "driverBlob": "fdfb134a30bd71ebc9d9fa0c28d4dde0d2451b1f",
+      "testedBlob": "fdfb134a30bd71ebc9d9fa0c28d4dde0d2451b1f"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-pi-scenarios.ts",
+      "driverBlob": "763771e35a73a40e9db3591eabe5b4ecb389ff17",
+      "testedBlob": "763771e35a73a40e9db3591eabe5b4ecb389ff17"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-dispatch-gate.ts",
+      "driverBlob": "4de6e5a938cf648af62a5c318e3af0007bc397f9",
+      "testedBlob": "4de6e5a938cf648af62a5c318e3af0007bc397f9"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-pi-rows.ts",
+      "driverBlob": "9fd173cf9525e666f2c1fdb5c75973d02e9eae00",
+      "testedBlob": "9fd173cf9525e666f2c1fdb5c75973d02e9eae00"
+    }
+  ],
+  "scope": "genuine old control provenance only; final C must use identical driver or independently qualified fixture delta"
+}

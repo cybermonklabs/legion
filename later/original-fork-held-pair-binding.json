@@ -1,0 +1,34 @@
+[
+  {
+    "side": "candidate",
+    "plain": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+    "held": "530161d1a21b7d3dd96f1ab02143d0cb4fc32f4d",
+    "driver": "8a05b71cd2ce70bc3594d8ab8fbb0eff0d5132bf",
+    "tested": "cf657e6d43a0638639518096e25a31c49f7bfd42",
+    "workflow": "c9672f7ef71eeb362f979337baa03e15fee3d1f0",
+    "branch": "scratch/INFRA-8612-tester-d69d9-original-fork-held",
+    "productPackagesIdenticalToHeld": true,
+    "proofPatchSha256": "7c025bc07fd9a720bbf0bc63960f259cb749883338537cfd5ad0fe696ae71a25",
+    "appliedPatchSha256": "30f36c7d0a5ff2f6dd2fdfdc1779df8c617f360ddec1d1a871456fd98249b2bb",
+    "focusedFixturesUnchanged": true,
+    "qualifierSha256": "d798856e958050887394c1e042c9283078aa9128d693306165ffe99346902f1d",
+    "status": "workflow success; independent raw classification pending",
+    "run": "52612668334"
+  },
+  {
+    "side": "parent",
+    "plain": "08a5e8911ce826f89cd210f707768a08ace357b4",
+    "held": "223cc27090e634a21bedec26fb72f0a5375c889b",
+    "driver": "c004550c54a8d5ccc2c031589fb965b5eef475e5",
+    "tested": "81a7b9dcc1f2bf38bac4a021472ddbc255b17665",
+    "workflow": "d7103fbe8be434bb5852055a79daaf37d0c85648",
+    "branch": "scratch/INFRA-8612-tester-d08a5-original-fork-held",
+    "productPackagesIdenticalToHeld": true,
+    "proofPatchSha256": "7c025bc07fd9a720bbf0bc63960f259cb749883338537cfd5ad0fe696ae71a25",
+    "appliedPatchSha256": "30f36c7d0a5ff2f6dd2fdfdc1779df8c617f360ddec1d1a871456fd98249b2bb",
+    "focusedFixturesUnchanged": true,
+    "qualifierSha256": "d798856e958050887394c1e042c9283078aa9128d693306165ffe99346902f1d",
+    "status": "workflow failure at first native SOURCE resume registration; independent raw classification pending",
+    "run": "52613023634"
+  }
+]

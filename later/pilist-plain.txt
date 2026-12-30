@@ -1,0 +1,8 @@
+kills|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|handled/kill-at-the-row handled/after-answer handled/retry-in-the-other-mode handled/burst-admission handled/two-routes handled/source-collisions
+store|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|outage/database-answers-again handled/nats-restore handled/later-attempts handled/over-20000-records
+follows|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|follows/restart-backlog follows/new-session follows/session-switch follows/role-kept follows/role-message origin/session-dispatch-collision
+answers|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|handled/answer-waits handled/answer-behind-a-proxy
+upgrade|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_UNCONFIRMED=1|upgrade/legacy-takeover upgrade/cut-command
+v33-upgrade|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_UNCONFIRMED=1|upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take
+v33-words|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|handled/corrected-words handled/retry-with-its-own-key handled/side-question-while-away
+v33-late|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|handled/late-while-dispatch-is-away

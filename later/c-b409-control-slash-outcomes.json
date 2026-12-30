@@ -1,0 +1,46 @@
+{
+  "reports": [
+    {
+      "file": "tester-slash-sql/evidence/handled-late-while-dispatch-is-away/report.json",
+      "head": "b2d2e5ef7c0a0764842d1d4e1f914c181d5a4d27",
+      "verdict": "fail",
+      "complete": true,
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "late-while-dispatch-is-away",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: The late /compact executed\n+ actual - expected\n\n  [\n+   2,\n+   2\n-   1,\n-   1\n  ]\n\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:1030:16)\n    at async lateEnds (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:933:9)\n    at async lateWhileDispatchIsAway (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:1032:11)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-slash-file/evidence/handled-late-while-dispatch-is-away/report.json",
+      "head": "b2d2e5ef7c0a0764842d1d4e1f914c181d5a4d27",
+      "verdict": "fail",
+      "complete": true,
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "late-while-dispatch-is-away",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: The late /compact executed\n+ actual - expected\n\n  [\n+   2,\n+   2\n-   1,\n-   1\n  ]\n\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:1030:16)\n    at async lateEnds (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:933:9)\n    at async lateWhileDispatchIsAway (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:1032:11)"
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "commit": "b2d2e5ef7c0a0764842d1d4e1f914c181d5a4d27",
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "commit": "b2d2e5ef7c0a0764842d1d4e1f914c181d5a4d27",
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    }
+  ]
+}

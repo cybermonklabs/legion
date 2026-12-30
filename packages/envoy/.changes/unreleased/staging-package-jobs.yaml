@@ -1,5 +1,0 @@
-kind: Changed
-body: |-
-  The merge bot accepts a staging run with the two pull request helpers only when both skipped without running a step on the same commit. The required ci job must still report the build and test results.
-custom:
-  Issue: INFRA-10260

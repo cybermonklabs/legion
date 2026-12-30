@@ -1,0 +1,9 @@
+kills|pi|||HOST_RECORDS_PI_STORAGE=file|handled/before-effect handled/effect-before-record handled/record-before-answer|
+messages|pi|||HOST_RECORDS_PI_STORAGE=file|handled/message-kinds handled/side-question handled/shell-command|
+answer|pi|||HOST_RECORDS_PI_STORAGE=file|handled/answer-not-taken|
+read|pi|||HOST_RECORDS_PI_STORAGE=file|outage/before-admission outage/after-exposure conformance/read-failure|
+stop|pi|||HOST_RECORDS_PI_STORAGE=file|stop/stop-not-known-retry|
+line|pi|||HOST_RECORDS_PI_STORAGE=file|outage/line-stops-nothing|
+burst|pi|||HOST_RECORDS_PI_STORAGE=file|handled/burst-admission|
+late-card-cut|pi|||HOST_RECORDS_PI_STORAGE=file|handled/late-command-killed-after-refusal handled/late-command-killed-after-handover|
+records-silent|pi|||HOST_RECORDS_PI_STORAGE=file|outage/records-silent|

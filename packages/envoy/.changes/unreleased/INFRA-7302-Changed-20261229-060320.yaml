@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The read role `dispatch_reader` can read `search_items.ctid`, the row address that search's
-  keyword read uses. So a member of that role can run `EXPLAIN` on the read and see where its time
-  goes. The address holds no text of an item.
-time: 2026-12-29T06:03:20Z
-custom:
-  Issue: INFRA-7302

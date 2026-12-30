@@ -1,0 +1,13 @@
+{
+  "driver": "558e0573169bf528be6b1c444f8dd4a3815911b8",
+  "product": "4c52249713cc42f7b4675ac6a397fbeb20d3c684",
+  "selections": 162,
+  "ownedFixtureSources": 27,
+  "hostStarted": false,
+  "driverTypeDiagnostics": 0,
+  "dependencyTypeDiagnostics": 10,
+  "overallTscExit": 2,
+  "elapsedPodSeconds": 254.86,
+  "sourceReviewStatus": "individual final readers still pending; product4c522497 superseded by repairs before final C",
+  "note": "No host or runtime result; selection and bundle/type qualification only."
+}

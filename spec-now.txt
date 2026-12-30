@@ -1,0 +1,433 @@
+## Summary
+
+Oh My Pi, Claude Code and Codex get the native Envoy library beside today's relay client. One build carries both, and the session's token answer selects one. Each host keeps durable records beside the agent's conversation: handled messages, reported losses, new sessions and followed topics. So a restart, a restore or a repeated send shows no handled message twice, and the agent is told what was lost. "What stays lost, late or repeated" lists the exceptions. The records add no account, role, grant, bucket or database.
+
+## Problem
+
+Native delivery ([INFRA-7053](dispatch://INFRA-7053/spec@v94)) gives each context of a session a mailbox, and a position that the session itself writes. A restore of the store, a repeated publish or a change of the session's access can bring one message back as a new copy. Only the receiving host can tell whether its agent already has the message ("A restored stream"). So INFRA-7053 moves no session before each host build keeps three records: handled messages, told gaps, and new sessions ("Interfaces and order", the Plugins row).
+
+No host can meet this today:
+
+- All three hosts take messages only from the listener's relay (`createConsumerDelivery`, `packages/envoy-client/src/consumer-delivery.ts`). No host calls the native library.
+- The delivery ledger keeps a message's event id and dedupe key for 72 hours, and at most 20,000 of them (`packages/envoy-client/src/delivery-ledger.ts`). It keeps no publication digest, which is the native identity of a message.
+- Claude Code's ledger and follows are in a file that a pod replacement loses (`packages/claude-envoy/src/replay-state.ts`; `claudeKeeper` in `packages/daemon/internal/launcher/claude.go` does not keep that file).
+- No host makes sure that an ended session's mail is shown. At a `/clear` on Claude Code, the listener hands it over only after a role claim (`claimHandover`, `packages/envoy/cmd/listener/role_handover.go`). Otherwise it stays behind.
+
+Spec v5 kept the records in a Cloud Storage bucket with accounts and grants of its own. The owner [rejected that design](dispatch://INFRA-6728/ask/8874550d-d4c4-4364-914c-05bd5e646d34) and named two standard answers: a JetStream durable consumer, or a table in the existing database. In a pod this spec takes the second, as rows of a table that the session database already has.
+
+## Goals and non-goals
+
+In scope:
+
+- The native integration of all three hosts on the TypeScript library of INFRA-9025, and one selector between the two transports.
+- The durable records, on both transports.
+- Two parts outside the plugins that the records need: the launcher keeps Claude Code's record file and its second mark with the transcript, and the pinned Oh My Pi fork saves a message's line before the model sees it, confirms a durable write to an extension, and lets it take back a card that the harness has not taken.
+- Two more parts outside the plugins that say something false today. The pod's bridge for Claude Code (`packages/daemon/internal/claudebridge`) will say "withdrawn" only for a message that Claude Code did not get or confirmed as cancelled (R11). The relay listener (`packages/envoy`) will report a message that expired while the session's consumer still stood (R3). It also stores a host's word that it keeps the records (R1).
+- Two calls that the library does not have: one publishes the session's agent-stream frames, and one tells when a context has handled the mail that it already had.
+- The proof on the released hosts, and each document that the change makes untrue.
+
+Out of scope:
+
+- The libraries, catch-up, fan-out and the role service. This issue uses their interfaces.
+- The move of sessions to native delivery, and its tool (INFRA-7053).
+- The Go `agent-host` (INFRA-3469). A later port keeps this behaviour.
+- The isolation of the session database between issues (INFRA-228). Today an agent of the deployment can change another session's records, as it can its conversation.
+- The ACP input journal, which spec v5 held. [No approved text asks a host for it](dispatch://INFRA-8609/comment/ab97da49-d589-460c-a60f-696766311f03).
+
+## Requirements
+
+The numbers R12 and R14 are not used. Three words have one meaning here. A **message** is one publication, whatever the number of its copies. A **gap** is a report that messages can be missing. A **context** is a registration of the session with one set of access rights.
+
+:::requirement{#r-host-native}
+**R1. Each host carries both transports and selects one.**
+
+Exactly one part of a host selects the transport, by the admission profile in the session's token answer. The library never selects. The host reads a new token answer before each reconnect, and reads each renewed one. A renewal that fails, that names no profile, or that names one which the host does not know, leaves the running transport as it is until its connection ends.
+
+A session that trades no broker token, or whose broker is too old to name a profile, uses the relay client. If its record shows that it was ever on native, it starts neither transport and says why.
+
+A trade that fails selects nothing: the session stays disconnected until a trade answers. A session on native never goes to the relay because an answer or its profile is missing.
+
+With a profile that it does not know, or on native with no way to confirm a durable write or with a library that lacks role mail or session mail, the host starts neither transport and says why. A host says in its registration, in a field of its own, that it keeps the records. Only a build that keeps all three records and confirms durable writes says so. Each registration replaces the word that the listener stored, and one without it clears it. INFRA-7053's gate moves a cohort only when each of its sessions says so.
+
+A host says in its token request which paths its program can run (`envoy_paths`), and names native only where it could also say that it keeps the records, only from the first release that carries out R6's requests, and only in a build whose library carries role mail and session mail. So no agent starts on native with a part of its mail. And, until the old path is retired, a new session of a program that cannot run native starts on the relay. Until `c-take-back` passes on Codex, or a person has decided about R11 there, a Codex host names only the relay.
+
+Where a session's registration on native does not stand, the agent is told once, as on the relay today: at once if Envoy refused it for good, and else after two minutes. The line says why, and whether mail still comes through an earlier context. If that context then stops taking mail, the agent is told that too, and it is told when the registration stands. After a refusal for good the host tries again at its next start.
+
+A change of profile moves the running session to the other transport and back. The agent session does not restart, a held role stays held, and one transport delivers at a time.
+
+A role that the session holds stays its own through a restart, a change of access and a change of profile. The host claims it at each start, again where the role service asks for that, and again after a refusal while no other session holds it, but never by force. It releases a role that the session may no longer hold. Where another session took the role, or the host released it so, the agent is told once.
+
+On the native profile, each Envoy operation uses its native interface: delivery, sends, follows, presence, roles and the agent stream. The list of live sessions is the one exception. The listener gives it, and it names no native session, so the tools tell the agent that a session missing there can still be live.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94#b-delivery-libraries) ("a host build carries both transports", "picks one by the admission profile of its token answer, so a move back restarts no agent session"), its "Cohorts and rollback" ("the host, which learns its profile from its token answer", "a missing, stale or mismatched record never falls back to the legacy profile"), and its [migration requirement](dispatch://INFRA-7053/spec@v94#b-delivery-migration) ("The move preserves follows, sends, agentstream control"); and [INFRA-7055's decision](dispatch://INFRA-7057/comment/a24f6b8a-3c64-43c6-a48c-b0f354df8172) on the token request ("The host says it with `envoy_paths` in its token request; no field means `legacy`"); and [INFRA-7055 v112](dispatch://INFRA-7055/spec@v112), R2 and "Ordinary running" (a read of a role that has no lease "is answered 'claim again'"). Codex: [INFRA-7180's correction](dispatch://INFRA-8612/comment/e397c95a-d00b-4e4a-a400-4cee0a920ce4). A refusal for good: [INFRA-7180's condition](dispatch://INFRA-8632/comment/0751fe45-a46e-40e7-b9fb-9c7cdef88ac1).
+:::
+
+:::requirement{#r-handled}
+**R2. A handled message shows once.**
+
+The host first makes the message's effect durable, then its record, and only then answers `applied`. The effect is the message's line in the conversation. For a side question or a command it is the answer, and for a message that by rule shows to nobody it is the record.
+
+Once a message's line is durable in the conversation, no crash shows it again, also when its record was not yet written. On Claude Code, a message whose turn ends before it has produced anything is the exception ("What stays lost, late or repeated").
+
+A repeat is known by its publication digest, by its event id, or by its dedupe key where that key names one message, as today (`ledgerIdentity`, `packages/envoy-client/src/delivery-ledger.ts`). The last two match only within one source, and for a session's message only with the same sender and words. So one event that arrives by two routes shows once.
+
+A repeat of a handled message shows nothing and is answered `already-applied`, on both transports. A copy of a message that the host is still handling waits for that handling.
+
+The same attempt of a message that comes again is a repeat for as long as the record lasts. A later attempt that Dispatch sends under the same key, such as a person's Retry, is a repeat for 72 hours after the agent saw the message, as today. If nobody saw it and it started nothing, the later attempt shows, and runs if no attempt was taken before. Dispatch lets a session take one attempt of a message in all, so a Retry of one that was taken comes as a card, and a command in it does not run. A Retry under an event id and a key of its own is a message of its own, and shows.
+
+On native, a copy that an operator replays shows as a replay, and does nothing else. The relay has no such replay.
+
+A side question that a kill stopped before its answer shows as one card. On Claude Code and Codex that starts with R10's line; until then it shows nothing there, as today.
+
+The record is the session's own. What the same program showed to another session hides nothing, except an ended session's messages while its mail still shows in the new one (R5).
+
+A `!` command never runs twice. If a crash hides its result, the host answers on Dispatch that the result is not known.
+
+If Dispatch refuses the answer to a side question or a command for good, or says only that it may have stored it, the host tells its agent, with the answer's text, and only then records the message. While Dispatch does not answer, the host sends the same answer again for as long as the session lives, and says nothing. While the session's sign-in is not accepted, it does the same, but once this has lasted ten minutes it tells its agent, one time, that the answer waits, why, and that it is sent by itself. If the session ends first, the rules above for a crash hold.
+
+A message that the host refuses follows [INFRA-9217](dispatch://INFRA-9217/spec), with that issue's own bound. One that INFRA-9217 ended as undeliverable never shows later, also after a move of profile.
+
+Messages of one mailbox show in stored order. A burst reaches a busy agent at its next step, where the harness takes more than one message at a step.
+
+The first start of this build takes over what today's release recorded for the session: handled messages, a person's handled messages and commands, and follows. So the upgrade shows no message again. A person's message or command stays handled by its Dispatch id and attempt where today's record also shows that the message was taken, or that the command was started or answered. An attempt recorded alone hides nothing: the message shows as a card, as today. Each other saved key takes its source, sender and words from the message's line in the conversation: a line with a `dispatch` part is Dispatch's, and on every other line `from` names the session or the source that sent it. Where today's record is gone, each line that names its message makes the record. A saved key with no such line hides no message: the message shows. So the upgrade can show a message once more only where today's release left neither a line nor such a record that names it. A command sent before that start, for which there is no such record, does not run, and is told as not known. A side question can be put to the model again, and Dispatch keeps one answer. A start after a return to that release does the same.
+
+A record stays as long as the conversation stays, and at least 72 hours and the host's clock margin after the handling, with no limit on their number. A restart, a pod replacement, a restore of NATS and a rolled-back position each keep it. Only a Codex session whose id its pod gave loses its record together with its conversation, when the pod's container is replaced ("What stays lost, late or repeated").
+
+While the store does not answer, or the record is lost as "A lost record" in the Design defines it, the host handles nothing, on either transport. It gives up no message because the store does not answer. While the store does not answer, the host tells its agent, once for each such time in a process, why, and that messages wait: once a message has waited more than 60 seconds, or once a start has failed to open the records for 60 seconds, since the host cannot see there whether one waits. In a running session where no message waits, it says nothing. On Oh My Pi the pinned build tells this, as "Oh My Pi while its store does not answer" below describes. "A lost record" is told at the start. "What stays lost, late or repeated" says what a lost record costs.
+
+The host's part fits in the limit of 2 seconds at p99 from storage to receipt, for a live session that is not behind. Codex is the exception that "What stays lost, late or repeated" names.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94), "Client processing and catch-up" ("A copy is handled only once the receiver's durable record holds it", "writing the record before the effect is forbidden because it can lose the message", "An unavailable authority or lost initialized-session record makes handling and position wait", "without count-based eviction") and "A restored stream"; [INFRA-6725 v45](dispatch://INFRA-6725/spec@v45), the Limits table; and [the answer to INFRA-9380](dispatch://INFRA-8612/comment/53e61565-b831-45cc-85cc-935131726973) for a crash after the line. An answer that Dispatch does not take: [INFRA-7180's words](dispatch://INFRA-8612/comment/3d1844d3-dfb0-472c-b107-eedc79bee8cd). A Retry with a key of its own: [INFRA-187's plain version](dispatch://INFRA-187/comment/edbeb405-2341-4be4-afcd-3a82c07f5a09), which [the owner's proxy allowed](dispatch://INFRA-187/comment/fb0a44ed-0e93-48c4-a2b4-a148286efe94).
+:::
+
+:::requirement{#r-gaps}
+**R3. The agent is told each gap, once.**
+
+The host answers a gap report only after the gap's line in the conversation and its record are durable. The line names what the report says can be read again from Dispatch and, where the report has it, since when mail can be missing. A role message's gap names nothing.
+
+A repeated report of one gap shows nothing. A later loss is always told, also for the same context, except on native in the five cases that INFRA-8632's rule v7 leaves open ("Not covered by this rule"), and in one more: a second loss of expired mail with the same `since`, in the same quarter of an hour on the service's clock, can go untold. The agent was then told shortly before that mail from an earlier time on can be missing. On the relay one notice covers each further loss until the session takes its next message or comes back after a stop, and says so. What was lost in between is then told once more, together ("A second loss while two listeners run", below, is the exception). While no such notice stands, a loss that the listener's record does not name can be told later: once the session has caught up with its old mail or comes back after a stop, and else at its first registration after one hour.
+
+One loss can show again in eight cases: after a restore of NATS; on the relay, where the session's confirmation was lost, or came only after its access to that mail had gone, and that access then came back; on the relay, right after a host of this build registered, where the listener that tells the loss has not seen that registration yet; on native, when a later read finds the loss of expired mail again after a lost answer, or in another case that INFRA-8632's rule lists; when a marker and a new registration both report it; when a range of lost role mail grows; after a crash between the line of a missing or a retired context and its new registration; and, on Claude Code and Codex, after a crash before the gap's line is durable.
+
+A message that expires before the agent was shown it is told as a gap, also after a restart or a reconnect, on both transports, except on the relay in the six cases of "Mail that left the stream before a listener read it", "An older listener beside a new one", "A second loss while two listeners run", "While the server that leads the stream holds a message that it cannot load", "A CI copy followed without its receipt" and "Back before the listener has cleaned up", below.
+
+After a person puts back an older conversation, the agent is told once that mail is missing, that it may already have acted on that mail and, on native, that its follows may be out of date. Mail that it handled does not show again. "What stays lost, late or repeated" has the exceptions to both. An ordinary start tells no such loss.
+
+The agent is told once when a message waits for a newer version of the library, and how many messages catch-up withheld because the session may not read them.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94), "The report" ("only when it has shown and flushed the gap to the agent", "a later loss is never answered as one the host already holds", "Reports can repeat, after a crash or after a new challenge") and "Accounts and what a client accepts"; INFRA-7053 v94 ("the library tells the host that the copy waits for a newer reader"); and [INFRA-9025's spec v23](dispatch://INFRA-9025/spec@v23), "The host's part", for the withheld messages. The loss of inherited mail: [INFRA-8632's rule v7](dispatch://INFRA-8632/artifact/last-inherited-loss-md@v7), "The gap that the host records" and "What it costs", which [INFRA-7180 accepted](dispatch://INFRA-9025/comment/3aa826a4-89e1-4618-afa2-11918fecc2bf).
+:::
+
+:::requirement{#r-minting}
+**R4. A new session shows no false gap, and a returning one still shows its gap.**
+
+The host records each session that its harness starts new, with the time and the process. A resume, a fork and a copy of a conversation are not new sessions.
+
+When the library asks whether a context is new, the host answers `new` only if all four conditions of INFRA-7053 hold: this process started the session; it did so less than 48 hours ago; catch-up's generation is older than that start by more than one hour and the clock margin; and the record holds no earlier begun registration of that context.
+
+The host makes the begun registration durable before it answers `new`. In every other case it answers `known`.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94), "A missing head"; and [the approved requirement on this issue](dispatch://INFRA-8612/comment/7984c11c-c15b-4570-a3e0-b34c3e689e80).
+:::
+
+:::requirement{#r-session-end}
+**R5. A session's contexts retire when it ends, or 72 hours after it was last present, and never for a shorter stop.** One context can also give way to another of the same session (R1).
+
+When the harness ends a session, the mail that was stored for it shows in the conversation that replaces it, and its roles move or are released. Only then do its contexts retire. Mail held behind a lost record is the exception: it does not show, except direct mail that the new session inherits through its role, which can repeat.
+
+A host that stops after it noted the end, and before all of that mail has shown, goes on with it when the new session starts again. What expired meanwhile is told as a gap.
+
+A resumed session is no longer ended. Its record says so, and the new session drops it from the sessions whose mail it still shows.
+
+Where the harness reports no end of a session, its contexts retire by fan-out's rule, 72 hours after the session was last present. That is the case for plain `codex`, which runs in Codex's shared app server, and for the last stop of a Legion agent.
+
+A process stop, a suspension, a compaction and a resume are not an end. A Legion agent that the daemon stops and resumes keeps its contexts, and its mail waits for it.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94), "Context admission and eligibility" ("The library retires every context of its session when the session itself ends and its host reports that", "A suspension is no end"); and [INFRA-7053's request](dispatch://INFRA-8612/comment/15c59c4d-22a4-43d3-9c02-c8d43625e74e).
+:::
+
+:::requirement{#r-unfollow}
+**R6. A removed subscription leaves every follow of the session, and Dispatch is told when it has.**
+
+When the agent is told of the removal, the topic is out of the follows that the host keeps and of the follows of its subagents, and the library was asked to unfollow it in every native context of the session.
+
+No later start, pod replacement, change of access or move of profile brings the topic back.
+
+A follow that the session makes between the removal and the moment when the host takes the topic out does not outlive the removal.
+
+A follow that the session makes after the host took the topic out stays, also when the same notice comes again after a crash. The rule covers the follows in one record store.
+
+The notice does not wait for the unfollows to commit. An unfollow that has not committed goes on until it commits, is refused for good, or the session follows the topic again.
+
+The report to Dispatch does wait. The host sends it when each unfollow has committed, or ended because the session followed the topic again. On the relay, the host takes the topic out of the session's record at the listener, also where it holds no follow of it, and the unfollow has committed when the listener has confirmed that. An unfollow that was refused for good is not reported: the request stays open, the host tells its agent and logs it, and it tries again at its next start. The host keeps the report until Dispatch takes it, or says that it does not know the request.
+
+The host asks Dispatch for its open requests, on either transport: at each start until a Dispatch that knows the question answers, at a change of profile, after a gap report, and at a reconnect after about three days away. It asks beside the delivery, and no mail waits for the answer.
+
+The request is the `subscription.removed` that the host gets today. The answer to the question names it by the same event id, and the host carries out each id once. A request whose unfollow was refused for good does not count as carried out. The host reports again a request that it carried out and that Dispatch still has open.
+
+It tells a subagent whose follow it ends.
+
+From: the requests and the report: [INFRA-9377's exact changes, v10](dispatch://INFRA-9377/artifact/small-removal-exact-changes-md@v10), "For INFRA-8612", for the forms of the request, the question and the report, with [the person's answer](dispatch://INFRA-6722/ask/3b3bf93a-2f71-4bf7-acb2-890eceb61f04), [INFRA-7180's order of the work](dispatch://INFRA-7180/comment/16abd98e-0e45-4492-a41e-0dbcec1d40ee), and [INFRA-9377's smaller rule](dispatch://INFRA-9377/comment/20038a0f-8d5b-44bb-977e-c976b5ee77fc) after the person's first condition; [INFRA-7180's answer](dispatch://INFRA-8612/comment/e592a90f-31a8-4c0a-b29b-9b301b8b1100) for a repeated notice; and [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94), the Plugins row ("a report only once each of these ends has committed or a later follow has replaced it, and never after a refusal"), which adds the topic that only the listener's record has.
+:::
+
+:::requirement{#r-origin}
+**R7. Daemon authority comes only from the verified origin.** On native, the host gives a message to its agent as the daemon's instruction only when the library gives it as the daemon's agent-input family with its verified origin. On the relay, the daemon's instructions come as today. The words, the stated sender and the headers of a message never make it the daemon's. A session's message never shows as Dispatch's, GitHub's or a person's, and never counts as a repeat of one of theirs.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94), "The daemon's agent-input family" ("take daemon authority only from this verified origin").
+:::
+
+:::requirement{#r-store}
+**R8. The records add no infrastructure.** They add no service account, role, grant, bucket or database. In a Legion pod, a record is durable only once the store that keeps the session across pods holds it. On a person's machine, the records are durable local state beside the session.
+
+From: [the owner's answer](dispatch://INFRA-6728/ask/8874550d-d4c4-4364-914c-05bd5e646d34) ("The standard answer is the store we already run: Envoy is NATS JetStream, whose durable consumer records what a subscriber acknowledged, or a table in the existing database"); and [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94) ("Outside pods, a persistent local record with that marker is allowed").
+:::
+
+:::requirement{#r-proof}
+**R9. The released hosts prove it.** Each check runs the three hosts as they are packed for release, at their pinned harness versions, with real NATS and, on native, the native library. A result from a stand-in host, or from the library alone, proves none of R1 to R7, R10, R11 and R13. The runs of the listener alone that `c-gaps` names prove only the listener's part of R3.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94), the Plugins row ("which delivery-v-host-profile proves on the real hosts").
+:::
+
+:::requirement{#r-repeat}
+**R10. A crash can repeat a message on Claude Code and Codex, and the repeat says so.** After a crash, the host can be unable to tell whether the agent had read a message. The same holds for a step of Claude Code that ended without saying whether it took the message.
+
+The host then shows the message again, after such a step in the same process. A line with it says that it may be a repeat, and to check first what was done.
+
+Until the change with that line ships, a repeat after a crash comes without it, as today. After such a step the message then stays open until the process ends, and other mail goes on.
+
+**An agent that ignores that line can act on one message twice,** for example send a mail twice. The Envoy guide and the `envoy` skill say so when this ships.
+
+After such a step the host first asks Claude Code to cancel the first copy. Where that is not confirmed, the first copy can still come after the repeat, without the line.
+
+No other message waits for it, also not on native.
+
+A `!` command still never runs twice (R2), and a message that a Stop took back, or whose outcome a Stop called not known, does not come back by itself (R11).
+
+With the pinned build, Oh My Pi can always tell, so it shows no such repeat.
+
+On native, a role message that is older than the session's own claim comes with the same line, since the holder before it may have acted on it.
+
+**How long that moment lasts on Claude Code,** from the time in the message's line until that line is saved, in 343 messages each: through the pod's bridge 0.12 s at the median and 0.20 s at the longest, in a terminal 0.19 s and 0.45 s ([the measurement](dispatch://INFRA-8612/comment/97651544-bcd5-4c7f-9fe1-11397dabbf6b)). In a pod the save to its database comes on top. The first merge's record gives that time too (`c-receipt-time`).
+
+From: [the answer for the owner of 27 December](dispatch://INFRA-8612/comment/436fd672-0f78-4564-b353-259b62371dc1), which takes back the rule that such a message is not shown again; and for role mail [INFRA-7055's spec v114](dispatch://INFRA-7055/spec@v114), R5 ("A new holder gets an older message marked as a possible repeat").
+:::
+
+:::requirement{#r-take-back}
+**R11. A waiting message can be taken back until the harness has it.** The harness has a message only once it is in the conversation that the model reads.
+
+When a session's connection ends for lost access, the host takes back each waiting message that the new access does not permit. It does not record such a message as handled, so a later reader who may read it still gets it. It is no refused message, and reaches the host again only if the new access permits it.
+
+A Stop takes back only a person's direct messages, as today, and only those that have reached the host. They stay withdrawn after a crash. A post on an issue is a card, and it goes in after the Stop.
+
+A Stop says "not run" only for a message that the host took back before it gave it to the harness, or that the harness confirmed it did not run. Otherwise it says that the outcome is not known. The host then does not bring the message back by itself. The person can send the words in a new message, and a Retry of the stopped one follows R2.
+
+From: [INFRA-6725 v45](dispatch://INFRA-6725/spec@v45), R8 ("receives nothing more within 10 seconds, on every path that a session uses"); and [INFRA-7180's acceptance](dispatch://INFRA-9354/comment/76b3462d-569a-4dab-bbdb-98548629a1e5) of the rules for a Stop.
+:::
+
+:::requirement{#r-follows}
+**R13. A session keeps its follows, and no start drops owed mail.**
+
+A topic that the session follows stays followed through a restart, a pod replacement, a change of access and a move of profile in either direction. It ends when the agent unfollows it, when a removal takes it out (R6), or with a gap that the agent is told. On native, Envoy can refuse a topic, or take only a part of a long list. The session's own topics come first, then the others in sorted order, as far as they fit. Mail that is already owed on the rest still comes, and the agent is told once which ones ended, and why.
+
+A new session starts with none of the follows of the session that it replaces, and a resumed session gets back its own. The topics of a `task` subagent are not restored, as today.
+
+On Oh My Pi, a session follows a role's topics while it holds the role, as today (`packages/pi-envoy/README.md`, `ENVOY_ROLE_TOPICS`). At a start it keeps those that it followed when it stopped, until it learns that another session holds the role, or that a release or a refused claim left it without the role. A read that finds no holder is not enough, since a session that was stopped claims its role again. A topic that the session also follows itself stays. Claude Code and Codex have no role topics.
+
+A message to the session itself, on any of its addresses, shows once in the main conversation, also while a subagent follows a topic.
+
+No start leaves out a message that an earlier process of the session was owed and did not handle. On the relay, "Back before the listener has cleaned up", below, is the exception until its repair. Where the host cannot tell, it shows the message, except where R2 makes it wait.
+
+From: [INFRA-7053 v94](dispatch://INFRA-7053/spec@v94) ("registers each context again with the follows its host holds"; "The move preserves follows"); and [INFRA-7180's answer](dispatch://INFRA-9025/comment/5756660e-7871-4c15-beba-b6ca2a6eee52) ("extra delivery under uncertainty is allowed, and losing an owed copy is not"), and [its decision](dispatch://INFRA-9352/comment/f09d4197-2e2c-4a99-b96d-a3c2d347c9bf) that a new session keeps none of the old session's follows. The topics that cannot stay: [its decision](dispatch://INFRA-9025/comment/0d9e2bf5-16c3-4fdc-a092-276e5f37e254).
+:::
+
+## Verification
+
+[The Verification document](dispatch://INFRA-8612/artifact/verification-md) gives one check for each outcome, with the failure that it shows.
+
+## Design
+
+### The components
+
+This is an idempotent consumer: the effect and the record of a message are kept in one store, and NATS is told after both. The host layer decides, and each adapter only stores.
+
+| Component | What it does | Where |
+| --- | --- | --- |
+| Host layer | Selects the transport, answers the library's calls, keeps the order "effect, record, answer", and runs the rules for repeats, follows, roles and session end. All three hosts share it | `packages/envoy-client/src/host/` (new) |
+| `HostRecords` | The one interface to a record store. It tells a record that is absent from a store that cannot answer. The plan gives its calls | the same directory |
+| Three adapters | Store the records for one harness, and turn that harness's events into the host layer's | `packages/pi-envoy`, `packages/claude-envoy` (Claude Code and Codex) |
+| The launcher's keeper | Keeps the record file and its second mark for Claude Code, saves when the host asks, and tells what a save holds. It decides nothing about delivery | `packages/daemon/internal/launcher` |
+| The pod's bridge for Claude Code | Answers a Stop: "withdrawn" only for a message that Claude Code did not get, or confirmed as cancelled | `packages/daemon/internal/claudebridge` |
+| The relay listener | Reports a gap for a message that expired while the session's consumer still stood, and stores each host's word in its registration that it keeps the records (R1) | `packages/envoy` |
+| The Oh My Pi fork | Gives a message to the model only once its line is durable, confirms a durable write to an extension, and takes back a card that the harness has not taken | the pinned fork |
+
+The adapters depend on the host layer, and the host layer depends on the native library in `packages/envoy-client/src/native/`. Nothing points the other way, and no plugin imports another. A new host is one adapter. A new store is one adapter that passes the shared conformance suite, which injects a store that does not answer, a write that does not confirm, a crash at each step and a second process.
+
+### Where the records live
+
+| Host | In a Legion pod | On a person's machine |
+| --- | --- | --- |
+| Oh My Pi | Entries of the session's transcript, in the session database | Entries of the session's transcript file |
+| Claude Code | A record file that the launcher keeps in the session database with the transcript | A record file beside the transcript |
+| Codex | Legion runs no Codex role | A record file beside its plugin state |
+
+- **Oh My Pi.** The line that shows a message carries its keys, so the line is also the record, and no crash falls between the two. The pinned fork gives a message to the model only once its line is durable. So after a crash the host can always tell whether the agent had a message.
+- **Claude Code and Codex.** The plugin cannot write into the transcript, so the record is a second write. The host finds the message's line in the durable transcript, and then writes the record. In a pod, a save commits the transcript before the record file. The record file only grows, so two processes never erase each other's records. Codex can keep one conversation in several files: when a person goes back to an earlier message, it goes on in a new file and leaves the old one as it is ([capture](dispatch://INFRA-8612/artifact/codex-going-back-capture-md)). The host reads all of them.
+- **At its start, a host reads each card of the stored conversation that its record does not have,** whichever plugin wrote it, also in the part that was shortened away or that the person went back behind (R2). So it also knows what an older plugin showed in between.
+- **An old pod.** Before a replacement pod reads any of the session's files, the old pod's saves are refused. Its host then stops its transport.
+- **What changes in the launcher:** it keeps the record file and its second mark, saves when the host asks, and refuses an old pod's save. It keeps two files of the same session in the same way today, so this stays inside "keeping pods running" of `STRATEGY.md`, "Boundaries".
+- **A lost record.** Before a session first takes mail on native, at a start or at a move of a running session, the host sets a mark in the record file and makes it durable, and only then sets a second mark apart from it. Both are durable before it takes mail. A later start that finds only the file's mark sets the second one again. If the file or its mark is missing, and the second mark or a native line of this session is there, the record is lost. The host then starts neither transport and tells the agent why, and that mail is held. A new session ends that hold; for a Legion agent, that is a fresh session from the daemon. Each native line names its session, so a fork is not held: its copied lines name the session that it left. A fork, and a session that was never on native, build their records from the lines in the conversation, as at the upgrade.
+- **The clock margin** is 5 minutes. A clock that is off by more is outside R4's promise, as INFRA-7053 says.
+- **The 2 seconds.** The plan gives the host's share. A wait for the launcher's save every 2 seconds does not fit, so the host asks for a save.
+
+### The harness events
+
+| Host | A new session | The session's end | Neither |
+| --- | --- | --- | --- |
+| Oh My Pi | a start with a new id, `/new` | `/new` ends the session that it replaces | stop, resume, fork, handoff, compaction |
+| Claude Code | a start on an empty transcript, `/clear` | `/clear` ends the session that it replaces | stop, resume, compaction, fork |
+| Codex | a start on an empty thread, `/new` | `/new` in a process of its own; none in the shared app server | stop, resume, compaction, `/side`, `/btw` |
+
+- **Codex in a pod that gives it a session id.** The pod launcher of agent-infra gives its Codex one session id (`AGENT_SESSION_OMP_ID`). Legion starts no Codex there. After its first thread, a new thread in such a pod, also by `/new`, is neither a new session nor the end of one. The session goes on with its record, its role and its follows. One thread gets the session's mail at a time. In a process of its own, `/new` ends the older thread at once. In the shared app server the older thread ends when Codex unloads it, as today. Then the next thread gets what still waits, and nothing that the record says is handled. An older thread that a person archived still counts. One that is there and cannot be read holds the mail, as an unreadable record does (R2). The host records no new session in such a pod (R4), since it cannot tell a first start from a replaced container.
+- **In a Legion pane the session never switches,** because the daemon resumes one named session. A `/new` or `/clear` that arrives there as a message runs nothing, and the host answers it on Dispatch.
+- **What moves to the new session:** on Claude Code and Codex the held role, as today. On Oh My Pi no role or follow moves. On every host, the old session's unread mail shows in the replacement conversation before retirement (R5). The follows never move. That changes all three hosts: today `/clear` keeps them on Claude Code and Codex, and `/new` keeps them on Oh My Pi, where INFRA-9352 fixes it.
+- **After a kill at a switch.** Before the host takes the new session's id, it writes into the new session's record the session that ends and each ended session that this one's record names, and marks those whose mail has not all shown. A process that starts the new session again takes a token for each marked one, as at a resume, and reads the records of those alone. All these sessions count one another's handled messages as their own. Once that mail has all shown, the new session no longer reads the ended one's record. So mail that also comes as the predecessor's (INFRA-7053 v94, "Predecessor mail") shows once while that lasts, and a copy that comes later can show again.
+- **On Oh My Pi, a message to the session itself goes to the main agent,** never to a `task` subagent, whatever topics the subagent follows.
+- **At a resume of another session,** the session that was left ends nothing. Its mail waits until it runs again, within Envoy's 72 hours.
+
+### Follows and roles at a start
+
+At each start the host registers with every topic that it followed when it stopped, those of a role included. So each unread post stays in view, also when the access changed. Then it reads the role's holder once, and unfollows the role's topics if another session holds the role, or if a release or a refused claim left the session without the role. On native, an unfollow removes no mail that the session is already owed. On the relay it does. So there the host keeps the topics of a lost role until the mail that was stored before it learned of the loss is handled, and unfollows them then. Where the agent itself unfollows a topic on the relay, mail on it that has not reached the host comes no more, as today. The host shows all mail that the library gives it, and R2 removes the repeats. So on native the host keeps no history of earlier starts and compares nothing.
+
+While the role service does not answer, the host tells the agent that a claim is pending, and it neither claims through the listener nor gives up a role that it holds.
+
+### What the lenses found
+
+- **The outside reader** proposed no record, only NATS's acknowledgement. A repeated publish and a restore both defeat that ([INFRA-7053](dispatch://INFRA-7053/spec@v94), "A restored stream"). Its other point is taken: only the conversation's own store can share a write with the effect.
+- **The standard answer** is the [idempotent consumer](https://microservices.io/patterns/communication-style/idempotent-consumer.html). The design is that pattern.
+- **The reference solutions** keep the record beside the effect: [NServiceBus's outbox](https://docs.particular.net/nservicebus/outbox/) in the business database, and [Temporal](https://docs.temporal.io/handling-messages) in the workflow's own history, which is the closest to Oh My Pi's line.
+- **The world-class form** reads "cannot read" as "wait" and never as "absent", and proves each store with [one conformance suite](https://docs.dapr.io/operations/components/certification-lifecycle/). The design takes both.
+
+### What stays lost, late or repeated
+
+The five limits under "The approved limits" below are approved, and so is the repeat of R10. Of the others, R3 excepts six cases on the relay, which INFRA-7180 approved with this spec or by its rulings. The one with a message that the server cannot load still waits for the owner's side. INFRA-7180 also approved [the pasted card at the upgrade](dispatch://INFRA-8612/comment/a6f2392a-4124-46c9-880a-020caea70acd), [the message whose turn ends before it has produced anything](dispatch://INFRA-8612/comment/b7668302-0d5c-41ac-ace2-d44eebb666f6) and [the command cut off by a return to an older plugin](dispatch://INFRA-8612/comment/8f30acf9-2b69-4a25-8033-49ec1d3436b3). This spec accepts no other loss. [The approval page](dispatch://INFRA-7180/artifact/unread-mail-amendment-md@v10), "What stays open", leaves two points with this issue. Each is fixed before the first agent moves to native, or goes to a person as a question of its own:
+
+- **A session on the relay can miss a loss notice after a restart** (point 4). The first merge is to build the fix (R3), and `c-gaps` is to prove it.
+- **After an older conversation was put back,** some messages show again: one that Dispatch sends again later, one that the library had not passed yet, one from another mailbox of the session, and every message of a replaced stream. In three cases the agent is not told that mail is missing: where only role mail or an ended session's mail is lost, where the lost mail is from before a change of access and none came since, and where the agent had handled the newest message before the point that the person went back to. This is point 9. It needs the library, and stays open. On native, a topic can also end there: if that conversation is from before a change of access, and the access changes once more, a topic that the session followed only in between ends. In the same three cases the agent is not told. [INFRA-7180 lets this stand](dispatch://INFRA-9025/comment/70a3c33c-b620-4532-b328-5d1f3958981f).
+
+The whole list:
+
+- **A Legion session database put back to an older point** loses the later part of the conversation. The agent is told once that mail is missing, except in the three cases of point 9.
+- **A message whose line was saved just before the program died** counts as handled, also where the model had not read it. The agent reads it at its next turn, and the host starts no turn for it, as today. On Claude Code, "A message whose turn ends before it has produced anything" goes first.
+- **A crash can repeat a message on Claude Code and Codex** (R10). An agent that ignores the line with it can act on it twice.
+- **Two processes of one session** can each show a message, as today. An agent can then act on it twice.
+- **The end of a session.** A kill before the host has noted a `/new` or `/clear` leaves the old session stopped, not ended (R5). Its mail waits for it, within Envoy's 72 hours. If the new session never starts again, the mail that it still had to show reaches no agent. A message that the ended session handled can show again in the new one, if a copy of it comes later. An agent can then act on it twice.
+- **A Codex session whose id its pod gave.** When the pod's container is replaced, the id stays, and the conversation and the record are lost. A message that the session handled before can then show again in the new conversation, if a copy of it comes later. After a person deletes an older thread, a message can show again that only this thread showed and that no record names. A message that waited in an older thread's own Codex queue at `/new` shows in the new thread, and once more in the older one if a person resumes it. This last case holds outside a pod too. In each case an agent can act on the message twice.
+- **Lost access** is seen only when the connection ends, which INFRA-7057 owns. If a repository leaves a project, or a public project turns private, the token answer stays the same and the host sees nothing. A listener that is not the edge checks no message against the session's access, and a session on a shared bearer token has no list of projects. A message that Codex's own queue has can still show: there R11 is unmet, and the check passes or a person decides before Codex moves to native. The host gives that queue a message only while Codex is idle, as today, so this lasts the seconds until Codex takes it, or until the end of a turn that a person starts in that moment. That time is not measured yet. It is measured once a private item can reach Codex at all, on the relay too, and before Codex names native. A message withheld while a project was lost does not always come back with the project.
+- **A person's message that still waits in Envoy** is out of a Stop's reach. It runs when its turn comes.
+- **A person's move to an earlier point inside one session** takes the mail shown after that point out of the agent's view. Envoy delivered that mail, so it is no loss. It does not show again, and the agent is not told.
+- **Slow harnesses.** Codex's queue takes a message some seconds late, also when it is idle, so the 2 seconds of R2 are not met there. A busy Claude Code agent in a Legion pane takes one message at the end of each reply, so a burst reaches it over several replies.
+- **A Claude Code or Codex record that is lost** after the session was on native holds the session's mail until a new session starts, as INFRA-7053 v94 asks ("never deliver unverified"). The agent is told. That mail then reaches no agent, except direct mail that the new session inherits through its role (INFRA-7053 v94, "Predecessor mail").
+- **At the upgrade,** a message that neither a line nor a record names can show once more, for up to 72 hours and the clock margin (R2).
+- **Mail that left the stream before a listener read it.** On the relay, a session whose consumer still stands hears of such mail only if its position is still before that mail when the listener next reads it, as today. It can happen on the first day after the upgrade, and after a time in which no listener ran or kept up ([the rule](dispatch://INFRA-8612/comment/a2bae382-3f8b-4946-869f-eec994c74335)).
+- **A fork of a Codex conversation in Codex's older history format,** after a disk error during the copy, can show a message again that the copy lacks.
+- **A second loss while two listeners run.** On the relay, two listeners of one machine run side by side for a short time in a release. One of them told an agent that mail is missing. The other one gets the session's next answer before it has seen that notice, or stops or fails before it has saved that answer. A message that expires after that answer and before the session's next one can then go untold, and the earlier notice does not cover it.
+- **While the server that leads the stream holds a message that it cannot load,** mail that expires can go untold for every session, until another server leads or an operator acts. The listener logs an error that names the message, and INFRA-9520 brings an alert for it to production. This holds on the relay, as today ([INFRA-7180's ruling](dispatch://INFRA-8612/comment/28dc616b-3797-4ad1-8151-599f9c8fbf7c); the owner's side has the question).
+- **An older listener beside a new one** can undo the note that a session is owed a message, if the session registers there just before that note arrives. If the message then expires unread, the session is not told. This ends when the last older listener has stopped.
+- **A CI copy followed without its receipt.** Where Envoy stores a copy of each CI event, the copy's text stays for 12 hours. The message for it goes to `notifications.github.<owner>.<repo>.ci.<event>.<action>`, and a receipt that names the same event goes to `….ci.receipt`. A session on the relay that follows the first topic, or `….ci.<event>.>`, but not the second, and that comes back after the text is gone, is not told that it missed the event. A session that follows `….ci.>` gets the receipt. This can happen only where the listener publishes such copies (`ENVOY_GITHUB_CI_COPIES=on`), and production does not today. A later change to the listener ends this limit, and it is not the change for expired messages. From then on the session gets the message without its text ([the form](dispatch://INFRA-8612/comment/e07cb58a-45a2-4b2b-837c-a82c45180185)), and once the message has left the stream too, after 72 hours, it is told of the loss. Production turns the copies on only when that change is on `main` and production's listener runs it ([INFRA-7180's ruling](dispatch://INFRA-8612/comment/00c7d4d2-d629-4d4e-8728-51e2b8c16557)).
+- **Back before the listener has cleaned up.** On the relay, NATS drops the consumer of a session that no listener has served for about 2 hours 20 minutes. When a listener runs again, it marks each session that is gone as stopped, within about 5 minutes. A session that comes back before that mark, and for which neither it nor the listener has saved a place, starts at the first message that is still stored for the session itself, or behind all stored mail if there is none. It does not get the posts before that start and is not told, as today. The change that ends the limit on CI copies is to repair this too: such a session then starts like a stopped one. This limit stands until that change is on `main` and in production's listener, and this issue does not close before that ([INFRA-7180's ruling](dispatch://INFRA-8612/comment/9cd9a8e1-ce2c-488b-8326-16c30b41690c)). For a session of Claude Code or Codex that has lost its record file, the repair of the listener is not enough: a plugin of today's release confirms the older topic posts without showing them. For such a session the limit ends when it runs the release that carries cybermonklabs/legion#14750.
+- **A gap that is not one.** A new session whose first registration was cut, a new Codex session whose id its pod gave, a fork, a copy of a conversation, a new session that starts within an hour and the clock margin after catch-up's records began or were restored, and a session older than 48 hours whose access changes can each be told once that mail may be missing. On the relay, six more can: a session that followed a topic before the upgrade, in the first three days after it; a session that stopped following a topic, where a message on it had been unread for more than 48 hours by then and expires later; a session whose last answer was lost, or came only after the message expired; a session whose record at the listener was damaged; a session that catches up on mail older than 48 hours, where the listener cannot prove that the session was handed everything that left the stream meanwhile: at most once an hour while it catches up, and once more when it has caught up; and a session whose position lies before the part of the stream that the listener has read whole. The last one is as today. It can happen in the first days after the upgrade, after a time in which no listener ran or kept up, and where a setting drops mail early. On native, a session can be told so although nothing was lost where the position of an earlier session, or its own, is old or cannot be read. [INFRA-8632's rule v7](dispatch://INFRA-8632/artifact/last-inherited-loss-md@v7) lists the cases.
+- **On native, five losses are not told** ([INFRA-8632's rule v7](dispatch://INFRA-8632/artifact/last-inherited-loss-md@v7), "Not covered by this rule"). Three are of mail that was held back for lack of access, one comes after a restore of the link store, and one after a long stop of fan-out. Nobody has accepted them. Each is fixed before the first session moves, or goes to a person.
+- **A comment can reach an agent more than once,** as today: where the agent also follows the issue, where a role or a session changes hands, and after a person's Retry ([INFRA-187's plain version](dispatch://INFRA-187/comment/edbeb405-2341-4be4-afcd-3a82c07f5a09)). An agent that ignores that it is a repeat can act twice.
+- **A pasted card at the upgrade.** On Claude Code, a person's post that was nothing but a pasted card can count as the real card. The real message then does not show. The agent has read the same text, but as the person's. This can happen only at the first start of this build, where the older release's file does not name that post's line, and the post came through the pod's bridge or during a running turn.
+- **A return to a plugin from before the first merge** can show a message again that this build handled, if Envoy brings it again, since that plugin reads only its own list. An agent can then act on it twice.
+- **Equal words on Codex.** If Codex is killed between two rows, and it is not known whether it took a person's message, the same words typed by hand count as that message. The agent has the person's words once, so nothing is lost.
+- **A command cut off by a return to an older plugin.** On Claude Code, a command that was running when its session went back to a plugin from before the first merge does not run again, and nobody is told that its result is not known. That plugin does the same after a crash of its own. In a pod it can show the command to the agent as a card, and the agent can then run it once more.
+- **A message whose turn ends before it has produced anything.** On Claude Code, a message can wait in a turn that a Stop, an Escape or a close with Ctrl-C ends before the agent has answered anything. Claude Code can then go on with a conversation that does not hold the message, although its line is in the file. The agent does not get it, nobody is told, and Dispatch shows a person's message as delivered. `main` does the same. INFRA-9373's [#15454](https://github.com/cybermonklabs/legion/pull/15454) ends this: a message then counts as handled only once a request of the agent carried it. Such a message can then show twice, but none is lost untold. A person's message that a Stop took back, or whose outcome it called not known, stays away (R11). This limit stands until [#15454](https://github.com/cybermonklabs/legion/pull/15454) is on `main` and in our record, and this issue does not close before that.
+- **A rollback in a pod.** An older Claude Code pod that ran a command and died before its next save leaves no trace, so that command can run once more. That is a fault of today's release, and it comes only with a return to an older plugin.
+- **A follow made between a removal and the moment when the host carries it out** is lost (R6), however long that takes.
+- **A removed topic can come back** in the cases that [the approved form](dispatch://INFRA-9377/artifact/small-removal-exact-changes-md@v10) lists under "When a topic can come back". One of them is a second program of the same session on another machine: each has its own list, and no rule joins them.
+- **Role mail** can show again to the role's next holder. A session can also show a post on a role's topic that another holder saw.
+- **A conversation copied to a second machine** has a record of its own there, so both can show one message. A Claude Code or Codex conversation that was on native, and is copied without its record, is held there.
+- **While Dispatch is down,** a person's message in a mailbox holds the mail behind it.
+- **While the secrets broker is down,** which gives the token answer, a session that uses a broker token and whose connection ends stays disconnected (R1).
+- **A message in a newer format** than the library reads holds its mailbox until it leaves the stream. The agent is told (R3).
+- **Oh My Pi while its store does not answer.** With the pinned build, a session that has just taken a message sends no request to the model until that message is saved, a person's prompt included. It says which store does not answer, that the prompt is kept and goes out by itself once the store answers, and that an abort ends the turn. The host hands over no further message meanwhile. A session that took none goes on ([the decision](dispatch://INFRA-8612/comment/978bc2fd-1035-4282-9f16-633e39e25a2e)).
+- **Oh My Pi without the pinned fork** cannot confirm a write. The first merge brings the plugin before that build is pinned. Until then it keeps the same records there, and a crash can lose or repeat a message, as today. An agent can then act on it twice. Its cohort stays on the relay (R1). A session that was already on native and then starts on such a build gets no Envoy mail and cannot send, and it says so.
+- **The stated sender of a session's message** is not verified, by [INFRA-6722's decision](dispatch://INFRA-8612/comment/d1764e47-9379-452d-b988-6adf1abc8799). R7 still holds.
+
+### What this rests on
+
+The base is INFRA-7053's spec v94, [in force since 27 December 2026](dispatch://INFRA-7053/comment/cc12e575-d934-4a71-818e-f013655e6618), and INFRA-6725's spec v45, which [the answer of that day](dispatch://INFRA-6722/ask/2c292881-9fde-4351-a650-cd039d54b900) approved, and INFRA-9025's spec v23, which [INFRA-7180 approved](dispatch://INFRA-9025/comment/3d37ee96-9d08-4fbb-aae8-c0a7a771143c). INFRA-7053 v94 still says that a message which a crash leaves unknown is not shown again, ends as `unopened`, and holds later mail. [The answer for the owner](dispatch://INFRA-8612/comment/436fd672-0f78-4564-b353-259b62371dc1) takes that back, and its next version follows. A check that needs a row below waits for it, and so does the merge that the check holds. The parts that need no row are built and merged first. The relay runs of a check hold the change that starts its outcome on the relay, and its native runs hold the native change.
+
+| Can merge | Outcomes |
+| --- | --- |
+| Now, on the relay, on Claude Code and Codex | R2, the expired message of R3, R7, R8, the Stop of R11, R13 at a restart, a new pod or a new session, and the launcher's part |
+| With the pin of the new Oh My Pi build, on the relay | The same on Oh My Pi, and the fork's part |
+| After the first merge, on the relay, as a small change of its own | R6's requests and reports, and the line of R10 |
+| With the library | R3's gap reports, R4 |
+| With the library and another row | R1, R2 and R10 on native, R3's older conversation and its loss of inherited mail, R5, R6, R7 on native, R11 at lost access, R13 at a change of access or a profile move |
+
+| What is owed | State on 27 December 2026 | Who approves or builds it | What waits for it |
+| --- | --- | --- | --- |
+| The library, with the interface of [its spec v23](dispatch://INFRA-9025/spec@v23), "The host's part" | Pull request #9105 is closed. Role mail comes first ([spec v25](dispatch://INFRA-9025/spec@v25)), and session mail follows on INFRA-7053's next version | INFRA-9025 | Each part that calls the library |
+| The two library calls of "Goals" | Not built | This issue, after the library's session mail, with INFRA-9025's architect | The live view (R1), and the old session's mail at its end (R5) |
+| The order of a rollback. A session that was stopped on native while its profile moved back starts once on a build with the records before it gets an older plugin. Otherwise its stored mail of up to 72 hours comes again | [INFRA-7180 decided it](dispatch://INFRA-8612/comment/1b1011f4-8640-40e3-8d51-f35fd556418a) and puts it into INFRA-7053's next text. It also proposes there that the listener refuses such a plugin and says what to install, for a person's own machine | INFRA-7180; a person for the refusal | Nothing in this issue. No session is on native today |
+| The reader of the token answer | INFRA-9913, in pull request #13427 ([the fold](dispatch://INFRA-9513/comment/697d5cdf-9914-46d2-b4da-4f8f231c70a2)) | INFRA-9913 | The selector (R1) |
+| The auth service takes `envoy_paths` in a token request | [INFRA-7057 v178](dispatch://INFRA-7057/spec@v178), in force and not built | INFRA-7057 | The sending of it (R1). No host sends the field before that |
+| Native role claims and role mail | [INFRA-7055's spec v114](dispatch://INFRA-7055/spec@v114) is approved. The service and the library's part are not built | INFRA-7055; INFRA-9025 | The native role operations (R1) |
+| Dispatch's messages on subjects of its own | INFRA-9529 and INFRA-9354, in progress | Those issues | Each native check in which Dispatch sends. The library refuses those messages until then |
+| The end of a connection when one project is lost, and the native grant for the agent stream | INFRA-7057, in progress | INFRA-7057 | R11's take-back at lost access, and the live view |
+| A gate that refuses a cohort with a session whose build cannot keep the records | INFRA-7053 v94 asks for the records "in every host build of the cohort"; its tool is not built | INFRA-7053 | The move of a cohort, not this issue's merges |
+| The report of the last loss of inherited mail, with `since` | [Accepted](dispatch://INFRA-8632/artifact/last-inherited-loss-md@v7) and not built. It comes after pull request #9133, and into a later version of INFRA-9025's spec | INFRA-8632 and INFRA-9025 | R3's rule for that loss. No production session moves to native before it |
+| Dispatch's open requests, with one event id in the message and in the answer, and its taking of a report | [Chosen by a person](dispatch://INFRA-6722/ask/3b3bf93a-2f71-4bf7-acb2-890eceb61f04) and not built. [INFRA-9377 merges after this issue's release with R6](dispatch://INFRA-9377/comment/33a0966b-d5a2-471d-bb78-eb70eec2ac5a) | INFRA-9377 | The effect of R6's reports. The host's part can merge before it, and keeps each report until Dispatch takes it. Both have to be there before the first agent moves to native |
+| The rule for a change of the follows after one that was refused or got no answer, and for a list that a move or another program changed | [Decided](dispatch://INFRA-9025/comment/316a6816-260a-43bb-96c6-dcfed352be04) and not built: each change names the newest one that the library read. INFRA-7053's next version has the words, and [INFRA-9025's notes](dispatch://INFRA-9025/artifact/follow-rules-notes-md@v3) have the host's part | INFRA-7180; INFRA-9025; INFRA-8632 | R6 and R13 on native, and the first move |
+| The library's report of a registration that does not stand, and of the topics that Envoy did not take | [Agreed](dispatch://INFRA-8632/comment/97ef37af-b082-4974-8119-6db3d9a6a20c), not built | INFRA-9025; INFRA-8632 | The lines to the agent in R1 and R13, before the first agent moves |
+| The sign that a conversation is older | Clause 3 of [the library clauses v19](dispatch://INFRA-9025/artifact/library-clause-expired-and-markers-md@v19), approved and not built | INFRA-9025 | R3's rule for an older conversation |
+| The topics that a profile move carried, and any record that the library wants before a registration | In no approved version | INFRA-9025; a person where an approved outcome changes | R13 across a profile move |
+| The bound on a refused message on the relay | INFRA-9217, in progress, with nobody at work on it | INFRA-9217. If nobody has taken it by this issue's first release, [this issue carries it](dispatch://INFRA-9217/comment/7cc06d2a-783f-4f4e-bec9-7300a87aed01), as a change of its own | R2 beside a refusal |
+| The busiest minute of a session | INFRA-8500's profiles file, in progress | INFRA-8500 | The native run of the check of R2's 2 seconds. The relay run can take a measured minute |
+
+Three facts are read from the source, and nothing has run yet. The plan checks each at the pinned versions first.
+
+| Fact | Where it was read | What falls if it is false |
+| --- | --- | --- |
+| A row of Codex's transcript that `codex queue` made holds the whole message, or its first 8,000 characters and the name of a file with all of it, and a version-7 id. A row that the `PostToolUse` hook made holds one or more whole messages under the plugin's header, and no such id | `inboxDeliveries` and `uuidV7Time` in `packages/claude-envoy/src/codex/codex-inbox.ts`, and `codex-transcript.ts` and `codex-cli.ts` beside it | R2 on Codex, in the first merge: the host cannot find a repeat after a crash, take over the old record or see a lost one |
+| The secrets broker gives a token for the name of a session that ended, to the principal that held it. A new Dispatch sign-in is another principal | `packages/envoy/internal/cipher/config/config.go` ("A session name belongs to the principal that claimed it"), and `packages/envoy/cmd/listener/role_handover.go` ("each sign-in is a principal of its own") | R5 after a kill: the ended session's mail does not show |
+| One process can run two session ids in the native library | `Session` and `served` in `src/native/session.ts` of pull request #9105, which is closed. The next library starts one `RoleMail` for each session | R5 at every end: the old session's mail does not show in the new conversation |
+
+### What can change later, and is not approved here
+
+- **The removal rule.** INFRA-7180 [chose a rule](dispatch://INFRA-7180/comment/a9bf349c-a66d-4a04-8d30-ff8f44d40aab) that keeps a follow made between a removal and its notice. A person approves it. R6 states the rule that is approved now. The host layer then changes in one place.
+
+### The approved limits
+
+[The answer of 27 December 2026](dispatch://INFRA-6722/ask/2c292881-9fde-4351-a650-cd039d54b900) covers these five, as part 6 of [the approval page](dispatch://INFRA-7180/artifact/unread-mail-amendment-md@v10) names them.
+
+| The limit | Where it stands |
+| --- | --- |
+| The host layer that the three hosts share selects the transport, until `agent-host` exists | INFRA-7053 v94, R15 |
+| A session that trades no broker token, or whose broker names no profile, uses the relay, unless it was ever on native. A session whose first answer after its move names no profile gets no mail and cannot send until an answer names one | The approval page, part 6 |
+| Codex takes a message a few seconds late, also when the agent is idle, so it is outside the 2 seconds | INFRA-6725 v45, the Limits table |
+| Plain `codex` reports no end, and neither does the last stop of a Legion agent. Their contexts retire 72 hours after the session was last there. Their mail waits for the session, and expires if nobody resumes it | INFRA-7053 v94, "Context admission and eligibility" |
+| On native, mail held behind a lost Claude Code or Codex record never shows once a new session starts. Until then the session gets no mail and cannot send, and its agent is told why. A new session inherits direct mail only through a role | INFRA-6725 v45, R3 |
+
+### The documents
+
+The change updates `ARCHITECTURE.md` of `packages/envoy-client`, `packages/pi-envoy`, `packages/claude-envoy`, `packages/daemon` and `packages/envoy`, and the front matter of their notes in `.dispatch/architecture/` where a dependency changes. It also corrects each page that says one of these things, which stop being true on the native profile: a session gets its mail from the listener's durable consumer; the ledger holds 20,000 messages; a session that the listener does not list is gone; a role message is kept for one hour. The plan lists the pages. `STRATEGY.md` does not change.
+
+## Decisions
+
+:::decision{#d-store replaced="false"}
+**The records live in the store that keeps the conversation.** A NATS bucket rolls back with the mailboxes, so it fails R2, and it needs new grants. The owner's first answer, a durable consumer for each session, is against [INFRA-6725's flat broker](dispatch://INFRA-6725/spec@v45#b-ev-flat-broker). A new table in the session database is the strongest alternative. It adds a second schema to version, and on Oh My Pi it splits one write into two, with a crash between them.
+:::
+
+:::decision{#d-engine replaced="false"}
+**The three TypeScript hosts use INFRA-9025's library now.** [INFRA-6725 v45](dispatch://INFRA-6725/spec@v45) moves the plugins onto it. A wait for the Go `agent-host` (INFRA-3469) would hold this work behind an issue that has not started. INFRA-7053 v94 allows it: "Exactly one part of a host build selects: `agent-host`, or until it exists the host layer that the three hosts share". [INFRA-7180's architect accepted this](dispatch://INFRA-8612/comment/e592a90f-31a8-4c0a-b29b-9b301b8b1100) before that.
+:::
+
+:::decision{#d-no-history replaced="false"}
+**A start hides nothing.** The host could keep a history of its registrations and hide a role topic's older posts from a session that did not hold the role. No approved requirement asks for that ([INFRA-7180](dispatch://INFRA-9025/comment/5756660e-7871-4c15-beba-b6ca2a6eee52)). It needs a third library call and a durable boundary for each registration, and a wrong comparison would lose owed mail. The cost of not doing it is that an agent can see a post that another holder handled. [INFRA-7180's architect accepted that](dispatch://INFRA-8612/comment/e592a90f-31a8-4c0a-b29b-9b301b8b1100).
+:::
+
+
+Document token: sha256:719f161a8719e20407d225b92017bf39969a57d5862c3ccf36663551139f43a3

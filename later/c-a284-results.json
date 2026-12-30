@@ -1,0 +1,850 @@
+[
+  {
+    "list": "file-held",
+    "case": "stop",
+    "schedule": "stop-not-known-retry",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the actual before-hand production boundary (120000 ms); last observed: 2387 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-stop/evidence/stop-stop-not-known-retry/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "handled",
+    "schedule": "answer-not-taken",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-answer/evidence/handled-answer-not-taken/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "outage",
+    "schedule": "before-admission",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-read/evidence/outage-before-admission/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "outage",
+    "schedule": "after-exposure",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the actual confirmRow production boundary (120000 ms); last observed: 2378 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-read/evidence/outage-after-exposure/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "conformance",
+    "schedule": "read-failure",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-read/evidence/conformance-read-failure/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "outage",
+    "schedule": "records-silent",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-records-silent/evidence/outage-records-silent/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "handled",
+    "schedule": "before-effect",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-kills/evidence/handled-before-effect/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "handled",
+    "schedule": "record-before-answer",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: The crash was not after the exact durable effect\n\n0 !== 1\n\n    at crash (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:372:14)\n    at async <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:1041:20)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:1073:17)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:120:19)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-kills/evidence/handled-record-before-answer/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "handled",
+    "schedule": "effect-before-record",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-kills/evidence/handled-effect-before-record/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "outage",
+    "schedule": "line-stops-nothing",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-line/evidence/outage-line-stops-nothing/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "handled",
+    "schedule": "shell-command",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-messages/evidence/handled-shell-command/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "handled",
+    "schedule": "message-kinds",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: The topic kill was not at after-append\n\n0 !== 1\n\n    at messageKinds (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-handled.ts:56:14)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:112:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-messages/evidence/handled-message-kinds/report.json"
+  },
+  {
+    "list": "file-held",
+    "case": "handled",
+    "schedule": "side-question",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-held/tester-messages/evidence/handled-side-question/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "late-while-dispatch-is-away",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: The late command did not show once\n\n0 !== 1\n\n    at lateWhileDispatchIsAway (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:1068:14)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-late/evidence/handled-late-while-dispatch-is-away/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "side-question-while-away",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-side-away/evidence/handled-side-question-while-away/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "answer-waits",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-answers/evidence/handled-answer-waits/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "gap",
+    "schedule": "told-on-return",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-gap/evidence/gap-told-on-return/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "origin",
+    "schedule": "session-dispatch-collision",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-origin/evidence/origin-session-dispatch-collision/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "stop",
+    "schedule": "still-in-envoy",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-stop-envoy/evidence/stop-still-in-envoy/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "command-delay-restart",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-command-restart/evidence/handled-command-delay-restart/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "upgrade",
+    "schedule": "other-mode-after-the-upgrade",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-upgrade-copies/evidence/upgrade-other-mode-after-the-upgrade/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "upgrade",
+    "schedule": "killed-at-the-take",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-upgrade-copies/evidence/upgrade-killed-at-the-take/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "session-switch",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-sessions/evidence/follows-session-switch/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "restart-backlog",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-sessions/evidence/follows-restart-backlog/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "two-sessions",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-sessions/evidence/follows-two-sessions/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "new-session",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-sessions/evidence/follows-new-session/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "cannot-tell-saves",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-save-capability/evidence/handled-cannot-tell-saves/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "role-moved",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for 26dc4191-1588-4de4-9bfd-1db67ef5fb94 to leave notifications.team.host-records-role-a007d47f-46b8-43e3-aeaa-4d84e065fb52 (120000 ms); last observed: 2374 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async awaitFollow (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:214:11)\n    at async roleEnded (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-follows.ts:103:19)\n    at async roleMoved (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-follows.ts:220:9)\n    at async run (unknown)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-roles/evidence/follows-role-moved/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "role-kept",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-roles/evidence/follows-role-kept/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "role-released",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for 0c877cec-b1b0-490c-83e0-fcb999bf4692 to leave notifications.team.host-records-role-a14abeb1-b896-403d-b877-543cbd0edff9 (120000 ms); last observed: 2375 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async awaitFollow (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:214:11)\n    at async roleEnded (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-follows.ts:103:19)\n    at async roleReleased (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-follows.ts:238:9)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-roles/evidence/follows-role-released/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "role-message",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-roles/evidence/follows-role-message/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "two-routes",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-routes/evidence/handled-two-routes/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "later-attempts",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-routes/evidence/handled-later-attempts/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "nats-restore",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-routes/evidence/handled-nats-restore/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "stop",
+    "schedule": "retried-then-stopped",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-stop-copies/evidence/stop-retried-then-stopped/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "stop",
+    "schedule": "stopped-while-asking",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-stop-copies/evidence/stop-stopped-while-asking/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "repeat",
+    "schedule": "killed-while-a-picture-loads",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-picture-kill/evidence/repeat-killed-while-a-picture-loads/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "upgrade",
+    "schedule": "over-an-older-build",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-upgrade-nonconfirming/evidence/upgrade-over-an-older-build/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "expiry",
+    "schedule": "two-losses-quiet-control",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the second durable gap record (90000 ms); last observed: 1786 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async expiryLosses (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-transitions.ts:1033:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-scenarios.ts:1220:17)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-expiry/evidence/expiry-two-losses-quiet-control/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "expiry",
+    "schedule": "reconnect-losses",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for loss 2 to be told (180000 ms); last observed: 3573 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async reconnectLosses (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-receipt.ts:48:11)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-expiry/evidence/expiry-reconnect-losses/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "expiry",
+    "schedule": "unread-losses",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-expiry/evidence/expiry-unread-losses/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "upgrade",
+    "schedule": "return-and-back",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-legacy/evidence/upgrade-return-and-back/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "upgrade",
+    "schedule": "legacy-takeover",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-legacy/evidence/upgrade-legacy-takeover/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "upgrade",
+    "schedule": "cut-command",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-legacy/evidence/upgrade-cut-command/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "after-answer",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-handled/evidence/handled-after-answer/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "burst-admission",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the plugin to look for each message of the burst (60000 ms); last observed: 1192 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async burstNextStep (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-handled.ts:171:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:112:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-handled/evidence/handled-burst-admission/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "source-collisions",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-handled/evidence/handled-source-collisions/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "corrected-words",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-retry/evidence/handled-corrected-words/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "retry-in-the-other-mode",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-retry/evidence/handled-retry-in-the-other-mode/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "retry-with-its-own-key",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-retry/evidence/handled-retry-with-its-own-key/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "role-claim-refused",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for cc97f7ce-2d93-4be1-a7fe-3596b50fa817 to leave notifications.team.host-records-role-3a04d2b1-abd7-42d5-bb3b-7ca2ce59f5fc (120000 ms); last observed: 2381 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async awaitFollow (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:214:11)\n    at async roleEnded (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-follows.ts:103:19)\n    at async roleClaimRefused (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-follows.ts:334:9)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-role-refusals/evidence/follows-role-claim-refused/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "follows",
+    "schedule": "role-without-holder",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-role-refusals/evidence/follows-role-without-holder/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "retry-killed-at-the-row",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-row-cuts/evidence/handled-retry-killed-at-the-row/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "kill-at-the-row",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-row-cuts/evidence/handled-kill-at-the-row/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "stop",
+    "schedule": "behind-a-picture",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-stop-picture/evidence/stop-behind-a-picture/report.json"
+  },
+  {
+    "list": "file-plain",
+    "case": "handled",
+    "schedule": "over-20000-records",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-file-plain/tester-retention/evidence/handled-over-20000-records/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "late-while-dispatch-is-away",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: The late command did not show once\n\n0 !== 1\n\n    at lateWhileDispatchIsAway (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:1068:14)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-late/evidence/handled-late-while-dispatch-is-away/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "side-question-while-away",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-side-away/evidence/handled-side-question-while-away/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "answer-waits",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-answers/evidence/handled-answer-waits/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "gap",
+    "schedule": "told-on-return",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-gap/evidence/gap-told-on-return/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "origin",
+    "schedule": "session-dispatch-collision",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-origin/evidence/origin-session-dispatch-collision/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "stop",
+    "schedule": "still-in-envoy",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-stop-envoy/evidence/stop-still-in-envoy/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "command-delay-restart",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-command-restart/evidence/handled-command-delay-restart/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "upgrade",
+    "schedule": "other-mode-after-the-upgrade",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-upgrade-copies/evidence/upgrade-other-mode-after-the-upgrade/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "upgrade",
+    "schedule": "killed-at-the-take",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-upgrade-copies/evidence/upgrade-killed-at-the-take/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "session-switch",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-sessions/evidence/follows-session-switch/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "restart-backlog",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-sessions/evidence/follows-restart-backlog/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "two-sessions",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-sessions/evidence/follows-two-sessions/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "new-session",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-sessions/evidence/follows-new-session/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "cannot-tell-saves",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-save-capability/evidence/handled-cannot-tell-saves/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "role-moved",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for 77bb7379-5de3-4a57-8bd6-306fe9c9ffa6 to leave notifications.team.host-records-role-31b863fa-4631-4298-9fa6-e3a4ba7690ac (120000 ms); last observed: 2377 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async awaitFollow (unknown)\n    at async roleEnded (unknown)\n    at async roleMoved (unknown)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-roles/evidence/follows-role-moved/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "role-kept",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-roles/evidence/follows-role-kept/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "role-released",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for f690d5f9-3534-4db3-ac21-bd3baa17275b to leave notifications.team.host-records-role-871e2b96-267d-4edc-af62-3dd512b012b1 (120000 ms); last observed: 2377 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async awaitFollow (unknown)\n    at async roleEnded (unknown)\n    at async roleReleased (unknown)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-roles/evidence/follows-role-released/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "role-message",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-roles/evidence/follows-role-message/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "repeat",
+    "schedule": "killed-before-the-note",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-repeat-notes/evidence/repeat-killed-before-the-note/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "repeat",
+    "schedule": "killed-after-the-note",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-repeat-notes/evidence/repeat-killed-after-the-note/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "two-routes",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-routes/evidence/handled-two-routes/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "later-attempts",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-routes/evidence/handled-later-attempts/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "nats-restore",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-routes/evidence/handled-nats-restore/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "stop",
+    "schedule": "retried-then-stopped",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-stop-copies/evidence/stop-retried-then-stopped/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "stop",
+    "schedule": "stopped-while-asking",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-stop-copies/evidence/stop-stopped-while-asking/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "repeat",
+    "schedule": "killed-while-a-picture-loads",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-picture-kill/evidence/repeat-killed-while-a-picture-loads/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "command-delay-store",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-silent-commands/evidence/handled-command-delay-store/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "outage",
+    "schedule": "old-host-fence",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-old-host/evidence/outage-old-host-fence/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "outage",
+    "schedule": "killed-in-the-save",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: None of 6 kills came at the moment that was wanted: session, record\n    at killInTheSave (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-kill-in-save.ts:120:5)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-database-commit-kill/evidence/outage-killed-in-the-save/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "expiry",
+    "schedule": "two-losses-quiet-control",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the second durable gap record (90000 ms); last observed: 688 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async expiryLosses (unknown)\n    at async run (unknown)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-expiry/evidence/expiry-two-losses-quiet-control/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "expiry",
+    "schedule": "reconnect-losses",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for loss 2 to be told (180000 ms); last observed: 1420 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async reconnectLosses (unknown)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-expiry/evidence/expiry-reconnect-losses/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "expiry",
+    "schedule": "unread-losses",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-expiry/evidence/expiry-unread-losses/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "upgrade",
+    "schedule": "return-and-back",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-legacy/evidence/upgrade-return-and-back/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "upgrade",
+    "schedule": "legacy-takeover",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: A piece of the journal in PostgreSQL changed its length\n\n2308 !== 2310\n\n    at rewriteStopped (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-host.ts:339:14)\n    at async <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-upgrade.ts:282:16)\n    at async restart (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:185:11)\n    at async cardAlone (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-upgrade.ts:281:19)\n    at async legacyTakeover (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-upgrade.ts:59:9)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-legacy/evidence/upgrade-legacy-takeover/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "upgrade",
+    "schedule": "cut-command",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-legacy/evidence/upgrade-cut-command/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "after-answer",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-handled/evidence/handled-after-answer/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "burst-admission",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the plugin to look for each message of the burst (60000 ms); last observed: 1190 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async burstNextStep (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-handled.ts:171:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:112:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-handled/evidence/handled-burst-admission/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "source-collisions",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-handled/evidence/handled-source-collisions/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "upgrade",
+    "schedule": "over-an-older-build-on-the-database",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-upgrade-nonconfirming-sql/evidence/upgrade-over-an-older-build-on-the-database/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "outage",
+    "schedule": "database-answers-again",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: Envoy did not hear that a message still waits\n    at databaseAnswersAgain (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-handled.ts:447:7)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:112:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)\n    at processTicksAndRejections (native:7:39)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-database-recovery/evidence/outage-database-answers-again/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "corrected-words",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: No kill came between the corrected row and its record\n    at correctedWords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:719:3)\n    at async piCorrectedWords (unknown)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-retry/evidence/handled-corrected-words/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "retry-in-the-other-mode",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-retry/evidence/handled-retry-in-the-other-mode/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "retry-with-its-own-key",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-retry/evidence/handled-retry-with-its-own-key/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "role-claim-refused",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for 4f804304-0c50-4411-a21c-931c59331c46 to leave notifications.team.host-records-role-941df2d3-baba-4f43-bed1-a84cb63f2c91 (120000 ms); last observed: 2379 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async awaitFollow (unknown)\n    at async roleEnded (unknown)\n    at async roleClaimRefused (unknown)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-role-refusals/evidence/follows-role-claim-refused/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "follows",
+    "schedule": "role-without-holder",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-role-refusals/evidence/follows-role-without-holder/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "retry-killed-at-the-row",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: None of 12 kills came between the line of attempt 1 and its record\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-retry-in-the-other-mode.ts:326:7)\n    at async withPiSession (unknown)\n    at async piRetryKilledAtTheRow (unknown)\n    at async run (unknown)\n    at async main (unknown)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-row-cuts/evidence/handled-retry-killed-at-the-row/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "kill-at-the-row",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-row-cuts/evidence/handled-kill-at-the-row/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "stop",
+    "schedule": "behind-a-picture",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-stop-picture/evidence/stop-behind-a-picture/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "stop",
+    "schedule": "corrected-then-stopped",
+    "verdict": "pass",
+    "reason": null,
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-corrected-stop/evidence/stop-corrected-then-stopped/report.json"
+  },
+  {
+    "list": "sql-plain",
+    "case": "handled",
+    "schedule": "over-20000-records",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: A piece of the journal in PostgreSQL changed its length\n\n1272 !== 1244\n\n    at rewriteStopped (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-host.ts:339:14)\n    at async <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-handled.ts:227:16)\n    at async restart (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:185:11)\n    at async manyRecords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-handled.ts:225:19)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:112:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)\n    at processTicksAndRejections (native:7:39)",
+    "report": "/legion/scratch/tmp/tester/ev-c-a284c746-sql-plain/tester-retention/evidence/handled-over-20000-records/report.json"
+  }
+]

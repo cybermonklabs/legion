@@ -1,0 +1,67 @@
+{
+  "product": "9564e8757c78b993e64c3e8beeeca6236896ba44",
+  "base": "a42a01bc43a6fd2a63a8c226335e6c8e3605a841",
+  "source": "packages/claude-envoy/src/codex/codex-inbox.ts",
+  "sourceSha256": "54e8c18cadf801fe9fa4ae2099b9ffb89ac57ed95fd46cc6903808183e96096d",
+  "mutatedSourceSha256": "4d6da1a10d9b008b5386090266ff9a893c318c4214901846c8270a2e1664dbc1",
+  "patch": "/legion/scratch/tmp/tester/later/torn-sent-control-9564/codex-torn-sent-no-isolation.patch",
+  "patchSha256": "9e19d42aa980dce52067c286fa16bdaf72142bc16e8da76927aa7a6632f6f28a",
+  "fixture": {
+    "path": "scripts/e2e/lib/host-records-codex-torn-sent-upgrade.ts",
+    "sha256": "45e75355e82d81eeb11072c3f836ffbd36df91dc93140cb539b28173ed2d31b2"
+  },
+  "mutation": "sentRuns per-file catch: continue -> throw error; preserve the once-per-file warning",
+  "notTheBroadQueuePatch": "no codex-takes, hook batches, run IDs, queue ordering, or other source change",
+  "selections": [
+    {
+      "host": "codex",
+      "placement": "local",
+      "store": "file",
+      "base": "a42a01bc43a6fd2a63a8c226335e6c8e3605a841",
+      "case": "upgrade",
+      "schedule": "torn-sent-upgrade",
+      "env": {}
+    },
+    {
+      "host": "codex",
+      "placement": "local",
+      "store": "file",
+      "base": "a42a01bc43a6fd2a63a8c226335e6c8e3605a841",
+      "case": "upgrade",
+      "schedule": "torn-sent-return-and-back",
+      "env": {}
+    }
+  ],
+  "expectedRed": "A torn sent file prevented valid old history and pending mail from migrating",
+  "qualifiedCause": [
+    "old-release-stopped-and-torn records actual old queue argv, matching native input and UserMessage companion, real target/sibling paths and original bytes",
+    "target's final byte alone is truncated after killOwned ends the old host; valid sibling/replay/turn files survive",
+    "head-failed records DeadlineError, live real plugin, and current-generation native resume prompt",
+    "one actual MCP stderr warning naming the exact torn path is read from Codex logs SQLite",
+    "valid sibling import absent and pending independent-topic/role rows both absent",
+    "all torn target bytes and valid sibling bytes remain unchanged at failure"
+  ],
+  "notQualified": [
+    "setup refusal",
+    "build or pack failure",
+    "missing old queue run",
+    "arbitrary unread path",
+    "wrong target digest",
+    "missing native input/companion",
+    "unattributed timeout",
+    "missing warning",
+    "different assertion",
+    "earlier positive companion failed"
+  ],
+  "positiveCompanions": [
+    "valid sibling person-row names exact legacy run ID/digest/at",
+    "valid old shown messages stay at one row under new-sequence and direct replay",
+    "damaged targets with surviving handled/taken evidence stay at one row and settle under both redeliveries",
+    "pending independent-topic and role mail show once",
+    "fresh session/person/topic/role mail show once",
+    "returnAndBack imports rollback follows, handles fresh old mail and preserves owed/not-owed behavior"
+  ],
+  "runtimeRun": false,
+  "composition": "apply only to a separately recorded control product; overlay the byte-identical driver; never apply to the positive product",
+  "proofPatchRequired": false
+}

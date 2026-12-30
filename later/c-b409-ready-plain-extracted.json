@@ -1,0 +1,2362 @@
+{
+  "reports": [
+    {
+      "file": "tester-file-accepted-upgrade-file/evidence/upgrade-accepted-before-note/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "accepted-before-note",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-accepted-upgrade-file/evidence/upgrade-accepted-command-before-note/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "accepted-command-before-note",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-answer-proxy/evidence/handled-answer-behind-a-proxy/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "answer-behind-a-proxy",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-answers/evidence/handled-answer-waits/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "answer-waits",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-command-restart/evidence/handled-command-delay-restart/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "command-delay-restart",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-deadline-edge-file/evidence/handled-command-deadline-hung/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "refused",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "command-deadline-hung",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-deadline-edge-file/evidence/handled-command-deadline-slow-refusal/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "refused",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "command-deadline-slow-refusal",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-expiry/evidence/expiry-reconnect-losses/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "expiry",
+          "name": "reconnect-losses",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-expiry/evidence/expiry-two-losses-quiet-control/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "expiry",
+          "name": "two-losses-quiet-control",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-expiry/evidence/expiry-unread-losses/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "expiry",
+          "name": "unread-losses",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-picture-kill/evidence/repeat-killed-while-a-picture-loads/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "repeat",
+          "name": "killed-while-a-picture-loads",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-routes/evidence/handled-later-attempts/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "later-attempts",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-routes/evidence/handled-nats-restore/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "nats-restore",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-routes/evidence/handled-two-routes/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "two-routes",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-row-cuts/evidence/handled-kill-at-the-row/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "kill-at-the-row",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-row-cuts/evidence/handled-retry-killed-at-the-row/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "retry-killed-at-the-row",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-save-capability/evidence/handled-cannot-tell-saves/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "cannot-tell-saves",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-sessions/evidence/follows-new-session/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "new-session",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-sessions/evidence/follows-restart-backlog/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "restart-backlog",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-sessions/evidence/follows-session-switch/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "session-switch",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-side-away/evidence/handled-side-question-while-away/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "side-question-while-away",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-stop-picture/evidence/stop-behind-a-picture/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "stop",
+          "name": "behind-a-picture",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-takeover-github-file/evidence/upgrade-github-source-takeover-file/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "github-source-takeover-file",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-takeover-person-file/evidence/upgrade-agent-person-key-second-takeover-file/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "refused",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "agent-person-key-second-takeover-file",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-upgrade-copies/evidence/upgrade-killed-at-the-take/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "killed-at-the-take",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-upgrade-copies/evidence/upgrade-other-mode-after-the-upgrade/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "other-mode-after-the-upgrade",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-file-upgrade-nonconfirming/evidence/upgrade-over-an-older-build/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "over-an-older-build",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-accepted-upgrade-sql/evidence/upgrade-accepted-before-note-on-the-database/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "accepted-before-note-on-the-database",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-accepted-upgrade-sql/evidence/upgrade-accepted-command-before-note-on-the-database/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "accepted-command-before-note-on-the-database",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-answer-proxy/evidence/handled-answer-behind-a-proxy/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "answer-behind-a-proxy",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-answers/evidence/handled-answer-waits/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "answer-waits",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-child-saves-sql/evidence/lost-record-pi-child-save/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "refused",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "lost-record",
+          "name": "pi-child-save",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-child-saves-sql/evidence/lost-record-pi-ended-child/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "refused",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "lost-record",
+          "name": "pi-ended-child",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-command-restart/evidence/handled-command-delay-restart/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "command-delay-restart",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-database-commit-kill/evidence/outage-killed-in-the-save/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "outage",
+          "name": "killed-in-the-save",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-expiry/evidence/expiry-reconnect-losses/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "expiry",
+          "name": "reconnect-losses",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-expiry/evidence/expiry-two-losses-quiet-control/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "expiry",
+          "name": "two-losses-quiet-control",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-expiry/evidence/expiry-unread-losses/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "expiry",
+          "name": "unread-losses",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-follow-access/evidence/follows-access-changed/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "access-changed",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-follow-access/evidence/follows-listener-only-topic/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "listener-only-topic",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-gap/evidence/gap-told-on-return/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "gap",
+          "name": "told-on-return",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-handled/evidence/handled-after-answer/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "after-answer",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-handled/evidence/handled-source-collisions/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "source-collisions",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-legacy/evidence/upgrade-cut-command/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "cut-command",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-legacy/evidence/upgrade-legacy-takeover/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "legacy-takeover",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-legacy/evidence/upgrade-return-and-back/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "return-and-back",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-old-host/evidence/outage-old-host-fence/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "outage",
+          "name": "old-host-fence",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-outage-notice/evidence/handled-outage-line/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "outage-line",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-picture-kill/evidence/repeat-killed-while-a-picture-loads/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "repeat",
+          "name": "killed-while-a-picture-loads",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-retention/evidence/handled-over-20000-records/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "over-20000-records",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-role-refusals/evidence/follows-role-claim-refused/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "role-claim-refused",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-role-refusals/evidence/follows-role-without-holder/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "role-without-holder",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-access-changed-role-moved/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "access-changed-role-moved",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-kept/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "role-kept",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-message/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "role-message",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-moved/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "role-moved",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-released/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "role-released",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-routes/evidence/handled-later-attempts/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "later-attempts",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-routes/evidence/handled-nats-restore/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "nats-restore",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-routes/evidence/handled-two-routes/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "two-routes",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-row-cuts/evidence/handled-kill-at-the-row/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "kill-at-the-row",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-row-cuts/evidence/handled-retry-killed-at-the-row/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "retry-killed-at-the-row",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-save-capability/evidence/handled-cannot-tell-saves/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "cannot-tell-saves",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-sessions/evidence/follows-new-session/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "new-session",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-sessions/evidence/follows-restart-backlog/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "restart-backlog",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-sessions/evidence/follows-session-switch/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "follows",
+          "name": "session-switch",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-side-away/evidence/handled-side-question-while-away/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "side-question-while-away",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-silent-commands/evidence/handled-command-delay-store/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "handled",
+          "name": "command-delay-store",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-startup/evidence/startup-waiting-mail/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "startup",
+          "name": "waiting-mail",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-stop-envoy/evidence/stop-still-in-envoy/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "fail",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "stop",
+          "name": "still-in-envoy",
+          "placement": [
+            "local",
+            "pod"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-stop-picture/evidence/stop-behind-a-picture/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "stop",
+          "name": "behind-a-picture",
+          "placement": [
+            "local"
+          ]
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-takeover-github-sql/evidence/upgrade-github-source-takeover-sql/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "github-source-takeover-sql",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-takeover-person-sql/evidence/upgrade-agent-person-key-second-takeover-sql/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "refused",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "agent-person-key-second-takeover-sql",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-upgrade-copies/evidence/upgrade-killed-at-the-take/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "killed-at-the-take",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    },
+    {
+      "file": "tester-sql-upgrade-copies/evidence/upgrade-other-mode-after-the-upgrade/report.json",
+      "keys": [
+        "selection",
+        "testedCommit",
+        "patchedLines",
+        "hostPins",
+        "schedules",
+        "complete",
+        "onlyFirstHalf",
+        "results",
+        "notRun",
+        "stackExit",
+        "verdict"
+      ],
+      "verdict": "pass",
+      "complete": true,
+      "tested": null,
+      "patchedLines": [],
+      "rows": [
+        {
+          "host": "pi",
+          "case": "upgrade",
+          "name": "other-mode-after-the-upgrade",
+          "placement": [
+            "local"
+          ],
+          "base": true
+        }
+      ],
+      "reason": null
+    }
+  ]
+}

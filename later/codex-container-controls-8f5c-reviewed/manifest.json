@@ -1,0 +1,23 @@
+{
+  "files": {
+    "before-line-record-first.manifest.json": {
+      "bytes": 11601,
+      "sha256": "e90201c3ff5143afc6a3839aa60adc530b18b213f194882967115aca3ad818b0"
+    },
+    "before-line-record-first.patch": {
+      "bytes": 796,
+      "sha256": "5703fee7be2051d6084af964e44c81c16aabe476a5401bde4800ec3a6fc6d5dc"
+    },
+    "side-question-answer-reasked.manifest.json": {
+      "bytes": 13528,
+      "sha256": "a5fbb6cef472b3ee3934ea8cfa44376b1dc21461f6eeb7a556f81f5447a92a7e"
+    },
+    "side-question-answer-reasked.patch": {
+      "bytes": 1886,
+      "sha256": "c3a2bdf9cd42756463ce6cd49d3647111a825c9799147b69c7fb450496576892"
+    }
+  },
+  "product_sha": "2f38584a2929a12742be6e1734abd93c86f9c56f",
+  "schema": "codex-container-controls-index/v1",
+  "status": "source-prepared-only; no control application or execution"
+}

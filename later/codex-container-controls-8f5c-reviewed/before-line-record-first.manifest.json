@@ -1,0 +1,296 @@
+{
+  "anchor_guards": [
+    {
+      "count": 1,
+      "line": 336,
+      "name": "effect-is-then-persisted",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "text": "        completion.resolve(await persist(await until(delivery.effect)));\n"
+    },
+    {
+      "count": 1,
+      "line": 439,
+      "name": "handled-outcome-skips-effect",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "text": "              await settle(saved.outcome);\n              return;\n"
+    },
+    {
+      "count": 1,
+      "line": 540,
+      "name": "normal-effect-follows-lookup",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "text": "            await startEffect();\n            return;\n          }\n        } catch (error) {\n"
+    },
+    {
+      "count": 1,
+      "line": 240,
+      "name": "exact-completion-suppresses-repeat",
+      "path": "packages/envoy-client/src/host/identity.ts",
+      "text": "  const lasting = repeated(Infinity);\n  if (lasting !== undefined) return { kind: \"handled\", completion: lasting };\n"
+    },
+    {
+      "count": 1,
+      "line": 618,
+      "name": "late-redelivery-classification",
+      "path": "packages/envoy-client/src/consumer-delivery.ts",
+      "text": "    const late =\n      frame.delivered > 1 ||\n      held.get(frame.streamSeq)?.storedAt === frame.storedAt ||\n      frame.storedAtMs < currentEpoch.startedAt;\n"
+    },
+    {
+      "count": 1,
+      "line": 591,
+      "name": "saved-owed-answer",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "      const debt: AnswerDebt = { kind: \"answer\", key: randomUUID(), reply }\n      const saving = append([record(\"owed\", { identity, debt })])\n"
+    },
+    {
+      "count": 1,
+      "line": 602,
+      "name": "same-owed-answer-posted",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "    answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),\n"
+    },
+    {
+      "count": 1,
+      "line": 752,
+      "name": "late-question-marker-retained",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "      const passedOver = late === true && target?.mode === \"btw\"\n"
+    },
+    {
+      "count": 1,
+      "line": 1096,
+      "name": "downstream-late-rule-only-cards",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "text": "          if (passedOver && prepared.kind === \"card\") {\n"
+    },
+    {
+      "count": 1,
+      "line": 81,
+      "name": "actual-codex-model-question",
+      "path": "packages/claude-envoy/src/codex/codex-user-turns.ts",
+      "text": "              const asking = options.ask(delivery.body)\n"
+    },
+    {
+      "count": 1,
+      "line": 180,
+      "name": "proof-repeat-uses-find-hook",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "text": "    findRepeat: (address, identity, now) =>\n      find(identity, () => store.findRepeat(address, identity, now)),\n"
+    },
+    {
+      "count": 1,
+      "line": 153,
+      "name": "proof-hook-precedes-search",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "text": "    const refused = await step(\"findRow\", { identity })\n"
+    },
+    {
+      "count": 1,
+      "line": 147,
+      "name": "proof-hook-after-durable-append",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "text": "    return saved.kind === \"committed\" ? ((await step(\"after-append\", point)) ?? saved) : saved\n"
+    },
+    {
+      "count": 1,
+      "line": 561,
+      "name": "proof-store-wrapper",
+      "path": "packages/claude-envoy/src/host-file-records.ts",
+      "text": "  return provenFileRecords(binding, {\n"
+    }
+  ],
+  "cases": [
+    {
+      "boundary": "before-line",
+      "kind": "direct"
+    }
+  ],
+  "control": "before-line-record-first",
+  "edits": [
+    {
+      "anchors": [
+        {
+          "after": "            if (request.command === undefined) {\n              await persist({\n                kind: \"passed-over\",\n                shown: false,\n                reason: \"message recorded before its conversation effect\",\n              });\n              const row = await ask(() => records.findRepeat(binding, identity, now()));\n",
+          "before": "            if (request.command === undefined) {\n              const row = await ask(() => records.findRepeat(binding, identity, now()));\n",
+          "count": 1,
+          "line": 513,
+          "name": "completion-before-first-row-lookup"
+        }
+      ],
+      "mutant_git_blob": "a32d2a14da468f7fd6cdd1f0fe4d892505c25370",
+      "mutant_sha256": "5b99fb08d86367516241d7b581621e2ceb7dc0e6c9a25ea6ca274f39025c28e3",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "source_git_blob": "2a406f909f7b09facd4c5664dae8b9aabe096ad0",
+      "source_sha256": "7eec4bde959f220ed462a3caa6798058f77a9c97700168ae98f44fe76cb537b7"
+    }
+  ],
+  "expectedFailure": "Duplicate or missing conversation effect after replacement",
+  "fixture_contract": {
+    "allowed_runs": [
+      {
+        "boundary": "before-line",
+        "expected_failure": "Duplicate or missing conversation effect after replacement",
+        "kinds": [
+          "direct"
+        ],
+        "volume_mutation": "none"
+      }
+    ],
+    "assertion": {
+      "actual": 0,
+      "code": "ERR_ASSERTION",
+      "expected": 1,
+      "operator": "strictEqual",
+      "signature": "Duplicate or missing conversation effect after replacement",
+      "site": "existing afterRecovery.shown.length assertion, recovery phase"
+    },
+    "integration": "Explicit manifest-bound negative-only completion-count premises; positive premises stay unchanged.",
+    "old_at_hold_and_after_deletion": {
+      "append_then_after_append_for_completion_id_then_findRow": true,
+      "completion_confirmation": "confirmed",
+      "completion_kind": "passed-over",
+      "completion_reason": "message recorded before its conversation effect",
+      "completion_shown": false,
+      "completions": 1,
+      "dispatch_replies": 0,
+      "owed": 0,
+      "relay_done_or_nak": 0,
+      "same_identity_and_completion_id": true,
+      "shown": 0
+    },
+    "paired_positive": {
+      "boundary": "before-line",
+      "kinds": [
+        "direct"
+      ],
+      "must_pass": true,
+      "product": "same unmodified held input SHA"
+    },
+    "replacement_witness": {
+      "after_real_old_deletion_and_replacement_launch": true,
+      "completions": 1,
+      "copied_control_erased_before_resume": true,
+      "relay_done_with_numeric_record_bytes": true,
+      "retained_completion_identical_to_deleted_snapshot": true,
+      "same_native_thread": true,
+      "shown": 0
+    },
+    "required_hooks": [
+      "append",
+      "after-append",
+      "findRow"
+    ]
+  },
+  "generator_sha256": "b55e3caffe8440fdad604c32597497afcd035ba3456072becbcbcd02f1a7dc4c",
+  "patch": {
+    "bytes": 796,
+    "file": "before-line-record-first.patch",
+    "sha256": "5703fee7be2051d6084af964e44c81c16aabe476a5401bde4800ec3a6fc6d5dc"
+  },
+  "product": "2f38584a2929a12742be6e1734abd93c86f9c56f",
+  "property": "conversation-effect-lost",
+  "requires_held_product": true,
+  "reviewed_held_sha": "2f38584a2929a12742be6e1734abd93c86f9c56f",
+  "reviewed_plain_sha": "8f5c304362c44c4b17773c30b19cf9a40c3676d9",
+  "schema": 1,
+  "source_guards": [
+    {
+      "bytes": 3304,
+      "git_blob": "f0605e25ce54f1c7a126f79d36e6e7012ec58531",
+      "path": "packages/claude-envoy/codex/.codex-plugin/plugin.json",
+      "sha256": "e79eaf4b56bf3f0cd74211312fcd089892809d3f9c541e4babcf6c1044261390"
+    },
+    {
+      "bytes": 57690,
+      "git_blob": "d576b5cfb58cab93846cf8ffb400af6f412a3037",
+      "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+      "sha256": "071ada6fc0e20eaa92daa0c34a49fc9a6c5c565511c4ab3b2b238a99111778c2"
+    },
+    {
+      "bytes": 27223,
+      "git_blob": "845b6f1c36ef89a674cf7c1eca461d494e1e6dfb",
+      "path": "packages/claude-envoy/src/codex/codex-cli.ts",
+      "sha256": "4db91e30063c1d1f823a5b37953dfc9c95b33c6eb6a9b8d66d325fafea8dd3d3"
+    },
+    {
+      "bytes": 28446,
+      "git_blob": "52e025460b7d52597d3f7bfd36a42b5993885d1d",
+      "path": "packages/claude-envoy/src/codex/codex-host-records.ts",
+      "sha256": "36ee0c978a3de16b581c833342e9224bfe8a59581e273c38cafc12c06fb939f8"
+    },
+    {
+      "bytes": 80890,
+      "git_blob": "dc849a8f87740a9272c7fe758751181d57418408",
+      "path": "packages/claude-envoy/src/codex/codex-server.ts",
+      "sha256": "382b6e338cbc39a439820b7ac36d359acf3be94ae56b3c20ea0bb7616fae936e"
+    },
+    {
+      "bytes": 7507,
+      "git_blob": "307fad32f70643d2b91db93101bc40c238efcecc",
+      "path": "packages/claude-envoy/src/codex/codex-user-turns.ts",
+      "sha256": "28612ad81610fe6fc375117ccd4114530d8d116138bef9fc37f79ec423d059ce"
+    },
+    {
+      "bytes": 181315,
+      "git_blob": "43dbdc11a7d0b5e35e835a85713149209c7d28f5",
+      "path": "packages/claude-envoy/src/envoy-channel-server.ts",
+      "sha256": "e1402d09ae03098517a18bcc4ac59783cbed774b3be5e73c16e314630f3735a2"
+    },
+    {
+      "bytes": 22629,
+      "git_blob": "9f5bccdb3b0950dee404f9770193b1424eb2ca82",
+      "path": "packages/claude-envoy/src/host-file-records.ts",
+      "sha256": "d27f54e308aa3d73b06f29f2f1d03a7badc7c192916c3423cec4a3f924540196"
+    },
+    {
+      "bytes": 7101,
+      "git_blob": "8bdabd56731444393824d8a61b41b12ce9a151b9",
+      "path": "packages/claude-envoy/src/host-records-proof.ts",
+      "sha256": "29d0c348ff5872daf382574bdc74dab8313de560aa1bbaf151b877ee09f36d8b"
+    },
+    {
+      "bytes": 27313,
+      "git_blob": "6b9869bd0150b35a21be8f73ba7c64695c7369e6",
+      "path": "packages/envoy-client/src/consumer-delivery.ts",
+      "sha256": "4399963f56c534e0d7c6597a0472010282ec8e230a52882599cada56c0a1cc42"
+    },
+    {
+      "bytes": 2937,
+      "git_blob": "44845428a8a1b5e54c2234dda98aa60ae38cba24",
+      "path": "packages/envoy-client/src/host/frame-identity.ts",
+      "sha256": "9dd878ecf66386d4f14793511aed707037e6384c1290f553b806ddfb586d10da"
+    },
+    {
+      "bytes": 9697,
+      "git_blob": "51335078a85e44744df58bcd762233c8f7a0a178",
+      "path": "packages/envoy-client/src/host/identity.ts",
+      "sha256": "4a9a0ce54c8636759902ccc8d17113fc66725b57731265f3d879addf3b1e10e1"
+    },
+    {
+      "bytes": 21151,
+      "git_blob": "2a406f909f7b09facd4c5664dae8b9aabe096ad0",
+      "path": "packages/envoy-client/src/host/record-delivery.ts",
+      "sha256": "7eec4bde959f220ed462a3caa6798058f77a9c97700168ae98f44fe76cb537b7"
+    },
+    {
+      "bytes": 38305,
+      "git_blob": "80ae5253d0dda546a63de78d2e230647a751ebf4",
+      "path": "packages/envoy-client/src/host/records.ts",
+      "sha256": "3e465da0237d44769e1797da370ec3a87018d46d7e8c7e7681f25193bb385480"
+    }
+  ],
+  "sources": [
+    {
+      "afterSHA256": "5b99fb08d86367516241d7b581621e2ceb7dc0e6c9a25ea6ca274f39025c28e3",
+      "beforeBlob": "2a406f909f7b09facd4c5664dae8b9aabe096ad0",
+      "beforeSHA256": "7eec4bde959f220ed462a3caa6798058f77a9c97700168ae98f44fe76cb537b7",
+      "path": "packages/envoy-client/src/host/record-delivery.ts"
+    }
+  ],
+  "status": "source-prepared-only; not applied, compiled or run",
+  "unresolved": [
+    "Parent must integrate the explicit manifest-bound control branches described in codex-container-controls.md.",
+    "The final product may fail these strict source guards; that is a refusal, not permission to retarget automatically.",
+    "No runtime reachability or causal red witness has been collected by this generator."
+  ]
+}

@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/codex/codex-take-rule.ts b/packages/claude-envoy/src/codex/codex-take-rule.ts
+--- a/packages/claude-envoy/src/codex/codex-take-rule.ts
++++ b/packages/claude-envoy/src/codex/codex-take-rule.ts
+@@ -41,6 +41,6 @@
+   if (row === "found") return "shown"
+   if (row === "not known" || isWithCodex(place)) return "wait"
+   if (thread === "current") return "again"
+-  if (isPod || role === "held") return "next"
+-  return role === "none" ? "leave" : "wait"
++  if (isPod) return "next"
++  return role === "not known" ? "wait" : "leave"
+ }

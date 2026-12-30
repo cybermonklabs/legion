@@ -1,0 +1,478 @@
+{
+  "run": 52598708944,
+  "product": "a284c746e1291d489bf8e5fdcd6be17253790366",
+  "tested": "74dc66aa597f46fb7fd0c11424db1cca5f0b3e63",
+  "packagesIdentical": true,
+  "rows": [
+    {
+      "job": "tester-old-control-submitted-aside-file",
+      "selector": "own-picture-returned-card",
+      "verdict": "pass",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:50:35.221223Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 17545,
+            "state": "T"
+          },
+          {
+            "pid": 17555,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    },
+    {
+      "job": "tester-old-control-submitted-aside-file",
+      "selector": "own-picture-stop",
+      "verdict": "fail",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:49:48.256974Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 16649,
+            "state": "T"
+          },
+          {
+            "pid": 16659,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "beforeStop": {
+        "pictureHeld": true,
+        "queueAtStart": 0,
+        "queueNow": 0,
+        "rows": 0,
+        "submitted": 1
+      },
+      "held": {
+        "rows": 0,
+        "requests": 0,
+        "effects": 0,
+        "outcome": {
+          "saved": null,
+          "confirmation": null,
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 0
+          },
+          {
+            "kind": "comment",
+            "rows": 0
+          }
+        ]
+      },
+      "released": {
+        "rows": 1,
+        "requests": 1,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "restarted": {
+        "rows": 1,
+        "requests": 2,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    },
+    {
+      "job": "tester-old-control-submitted-aside-sql",
+      "selector": "own-picture-returned-card",
+      "verdict": "pass",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:50:08.984146Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 17121,
+            "state": "T"
+          },
+          {
+            "pid": 17131,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    },
+    {
+      "job": "tester-old-control-submitted-aside-sql",
+      "selector": "own-picture-stop",
+      "verdict": "fail",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:48:31.133119Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 15891,
+            "state": "T"
+          },
+          {
+            "pid": 15901,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "beforeStop": {
+        "pictureHeld": true,
+        "queueAtStart": 0,
+        "queueNow": 0,
+        "rows": 0,
+        "submitted": 1
+      },
+      "held": {
+        "rows": 0,
+        "requests": 0,
+        "effects": 0,
+        "outcome": {
+          "saved": null,
+          "confirmation": null,
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 0
+          },
+          {
+            "kind": "comment",
+            "rows": 0
+          }
+        ]
+      },
+      "released": {
+        "rows": 1,
+        "requests": 3,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "restarted": {
+        "rows": 1,
+        "requests": 4,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    },
+    {
+      "job": "tester-old-control-submitted-steer-file",
+      "selector": "own-picture-returned-card",
+      "verdict": "pass",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:50:45.137018Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 17110,
+            "state": "T"
+          },
+          {
+            "pid": 17120,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    },
+    {
+      "job": "tester-old-control-submitted-steer-file",
+      "selector": "own-picture-stop",
+      "verdict": "fail",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:49:58.3021Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 16215,
+            "state": "T"
+          },
+          {
+            "pid": 16225,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "beforeStop": {
+        "pictureHeld": true,
+        "queueAtStart": 0,
+        "queueNow": 0,
+        "rows": 0,
+        "submitted": 1
+      },
+      "held": {
+        "rows": 0,
+        "requests": 0,
+        "effects": 0,
+        "outcome": {
+          "saved": null,
+          "confirmation": null,
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 0
+          },
+          {
+            "kind": "comment",
+            "rows": 0
+          }
+        ]
+      },
+      "released": {
+        "rows": 1,
+        "requests": 1,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "restarted": {
+        "rows": 1,
+        "requests": 2,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    },
+    {
+      "job": "tester-old-control-submitted-steer-sql",
+      "selector": "own-picture-returned-card",
+      "verdict": "pass",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:50:30.748262Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 17168,
+            "state": "T"
+          },
+          {
+            "pid": 17178,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    },
+    {
+      "job": "tester-old-control-submitted-steer-sql",
+      "selector": "own-picture-stop",
+      "verdict": "fail",
+      "preKill": {
+        "acceptedAt": "2026-12-29T19:48:57.590024Z",
+        "acceptedAs": "user_turn",
+        "typedSubmissionCount": 1,
+        "frozenProcesses": [
+          {
+            "pid": 15922,
+            "state": "T"
+          },
+          {
+            "pid": 15932,
+            "state": "T"
+          }
+        ],
+        "unseenCut": "row/request/effect zero asserted by fixture assertUnseen before proceeding; counts not saved in frozen snapshot"
+      },
+      "beforeStop": {
+        "pictureHeld": true,
+        "queueAtStart": 0,
+        "queueNow": 0,
+        "rows": 0,
+        "submitted": 1
+      },
+      "held": {
+        "rows": 0,
+        "requests": 0,
+        "effects": 0,
+        "outcome": {
+          "saved": null,
+          "confirmation": null,
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 0
+          },
+          {
+            "kind": "comment",
+            "rows": 0
+          }
+        ]
+      },
+      "released": {
+        "rows": 1,
+        "requests": 2,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "restarted": {
+        "rows": 1,
+        "requests": 3,
+        "effects": 0,
+        "outcome": {
+          "saved": "conversation",
+          "confirmation": "confirmed",
+          "told": "untold"
+        },
+        "companions": [
+          {
+            "kind": "session",
+            "rows": 1
+          },
+          {
+            "kind": "comment",
+            "rows": 1
+          }
+        ]
+      },
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      }
+    }
+  ],
+  "scope": "four genuine old-product negative Stop rows and four no-Stop companions independently qualified by ReadRemainingStopRaw; exact provenance closed; no finalC/check pass; final driver equality or independently qualified delta still required",
+  "productDriverBinding": "a284-stop-control-product-driver-binding.json"
+}

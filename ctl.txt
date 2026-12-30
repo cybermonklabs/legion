@@ -1,0 +1,14 @@
+bun test v1.4.4 (38afee6c8)
+
+src/host/identity.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+error: Cannot find module '../../../bazel/bun/case-hook' from '/legion/scratch/tmp/tester/src/packages/contracts/src/held-secrets-test-preload.ts'
+-------------------------------
+
+
+ 0 pass
+ 1 fail
+ 1 error
+Ran 1 test across 1 file. [588.00ms]

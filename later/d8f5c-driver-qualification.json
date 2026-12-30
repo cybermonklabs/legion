@@ -1,0 +1,25 @@
+{
+  "plain": {
+    "product": "8f5c304362c44c4b17773c30b19cf9a40c3676d9",
+    "driver": "8f2c16b948ca4625c742f71b19f7e234f80b3165",
+    "matrix": "d-plain.txt",
+    "selections": 51,
+    "elapsedPodSeconds": 67.56
+  },
+  "held": {
+    "product": "2f38584a2929a12742be6e1734abd93c86f9c56f",
+    "driver": "3a2a240aacdc9fc2c78dd4954dbedd73dfa35622",
+    "matrix": "d-held.txt",
+    "selections": 35,
+    "elapsedPodSeconds": 68.3
+  },
+  "observed": {
+    "bundleExit": 0,
+    "selectionExit": 0,
+    "driverTypeDiagnostics": 0,
+    "tscTotalDiagnostics": 10,
+    "tscExit": 2,
+    "packagesUnchanged": true
+  },
+  "limit": "Captured tool outputs, not full saved tsc logs. Ten non-host-driver diagnostics not a whole-tree type pass. No host behavior proven."
+}

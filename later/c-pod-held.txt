@@ -1,0 +1,7 @@
+handled/before-effect
+handled/effect-before-record
+handled/record-before-answer
+handled/message-kinds
+handled/side-question
+handled/shell-command
+conformance/read-failure

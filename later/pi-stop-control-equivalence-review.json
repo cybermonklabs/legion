@@ -1,0 +1,8 @@
+{
+  "reader": "ReadPiStopRetryOracle",
+  "fromDriver": "72db99c95b0987e366adbec7e2344e99dfa65d43",
+  "toDriver": "2881663c9a932a57d2b44d083d9f204b86297f0e",
+  "verdict": "Old4c52 wrong-withdrawn and genuinea284 missing-outcome/card-escape controls keep their qualification under the corrected Retry fixture; no rerun needed for that delta",
+  "basis": ["Retry changes occur after all three Stop stages and counter", "No-Stop companions never call retryOnce", "All eight saved4c52 Retry rows meet the new row/card/model/full-counted-line/effect assertions", "a284 escapes already skipped every changed Retry line", "additional effect/relay/runtime helpers and scenarios/gate are byte-identical"],
+  "notClaimed": ["Cross-product equality", "FinalC pass or carry", "Equivalence of future driver deltas"]
+}

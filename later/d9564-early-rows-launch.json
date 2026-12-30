@@ -1,0 +1,10 @@
+{
+  "product": "9564e8757c78b993e64c3e8beeeca6236896ba44",
+  "driver": "6c07505b278063ea0354636ec15b061c318fba18",
+  "tested": "5a34e7b4a59721e0f0395815cb494d17b4955e29",
+  "workflow": "ed813f77c23486a30b4750de9e01242645c84304",
+  "run": 52595892909,
+  "matrix": "d9564-early-rows.txt",
+  "scope": "seven narrow fixture-diagnostic rows only; no full list, no check carry, no final-head verdict",
+  "states": "queued by workflow event"
+}

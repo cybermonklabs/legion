@@ -1,0 +1,3 @@
+kinds|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|handled/message-kinds handled/shell-command handled/side-question
+stop|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|stop/stop-not-known-retry handled/answer-not-taken
+outage|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|outage/line-stops-nothing outage/records-silent

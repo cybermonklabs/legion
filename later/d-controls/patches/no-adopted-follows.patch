@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+index 38df931..86cfe9b 100644
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -2513,7 +2513,6 @@ function installRelay(
+       stopped: undefined,
+     }
+     vars.relay = owner
+-    consumer.adoptFollows(topics)
+     subscribeRelay(owner)
+   }
+ 

@@ -1,0 +1,9 @@
+{
+  "driver": "8a05b71cd2ce70bc3594d8ab8fbb0eff0d5132bf",
+  "file": "scripts/e2e/lib/host-records-pi-two-sessions.ts",
+  "matchesReviewedScratch": true,
+  "sha256": "849fd789cacc64588e47907a984beea03c0eb0c57a7024f355e644042cca8a0f",
+  "sourceReader": "ReadPiTwoSessionProof",
+  "sourceResult": "no blocker; relay-only; runtime and causal control on final C pending",
+  "runtimePass": false
+}

@@ -1,0 +1,575 @@
+{
+  "reports": [
+    {
+      "file": "tester-file-answer/evidence/handled-answer-not-taken/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "answer-not-taken",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-burst/evidence/handled-burst-admission/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "burst-admission",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-kills/evidence/handled-before-effect/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "before-effect",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-kills/evidence/handled-effect-before-record/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "effect-before-record",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-kills/evidence/handled-record-before-answer/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "record-before-answer",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-late-card-cut/evidence/handled-late-command-killed-after-handover/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "late-command-killed-after-handover",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-late-card-cut/evidence/handled-late-command-killed-after-refusal/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "late-command-killed-after-refusal",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-line/evidence/outage-line-stops-nothing/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "line-stops-nothing",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: The line says that the records were silent for 55 seconds\n    at toAnIdleAgent (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-line-stops-nothing.ts:181:3)\n    at async lineStopsNothing (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-line-stops-nothing.ts:294:9)\n    at async piLineStopsNothing (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-line-stops-nothing.ts:307:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-messages/evidence/handled-message-kinds/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "message-kinds",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-messages/evidence/handled-shell-command/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "shell-command",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-messages/evidence/handled-side-question/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "side-question",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-read/evidence/conformance-read-failure/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "conformance",
+          "name": "read-failure",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-read/evidence/outage-after-exposure/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "after-exposure",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-read/evidence/outage-before-admission/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "before-admission",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-records-silent/evidence/outage-records-silent/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "records-silent",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-stop/evidence/stop-stop-not-known-retry/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "stop-not-known-retry",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-answer/evidence/handled-answer-not-taken/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "answer-not-taken",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-kills/evidence/handled-before-effect/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "before-effect",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-kills/evidence/handled-effect-before-record/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "effect-before-record",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-kills/evidence/handled-record-before-answer/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "record-before-answer",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-late-card-cut/evidence/handled-late-command-killed-after-handover/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "late-command-killed-after-handover",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-late-card-cut/evidence/handled-late-command-killed-after-refusal/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "late-command-killed-after-refusal",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-line/evidence/outage-line-stops-nothing/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "line-stops-nothing",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: The line says that the records were silent for 55 seconds\n    at toAnIdleAgent (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-line-stops-nothing.ts:181:3)\n    at async lineStopsNothing (unknown)\n    at async piLineStopsNothing (unknown)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-messages/evidence/handled-message-kinds/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "message-kinds",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-messages/evidence/handled-shell-command/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "shell-command",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-messages/evidence/handled-side-question/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "side-question",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-read/evidence/conformance-read-failure/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "conformance",
+          "name": "read-failure",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-read/evidence/outage-after-exposure/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "after-exposure",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-read/evidence/outage-before-admission/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "before-admission",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-stop/evidence/stop-stop-not-known-retry/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "stop-not-known-retry",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-answer/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-burst/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-kills/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 3
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-late-card-cut/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 2
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-line/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-messages/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 3
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-read/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 3
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-records-silent/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-file-stop/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-answer/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-burst/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-kills/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 3
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-late-card-cut/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 2
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-line/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-messages/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 3
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-read/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 3
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-held/qualification-sql-stop/qualification.json",
+      "commit": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    }
+  ]
+}

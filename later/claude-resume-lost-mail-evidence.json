@@ -1,0 +1,143 @@
+{
+  "run": 52569188215,
+  "product": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "workflow": "0fb633083bce3623e208c95022892857d09f3c71",
+  "testedCommit": "2ec7ad19020947f0575f6a9a3e7b2288d3d69d93",
+  "sourceFixtureSha256": "94c1820a432211229b71b62c4a3301cdde54849298d064fbe96d1f3987cf17a2",
+  "observations": [
+    {
+      "version": "2.1.311",
+      "sourceSession": "7579d89d-a0d0-478e-89f9-8da0300c9c52",
+      "marker": "HOST-RECORDS-before-the-clear-e706ceec-9b82-401b-baea-75ade2c0b09d",
+      "eventId": "6e6e530c-2188-4ca3-bbb9-3873d79c5631",
+      "streamSequence": 8,
+      "consumerSequenceAfterResume": 26,
+      "deliveryAt": 1798564127569,
+      "answers": [
+        {
+          "at": 1798564127571,
+          "data": "received"
+        },
+        {
+          "at": 1798564127574,
+          "data": "done"
+        }
+      ],
+      "ownTranscriptContainsMarker": false,
+      "ownLedgerContainsIdentity": false,
+      "relayPath": "tester-claude-fork-topics-311/evidence/follows-clear-after-fork/relay.jsonl"
+    },
+    {
+      "version": "2.1.311",
+      "sourceSession": "7579d89d-a0d0-478e-89f9-8da0300c9c52",
+      "marker": "HOST-RECORDS-after-the-clear-05792c8d-9213-477f-b3a4-ef1781dd2943",
+      "eventId": "df352c45-f0fe-4d12-b63b-bd7c037e11dd",
+      "streamSequence": 13,
+      "consumerSequenceAfterResume": 26,
+      "deliveryAt": 1798564127570,
+      "answers": [
+        {
+          "at": 1798564127574,
+          "data": "received"
+        },
+        {
+          "at": 1798564127574,
+          "data": "done"
+        }
+      ],
+      "ownTranscriptContainsMarker": false,
+      "ownLedgerContainsIdentity": false,
+      "relayPath": "tester-claude-fork-topics-311/evidence/follows-clear-after-fork/relay.jsonl"
+    },
+    {
+      "version": "2.1.311",
+      "sourceSession": "7579d89d-a0d0-478e-89f9-8da0300c9c52",
+      "marker": "HOST-RECORDS-after-the-resume-8c77bc02-eb11-48ed-a43b-4a418b49f294",
+      "eventId": "c1ebbf93-c7ba-46ec-bbb8-872a433c4117",
+      "streamSequence": 20,
+      "consumerSequenceAfterResume": 26,
+      "deliveryAt": 1798564127570,
+      "answers": [
+        {
+          "at": 1798564127574,
+          "data": "received"
+        },
+        {
+          "at": 1798564127574,
+          "data": "done"
+        }
+      ],
+      "ownTranscriptContainsMarker": false,
+      "ownLedgerContainsIdentity": false,
+      "relayPath": "tester-claude-fork-topics-311/evidence/follows-clear-after-fork/relay.jsonl"
+    },
+    {
+      "version": "2.1.358",
+      "sourceSession": "f710de66-6c2b-4520-8ff8-c30803a5026d",
+      "marker": "HOST-RECORDS-before-the-clear-af837871-010a-466d-9a3f-65538b25cfb2",
+      "eventId": "bd556293-eb29-43df-96c7-35f30a2b5225",
+      "streamSequence": 8,
+      "consumerSequenceAfterResume": 27,
+      "deliveryAt": 1798563974082,
+      "answers": [
+        {
+          "at": 1798563974082,
+          "data": "received"
+        },
+        {
+          "at": 1798563974083,
+          "data": "done"
+        }
+      ],
+      "ownTranscriptContainsMarker": false,
+      "ownLedgerContainsIdentity": false,
+      "relayPath": "tester-claude-fork-topics-358/evidence/follows-clear-after-fork/relay.jsonl"
+    },
+    {
+      "version": "2.1.358",
+      "sourceSession": "f710de66-6c2b-4520-8ff8-c30803a5026d",
+      "marker": "HOST-RECORDS-after-the-clear-06a48840-7e36-43f2-b1d8-4ea23b0a1243",
+      "eventId": "8d3929b1-48ca-4df2-a173-aeacc2800220",
+      "streamSequence": 14,
+      "consumerSequenceAfterResume": 27,
+      "deliveryAt": 1798563974082,
+      "answers": [
+        {
+          "at": 1798563974083,
+          "data": "received"
+        },
+        {
+          "at": 1798563974083,
+          "data": "done"
+        }
+      ],
+      "ownTranscriptContainsMarker": false,
+      "ownLedgerContainsIdentity": false,
+      "relayPath": "tester-claude-fork-topics-358/evidence/follows-clear-after-fork/relay.jsonl"
+    },
+    {
+      "version": "2.1.358",
+      "sourceSession": "f710de66-6c2b-4520-8ff8-c30803a5026d",
+      "marker": "HOST-RECORDS-after-the-resume-49460ed1-fe81-462f-bbc4-02f3cba36035",
+      "eventId": "755f26d1-4b87-45f2-a216-5031a72ec25b",
+      "streamSequence": 20,
+      "consumerSequenceAfterResume": 27,
+      "deliveryAt": 1798563974082,
+      "answers": [
+        {
+          "at": 1798563974083,
+          "data": "received"
+        },
+        {
+          "at": 1798563974083,
+          "data": "done"
+        }
+      ],
+      "ownTranscriptContainsMarker": false,
+      "ownLedgerContainsIdentity": false,
+      "relayPath": "tester-claude-fork-topics-358/evidence/follows-clear-after-fork/relay.jsonl"
+    }
+  ],
+  "method": "Only original session frames, identified by programs.jsonl startup session; raw original artifacts read, never rerun",
+  "note": "Superseded product; no claim about repaired final D."
+}

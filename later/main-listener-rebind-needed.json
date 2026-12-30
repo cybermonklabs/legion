@@ -1,0 +1,14 @@
+{
+  "authority": "dispatch://INFRA-8612/comment/1bf5f164-687e-447e-963b-ce0fba106033",
+  "observedMain": "5065a848bcca89844a6a43d0d1035ebd0b43d86a",
+  "observedAt": "2026-12-29T20:31Z",
+  "finalHostHeadsFrozen": false,
+  "generators": [
+    "c-matrices.py",
+    "d-matrices.py",
+    "e-matrices.py"
+  ],
+  "requiredInput": "TESTER_MAIN_LISTENER",
+  "existingGeneratedLists": "historical until regenerated for each final host head",
+  "runtimeEvidence": null
+}

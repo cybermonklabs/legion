@@ -1,0 +1,35 @@
+{
+  "artifacts": "/legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth",
+  "results": [
+    {
+      "variant": "head-plugin",
+      "exit": 1,
+      "reason": "The records-on control is not qualified on both Claude versions",
+      "output": "records-on 2.1.311: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/head-plugin/tester-records-on-2.1.311-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\nrecords-on 2.1.358: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/head-plugin/tester-records-on-2.1.358-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\n"
+    },
+    {
+      "variant": "zero-hash",
+      "exit": 1,
+      "reason": "The records-on control is not qualified on both Claude versions",
+      "output": "records-on 2.1.311: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/zero-hash/tester-records-on-2.1.311-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\nrecords-on 2.1.358: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/zero-hash/tester-records-on-2.1.358-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\n"
+    },
+    {
+      "variant": "generation-two",
+      "exit": 1,
+      "reason": "The records-on control is not qualified on both Claude versions",
+      "output": "records-on 2.1.311: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/generation-two/tester-records-on-2.1.311-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\nrecords-on 2.1.358: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/generation-two/tester-records-on-2.1.358-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\n"
+    },
+    {
+      "variant": "wrong-session-plugin",
+      "exit": 1,
+      "reason": "The records-on control is not qualified on both Claude versions",
+      "output": "records-on 2.1.311: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/wrong-session-plugin/tester-records-on-2.1.311-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\nrecords-on 2.1.358: unqualified: /legion/scratch/tmp/tester/later/boundary-reader-controls.vz013dth/wrong-session-plugin/tester-records-on-2.1.358-1/evidence/upgrade-return-and-back/report.json: AssertionError [ERR_ASSERTION]: The base release kept host records for Claude Code\n"
+    },
+    {
+      "variant": "unreviewed-commit",
+      "exit": 1,
+      "reason": "/legion/scratch/tmp/tester/later/ev-d-records-on-ca108-original/tester-records-on-2.1.311-1/evidence/upgrade-return-and-back/report.json: testedCommit a80b5f8c8fb55e271040a0939a51e038d1f6a8cd is not a reviewed --tested commit"
+    }
+  ],
+  "note": "Controls mutate copied evidence only; no product or original evidence changes"
+}

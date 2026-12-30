@@ -1,0 +1,403 @@
+{
+  "candidate": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "previous_fit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+  "scope": "git apply --cached --check, then --cached apply, in a private index and object directory. No build, type check, test or host run; a fit does not show that a control goes red.",
+  "patches": [
+    {
+      "patch": "own-rows-before-the-start-not-read.patch",
+      "fault": "Rows of the current thread written before the store opened are not read; rows of the session's other threads still are.",
+      "candidate_branch": "createCodexHostRecords: `openedAt` and the `shownRows` filter. shownRows still serves findRow (so findRepeat, whereShown and the new repeatedRow), takenLines and listLegacyRows.",
+      "why_stale": "Only the trailing context moved: threadRecord now calls hostRecord().",
+      "edits": [
+        {
+          "path": "packages/claude-envoy/src/codex/codex-host-records.ts",
+          "line": 291,
+          "candidate_blob": "72ed63e4f9918ace28e2d1d8cdae3c6af03fef04"
+        },
+        {
+          "path": "packages/claude-envoy/src/codex/codex-host-records.ts",
+          "line": 387,
+          "candidate_blob": "72ed63e4f9918ace28e2d1d8cdae3c6af03fef04"
+        }
+      ],
+      "sha256_before": "1875981d8870a2fbc5b54909045ec66894c478274c6076b6938cec9821875df8",
+      "sha256": "071c9962a5de3b12d9fe0ec13db64e85f37625961a479792af511b5e65bdad57",
+      "bytes": 1594,
+      "rows": [
+        7,
+        10,
+        14
+      ]
+    },
+    {
+      "patch": "answer-before-record.patch",
+      "fault": "The outcome is returned, so the relay is answered, without waiting for the completion append.",
+      "candidate_branch": "createDeliveryCoordinator > persist: `await append(hostRecord(binding, \"completion\", ...))` becomes `void append(...)`; createClaudeRecordRuntime > complete: `await tracked(` becomes `void tracked(`.",
+      "why_stale": "The record literal is now built by hostRecord(). The storeAnswers() call after the append was already there at dec5ec71 and returns at once unless the store is refusing or silent. The runtime arm is kept; the Codex server uses this runtime too.",
+      "edits": [
+        {
+          "path": "packages/envoy-client/src/host/record-delivery.ts",
+          "line": 319,
+          "candidate_blob": "2a406f909f7b09facd4c5664dae8b9aabe096ad0"
+        },
+        {
+          "path": "packages/claude-envoy/src/claude-record-delivery.ts",
+          "line": 443,
+          "candidate_blob": "50e6757dc740593a7755d88ba4ef86eeee665dbe"
+        }
+      ],
+      "sha256_before": "a1a6d76a2efe9dec4a2e73d8d7f4bb50907c6929ec58829e1cc52ba25a6cc060",
+      "sha256": "354ec2a7b7c80734182fa5069e641f517ee2e31134b5ac58facb988759578b71",
+      "bytes": 1245,
+      "rows": [
+        11
+      ]
+    },
+    {
+      "patch": "unloaded-stays.patch",
+      "fault": "An older thread that is gone or unloaded no longer lets its queued input be taken; an interrupted turn still does.",
+      "candidate_branch": "codexTakes > look: the codexThreadGone() alternative of `takesOut`, and its import, which noUnusedLocals would reject.",
+      "why_stale": "The import context moved. look() now answers \"held\" where it answered \"open\" for an input found but not taken; giftEnd still waits on it, so the message still stays in the older queue.",
+      "edits": [
+        {
+          "path": "packages/claude-envoy/src/codex/codex-takes.ts",
+          "line": 45,
+          "candidate_blob": "975b8df6b82d5bf3b2c19b807dc20f1f6057ed07"
+        },
+        {
+          "path": "packages/claude-envoy/src/codex/codex-takes.ts",
+          "line": 157,
+          "candidate_blob": "975b8df6b82d5bf3b2c19b807dc20f1f6057ed07"
+        }
+      ],
+      "sha256_before": "4ecc98131c268d99892b40db97778854696b88746de5473c9f0f5f2f9af68e5d",
+      "sha256": "e8fa89b5a7e3e4944f3af10342bf22930e6a384d613eaf51a4a7ae72ab4956ab",
+      "bytes": 1172,
+      "rows": [
+        23
+      ]
+    },
+    {
+      "patch": "older-end-unmarked.patch",
+      "fault": "SessionEnd for the older thread writes no end mark when the process's own record already names the newer thread.",
+      "candidate_branch": "sessionEnd: the `!shared ||` alternative of the record guard, before markSessionEnded().",
+      "why_stale": "The candidate removed the comment above the guard; the guard is the same.",
+      "edits": [
+        {
+          "path": "packages/claude-envoy/hooks/codex-hook.ts",
+          "line": 89,
+          "candidate_blob": "a177d8cb30c0b34a98e1831aac71436befca8c47"
+        }
+      ],
+      "sha256_before": "93b52c761ffa17768a2c5e00be07663a397222ae05055d85ef691abdefa0d037",
+      "sha256": "e4f24664240b21e33d3386018f64c520f2f17300433dc3071abbae170de41ecd",
+      "bytes": 752,
+      "rows": [
+        24
+      ]
+    },
+    {
+      "patch": "not-asked.patch",
+      "fault": "A message that an earlier queue run already gave to a thread is handed over again without looking at Codex's queue, turn or rows.",
+      "candidate_branch": "codexTakes > giftEnd: the first pass returns \"not given\" even when heldInput() found the gift.",
+      "why_stale": "Only the type of `seen` changed in the context (it gained \"held\"). After isWithCodex() the candidate also asks heldByHook(), which finds only messages that a hook took, so a queued message still reaches a second queue().",
+      "edits": [
+        {
+          "path": "packages/claude-envoy/src/codex/codex-takes.ts",
+          "line": 191,
+          "candidate_blob": "975b8df6b82d5bf3b2c19b807dc20f1f6057ed07"
+        }
+      ],
+      "sha256_before": "1d7f0a3191b5208950eeedabe777a694005a83ecc4ebe69c925af2e94d3c4252",
+      "sha256": "35ef05b011dd2893d34c5a4a348c3260c231150dd661870775fe3acebe9457e0",
+      "bytes": 815,
+      "rows": [
+        25,
+        26,
+        27,
+        28,
+        29
+      ]
+    }
+  ],
+  "combinations": [
+    {
+      "row": 7,
+      "combination": "codex-host-records-proof+own-rows-before-the-start-not-read",
+      "steps": [
+        {
+          "patch": "codex-host-records-proof",
+          "sha256": "7c025bc07fd9a720bbf0bc63960f259cb749883338537cfd5ad0fe696ae71a25",
+          "check_exit": 0,
+          "stderr": ""
+        },
+        {
+          "patch": "own-rows-before-the-start-not-read",
+          "sha256": "071c9962a5de3b12d9fe0ec13db64e85f37625961a479792af511b5e65bdad57",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/codex/.codex-plugin/plugin.json",
+        "M\tpackages/claude-envoy/src/codex/codex-host-records.ts",
+        "M\tpackages/claude-envoy/src/host-file-records.ts",
+        "A\tpackages/claude-envoy/src/host-records-proof.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "codex-topic-own-rows-not-read",
+      "scenario": "topic-message",
+      "expected_failure": [
+        "A message showed 2 times",
+        "changed the rows of HOST-RECORDS-after-confirmRow"
+      ]
+    },
+    {
+      "row": 10,
+      "combination": "own-rows-before-the-start-not-read",
+      "steps": [
+        {
+          "patch": "own-rows-before-the-start-not-read",
+          "sha256": "071c9962a5de3b12d9fe0ec13db64e85f37625961a479792af511b5e65bdad57",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/codex/codex-host-records.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "codex-kill-rows-not-read",
+      "scenario": "kill-at-the-row",
+      "expected_failure": [
+        "showed again",
+        "A message showed 2 times"
+      ]
+    },
+    {
+      "row": 11,
+      "combination": "answer-before-record",
+      "steps": [
+        {
+          "patch": "answer-before-record",
+          "sha256": "354ec2a7b7c80734182fa5069e641f517ee2e31134b5ac58facb988759578b71",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/claude-record-delivery.ts",
+        "M\tpackages/envoy-client/src/host/record-delivery.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "codex-answer-first",
+      "scenario": "after-answer",
+      "expected_failure": [
+        "answered before the completion was in the file"
+      ]
+    },
+    {
+      "row": 14,
+      "combination": "codex-host-records-proof+own-rows-before-the-start-not-read",
+      "steps": [
+        {
+          "patch": "codex-host-records-proof",
+          "sha256": "7c025bc07fd9a720bbf0bc63960f259cb749883338537cfd5ad0fe696ae71a25",
+          "check_exit": 0,
+          "stderr": ""
+        },
+        {
+          "patch": "own-rows-before-the-start-not-read",
+          "sha256": "071c9962a5de3b12d9fe0ec13db64e85f37625961a479792af511b5e65bdad57",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/codex/.codex-plugin/plugin.json",
+        "M\tpackages/claude-envoy/src/codex/codex-host-records.ts",
+        "M\tpackages/claude-envoy/src/host-file-records.ts",
+        "A\tpackages/claude-envoy/src/host-records-proof.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-own-rows-not-read",
+      "scenario": "pod-restart-and-kills",
+      "expected_failure": [
+        "changed the rows of HOST-RECORDS-after-confirmRow",
+        "A message showed 2 times, expected 1: HOST-RECORDS-after-confirmRow"
+      ]
+    },
+    {
+      "row": 23,
+      "combination": "unloaded-stays",
+      "steps": [
+        {
+          "patch": "unloaded-stays",
+          "sha256": "e8fa89b5a7e3e4944f3af10342bf22930e6a384d613eaf51a4a7ae72ab4956ab",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/codex/codex-takes.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-unloaded-stays",
+      "scenario": "pod-thread-unloaded-queued",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+      ]
+    },
+    {
+      "row": 24,
+      "combination": "older-end-unmarked",
+      "steps": [
+        {
+          "patch": "older-end-unmarked",
+          "sha256": "e4f24664240b21e33d3386018f64c520f2f17300433dc3071abbae170de41ecd",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/hooks/codex-hook.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-older-end-unmarked",
+      "scenario": "pod-thread-unloaded-queued",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+      ]
+    },
+    {
+      "row": 25,
+      "combination": "not-asked",
+      "steps": [
+        {
+          "patch": "not-asked",
+          "sha256": "35ef05b011dd2893d34c5a4a348c3260c231150dd661870775fe3acebe9457e0",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/codex/codex-takes.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-not-asked-own-process",
+      "scenario": "pod-thread-unloaded-own-process",
+      "expected_failure": [
+        "The thread that has the message did not show it once"
+      ]
+    },
+    {
+      "row": 26,
+      "combination": "not-asked",
+      "steps": [
+        {
+          "patch": "not-asked",
+          "sha256": "35ef05b011dd2893d34c5a4a348c3260c231150dd661870775fe3acebe9457e0",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/codex/codex-takes.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-not-asked-outside",
+      "scenario": "new-thread-unloaded",
+      "expected_failure": [
+        "The thread that has the message did not show it once"
+      ]
+    },
+    {
+      "row": 27,
+      "combination": "not-asked",
+      "steps": [
+        {
+          "patch": "not-asked",
+          "sha256": "35ef05b011dd2893d34c5a4a348c3260c231150dd661870775fe3acebe9457e0",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/codex/codex-takes.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-not-asked-outside-interrupted",
+      "scenario": "new-thread-interrupted",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-interrupted-threads-queue"
+      ]
+    },
+    {
+      "row": 28,
+      "combination": "not-asked",
+      "steps": [
+        {
+          "patch": "not-asked",
+          "sha256": "35ef05b011dd2893d34c5a4a348c3260c231150dd661870775fe3acebe9457e0",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/codex/codex-takes.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-not-asked-outside-queued",
+      "scenario": "new-thread-unloaded-queued",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-unloaded-threads-queue"
+      ]
+    },
+    {
+      "row": 29,
+      "combination": "not-asked",
+      "steps": [
+        {
+          "patch": "not-asked",
+          "sha256": "35ef05b011dd2893d34c5a4a348c3260c231150dd661870775fe3acebe9457e0",
+          "check_exit": 0,
+          "stderr": ""
+        }
+      ],
+      "fits": true,
+      "changed_paths": [
+        "M\tpackages/claude-envoy/src/codex/codex-takes.ts"
+      ],
+      "mutated_blobs_as_generated": true,
+      "label": "control-not-asked-outside-shared",
+      "scenario": "new-thread-unloaded-shared",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-older-sessions-queue"
+      ]
+    }
+  ],
+  "open": [
+    {
+      "row": 27,
+      "fact": "The same mutation passed wrongly green at dec5ec71 (d-controls-live.md, row 27). The refit keeps the mutation unchanged and nothing read in the candidate shows that this schedule now rejects it.",
+      "smallest_replacement": "Keep not-asked.patch and the one-row, owning-thread assertion, but redeliver the message to the same session while the older thread's queue still holds it."
+    },
+    {
+      "rows": [
+        7,
+        14
+      ],
+      "fact": "At dec5ec71 both failed at the proof boundary before the mutation was reached. The proof patch now carries sender and wordsDigest; no run has shown either row red."
+    }
+  ]
+}

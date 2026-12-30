@@ -1,0 +1,28 @@
+{
+  "launcherSHA256": "92395d33f06f8e0e36196b7e6cd3591fd3e1612aae969599351220a4aa885044",
+  "controls": [
+    {
+      "control": "before-line-record-first",
+      "receipt": "/legion/scratch/tmp/tester/later/codex-container-run-qualification-recordfirst-c087-r2/receipt.json",
+      "fixture": "5716040bda5d4c61770bc2f8aa742f9c98debd6e",
+      "workflow": "d1cd447445c7972466db013bef19977911c1691a",
+      "manifestBytesExact": true,
+      "productionDelta": [],
+      "jobDisabled": true,
+      "hostStarted": false,
+      "pushCommand": null
+    },
+    {
+      "control": "side-question-answer-reasked",
+      "receipt": "/legion/scratch/tmp/tester/later/codex-container-run-qualification-reask-c087-r2/receipt.json",
+      "fixture": "6d33287831eed79184f3f8399fb636d156c83dde",
+      "workflow": "db90c88e5324a7a5a59a2c52cc653e15cf76a1c2",
+      "manifestBytesExact": true,
+      "productionDelta": [],
+      "jobDisabled": true,
+      "hostStarted": false,
+      "pushCommand": null
+    }
+  ],
+  "note": "Prepare-only old-source mutants. The previous interrupted preparation directory is not reused. No build/host/push/acceptance credit."
+}

@@ -1,0 +1,12 @@
+own-picture-submitted-companion-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card|
+own-picture-submitted-stop-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-stop|
+own-picture-submitted-companion-aside-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card|
+own-picture-submitted-stop-aside-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-stop|
+own-picture-never-submitted-companion-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card|
+own-picture-never-submitted-stop-steer-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-stop|
+own-picture-never-submitted-companion-aside-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card|
+own-picture-never-submitted-stop-aside-file|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-stop|
+takeover-github-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/github-source-takeover-file|
+takeover-slack-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/slack-source-takeover-file|
+takeover-person-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/agent-person-key-second-takeover-file|
+accepted-upgrade-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/accepted-before-note upgrade/accepted-command-before-note|

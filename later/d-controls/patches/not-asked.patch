@@ -1,0 +1,13 @@
+diff --git a/packages/claude-envoy/src/codex/codex-takes.ts b/packages/claude-envoy/src/codex/codex-takes.ts
+index 975b8df6b82d5bf3b2c19b807dc20f1f6057ed07..0c5386a9cb9d17816c42e4648bbf01c04c9529c1 100644
+--- a/packages/claude-envoy/src/codex/codex-takes.ts
++++ b/packages/claude-envoy/src/codex/codex-takes.ts
+@@ -188,7 +188,7 @@ export function codexTakes(
+         const held = await ask(identity.sessionId, () =>
+           records.of(identity.sessionId).heldInput(identity, refused),
+         )
+-        if (held.kind === "absent") return hasWaited ? "answered" : "not given"
++        if (held.kind === "absent" || !hasWaited) return hasWaited ? "answered" : "not given"
+         let seen: "shown" | "held" | "open" | "nowhere" = "open"
+         try {
+           seen = await look(command, thread, held.value)

@@ -1,0 +1,18 @@
+{
+  "authority": "spec50 / Verification42",
+  "product": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+  "driver": "ef5029d605d88602a8b61b331879d4d37842fc8b",
+  "tested": "ed108e9ff823d76f53d32835333019ec34bc7bdc",
+  "workflow": "06df8c2dcb2c8965ff84fdeeb2576e98c01d0df6",
+  "run": 52603807717,
+  "fixtureSHA256": "54c02c083771f503cafcbc2a1b5d3d06271f45aac0a2d6fe6d50b9ad36e2824b",
+  "rows": ["follows/loaded-fork-resume", "follows/loaded-new-resume"],
+  "state": "completed/failure at driver type gate",
+  "bundle": "pass",
+  "selectors": "pass",
+  "driverTypes": "TS2322 QueueExit.signal string|null narrower than actual Bun signalCode",
+  "hostStarted": false,
+  "controlCredit": false,
+  "productFailure": false,
+  "scope": "fixture qualification result only; type-only correction source-reviewed, runner retry pending"
+}

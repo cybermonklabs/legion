@@ -1,0 +1,24 @@
+diff --git a/packages/claude-envoy/src/codex/codex-host-records.ts b/packages/claude-envoy/src/codex/codex-host-records.ts
+--- a/packages/claude-envoy/src/codex/codex-host-records.ts
++++ b/packages/claude-envoy/src/codex/codex-host-records.ts
+@@ -533,7 +533,7 @@
+         const saved = await records.append(binding, [threadRecord(thread)])
+         if (saved.kind !== "committed") return saved
+       }
+-      threads = [...new Set([...named, thread])]
++      threads = [thread]
+       return { kind: "found", value: threads }
+     },
+     async prepareCard(identity, content) {
+diff --git a/packages/claude-envoy/src/codex/codex-record-rows.ts b/packages/claude-envoy/src/codex/codex-record-rows.ts
+--- a/packages/claude-envoy/src/codex/codex-record-rows.ts
++++ b/packages/claude-envoy/src/codex/codex-record-rows.ts
+@@ -356,7 +356,7 @@
+     const isOnlyThread = options.thread === binding.sessionId
+     const lost = missing.find((row) => {
+       const file = rolloutFile(row)
+-      return isOnlyThread || isRolloutOf(file, options.thread) || present.has(file)
++      return isOnlyThread || isRolloutOf(file, options.thread)
+     })
+     if (lost === undefined) return shown
+     const path = present.get(rolloutFile(lost))

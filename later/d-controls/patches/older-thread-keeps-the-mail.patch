@@ -1,0 +1,15 @@
+diff --git a/packages/claude-envoy/src/codex/codex-server.ts b/packages/claude-envoy/src/codex/codex-server.ts
+--- a/packages/claude-envoy/src/codex/codex-server.ts
++++ b/packages/claude-envoy/src/codex/codex-server.ts
+@@ -1525,10 +1525,7 @@
+             if (ready) moveTo(next)
+             return
+           }
+-          if (isMoved && !ended) {
+-            stop(async () => true)
+-            return
+-          }
++          if (isMoved && !ended) return
+           if (ended !== recordEnded) {
+             recordEnded = ended
+             if (ended) delivery?.sessionEnded()

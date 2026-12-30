@@ -1,0 +1,11 @@
+{
+  "scope": "Unpushed probe compositions only; no runtime result",
+  "obsoleteWorkflows": [
+    "2c0fe7cdc6a8868da924513996c71f4e7e8a3f7a",
+    "2c3be1a032933da942aa19badbfdb9a4185eee5d",
+    "a39f6f7c7af0330c59f23e810e57f4fae635aba7"
+  ],
+  "latestFixtureSHA256": "54c02c083771f503cafcbc2a1b5d3d06271f45aac0a2d6fe6d50b9ad36e2824b",
+  "latestObservationMs": 15000,
+  "reason": "Approved pre-prompt source mail requires an observation longer than the prior actual queue-to-row delays. Do not push earlier two-second or post-prompt-only probes."
+}

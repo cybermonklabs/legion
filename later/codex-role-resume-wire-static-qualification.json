@@ -1,0 +1,15 @@
+{
+  "inputDriver": "8a05b71cd2ce70bc3594d8ab8fbb0eff0d5132bf",
+  "result": {
+    "selector": "handled/loaded-role-resume",
+    "host": "codex",
+    "placement": "local",
+    "store": "file",
+    "startsHosts": false,
+    "exportsOnlyForHelpers": true
+  },
+  "supportingHelperChanges": "exports only; pod unchanged",
+  "repeatedRegistrationRefused": true,
+  "hostStarted": false,
+  "buildOrTypeCheck": false
+}

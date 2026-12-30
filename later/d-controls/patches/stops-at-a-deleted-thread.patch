@@ -1,0 +1,24 @@
+diff --git a/packages/claude-envoy/src/codex/codex-record-rows.ts b/packages/claude-envoy/src/codex/codex-record-rows.ts
+--- a/packages/claude-envoy/src/codex/codex-record-rows.ts
++++ b/packages/claude-envoy/src/codex/codex-record-rows.ts
+@@ -14,7 +14,6 @@
+   ancestorRollout,
+   type CodexHistoryBase,
+   type CodexRolloutHead,
+-  isRolloutOf,
+   jsonObject,
+   openRollout,
+   presentRollouts,
+@@ -353,11 +352,7 @@
+     const missing = recorded.filter((row) => !keys.has(rolloutRowKey(row)))
+     if (missing.length === 0) return shown
+     const present = await presentRollouts(options.codexHome, new Set(missing.map(rolloutFile)))
+-    const isOnlyThread = options.thread === binding.sessionId
+-    const lost = missing.find((row) => {
+-      const file = rolloutFile(row)
+-      return isOnlyThread || isRolloutOf(file, options.thread) || present.has(file)
+-    })
++    const lost = missing[0]
+     if (lost === undefined) return shown
+     const path = present.get(rolloutFile(lost))
+     if (path !== undefined) refuseCompressed(path)

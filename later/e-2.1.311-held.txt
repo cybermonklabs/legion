@@ -1,0 +1,8 @@
+handled-1|claude||2.1.311||handled/effect-before-record handled/record-before-answer handled/before-effect|
+handled-2|claude||2.1.311||handled/message-kinds handled/side-question handled/nats-restore|
+handled-3|claude||2.1.311||handled/answer-not-taken handled/answer-not-taken-by-bridge handled/terminal-retained-handle|
+outage-1|claude||2.1.311||outage/before-admission outage/after-exposure outage/records-silent|
+outage-2|claude||2.1.311||outage/line-stops-nothing outage/line-stops-nothing-by-bridge|
+lost-record-1|claude||2.1.311||lost-record/quoted-native-line|
+stop-1|claude||2.1.311||stop/stop-not-known-retry|
+read-failure|claude||2.1.311||conformance/read-failure|

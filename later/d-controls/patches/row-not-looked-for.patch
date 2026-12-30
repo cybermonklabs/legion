@@ -1,0 +1,24 @@
+diff --git a/packages/claude-envoy/src/host-file-records.ts b/packages/claude-envoy/src/host-file-records.ts
+--- a/packages/claude-envoy/src/host-file-records.ts
++++ b/packages/claude-envoy/src/host-file-records.ts
+@@ -199,6 +199,8 @@
+   readonly pending: readonly string[]
+   readonly batch: PreparedRecordBatch
+ }
++
++const lookedFor = new Set<string>()
+ 
+ export function createHostFileRecords(options: HostFileRecordsOptions): HostFileRecords {
+   const binding = { ...options.binding }
+@@ -552,6 +554,11 @@
+     if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
+       return unavailable(new Error("Row lookup belongs to another binding"))
+     try {
++      const look = JSON.stringify(identity)
++      if (!lookedFor.has(look)) {
++        lookedFor.add(look)
++        return { kind: "absent" }
++      }
+       return await options.findRow(address, identity, asOf)
+     } catch (error) {
+       return unavailable(error)

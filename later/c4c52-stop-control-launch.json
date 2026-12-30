@@ -1,0 +1,11 @@
+{
+  "product": "4c52249713cc42f7b4675ac6a397fbeb20d3c684",
+  "driver": "72db99c95b0987e366adbec7e2344e99dfa65d43",
+  "tested": "542e055de1b7d1401564df01389208b159df117c",
+  "workflow": "414663a51511b9177a08d319c1f11d4a37f0ef8c",
+  "run": 52583753645,
+  "matrix": "c4c52-fixed-stop-file-steer.txt",
+  "status": "queued; no behavior outcome yet",
+  "fixtureSHA256": "0e132c3aa9f8b90b9a3ce88f8248d0587df8217be6c191682c7fe765383e717f",
+  "scope": "file/steer only; both histories and Stop/no-Stop"
+}

@@ -1,0 +1,3 @@
+new-thread-role|codex||||handled/new-thread-role-held handled/new-thread-role-absent|
+claude-main-stop|claude||2.1.311||stop/main-early stop/main-late|
+claude-main-stop-reference|claude|a8c6bf7fad6212c0382308ab2999b213a7b88ae2|2.1.311|HOST_RECORDS_CLAUDE_MAIN_STOP_REFERENCE=1|stop/main-early stop/main-late|

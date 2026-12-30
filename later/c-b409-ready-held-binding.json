@@ -1,0 +1,17 @@
+{
+  "runtimeProduct": "b40986ef56c578e16e561fb891a7f379b04260d6",
+  "driver": "8e51eaae08caf69ef70ae0ec566790a68c1e0ba6",
+  "heldProduct": "39c0f76387177241a6ab9036b125da01443b6593",
+  "listener": "3395b1b26c085c67632a6a25f1aecc40fc9f1497",
+  "sourceReview": "ReadCFinalRunList; all run, no carries; original narrow20 omitted",
+  "queuedCardStopPlacement": "dispatch://INFRA-8612/comment/b055b155-f51f-4641-8ab7-3e5125eeb899",
+  "remainingCorrections": "file c-repeat note cuts, SQL silence start/no mail, child warning/minute notice run separately when ready",
+  "matrix": "c-b409-ready-held.txt",
+  "matrixSHA256": "85cf8a8fb942aa43d36abab71fa626331ee31880d183178b4964c428f135bd6e",
+  "jobs": 17,
+  "schedules": 31,
+  "status": "queued from Envoy; no host outcome yet",
+  "tested": "e2efe8e4c66b9e4aacaf974866f1795c52eb88c4",
+  "workflow": "959d8c07c2fabdc6c6f1e4749ce9f0f948795c3d",
+  "run": "52618628099"
+}

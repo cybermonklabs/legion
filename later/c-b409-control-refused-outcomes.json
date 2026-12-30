@@ -1,0 +1,46 @@
+{
+  "reports": [
+    {
+      "file": "tester-refused-file-steer/evidence/stop-own-picture-stop/report.json",
+      "head": "02cea09770d02f256e6109676dac40c9ba3c1ade",
+      "verdict": "fail",
+      "complete": true,
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "own-picture-stop",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: Pi Stop must suppress its own returned picture card durably (steer): the Stop's withdrawn list omits the never-submitted message: expected withdrawn; while the picture is held: no durable Stop outcome: the record says null (null), Dispatch says untold, expected withdrawn; after the picture loads: no durable Stop outcome: the record says conversation (confirmed), Dispatch says untold, expected withdrawn; after the picture loads: the returned card escaped: 1 rows, 1 model requests, 1 effects; after the restart and the replay: no durable Stop outcome: the record says conversation (confirmed), Dispatch says untold, expected withdrawn; after the restart and the replay: the returned card escaped: 1 rows, 2 model requests, 1 effects\n    at conclude (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-own-picture-stop.ts:1020:12)\n    at piOwnPictureStop (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-own-picture-stop.ts:1089:3)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)"
+        }
+      ]
+    },
+    {
+      "file": "tester-refused-sql-aside/evidence/stop-own-picture-stop/report.json",
+      "head": "02cea09770d02f256e6109676dac40c9ba3c1ade",
+      "verdict": "fail",
+      "complete": true,
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "own-picture-stop",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: Pi Stop must suppress its own returned picture card durably (aside): the Stop's withdrawn list omits the never-submitted message: expected withdrawn; while the picture is held: no durable Stop outcome: the record says null (null), Dispatch says untold, expected withdrawn; after the picture loads: no durable Stop outcome: the record says conversation (confirmed), Dispatch says untold, expected withdrawn; after the picture loads: the returned card escaped: 1 rows, 1 model requests, 1 effects; after the restart and the replay: no durable Stop outcome: the record says conversation (confirmed), Dispatch says untold, expected withdrawn; after the restart and the replay: the returned card escaped: 1 rows, 2 model requests, 1 effects\n    at conclude (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-own-picture-stop.ts:1020:12)\n    at piOwnPictureStop (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-own-picture-stop.ts:1089:3)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "commit": "02cea09770d02f256e6109676dac40c9ba3c1ade",
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "commit": "02cea09770d02f256e6109676dac40c9ba3c1ade",
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    }
+  ]
+}

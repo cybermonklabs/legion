@@ -1,0 +1,10 @@
+{
+  "product": "8f5c304362c44c4b17773c30b19cf9a40c3676d9",
+  "driver": "8f2c16b948ca4625c742f71b19f7e234f80b3165",
+  "tested": "7b6a0a786fa08d90817c20d02a8c6495e31ca135",
+  "workflow": "0571fd0344c4caf448fac561c21ee1e5182b2202",
+  "run": 52585722079,
+  "matrix": "d-8f5c-new-fixtures.txt",
+  "status": "queued; no host outcome",
+  "classification": "fixture qualification on unfrozen candidate; no finalD verdict"
+}

@@ -1,0 +1,43 @@
+{
+  "product": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+  "controlProduct": "08a5e8911ce826f89cd210f707768a08ace357b4",
+  "sourceRawQualification": "ReadResume15Raw: native process retained but SOURCE plugin replaced and SessionStart repeated; loaded-new is reload observation only",
+  "rows": [
+    {
+      "arm": "d69d9",
+      "run": "52606381185",
+      "tested": "b576cfebf4db49179019b7796a649f836b868b88",
+      "selector": "follows/loaded-fork-resume",
+      "runnerQualification": "bundle/selectors/types + deliberate TS2322 control pass",
+      "logOutcome": "failed before resume: standby tool prevented fork unfollow B",
+      "causalControlCredit": false
+    },
+    {
+      "arm": "d69d9",
+      "run": "52606381185",
+      "tested": "b576cfebf4db49179019b7796a649f836b868b88",
+      "selector": "follows/loaded-new-resume",
+      "runnerQualification": "bundle/selectors/types + deliberate TS2322 control pass",
+      "logOutcome": "pass",
+      "causalControlCredit": false
+    },
+    {
+      "arm": "d08a5",
+      "run": "52606598585",
+      "tested": "6d3fa1b855b3a06aa10a6095db76f9c25c33414e",
+      "selector": "follows/loaded-fork-resume",
+      "runnerQualification": "bundle/selectors/types + deliberate TS2322 control pass",
+      "logOutcome": "failed before resume: standby tool prevented fork unfollow B",
+      "causalControlCredit": false
+    },
+    {
+      "arm": "d08a5",
+      "run": "52606598585",
+      "tested": "6d3fa1b855b3a06aa10a6095db76f9c25c33414e",
+      "selector": "follows/loaded-new-resume",
+      "runnerQualification": "bundle/selectors/types + deliberate TS2322 control pass",
+      "logOutcome": "pass",
+      "causalControlCredit": false
+    }
+  ]
+}

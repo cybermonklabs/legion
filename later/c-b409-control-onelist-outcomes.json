@@ -1,0 +1,46 @@
+{
+  "reports": [
+    {
+      "file": "tester-onelist-file/evidence/follows-two-sessions/report.json",
+      "head": "6f8bce62099231f23584415e6731397eb3c417d7",
+      "verdict": "fail",
+      "complete": true,
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "two-sessions",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: Session 01a2c3ee-6ca7-74b7-93e4-238caeaf006f answered that it handled the event and shows it 0 times after the switch to it\n\n0 !== 1\n\n    at assertHandledOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-two-sessions.ts:46:10)\n    at async piTwoSessions (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-two-sessions.ts:152:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)"
+        }
+      ]
+    },
+    {
+      "file": "tester-onelist-sql/evidence/follows-two-sessions/report.json",
+      "head": "6f8bce62099231f23584415e6731397eb3c417d7",
+      "verdict": "fail",
+      "complete": true,
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "two-sessions",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: Session 01a2c3ec-203f-73ec-848c-75fafc3f3228 answered that it handled the event and shows it 0 times after the switch to it\n\n0 !== 1\n\n    at assertHandledOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-two-sessions.ts:46:10)\n    at async piTwoSessions (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-two-sessions.ts:152:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "commit": "6f8bce62099231f23584415e6731397eb3c417d7",
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "commit": "6f8bce62099231f23584415e6731397eb3c417d7",
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    }
+  ]
+}

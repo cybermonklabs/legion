@@ -1,0 +1,79 @@
+{
+  "scriptSHA256": "1ff44817bbdc9cd8534da22d77dc087a48283d5f26fb47fb15fbf15958a386f7",
+  "standardTool": "Ubuntu age pinned package; exact roundtrip",
+  "results": [
+    {
+      "case": "complete-final",
+      "exit": 0,
+      "tarExit": 0,
+      "rawRetainedAndDecrypted": true,
+      "requiredComplete": true,
+      "issues": []
+    },
+    {
+      "case": "tar-exit-one",
+      "exit": 1,
+      "tarExit": 1,
+      "rawRetainedAndDecrypted": true,
+      "requiredComplete": true,
+      "issues": []
+    },
+    {
+      "case": "controller-main-disagree",
+      "exit": 1,
+      "tarExit": 0,
+      "rawRetainedAndDecrypted": true,
+      "requiredComplete": false,
+      "issues": [
+        "controller-failed-or-incomplete",
+        "controller-main-disagreement"
+      ]
+    },
+    {
+      "case": "controller-failed",
+      "exit": 1,
+      "tarExit": 0,
+      "rawRetainedAndDecrypted": true,
+      "requiredComplete": false,
+      "issues": [
+        "controller-failed-or-incomplete"
+      ]
+    },
+    {
+      "case": "empty-witness-final",
+      "exit": 1,
+      "tarExit": 0,
+      "ageExit": 0,
+      "ciphertextPresent": true,
+      "requiredComplete": false,
+      "syntheticSecretAbsentPublic": true,
+      "issues": [
+        "controller-main-disagreement",
+        "main-boundary",
+        "run/main.json"
+      ]
+    },
+    {
+      "case": "fatal-tar-final",
+      "exit": 1,
+      "tarExit": 2,
+      "ageExit": 0,
+      "ciphertextPresent": false,
+      "requiredComplete": true,
+      "syntheticSecretAbsentPublic": true,
+      "issues": []
+    },
+    {
+      "case": "failed-age-final",
+      "exit": 1,
+      "tarExit": 0,
+      "ageExit": 42,
+      "ciphertextPresent": false,
+      "requiredComplete": true,
+      "syntheticSecretAbsentPublic": true,
+      "issues": []
+    }
+  ],
+  "note": "Synthetic real collector I/O and standard-age integration. tar1 deterministically injected by wrapper around actual GNU tar; no product/host/container behavior proven.",
+  "syntheticSecretAbsentPublic": true
+}

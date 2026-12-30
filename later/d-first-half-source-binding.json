@@ -1,0 +1,19 @@
+{
+  "testedCommit": "af6dbb6ff97c208f53bac557a52de7106fc41d63",
+  "product": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "driver": "a97a1d9a21e47f818397dd29cd4cae82d9651ff8",
+  "singleParent": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "productPackageDelta": [],
+  "hostRecordsFixtureDelta": [],
+  "otherDriverDelta": [
+    "D\tscripts/e2e/docs/lib/pi-old-pod-fence.md",
+    "D\tscripts/e2e/lib/codex-container.Dockerfile",
+    "D\tscripts/e2e/lib/codex-new-pod.sh",
+    "D\tscripts/e2e/lib/main-claude-compatibility.sh",
+    "D\tscripts/e2e/lib/pi-old-pod-fence.Dockerfile",
+    "D\tscripts/e2e/lib/pi-old-pod-fence.sh",
+    "D\tscripts/e2e/lib/pi-old-pod-wire.py"
+  ],
+  "explanation": "sched.sh copies only host-records paths; standalone container/compatibility/old-pod auxiliary files are not used by these four local Claude upgrade first halves",
+  "verifiedBy": "immutable git rev-list and git diff"
+}

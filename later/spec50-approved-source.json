@@ -1,0 +1,13 @@
+{
+  "spec": "dispatch://INFRA-8612/spec@v50",
+  "approval": "dispatch://INFRA-8612/comment/75bdfc95-e264-4c41-bf08-d14dd10d11be",
+  "inForce": "dispatch://INFRA-8612/comment/0d29a36b-a1a3-45dc-a8d1-f58f0a69e99b",
+  "verificationVersion": 42,
+  "probeAmendments": [
+    "After native resume and before first human prompt: source direct+B must wait then show source once, not left fork",
+    "After new and resume, with no role: source direct sent before prompt shows source once, not left new thread",
+    "After duplicate repair: held role moves on resume, unread left-thread mail follows once"
+  ],
+  "runtimePass": false,
+  "priorUnpushedProbeDriversObsolete": true
+}

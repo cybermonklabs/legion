@@ -1,0 +1,97 @@
+{
+  "provisionalMain": "5065a848bcca89844a6a43d0d1035ebd0b43d86a",
+  "finalHeadRebindStillRequired": true,
+  "staticChecks": [
+    {
+      "generator": "c-matrices.py",
+      "mutableRefRejected": true,
+      "staticGeneration": [
+        "c-file-plain.txt 27 machines 48 schedules",
+        "c-file-held.txt 9 machines 16 schedules",
+        "c-sql-plain.txt 33 machines 55 schedules",
+        "c-sql-held.txt 8 machines 15 schedules"
+      ]
+    },
+    {
+      "generator": "d-matrices.py",
+      "mutableRefRejected": true,
+      "staticGeneration": [
+        "/legion/scratch/tmp/tester/later/d-plain.txt 31 machines 60 schedules",
+        "/legion/scratch/tmp/tester/later/d-held.txt 19 machines 35 schedules"
+      ]
+    },
+    {
+      "generator": "e-matrices.py",
+      "mutableRefRejected": true,
+      "staticGeneration": [
+        "e-2.1.311-plain.txt 31 machines 55 schedules",
+        "e-2.1.311-held.txt 8 machines 17 schedules",
+        "e-2.1.358-plain.txt 32 machines 58 schedules",
+        "e-2.1.358-held.txt 8 machines 17 schedules"
+      ]
+    }
+  ],
+  "expiryRows": [
+    {
+      "file": "c-file-plain.txt",
+      "row": [
+        "expiry",
+        "pi",
+        "",
+        "",
+        "HOST_RECORDS_PI_STORAGE=file",
+        "expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses",
+        "5065a848bcca89844a6a43d0d1035ebd0b43d86a"
+      ]
+    },
+    {
+      "file": "c-sql-plain.txt",
+      "row": [
+        "expiry",
+        "pi",
+        "",
+        "",
+        "HOST_RECORDS_PI_STORAGE=sql",
+        "expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses",
+        "5065a848bcca89844a6a43d0d1035ebd0b43d86a"
+      ]
+    },
+    {
+      "file": "d-plain.txt",
+      "row": [
+        "expiry",
+        "codex",
+        "",
+        "",
+        "",
+        "expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses",
+        "5065a848bcca89844a6a43d0d1035ebd0b43d86a"
+      ]
+    },
+    {
+      "file": "e-2.1.311-plain.txt",
+      "row": [
+        "expiry",
+        "claude",
+        "",
+        "2.1.311",
+        "",
+        "expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses",
+        "5065a848bcca89844a6a43d0d1035ebd0b43d86a"
+      ]
+    },
+    {
+      "file": "e-2.1.358-plain.txt",
+      "row": [
+        "expiry",
+        "claude",
+        "",
+        "2.1.358",
+        "",
+        "expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses",
+        "5065a848bcca89844a6a43d0d1035ebd0b43d86a"
+      ]
+    }
+  ],
+  "hostStarted": false
+}

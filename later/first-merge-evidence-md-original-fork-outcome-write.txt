@@ -1,0 +1,12 @@
+Applied 1 ops (version 22) (not subscribed to INFRA-8612; envoy_subscribe notifications.dispatch.issue.INFRA.INFRA-8612.> for every event on it)
+## Original Codex fork row: candidate pass and exact-parent failure
+
+The unchanged `follows/fork-topics` row passed on [candidate run 52612668334](https://github.com/cybermonklabs/legion/actions/runs/52612668334), tested `cf657e6d43a0638639518096e25a31c49f7bfd42` on held product `530161d1a21b7d3dd96f1ab02143d0cb4fc32f4d` (plain repair `69d9ef35`). Its [exact-parent run 52613023634](https://github.com/cybermonklabs/legion/actions/runs/52613023634) failed at the first `/resume SOURCE`, tested `81a7b9dcc1f2bf38bac4a021472ddbc255b17665` on held product `223cc27090e634a21bedec26fb72f0a5375c889b` (plain `08a5e891`). Both held products use the same boundary proof patch. The parent reached the switch: its new prompt is in SOURCE's rollout and model request, but its session record still names the fork and SOURCE's registry stayed 404 for 90 seconds. That is a product failure at the measured switch, not a setup refusal.
+
+Both first resumes appended exactly ten SOURCE rollout rows, ordinals 79–88, with the human prompt at 82 and no new SessionStart text. The same Codex PID/start survived each first switch: candidate 16444/49275, parent 16828/42251. Candidate proof events came from plugin PID 16551 before and after the switch, and its client instance moved from the fork to SOURCE. Parent plugin PID 16932 wrote no SOURCE record after the switch. Later termination snapshots retain those plugin PIDs with start values 49322 and 42293. Limit: the original row did not read `/proc` plugin start time at the switch itself. The combined evidence supports a retained-thread repair; it is not the new guarded probe's separate PID/start measurement.
+
+The candidate completed the original row: source A+B with A ended, fork inheriting only B, resume SOURCE, resume fork, kill/restart, `/new` with an empty list, follow C, resume the fork with B, and return to the new session wi
+
+the read-back shows at most 2000 characters; 2462 characters of 6 blocks are not shown here, and the document holds them
+Document token: sha256:4a611ace933d1e0741740866c4ff70fc1d59e6afc4feebaac127027c79af7ced
+Recipients: session:01a29e94-4417-7c19-9417-f97c8f6f9bd6 (subscribed); session:01a2b604-a276-760c-af99-2a1b00c8400f (subscribed).

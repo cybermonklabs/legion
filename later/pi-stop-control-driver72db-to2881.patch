@@ -1,0 +1,50 @@
+diff --git a/scripts/e2e/lib/host-records-pi-own-picture-stop.ts b/scripts/e2e/lib/host-records-pi-own-picture-stop.ts
+index ae9cdcf0f2a..382c5e41e75 100644
+--- a/scripts/e2e/lib/host-records-pi-own-picture-stop.ts
++++ b/scripts/e2e/lib/host-records-pi-own-picture-stop.ts
+@@ -902,10 +902,6 @@ async function proveTheCounter({ scenarios, host, dir, mode }: Run): Promise<Jso
+   return { id, mode: sent.mode, rows: rows.length, ran };
+ }
+ 
+-/**
+- * A new attempt of the stopped message, in the same mode, must show once and run once, so the Stop held back the attempt alone.
+- * Where the agent already has the message, such a Retry is a repeat of it and shows nothing, so none is sent.
+- */
+ async function retryOnce(
+   run: Run,
+   kept: readonly Kept[],
+@@ -920,18 +916,31 @@ async function retryOnce(
+   const [row] = await scenarios.shown(host, words);
+   await relay.done(delivery);
+   await ifInTime(
+-    until("the effect of the Retry", () => (door.ran(mark) > 0 ? true : undefined), STEP_MS)
++    until("the agent to read the Retry", () => (door.requests(words).length > 0 ? true : undefined), STEP_MS)
+   );
+   await Bun.sleep(QUIET_MS);
+-  const { rows, ran, thread } = await snapshot(run, "retry-after-replay", kept);
++  if (run.history === "never-submitted")
++    await ifInTime(
++      until("the effect of the never-taken Retry", () => (door.ran(mark) > 0 ? true : undefined), STEP_MS)
++    );
++  const { rows, requests, ran, thread } = await snapshot(run, "retry-after-replay", kept);
+   const stored = storedAttempt(thread, attempt)?.delivery;
+   premise(stored === mode, `The Retry is a ${stored} in Dispatch, not a ${mode}`);
+   if (rows.length !== 1) faults.push(`after the Retry: ${rows.length} rows show it instead of one`);
+-  if (ran !== 1) faults.push(`after the Retry: its counted effect ran ${ran} times instead of once`);
++  const wasTaken = run.history === "submitted";
++  if (row?.card !== wasTaken)
++    faults.push(`after the Retry: card is ${row?.card}, expected ${wasTaken}`);
++  if (requests.length === 0) faults.push("after the Retry: the agent did not read it");
++  if (!rowText(row!).includes(door.counted(mark)))
++    faults.push("after the Retry: the row lacks the message's counted line");
++  if (wasTaken ? ran > 1 : ran !== 1)
++    faults.push(`after the Retry: its counted effect ran ${ran} times, expected ${wasTaken ? "at most 1" : "1"}`);
+   return {
+     attempt,
+     mode: stored,
+     rows: rows.length,
++    card: row?.card,
++    requests: requests.length,
+     ran,
+     saysItMayBeARepeat: saysItMayBeARepeat(rowText(row!)),
+   };

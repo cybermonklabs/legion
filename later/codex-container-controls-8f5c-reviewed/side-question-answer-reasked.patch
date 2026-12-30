@@ -1,0 +1,33 @@
+diff --git a/packages/claude-envoy/src/claude-record-delivery.ts b/packages/claude-envoy/src/claude-record-delivery.ts
+index d576b5cfb58cab93846cf8ffb400af6f412a3037..f42edec519a234d9f8eb931c535b027217924ffe 100644
+--- a/packages/claude-envoy/src/claude-record-delivery.ts
++++ b/packages/claude-envoy/src/claude-record-delivery.ts
+@@ -916,11 +916,11 @@
+           return { kind: "handled" }
+         }
+         const owed = owedAnswer(view, identity)
+-        if (target !== undefined && owed !== undefined) {
++        if (target !== undefined && target.mode !== "btw" && owed !== undefined) {
+           const work = () => settledWork(sendAgain(target, owed))
+           return { kind: "turn", turn: { kind: "stopped", work } }
+         }
+-        if (target === undefined || passedOver || rendered.rejectedDelivery !== undefined) {
++        if (target === undefined || rendered.rejectedDelivery !== undefined) {
+           return { kind: "card" }
+         }
+         if (target.mode !== "btw" && (await runtime.findRepeat(identity)) !== undefined) {
+diff --git a/packages/envoy-client/src/host/identity.ts b/packages/envoy-client/src/host/identity.ts
+index 51335078a85e44744df58bcd762233c8f7a0a178..4eec5c2d3a9cb06f06ae1d5aceb747a649e77d87 100644
+--- a/packages/envoy-client/src/host/identity.ts
++++ b/packages/envoy-client/src/host/identity.ts
+@@ -228,7 +228,9 @@
+   now: number
+ ): DeliveryDecision<Outcome> {
+   const names = namesOf(identity);
+-  const recorded = names.flatMap(({ text }) => view.completionsByName.get(text) ?? []);
++  const recorded = names
++    .flatMap(({ text }) => view.completionsByName.get(text) ?? [])
++    .filter(({ outcome }) => outcome.kind !== "answered-side-question");
+   const repeated = (at: number): ProjectedCompletion | undefined => {
+     const same = recorded.filter((completion) => repeats(heldOf(completion), identity, at));
+     return (

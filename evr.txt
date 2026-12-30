@@ -1,0 +1,12 @@
+LIST launcher-rollout {"session":0,"typed":6,"writtenInTheOldPodAfterTheTake":2,"savedFromTheOldPod":0,"saved":[1,1,1],"afterOneMoreStart":[1,1,1,1],"rowsOfTheReplacementThatAreGone":0}
+LIST launcher-rollout {"session":1,"typed":6,"writtenInTheOldPodAfterTheTake":2,"savedFromTheOldPod":0,"saved":[1,1,1],"afterOneMoreStart":[1,1,1,1],"rowsOfTheReplacementThatAreGone":0}
+LIST launcher-rollout {"session":2,"typed":5,"writtenInTheOldPodAfterTheTake":1,"savedFromTheOldPod":0,"saved":[1,1,1],"afterOneMoreStart":[1,1,1,1],"rowsOfTheReplacementThatAreGone":0}
+PASS claude/pod/lost-record/launcher-rollout
+launcher-rollout passed
+LIST launcher-return {"name":"this-build","kept":[],"saved":[1]}
+LIST launcher-return {"name":"released","kept":[1],"saved":[1,1]}
+LIST launcher-return {"name":"this-build-again","kept":[1,1],"saved":[1,1,1]}
+PASS claude/pod/lost-record/launcher-return
+launcher-return passed
+null
+null

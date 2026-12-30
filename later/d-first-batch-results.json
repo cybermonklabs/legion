@@ -1,0 +1,57 @@
+{
+  "candidate": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "heldProduct": "24c5687e854abfcb4efca613e56efff6f5ac2b44",
+  "driver": "a97a1d9a21e47f818397dd29cd4cae82d9651ff8",
+  "runs": {
+    "firstHeld": {
+      "runId": 52554834647,
+      "branch": "scratch/INFRA-8612-tester-d-efafa944-first-held",
+      "passed": [
+        "handled/code-mode-escape",
+        "handled/code-mode-first-output",
+        "handled/code-mode-turn-end",
+        "handled/dropped-hook (codeMode=0, escape, natural=true [control])",
+        "handled/dropped-hook (codeMode=0, escape, natural=false)",
+        "handled/dropped-hook (codeMode=0, kill, natural=false)",
+        "handled/dropped-hook (codeMode=1, escape, natural=true [control])",
+        "handled/dropped-hook (codeMode=1, escape, natural=false)",
+        "handled/dropped-hook (codeMode=1, kill, natural=false)",
+        "handled/effect-before-record",
+        "handled/record-before-answer",
+        "handled/queued-before-next"
+      ],
+      "failed": [
+        {
+          "schedule": "follows/fork-topics",
+          "classification": "driver_bug",
+          "cause": "[INFERENCE] RegistrationGate rewrote envoy.url to 127.0.0.1:<random_port>, outside the listener's configured DPoP proof origins. The host timed out before registration; no captured HTTP401 establishes this cause at runtime."
+        },
+        {
+          "schedule": "follows/fork-topics-save-before-register",
+          "classification": "driver_bug",
+          "cause": "[INFERENCE] Same RegistrationGate DPoP proof-origin mismatch; no HTTP401 was captured."
+        }
+      ]
+    },
+    "firstPlain": {
+      "runId": 52555467327,
+      "branch": "scratch/INFRA-8612-tester-d-efafa944-first-plain",
+      "passed": [
+        "handled/cut-off-turn",
+        "handled/source-collisions",
+        "handled/pod-new-thread-interrupted",
+        "handled/new-thread-interrupted",
+        "handled/pod-turn-interrupted",
+        "handled/turn-interrupted"
+      ],
+      "failed": [
+        {
+          "schedule": "follows/fork-topics-new-process",
+          "classification": "driver_bug",
+          "cause": "ownFollows in host-records-codex-fork-topics.ts handled only replace/follow/unfollow and threw on follow-change operation='change' (added/removed)"
+        }
+      ]
+    }
+  },
+  "note": "efafa944 is superseded for Codex by the reviewer's 5 findings and architect decision 67c06297; none of these Codex runs carry to the repaired D head. Both fixture bugs are repaired in host-records-stack.sh (ENVOY_PROOF_ORIGINS) and host-records-codex-fork-topics.ts."
+}

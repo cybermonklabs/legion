@@ -1,0 +1,11 @@
+{
+  "product": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+  "driver": "8a05b71cd2ce70bc3594d8ab8fbb0eff0d5132bf",
+  "tested": "fdc3ef00a4bb4ff825411e92bfc85f05ad972ce0",
+  "workflow": "18431b852fc4f705ed7712d925957a65fbc4a931",
+  "productPackagesIdentical": true,
+  "focusedFixturesIdentical": true,
+  "run": null,
+  "qualification": "pending runner bundle/selectors/exit0 tsc + TS2322 control",
+  "credit": "none before real run and raw loaded-source qualification"
+}

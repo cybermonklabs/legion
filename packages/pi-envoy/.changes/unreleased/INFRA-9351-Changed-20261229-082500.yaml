@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  While the secrets broker gives no token, the session asks it again at least once a minute. Before, the
-  wait doubled up to 5 minutes, so a session could stay off the hub for minutes after the broker was back.
-time: 2026-12-29T08:25:00Z
-custom:
-  Issue: INFRA-9351

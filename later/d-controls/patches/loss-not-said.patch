@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/consumer-delivery.ts b/packages/envoy-client/src/consumer-delivery.ts
+--- a/packages/envoy-client/src/consumer-delivery.ts
++++ b/packages/envoy-client/src/consumer-delivery.ts
+@@ -838,7 +838,7 @@
+ };
+ 
+ function gapNoticeFields(notice: ConsumerGapNotice): Readonly<Record<string, string>> {
+-  return { notice: GAP_NOTICE_NAMES[notice.kind], detail: notice.message };
++  return notice.message === "" ? {} : { notice: "the connection is back" };
+ }
+ 
+ export function gapNoticeText(notice: ConsumerGapNotice): string {

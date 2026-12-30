@@ -1,0 +1,11 @@
+diff --git a/packages/envoy-client/src/host/records-outage.ts b/packages/envoy-client/src/host/records-outage.ts
+--- a/packages/envoy-client/src/host/records-outage.ts
++++ b/packages/envoy-client/src/host/records-outage.ts
+@@ -47,7 +47,6 @@
+     began ??= at;
+     if (isTold || heldSince === undefined || stopping()) return;
+     if (at - Math.max(began, heldSince) <= TOLD_AFTER_MS) return;
+-    isTold = true;
+     show(outageText(answer, place));
+   };
+   return {

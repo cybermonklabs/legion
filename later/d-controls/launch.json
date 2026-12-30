@@ -1,0 +1,1089 @@
+{
+  "product": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+  "driver": "9778186e29da117dd4eb7c1a499d43fdbf0ed48c",
+  "workflow": "b06a7daea37aaf16bc5b257a21badc531d7a6008",
+  "branch": "scratch/INFRA-8612-tester-d-final-controls",
+  "controls": [
+    {
+      "row": 1,
+      "label": "codex-first-refusal",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "answer-waits",
+      "base": "0",
+      "combination": "notice-at-the-first-refusal",
+      "expected_failure": [
+        "told of the waiting answer after"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-01.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-01.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/notice-at-the-first-refusal.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-01.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/notice-at-the-first-refusal.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "9a2273d0dd5ac06ed97596c5650131dfddfa438f",
+      "branch": "scratch/INFRA-8612-tester-d-control-01"
+    },
+    {
+      "row": 2,
+      "label": "codex-later-attempts-by-id",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "later-attempts",
+      "base": "0",
+      "combination": "retry-by-message-id",
+      "expected_failure": [
+        "2 rows for HOST-RECORDS-retry-under-its-own-key"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-02.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-02.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/retry-by-message-id.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-02.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/retry-by-message-id.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "a9f467b1321e401bf295646a8d586e165f8255ac",
+      "branch": "scratch/INFRA-8612-tester-d-control-02"
+    },
+    {
+      "row": 3,
+      "label": "codex-new-session-one-list",
+      "host": "codex",
+      "case": "follows",
+      "scenario": "new-session",
+      "base": "0",
+      "combination": "one-list-for-all-sessions",
+      "expected_failure": [
+        "rows for HOST-RECORDS-one-event-to-two-sessions"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-03.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-03.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/one-list-for-all-sessions.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-03.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/one-list-for-all-sessions.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "c644a6091dc766c70d5b99892cf139f303bdf830",
+      "branch": "scratch/INFRA-8612-tester-d-control-03"
+    },
+    {
+      "row": 4,
+      "label": "codex-record-before-notice",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "answer-not-taken",
+      "base": "0",
+      "combination": "codex-host-records-proof+record-before-notice",
+      "expected_failure": [
+        "whose message is recorded"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-04.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-04.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-04.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-04.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/record-before-notice.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-04.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/record-before-notice.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "41bd962bd470693bb53050638da80224403e18c0",
+      "branch": "scratch/INFRA-8612-tester-d-control-04"
+    },
+    {
+      "row": 5,
+      "label": "codex-records-told-again",
+      "host": "codex",
+      "case": "outage",
+      "scenario": "records-damaged",
+      "base": "0",
+      "combination": "records-told-again",
+      "expected_failure": [
+        "not told exactly once"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-05.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-05.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/records-told-again.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-05.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/records-told-again.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "1343a9669b68cb2322e9d02b550b9f70676a603e",
+      "branch": "scratch/INFRA-8612-tester-d-control-05"
+    },
+    {
+      "row": 6,
+      "label": "codex-records-told-at-once",
+      "host": "codex",
+      "case": "outage",
+      "scenario": "records-damaged",
+      "base": "0",
+      "combination": "records-told-at-once",
+      "expected_failure": [
+        "The agent was told after"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-06.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-06.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/records-told-at-once.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-06.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/records-told-at-once.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "56287e29b36504dfdaf8a19154d96854144b5c98",
+      "branch": "scratch/INFRA-8612-tester-d-control-06"
+    },
+    {
+      "row": 7,
+      "label": "codex-topic-own-rows-not-read",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "topic-message",
+      "base": "0",
+      "combination": "codex-host-records-proof+own-rows-before-the-start-not-read",
+      "expected_failure": [
+        "A message showed 2 times",
+        "changed the rows of HOST-RECORDS-after-confirmRow"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-07.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-07.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-07.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-07.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/own-rows-before-the-start-not-read.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-07.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/own-rows-before-the-start-not-read.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "58a6172e2e324cc1b1b09b37aaf59870cc6eacd3",
+      "branch": "scratch/INFRA-8612-tester-d-control-07"
+    },
+    {
+      "row": 8,
+      "label": "codex-unseen-post-no-adopt",
+      "host": "codex",
+      "case": "lost-record",
+      "scenario": "unseen-post",
+      "base": "1",
+      "combination": "no-adopted-follows",
+      "expected_failure": [
+        "rows for HOST-RECORDS-never-shown"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-08.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-08.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/no-adopted-follows.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-08.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/no-adopted-follows.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "1a8249f4909ee5137532382f8785933f6e1dac97",
+      "branch": "scratch/INFRA-8612-tester-d-control-08"
+    },
+    {
+      "row": 9,
+      "label": "codex-sign-in-untold",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "answer-waits",
+      "base": "0",
+      "combination": "sign-in-untold",
+      "expected_failure": [
+        "not told of the waiting answer as often"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-09.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-09.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/sign-in-untold.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-09.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/sign-in-untold.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "a281e3b4082194591b33ec6ff13cbd0b1beafa03",
+      "branch": "scratch/INFRA-8612-tester-d-control-09"
+    },
+    {
+      "row": 10,
+      "label": "codex-kill-rows-not-read",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "kill-at-the-row",
+      "base": "0",
+      "combination": "own-rows-before-the-start-not-read",
+      "expected_failure": [
+        "showed again",
+        "A message showed 2 times"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-10.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-10.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/own-rows-before-the-start-not-read.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-10.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/own-rows-before-the-start-not-read.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "cfb8557021ed20db10f3b2f5a7e6fd86fef8df59",
+      "branch": "scratch/INFRA-8612-tester-d-control-10"
+    },
+    {
+      "row": 11,
+      "label": "codex-answer-first",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "after-answer",
+      "base": "0",
+      "combination": "answer-before-record",
+      "expected_failure": [
+        "answered before the completion was in the file"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-11.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-11.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/answer-before-record.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-11.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/answer-before-record.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "47306d990b70279c7743fa42ad485f7ee202b34d",
+      "branch": "scratch/INFRA-8612-tester-d-control-11"
+    },
+    {
+      "row": 12,
+      "label": "control-thread-is-the-session",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-restart-and-kills",
+      "base": "0",
+      "combination": "codex-host-records-proof+thread-is-the-session",
+      "expected_failure": [
+        "Codex plugin registration for"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-12.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-12.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-12.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-12.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/thread-is-the-session.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-12.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/thread-is-the-session.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "1f4af3c8941f76ebe534aba6f927700a0fec40b0",
+      "branch": "scratch/INFRA-8612-tester-d-control-12"
+    },
+    {
+      "row": 13,
+      "label": "control-current-thread-only",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-restart-and-kills",
+      "base": "0",
+      "combination": "codex-host-records-proof+current-thread-only",
+      "expected_failure": [
+        "showed again in a new thread after a kill between its line and its record"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-13.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-13.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-13.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-13.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/current-thread-only.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-13.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/current-thread-only.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "db242b7106b3d6fd8fdeb67f2259f592ecee677e",
+      "branch": "scratch/INFRA-8612-tester-d-control-13"
+    },
+    {
+      "row": 14,
+      "label": "control-own-rows-not-read",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-restart-and-kills",
+      "base": "0",
+      "combination": "codex-host-records-proof+own-rows-before-the-start-not-read",
+      "expected_failure": [
+        "changed the rows of HOST-RECORDS-after-confirmRow",
+        "A message showed 2 times, expected 1: HOST-RECORDS-after-confirmRow"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-14.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-14.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-14.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/codex-host-records-proof.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-14.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/own-rows-before-the-start-not-read.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-14.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/own-rows-before-the-start-not-read.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "92ab73242290a5bc462d797c257a06de24d6f767",
+      "branch": "scratch/INFRA-8612-tester-d-control-14"
+    },
+    {
+      "row": 15,
+      "label": "control-new-thread-is-a-new-session",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-new-thread",
+      "base": "0",
+      "combination": "new-thread-is-a-new-session",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-waiting-at-the-new-thread"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-15.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-15.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/new-thread-is-a-new-session.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-15.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/new-thread-is-a-new-session.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "d6961cc6ae8dba18209bc89f5f62e91aa2019a83",
+      "branch": "scratch/INFRA-8612-tester-d-control-15"
+    },
+    {
+      "row": 16,
+      "label": "control-older-thread-keeps-the-mail",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-new-thread",
+      "base": "0",
+      "combination": "older-thread-keeps-the-mail",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-waiting-at-the-new-thread"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-16.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-16.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/older-thread-keeps-the-mail.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-16.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/older-thread-keeps-the-mail.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "995903306d7cc2a2ac7d1e33da9bf93e29319700",
+      "branch": "scratch/INFRA-8612-tester-d-control-16"
+    },
+    {
+      "row": 17,
+      "label": "control-unload-is-not-seen",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-thread-unloaded",
+      "base": "0",
+      "combination": "unload-is-not-seen",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-waiting-at-the-new-thread"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-17.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-17.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/unload-is-not-seen.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-17.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/unload-is-not-seen.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "note": "Rechecked after unused-symbol cleanup with the same removed behavior.",
+      "commit": "a7deb7425def7a56940c76ba4be5d796253fe3e9",
+      "branch": "scratch/INFRA-8612-tester-d-control-17"
+    },
+    {
+      "row": 18,
+      "label": "control-stops-at-a-deleted-thread",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-thread-deleted",
+      "base": "0",
+      "combination": "stops-at-a-deleted-thread",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-after-the-delete"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-18.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-18.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/stops-at-a-deleted-thread.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-18.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/stops-at-a-deleted-thread.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "note": "Rechecked after unused-symbol cleanup with the same removed behavior.",
+      "commit": "dc89416a55cf207255c89e48749deadb71d5473d",
+      "branch": "scratch/INFRA-8612-tester-d-control-18"
+    },
+    {
+      "row": 19,
+      "label": "control-archived-is-deleted",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-thread-archived",
+      "base": "0",
+      "combination": "archived-is-deleted",
+      "expected_failure": [
+        "showed again though an archived thread shows it"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-19.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-19.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/archived-is-deleted.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-19.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/archived-is-deleted.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "19b2f382cfd93d380822163846c5025ca2729327",
+      "branch": "scratch/INFRA-8612-tester-d-control-19"
+    },
+    {
+      "row": 20,
+      "label": "control-unreadable-is-deleted",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-thread-unreadable",
+      "base": "0",
+      "combination": "unreadable-is-deleted",
+      "expected_failure": [
+        "while the records gave no answer"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-20.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-20.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/unreadable-is-deleted.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-20.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/unreadable-is-deleted.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "e4e28e3d940b4f4fe4eaca7b38287c5a4f2b72fd",
+      "branch": "scratch/INFRA-8612-tester-d-control-20"
+    },
+    {
+      "row": 21,
+      "label": "control-taken-from-loaded",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-new-thread-queued",
+      "base": "0",
+      "combination": "taken-from-loaded",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-older-threads-queue"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-21.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-21.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/taken-from-loaded.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-21.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/taken-from-loaded.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "700e736e45ba5d35fd51abc87ccb0131892af41d",
+      "branch": "scratch/INFRA-8612-tester-d-control-21"
+    },
+    {
+      "row": 22,
+      "label": "control-interrupted-stays",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-new-thread-interrupted",
+      "base": "0",
+      "combination": "interrupted-stays",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-in-the-interrupted-threads-queue"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-22.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-22.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/interrupted-stays.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-22.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/interrupted-stays.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "e4bd9e22836d7c3472df1c5ad17b5f09a1d8194b",
+      "branch": "scratch/INFRA-8612-tester-d-control-22"
+    },
+    {
+      "row": 23,
+      "label": "control-unloaded-stays",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-thread-unloaded-queued",
+      "base": "0",
+      "combination": "unloaded-stays",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-23.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-23.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/unloaded-stays.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-23.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/unloaded-stays.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "note": "Rechecked after unused-symbol cleanup with the same removed behavior.",
+      "commit": "e41633c73152226221709dbe2ca91f2205fc5dba",
+      "branch": "scratch/INFRA-8612-tester-d-control-23"
+    },
+    {
+      "row": 24,
+      "label": "control-older-end-unmarked",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-thread-unloaded-queued",
+      "base": "0",
+      "combination": "older-end-unmarked",
+      "expected_failure": [
+        "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-24.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-24.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/older-end-unmarked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-24.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/older-end-unmarked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "17e6b00e6f839ba5b910ec4ac26fe9f770f0c14a",
+      "branch": "scratch/INFRA-8612-tester-d-control-24"
+    },
+    {
+      "row": 25,
+      "label": "control-not-asked-own-process",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "pod-thread-unloaded-own-process",
+      "base": "0",
+      "combination": "not-asked",
+      "expected_failure": [
+        "The thread that has the message did not show it once"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-25.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-25.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-25.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "010cefd36cea3a7f9900afef13d315429938751b",
+      "branch": "scratch/INFRA-8612-tester-d-control-25"
+    },
+    {
+      "row": 26,
+      "label": "control-not-asked-outside",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "new-thread-unloaded",
+      "base": "0",
+      "combination": "not-asked",
+      "expected_failure": [
+        "The thread that has the message did not show it once"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-26.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-26.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-26.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "f36fe9bf3a313d1e8ea1a2d6eb01baaa52a886b2",
+      "branch": "scratch/INFRA-8612-tester-d-control-26"
+    },
+    {
+      "row": 27,
+      "label": "control-not-asked-outside-interrupted",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "new-thread-interrupted",
+      "base": "0",
+      "combination": "not-asked",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-interrupted-threads-queue"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-27.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-27.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-27.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "b714c825da97435986b65098b0eb6a453c918254",
+      "branch": "scratch/INFRA-8612-tester-d-control-27"
+    },
+    {
+      "row": 28,
+      "label": "control-not-asked-outside-queued",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "new-thread-unloaded-queued",
+      "base": "0",
+      "combination": "not-asked",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-unloaded-threads-queue"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-28.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-28.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-28.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "d6db1b3fa626ae57c78034145d9acdb67f1740fa",
+      "branch": "scratch/INFRA-8612-tester-d-control-28"
+    },
+    {
+      "row": 29,
+      "label": "control-not-asked-outside-shared",
+      "host": "codex",
+      "case": "handled",
+      "scenario": "new-thread-unloaded-shared",
+      "base": "0",
+      "combination": "not-asked",
+      "expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-older-sessions-queue"
+      ],
+      "steps": [
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-29.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git read-tree dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-29.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached --check /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "command": "GIT_INDEX_FILE=/legion/scratch/tmp/tester/later/d-controls/row-29.index git --git-dir=/legion/repos/github.com/cybermonklabs/legion/.git apply --cached /legion/scratch/tmp/tester/later/d-controls/patches/not-asked.patch",
+          "exit": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "applicable": true,
+      "commit": "a75dd450f0abf847fede5dd6cdc8810b6e6b72f4",
+      "branch": "scratch/INFRA-8612-tester-d-control-29"
+    }
+  ]
+}

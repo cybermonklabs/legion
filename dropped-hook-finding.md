@@ -1,0 +1,11 @@
+## Native Escape loses a taken PostToolUse message while Codex stays alive
+
+Observed on pinned Codex `0.171.0`, old D `dec5ec719e74cee2dbc16d58b82b62f3326f426a` with the test-only store boundary patch (`67f5e318`). [Corrected capture run 52499473387](https://github.com/cybermonklabs/legion/actions/runs/52499473387): dropped-hook case fails; same passive-wrapper/no-Escape control passes. This is not a whole-list rerun.
+
+The real `PostToolUse` hook renamed the waiting batch to taken. The fixture caught its exact original child PID, then stopped it before any message row or queued-input record existed. Passive `tee` captured the actual hook input; the original Bun bundle, arguments, stdout and native 10-second timeout were unchanged. Native Escape produced `turn_aborted` for turn `01a2c156-efa9-7bb0-ab24-b6be4ef08766`. The original hook ended; the real Codex engine and plugin kept their process identities. A later real prompt ran a second tool and completed.
+
+For the following 120,000 ms the message still had zero conversation rows, zero completion records, no `done` reply and no `codex queue` run. The message was taken but not handed again. This is observed bounded non-recovery after a fresh opportunity, not a source-only assertion that it can never recover.
+
+Reproduction: `handled/dropped-hook`, on the proof build. Tool marker `97898005-abc1-486b-9179-18381d7d738d`; later tool marker `2c1c7867-7917-4aca-ac25-f18fbca3be7d`. Driver `5cb8901fb6154e510fca044db9e73744ffa248b6`; product+driver `d7a775a0`; workflow `17adc3e9`. Evidence artifact `tester-drop`, `dropped-hook.jsonl` phases `hook-blocked-after-real-take`, `native-turn-aborted-with-no-message-row`, `original-direct-child-hook-ended`, `drop-confirmed`, `later-real-prompt-ended`, `observed-fate`, and `failure`, plus the actual inbox, records, rollout, queue-run and reply captures.
+
+The first capture, [run 52496628531](https://github.com/cybermonklabs/legion/actions/runs/52496628531), missed the narrow live-hook boundary and correctly refused; it proves no product failure. The corrected second capture reached every causal gate. Its no-Escape control showed the same message once and completed it. The repaired D must pass this case and that control on the real pinned program.

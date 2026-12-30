@@ -1,0 +1,1233 @@
+[
+  {
+    "selector": "upgrade/torn-sent-return-and-back",
+    "observations": [
+      {
+        "stage": "old-release-stopped-and-torn",
+        "at": 1798570059956,
+        "base": "a42a01bc43a6fd2a63a8c226335e6c8e3605a841",
+        "order": "base-D-base-D",
+        "headVisit": 1,
+        "oldGeneration": 1,
+        "oldProcesses": [
+          {
+            "pid": 22607,
+            "state": "S",
+            "parent": 22513,
+            "started": "85168",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "thread": "01a2c320-646f-79b1-826d-24759ae85885",
+        "session": "01a2c320-646f-79b1-826d-24759ae85885",
+        "target": {
+          "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7.json",
+          "digest": "883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7",
+          "message": {
+            "words": "HOST-RECORDS-torn-target-1-f6fd1ba2-c2df-462d-b475-fbd44a31ba8e",
+            "id": "283df064-038e-43b7-9844-779c4513f072",
+            "delivery": {
+              "at": 1798570039916,
+              "session": "01a2c320-646f-79b1-826d-24759ae85885",
+              "data": "{\"event_id\":\"564215452dd33f4bc4c3d9a7dfbe358a\",\"source\":\"dispatch\",\"source_event_id\":\"157deac689ea3431ac8d5baf831951a8\",\"topic\":\"notifications.agent.01a2c320-646f-79b1-826d-24759ae85885\",\"dedupe_key\":\"agent.01a2c320-646f-79b1-826d-24759ae85885.283df064-038e-43b7-9844-779c4513f072:steer\",\"issued_at\":1798570039911,\"payload_summary\":\"HOST-RECORDS-torn-target-1-f6fd1ba2-c2df-462d-b475-fbd44a31ba8e\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"283df064-038e-43b7-9844-779c4513f072\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"body\\\":\\\"HOST-RECORDS-torn-target-1-f6fd1ba2-c2df-462d-b475-fbd44a31ba8e\\\",\\\"target\\\":\\\"session:01a2c320-646f-79b1-826d-24759ae85885\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-12-29T18:47:19.881515Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"trace_id\":\"94f3638994f0b835b0cc080077711e59\",\"expects_reply\":\"optional\"}",
+              "reply": "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.PEZ47QZN4MEIVOQ4XAZEPVSZRU.YABWZZEZCPOLMALHDAGOFFYJAS",
+              "headers": {
+                "Envoy-Stream-Seq": [
+                  "9"
+                ],
+                "Envoy-Stream-Id": [
+                  "ce1311674d14e952ac91546aa6d403c2"
+                ],
+                "Envoy-Delivered": [
+                  "1"
+                ],
+                "Envoy-Stored-At": [
+                  "2026-12-29T18:47:19.914713676Z"
+                ],
+                "Envoy-First-Handling": [
+                  "receipt-v1-b00978b5-fedd-4912-92c1-e7c2afb0e3bb.8799f3d9-fb34-49f3-9827-d03edef28ca1"
+                ],
+                "Envoy-First-Handling-Reply": [
+                  "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.first.PEZ47QZN4MEIVOQ4XAZEPVSZRU"
+                ],
+                "Envoy-Subject": [
+                  "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885"
+                ]
+              }
+            }
+          },
+          "queue": {
+            "pid": 23004,
+            "started": "88190",
+            "at": 1798570039947,
+            "message": "HOST-RECORDS-torn-target-1-f6fd1ba2-c2df-462d-b475-fbd44a31ba8e",
+            "frozen": false
+          },
+          "entry": {
+            "at": 1798570039943,
+            "eventId": "564215452dd33f4bc4c3d9a7dfbe358a",
+            "dispatchMessageId": "283df064-038e-43b7-9844-779c4513f072",
+            "take": {
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "messageId": "283df064-038e-43b7-9844-779c4513f072"
+            }
+          },
+          "index": 0,
+          "before": {
+            "size": 246,
+            "sha256": "f53de635c532fe5136666f720a60b41a563114b8c4a6c06b74a5438fa1184d29",
+            "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU3MDAzOTk0MywiZXZlbnRJZCI6IjU2NDIxNTQ1MmRkMzNmNGJjNGMzZDlhN2RmYmUzNThhIiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiIyODNkZjA2NC0wMzhlLTQzYjctOTg0NC03NzljNDUxM2YwNzIiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NSIsIm1lc3NhZ2VJZCI6IjI4M2RmMDY0LTAzOGUtNDNiNy05ODQ0LTc3OWM0NTEzZjA3MiJ9fV19"
+          },
+          "after": {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7.json",
+            "size": 245,
+            "sha256": "70d8b0ed895cfab29a8c06ecdf74961532048253dd13347a1485d417ba1f5635",
+            "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU3MDAzOTk0MywiZXZlbnRJZCI6IjU2NDIxNTQ1MmRkMzNmNGJjNGMzZDlhN2RmYmUzNThhIiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiIyODNkZjA2NC0wMzhlLTQzYjctOTg0NC03NzljNDUxM2YwNzIiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NSIsIm1lc3NhZ2VJZCI6IjI4M2RmMDY0LTAzOGUtNDNiNy05ODQ0LTc3OWM0NTEzZjA3MiJ9fV0="
+          },
+          "rows": [
+            {
+              "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+              "start": 113710,
+              "end": 114919,
+              "route": "user",
+              "text": "HOST-RECORDS-torn-target-1-f6fd1ba2-c2df-462d-b475-fbd44a31ba8e"
+            }
+          ]
+        },
+        "validSibling": {
+          "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e.json",
+          "size": 246,
+          "sha256": "3f0896088cc8e9fe0f3a88937ff5722c872eeddec413331e1464cbfb8b2a2dff",
+          "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU3MDA0OTkxMywiZXZlbnRJZCI6ImRiNTNkMDc0MTc0OTI5YWU2ZjEyZDJlZTMxODExMjI3IiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiI1MTgxMDk1MC0wNWU5LTRmMjMtYWM0Ny02NGIwYWExNjQ4YzYiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NSIsIm1lc3NhZ2VJZCI6IjUxODEwOTUwLTA1ZTktNGYyMy1hYzQ3LTY0YjBhYTE2NDhjNiJ9fV19",
+          "digest": "93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e",
+          "message": {
+            "words": "HOST-RECORDS-valid-sibling-1-adb62cb6-7e04-4474-978f-b8c9826f1dbd",
+            "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+            "delivery": {
+              "at": 1798570049884,
+              "session": "01a2c320-646f-79b1-826d-24759ae85885",
+              "data": "{\"event_id\":\"db53d074174929ae6f12d2ee31811227\",\"source\":\"dispatch\",\"source_event_id\":\"807929b4968a8c0d469fc7c0300d5ea5\",\"topic\":\"notifications.agent.01a2c320-646f-79b1-826d-24759ae85885\",\"dedupe_key\":\"agent.01a2c320-646f-79b1-826d-24759ae85885.51810950-05e9-4f23-ac47-64b0aa1648c6:steer\",\"issued_at\":1798570049881,\"payload_summary\":\"HOST-RECORDS-valid-sibling-1-adb62cb6-7e04-4474-978f-b8c9826f1dbd\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"51810950-05e9-4f23-ac47-64b0aa1648c6\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"body\\\":\\\"HOST-RECORDS-valid-sibling-1-adb62cb6-7e04-4474-978f-b8c9826f1dbd\\\",\\\"target\\\":\\\"session:01a2c320-646f-79b1-826d-24759ae85885\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-12-29T18:47:29.854072Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"trace_id\":\"a69e1b4e15574e050ac43d80213934c0\",\"expects_reply\":\"optional\"}",
+              "reply": "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.WEVQDY7HZKRSCHFWVNYZSO6IFI.JCJBSGVNZLM5ENRFCTZYQ2NTAM",
+              "headers": {
+                "Envoy-Subject": [
+                  "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885"
+                ],
+                "Envoy-Stream-Seq": [
+                  "12"
+                ],
+                "Envoy-Stream-Id": [
+                  "ce1311674d14e952ac91546aa6d403c2"
+                ],
+                "Envoy-Delivered": [
+                  "1"
+                ],
+                "Envoy-Stored-At": [
+                  "2026-12-29T18:47:29.883726212Z"
+                ],
+                "Envoy-First-Handling": [
+                  "receipt-v1-b00978b5-fedd-4912-92c1-e7c2afb0e3bb.8799f3d9-fb34-49f3-9827-d03edef28ca1"
+                ],
+                "Envoy-First-Handling-Reply": [
+                  "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.first.WEVQDY7HZKRSCHFWVNYZSO6IFI"
+                ]
+              }
+            }
+          },
+          "queue": {
+            "pid": 23077,
+            "started": "89187",
+            "at": 1798570049917,
+            "message": "HOST-RECORDS-valid-sibling-1-adb62cb6-7e04-4474-978f-b8c9826f1dbd",
+            "frozen": false
+          },
+          "entry": {
+            "at": 1798570049913,
+            "eventId": "db53d074174929ae6f12d2ee31811227",
+            "dispatchMessageId": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+            "take": {
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "messageId": "51810950-05e9-4f23-ac47-64b0aa1648c6"
+            }
+          },
+          "index": 0,
+          "rows": [
+            {
+              "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+              "start": 120771,
+              "end": 121982,
+              "route": "user",
+              "text": "HOST-RECORDS-valid-sibling-1-adb62cb6-7e04-4474-978f-b8c9826f1dbd"
+            }
+          ],
+          "companions": [
+            {
+              "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+              "row": {
+                "timestamp": "2026-12-29T18:47:39.673Z",
+                "ordinal": 100,
+                "type": "event_msg",
+                "payload": {
+                  "type": "item_completed",
+                  "thread_id": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "turn_id": "01a2c321-278d-7272-8eae-f4245a3b4c4a",
+                  "item": {
+                    "type": "UserMessage",
+                    "id": "01a2c321-2797-7e32-9a34-9429991c1e8e",
+                    "client_id": "01a2c321-01ae-7650-8746-146e21a91ecf",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "HOST-RECORDS-valid-sibling-1-adb62cb6-7e04-4474-978f-b8c9826f1dbd",
+                        "text_elements": []
+                      }
+                    ]
+                  },
+                  "started_at_ms": 1798570059673,
+                  "completed_at_ms": 1798570059673
+                }
+              },
+              "start": 121982,
+              "end": 122501,
+              "clientId": "01a2c321-01ae-7650-8746-146e21a91ecf"
+            }
+          ]
+        },
+        "untouched": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/replay-01a2c320-646f-79b1-826d-24759ae85885.json",
+            "size": 1222,
+            "sha256": "4bedf55e773fa23956ec26f9b888bd8d0a8a3b56fb9ef9e5b14ab4251fb2d217",
+            "base64": "eyJzdGF0ZSI6eyJ0b3BpY3MiOlsibm90aWZpY2F0aW9ucy5hZ2VudC4wMWEyYzMyMC02NDZmLTc5YjEtODI2ZC0yNDc1OWFlODU4ODUiLCJub3RpZmljYXRpb25zLnRlYW0uaG9zdC1yZWNvcmRzLWxlZnQtYzg1MDA3ODctY2I2Ni00MzFmLThkZmYtMWJmMDhhNzFlZWM2Iiwibm90aWZpY2F0aW9ucy50ZWFtLnRvcm4tc2VudC00YTE3YTU1OS1iMTIzLTQ1MTQtYWQ2Ni1mOGYyMGYwYzMzNDIiXX0sImxlZGdlciI6W3siZXZlbnRfaWQiOiI0MjdjZWUzYmNjODY4NWQ2ZDU1NGIzOWRmZTk0MzEwNSIsImRlZHVwZV9rZXkiOiJlbnZveS5yb2xlLmZvcndhcmQucHVibGlzaC41NzgzZWY5NS0yM2FjLTRjNWUtODUyZC03MTgxMDA4MTJjMmQiLCJhdCI6MTc5ODU3MDAxMzM3N30seyJldmVudF9pZCI6ImM1MWUyNjlmLWQ3ZDQtNDQ0OC04NjgwLWJiYTY1NzQ1MzMxNiIsImF0IjoxNzk4NTcwMDIwOTcyfSx7ImV2ZW50X2lkIjoiZDFmOWFjOGQ1NzNkNDE5NjZkODUwOWY0ODQxNmJiNDgiLCJkZWR1cGVfa2V5IjoiYWdlbnQuMDFhMmMzMjAtNjQ2Zi03OWIxLTgyNmQtMjQ3NTlhZTg1ODg1LjQ3ZThkMDdiLWUxYTItNDhmNi1hZDVmLTZlMWMzODM2MWY0ODpzdGVlciIsImF0IjoxNzk4NTcwMDMwMDE4fSx7ImV2ZW50X2lkIjoiNTY0MjE1NDUyZGQzM2Y0YmM0YzNkOWE3ZGZiZTM1OGEiLCJkZWR1cGVfa2V5IjoiYWdlbnQuMDFhMmMzMjAtNjQ2Zi03OWIxLTgyNmQtMjQ3NTlhZTg1ODg1LjI4M2RmMDY0LTAzOGUtNDNiNy05ODQ0LTc3OWM0NTEzZjA3MjpzdGVlciIsImF0IjoxNzk4NTcwMDQwMDE1fSx7ImV2ZW50X2lkIjoiZGI1M2QwNzQxNzQ5MjlhZTZmMTJkMmVlMzE4MTEyMjciLCJkZWR1cGVfa2V5IjoiYWdlbnQuMDFhMmMzMjAtNjQ2Zi03OWIxLTgyNmQtMjQ3NTlhZTg1ODg1LjUxODEwOTUwLTA1ZTktNGYyMy1hYzQ3LTY0YjBhYTE2NDhjNjpzdGVlciIsImF0IjoxNzk4NTcwMDQ5OTc1fV0sImNvbnN1bWVyIjp7InJlc3VtZSI6eyJzdHJlYW1faWQiOiJjZTEzMTE2NzRkMTRlOTUyYWM5MTU0NmFhNmQ0MDNjMiIsInNlcSI6MTJ9LCJmb2xsb3dzIjp7Im5vdGlmaWNhdGlvbnMudGVhbS50b3JuLXNlbnQtNGExN2E1NTktYjEyMy00NTE0LWFkNjYtZjhmMjBmMGMzMzQyIjoxNzk4NTcwMDEyMDE4LCJub3RpZmljYXRpb25zLnRlYW0uaG9zdC1yZWNvcmRzLWxlZnQtYzg1MDA3ODctY2I2Ni00MzFmLThkZmYtMWJmMDhhNzFlZWM2IjoxNzk4NTcwMDIwNjM4fX19Cg=="
+          },
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c320-646f-79b1-826d-24759ae85885.json",
+            "size": 161,
+            "sha256": "1353f1ff0d420fa7be4005158367e436cb8e95f73979e80198820b593fbf8d8b",
+            "base64": "eyJoYW5kbGVkIjpbIjQ3ZThkMDdiLWUxYTItNDhmNi1hZDVmLTZlMWMzODM2MWY0OCMxIiwiMjgzZGYwNjQtMDM4ZS00M2I3LTk4NDQtNzc5YzQ1MTNmMDcyIzEiLCI1MTgxMDk1MC0wNWU5LTRmMjMtYWM0Ny02NGIwYWExNjQ4YzYjMSJdLCJjb21tYW5kcyI6W10sInJvd3MiOltdfQo="
+          }
+        ],
+        "pending": {
+          "words": "HOST-RECORDS-pending-topic-1-25b6b795-bf54-464c-97b0-5d02bd9b4038",
+          "publication": {
+            "envelope": {
+              "event_id": "977d2590-7b01-402a-abdb-967660ea9201",
+              "source": "agent",
+              "source_session": "host-records-driver",
+              "source_event_id": "977d2590-7b01-402a-abdb-967660ea9201",
+              "topic": "notifications.team.torn-sent-4a17a559-b123-4514-ad66-f8f20f0c3342",
+              "dedupe_key": "host-records-977d2590-7b01-402a-abdb-967660ea9201",
+              "issued_at": 1798570059948,
+              "payload_summary": "HOST-RECORDS-pending-topic-1-25b6b795-bf54-464c-97b0-5d02bd9b4038",
+              "trace_id": "977d2590-7b01-402a-abdb-967660ea9201"
+            },
+            "ack": {
+              "stream": "ENVOY_NOTIFICATIONS",
+              "seq": 15,
+              "duplicate": false
+            }
+          },
+          "role": "HOST-RECORDS-ROLE-pending-1-59385948-5f41-4a11-b5b5-82021b35af8a"
+        },
+        "observedSentDirectoryOrder": [
+          "93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e.json",
+          "5f32f151ecced5cc6f9943d251cd395f069dc0e6fb266a3bfc93f7f3102af49a.json",
+          "883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7.json",
+          "e8593eb34e67e1e9ff0dde89072a090bbcf48d878b7068fbba9747a9f838bfe7.json",
+          "102d08e7670f847693fa2fa75eacc625f42ded2ec2c77a8c5326cb5580893f3e.json"
+        ],
+        "takenMarkers": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c320-646f-79b1-826d-24759ae85885.taken/283df064-038e-43b7-9844-779c4513f072.taken",
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "base64": ""
+          },
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c320-646f-79b1-826d-24759ae85885.taken/51810950-05e9-4f23-ac47-64b0aa1648c6.taken",
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "base64": ""
+          }
+        ],
+        "intentionalFault": "only the final byte of the actual old target sent/<digest>.json was removed"
+      },
+      {
+        "stage": "head-migrated",
+        "headVisit": 1,
+        "generation": 2,
+        "validImport": [
+          {
+            "format": 1,
+            "required": true,
+            "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "id": "9146c0aa-f3b1-4a00-a38b-35d8554b929b",
+            "recordedAt": 1798570061922,
+            "kind": "person-row",
+            "payload": {
+              "identity": {
+                "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                "source": "dispatch",
+                "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.51810950-05e9-4f23-ac47-64b0aa1648c6:aside",
+                "person": {
+                  "resource": "message",
+                  "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                  "attempt": 1,
+                  "mode": "aside",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                }
+              },
+              "attribution": {
+                "resource": "message",
+                "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                "attempt": 1,
+                "mode": "aside",
+                "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                "uuid": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                "runId": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                "contentDigest": "93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e",
+                "queueAt": 1798570049913,
+                "queueOutcome": "not-known"
+              }
+            }
+          },
+          {
+            "format": 1,
+            "required": true,
+            "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "id": "8588538a-2a2f-4292-bd97-89145ae57bdb",
+            "recordedAt": 1798570061922,
+            "kind": "person-row",
+            "payload": {
+              "identity": {
+                "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                "source": "dispatch",
+                "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.51810950-05e9-4f23-ac47-64b0aa1648c6:steer",
+                "person": {
+                  "resource": "message",
+                  "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                  "attempt": 1,
+                  "mode": "steer",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                }
+              },
+              "attribution": {
+                "resource": "message",
+                "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                "attempt": 1,
+                "mode": "steer",
+                "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                "uuid": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                "runId": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                "contentDigest": "93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e",
+                "queueAt": 1798570049913,
+                "queueOutcome": "not-known"
+              }
+            }
+          }
+        ],
+        "warnings": [
+          {
+            "id": 820,
+            "process_uuid": "pid:23259:45ebf70c-19c0-4c3a-a56a-5051a16600f4",
+            "feedback_log_body": "MCP server stderr (bun): envoy: skipping unreadable Codex queue history /home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7.json \u2014 JSON Parse error: Expected '}'",
+            "file": "/home/runner/.cache/hrc-NNBxby/c/logs_2.sqlite"
+          }
+        ],
+        "pending": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 142881,
+            "end": 144415,
+            "route": "user",
+            "text": "envoy:\n  mark: e3e18fc6854849a8b097530e\n  from: host-records-driver\n  at: \"2026-12-29T18:47:39Z\"\n  id: 977d2590-7b01-402a-abdb-967660ea9201\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 977d2590-7b01-402a-abdb-967660ea9201\n      message: ...\n  summary: HOST-RECORDS-pending-topic-1-25b6b795-bf54-464c-97b0-5d02bd9b4038"
+          }
+        ],
+        "pendingRole": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 150599,
+            "end": 152149,
+            "route": "user",
+            "text": "envoy:\n  mark: 28b6330136664a5c8f763cde 4b7cd24ee1b4fc086f339edb\n  from: host-records-driver\n  at: \"2026-12-29T18:47:39Z\"\n  id: 79bcba749e09eab27969f2a86a108432\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 79bcba749e09eab27969f2a86a108432\n      message: ...\n  summary: HOST-RECORDS-ROLE-pending-1-59385948-5f41-4a11-b5b5-82021b35af8a"
+          }
+        ],
+        "siblingRows": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 120771,
+            "end": 121982,
+            "route": "user",
+            "text": "HOST-RECORDS-valid-sibling-1-adb62cb6-7e04-4474-978f-b8c9826f1dbd"
+          }
+        ],
+        "targetRows": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 113710,
+            "end": 114919,
+            "route": "user",
+            "text": "HOST-RECORDS-torn-target-1-f6fd1ba2-c2df-462d-b475-fbd44a31ba8e"
+          }
+        ],
+        "role": "host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4",
+        "follows": [
+          "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885",
+          "notifications.role.host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4",
+          "notifications.team.host-records-left-c8500787-cb66-431f-8dff-1bf08a71eec6",
+          "notifications.team.torn-sent-4a17a559-b123-4514-ad66-f8f20f0c3342"
+        ]
+      },
+      {
+        "stage": "old-release-stopped-and-torn",
+        "at": 1798570182435,
+        "base": "a42a01bc43a6fd2a63a8c226335e6c8e3605a841",
+        "order": "base-D-base-D",
+        "headVisit": 2,
+        "oldGeneration": 3,
+        "oldProcesses": [
+          {
+            "pid": 24972,
+            "state": "S",
+            "parent": 24864,
+            "started": "97418",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "thread": "01a2c320-646f-79b1-826d-24759ae85885",
+        "session": "01a2c320-646f-79b1-826d-24759ae85885",
+        "target": {
+          "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/1e5355d26b11bb912f84fbc884ba80455882b5925b732d374909e7307b1bad44.json",
+          "digest": "1e5355d26b11bb912f84fbc884ba80455882b5925b732d374909e7307b1bad44",
+          "message": {
+            "words": "HOST-RECORDS-torn-target-2-26c78680-d1cb-4fc3-9e01-bb1069597bd8",
+            "id": "5a1a36e6-a785-4aee-b4a7-2bc076fe3356",
+            "delivery": {
+              "at": 1798570162692,
+              "session": "01a2c320-646f-79b1-826d-24759ae85885",
+              "data": "{\"event_id\":\"6f316c0e06a2177125e12cec7043bdf3\",\"source\":\"dispatch\",\"source_event_id\":\"fb75df8a1a2e8fa47172adfb595f6c09\",\"topic\":\"notifications.agent.01a2c320-646f-79b1-826d-24759ae85885\",\"dedupe_key\":\"agent.01a2c320-646f-79b1-826d-24759ae85885.5a1a36e6-a785-4aee-b4a7-2bc076fe3356:steer\",\"issued_at\":1798570162689,\"payload_summary\":\"HOST-RECORDS-torn-target-2-26c78680-d1cb-4fc3-9e01-bb1069597bd8\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"5a1a36e6-a785-4aee-b4a7-2bc076fe3356\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"body\\\":\\\"HOST-RECORDS-torn-target-2-26c78680-d1cb-4fc3-9e01-bb1069597bd8\\\",\\\"target\\\":\\\"session:01a2c320-646f-79b1-826d-24759ae85885\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-12-29T18:49:22.667277Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"trace_id\":\"8afa079e1df69b457addcca29cc5e01a\",\"expects_reply\":\"optional\"}",
+              "reply": "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.KRIYLC74SBGAIAM7P2NNVNVN5N.XKDOYEUYH4JDSWDNUNAUWX6LE2",
+              "headers": {
+                "Envoy-First-Handling": [
+                  "receipt-v1-a8291aa0-60e7-4254-b675-60e884b97bba.23c801fd-1c10-4ba7-a3ef-abf34b32df81"
+                ],
+                "Envoy-First-Handling-Reply": [
+                  "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.first.KRIYLC74SBGAIAM7P2NNVNVN5N"
+                ],
+                "Envoy-Subject": [
+                  "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885"
+                ],
+                "Envoy-Stream-Seq": [
+                  "44"
+                ],
+                "Envoy-Stream-Id": [
+                  "ce1311674d14e952ac91546aa6d403c2"
+                ],
+                "Envoy-Delivered": [
+                  "1"
+                ],
+                "Envoy-Stored-At": [
+                  "2026-12-29T18:49:22.691190402Z"
+                ]
+              }
+            }
+          },
+          "queue": {
+            "pid": 25544,
+            "started": "100467",
+            "at": 1798570162715,
+            "message": "HOST-RECORDS-torn-target-2-26c78680-d1cb-4fc3-9e01-bb1069597bd8",
+            "frozen": false
+          },
+          "entry": {
+            "at": 1798570162714,
+            "eventId": "6f316c0e06a2177125e12cec7043bdf3",
+            "dispatchMessageId": "5a1a36e6-a785-4aee-b4a7-2bc076fe3356",
+            "take": {
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "messageId": "5a1a36e6-a785-4aee-b4a7-2bc076fe3356"
+            }
+          },
+          "index": 0,
+          "before": {
+            "size": 246,
+            "sha256": "f1edaaab0321f5f9fa4d67c1adb8e9b64de206c4c6c6a4ef77550ab18f186b40",
+            "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU3MDE2MjcxNCwiZXZlbnRJZCI6IjZmMzE2YzBlMDZhMjE3NzEyNWUxMmNlYzcwNDNiZGYzIiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiI1YTFhMzZlNi1hNzg1LTRhZWUtYjRhNy0yYmMwNzZmZTMzNTYiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NSIsIm1lc3NhZ2VJZCI6IjVhMWEzNmU2LWE3ODUtNGFlZS1iNGE3LTJiYzA3NmZlMzM1NiJ9fV19"
+          },
+          "after": {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/1e5355d26b11bb912f84fbc884ba80455882b5925b732d374909e7307b1bad44.json",
+            "size": 245,
+            "sha256": "546901eac774b200db149ef6de32a6355468af3402ce45d4caa30ec92356350c",
+            "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU3MDE2MjcxNCwiZXZlbnRJZCI6IjZmMzE2YzBlMDZhMjE3NzEyNWUxMmNlYzcwNDNiZGYzIiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiI1YTFhMzZlNi1hNzg1LTRhZWUtYjRhNy0yYmMwNzZmZTMzNTYiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NSIsIm1lc3NhZ2VJZCI6IjVhMWEzNmU2LWE3ODUtNGFlZS1iNGE3LTJiYzA3NmZlMzM1NiJ9fV0="
+          },
+          "rows": [
+            {
+              "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+              "start": 343688,
+              "end": 345049,
+              "route": "user",
+              "text": "HOST-RECORDS-torn-target-2-26c78680-d1cb-4fc3-9e01-bb1069597bd8"
+            }
+          ]
+        },
+        "validSibling": {
+          "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535.json",
+          "size": 246,
+          "sha256": "fa20ee11ce2aee4db1886e91e56fb4e98c537e3d94d3fb011d71822f2b605d19",
+          "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU3MDE3MjQwOCwiZXZlbnRJZCI6IjQzODcyNzBmODgxOTNkYjY0Zjc1OGU5NjU3ODM0ZDJiIiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiIyZDJiYTE3ZC1hZmUxLTQzNjEtOGVjYS04ZWMyNGUzZTgxZWYiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NSIsIm1lc3NhZ2VJZCI6IjJkMmJhMTdkLWFmZTEtNDM2MS04ZWNhLThlYzI0ZTNlODFlZiJ9fV19",
+          "digest": "0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535",
+          "message": {
+            "words": "HOST-RECORDS-valid-sibling-2-f396fdcc-b441-492b-ac75-af59f2d2023e",
+            "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+            "delivery": {
+              "at": 1798570172389,
+              "session": "01a2c320-646f-79b1-826d-24759ae85885",
+              "data": "{\"event_id\":\"4387270f88193db64f758e9657834d2b\",\"source\":\"dispatch\",\"source_event_id\":\"5b61ccbe61fd74b344fdfe1cbcabba72\",\"topic\":\"notifications.agent.01a2c320-646f-79b1-826d-24759ae85885\",\"dedupe_key\":\"agent.01a2c320-646f-79b1-826d-24759ae85885.2d2ba17d-afe1-4361-8eca-8ec24e3e81ef:steer\",\"issued_at\":1798570172384,\"payload_summary\":\"HOST-RECORDS-valid-sibling-2-f396fdcc-b441-492b-ac75-af59f2d2023e\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"2d2ba17d-afe1-4361-8eca-8ec24e3e81ef\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"body\\\":\\\"HOST-RECORDS-valid-sibling-2-f396fdcc-b441-492b-ac75-af59f2d2023e\\\",\\\"target\\\":\\\"session:01a2c320-646f-79b1-826d-24759ae85885\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-12-29T18:49:32.365765Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"trace_id\":\"8044eb6c1ff2ae46a967d8d4973b36a7\",\"expects_reply\":\"optional\"}",
+              "reply": "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.XIDZNBRC4XBNHQKNGB36KJ6BQM.W4LIAAW2ERPLKLLVNYGIUI35DK",
+              "headers": {
+                "Envoy-First-Handling-Reply": [
+                  "_INBOX.ibHL1mTZ4lDdBEWYoi7NdK.01a2c320-646f-79b1-826d-24759ae85885.first.XIDZNBRC4XBNHQKNGB36KJ6BQM"
+                ],
+                "Envoy-Subject": [
+                  "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885"
+                ],
+                "Envoy-Stream-Seq": [
+                  "47"
+                ],
+                "Envoy-Stream-Id": [
+                  "ce1311674d14e952ac91546aa6d403c2"
+                ],
+                "Envoy-Delivered": [
+                  "1"
+                ],
+                "Envoy-Stored-At": [
+                  "2026-12-29T18:49:32.388206187Z"
+                ],
+                "Envoy-First-Handling": [
+                  "receipt-v1-a8291aa0-60e7-4254-b675-60e884b97bba.23c801fd-1c10-4ba7-a3ef-abf34b32df81"
+                ]
+              }
+            }
+          },
+          "queue": {
+            "pid": 25620,
+            "started": "101437",
+            "at": 1798570172411,
+            "message": "HOST-RECORDS-valid-sibling-2-f396fdcc-b441-492b-ac75-af59f2d2023e",
+            "frozen": false
+          },
+          "entry": {
+            "at": 1798570172408,
+            "eventId": "4387270f88193db64f758e9657834d2b",
+            "dispatchMessageId": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+            "take": {
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "messageId": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef"
+            }
+          },
+          "index": 0,
+          "rows": [
+            {
+              "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+              "start": 350909,
+              "end": 352273,
+              "route": "user",
+              "text": "HOST-RECORDS-valid-sibling-2-f396fdcc-b441-492b-ac75-af59f2d2023e"
+            }
+          ],
+          "companions": [
+            {
+              "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+              "row": {
+                "timestamp": "2026-12-29T18:49:42.158Z",
+                "ordinal": 368,
+                "type": "event_msg",
+                "payload": {
+                  "type": "item_completed",
+                  "thread_id": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "turn_id": "01a2c323-0603-7e82-bd7b-5206c5a0af7c",
+                  "item": {
+                    "type": "UserMessage",
+                    "id": "01a2c323-060d-76a2-b304-1121709835f6",
+                    "client_id": "01a2c322-e02f-7d72-863b-fd2ee13d80bf",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "HOST-RECORDS-valid-sibling-2-f396fdcc-b441-492b-ac75-af59f2d2023e",
+                        "text_elements": []
+                      }
+                    ]
+                  },
+                  "started_at_ms": 1798570182158,
+                  "completed_at_ms": 1798570182158
+                }
+              },
+              "start": 352273,
+              "end": 352792,
+              "clientId": "01a2c322-e02f-7d72-863b-fd2ee13d80bf"
+            }
+          ]
+        },
+        "untouched": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/replay-01a2c320-646f-79b1-826d-24759ae85885.json",
+            "size": 1870,
+            "sha256": "8cfa378df002bfd11483e4c0ba1ad0f2a4d810d73c748141f5ec585481b12b50",
+            "base64": "eyJzdGF0ZSI6eyJ0b3BpY3MiOlsibm90aWZpY2F0aW9ucy5hZ2VudC4wMWEyYzMyMC02NDZmLTc5YjEtODI2ZC0yNDc1OWFlODU4ODUiLCJub3RpZmljYXRpb25zLnRlYW0uaG9zdC1yZWNvcmRzLWFkZGVkLWYzZDYzOTlkLWIyM2EtNDdhNi04NzU4LWY5ZjIzYmMwNDcwZSIsIm5vdGlmaWNhdGlvbnMudGVhbS50b3JuLXNlbnQtNGExN2E1NTktYjEyMy00NTE0LWFkNjYtZjhmMjBmMGMzMzQyIl19LCJsZWRnZXIiOlt7ImV2ZW50X2lkIjoiNDI3Y2VlM2JjYzg2ODVkNmQ1NTRiMzlkZmU5NDMxMDUiLCJkZWR1cGVfa2V5IjoiZW52b3kucm9sZS5mb3J3YXJkLnB1Ymxpc2guNTc4M2VmOTUtMjNhYy00YzVlLTg1MmQtNzE4MTAwODEyYzJkIiwiYXQiOjE3OTg1NzAwMTMzNzd9LHsiZXZlbnRfaWQiOiJjNTFlMjY5Zi1kN2Q0LTQ0NDgtODY4MC1iYmE2NTc0NTMzMTYiLCJhdCI6MTc5ODU3MDAyMDk3Mn0seyJldmVudF9pZCI6ImQxZjlhYzhkNTczZDQxOTY2ZDg1MDlmNDg0MTZiYjQ4IiwiZGVkdXBlX2tleSI6ImFnZW50LjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NS40N2U4ZDA3Yi1lMWEyLTQ4ZjYtYWQ1Zi02ZTFjMzgzNjFmNDg6c3RlZXIiLCJhdCI6MTc5ODU3MDAzMDAxOH0seyJldmVudF9pZCI6IjU2NDIxNTQ1MmRkMzNmNGJjNGMzZDlhN2RmYmUzNThhIiwiZGVkdXBlX2tleSI6ImFnZW50LjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NS4yODNkZjA2NC0wMzhlLTQzYjctOTg0NC03NzljNDUxM2YwNzI6c3RlZXIiLCJhdCI6MTc5ODU3MDA0MDAxNX0seyJldmVudF9pZCI6ImRiNTNkMDc0MTc0OTI5YWU2ZjEyZDJlZTMxODExMjI3IiwiZGVkdXBlX2tleSI6ImFnZW50LjAxYTJjMzIwLTY0NmYtNzliMS04MjZkLTI0NzU5YWU4NTg4NS41MTgxMDk1MC0wNWU5LTRmMjMtYWM0Ny02NGIwYWExNjQ4YzY6c3RlZXIiLCJhdCI6MTc5ODU3MDA0OTk3NX0seyJldmVudF9pZCI6Ijk1ZDVmNDYzLTI4MDYtNDg1NC1iNzM5LTJiYmM0YzRiYzdkMCIsImF0IjoxNzk4NTcwMTM2MjUzfSx7ImV2ZW50X2lkIjoiMzRhNDViZjA1MTUwYjIxOTQyMTlhYzI1ZjZkNzNmZWYiLCJkZWR1cGVfa2V5IjoiYWdlbnQuMDFhMmMzMjAtNjQ2Zi03OWIxLTgyNmQtMjQ3NTlhZTg1ODg1LjYwNWJmNWM1LTQwMDMtNDZiZi04MjM5LTNiMTRkY2FmM2ZiMjpzdGVlciIsImF0IjoxNzk4NTcwMTQyNDg0fSx7ImV2ZW50X2lkIjoiMjYwNzlmNzgtNWY0Yi00OTY3LTkzMTEtY2RkOGRlYjlhODQ4IiwiYXQiOjE3OTg1NzAxNTI0Nzl9LHsiZXZlbnRfaWQiOiI2ZjMxNmMwZTA2YTIxNzcxMjVlMTJjZWM3MDQzYmRmMyIsImRlZHVwZV9rZXkiOiJhZ2VudC4wMWEyYzMyMC02NDZmLTc5YjEtODI2ZC0yNDc1OWFlODU4ODUuNWExYTM2ZTYtYTc4NS00YWVlLWI0YTctMmJjMDc2ZmUzMzU2OnN0ZWVyIiwiYXQiOjE3OTg1NzAxNjI3ODJ9LHsiZXZlbnRfaWQiOiI0Mzg3MjcwZjg4MTkzZGI2NGY3NThlOTY1NzgzNGQyYiIsImRlZHVwZV9rZXkiOiJhZ2VudC4wMWEyYzMyMC02NDZmLTc5YjEtODI2ZC0yNDc1OWFlODU4ODUuMmQyYmExN2QtYWZlMS00MzYxLThlY2EtOGVjMjRlM2U4MWVmOnN0ZWVyIiwiYXQiOjE3OTg1NzAxNzI0NzV9XSwiY29uc3VtZXIiOnsicmVzdW1lIjp7InN0cmVhbV9pZCI6ImNlMTMxMTY3NGQxNGU5NTJhYzkxNTQ2YWE2ZDQwM2MyIiwic2VxIjo0N30sImZvbGxvd3MiOnsibm90aWZpY2F0aW9ucy50ZWFtLnRvcm4tc2VudC00YTE3YTU1OS1iMTIzLTQ1MTQtYWQ2Ni1mOGYyMGYwYzMzNDIiOjE3OTg1NzAwMTIwMTgsIm5vdGlmaWNhdGlvbnMudGVhbS5ob3N0LXJlY29yZHMtYWRkZWQtZjNkNjM5OWQtYjIzYS00N2E2LTg3NTgtZjlmMjNiYzA0NzBlIjoxNzk4NTcwMTM0ODY5fX19Cg=="
+          },
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c320-646f-79b1-826d-24759ae85885.json",
+            "size": 284,
+            "sha256": "8506467bec2b5cd5a93a44f2fd0d613d427dbe53dec3cbe649441acdfb32cf3d",
+            "base64": "eyJoYW5kbGVkIjpbIjQ3ZThkMDdiLWUxYTItNDhmNi1hZDVmLTZlMWMzODM2MWY0OCMxIiwiMjgzZGYwNjQtMDM4ZS00M2I3LTk4NDQtNzc5YzQ1MTNmMDcyIzEiLCI1MTgxMDk1MC0wNWU5LTRmMjMtYWM0Ny02NGIwYWExNjQ4YzYjMSIsIjYwNWJmNWM1LTQwMDMtNDZiZi04MjM5LTNiMTRkY2FmM2ZiMiMxIiwiNWExYTM2ZTYtYTc4NS00YWVlLWI0YTctMmJjMDc2ZmUzMzU2IzEiLCIyZDJiYTE3ZC1hZmUxLTQzNjEtOGVjYS04ZWMyNGUzZTgxZWYjMSJdLCJjb21tYW5kcyI6W10sInJvd3MiOltdfQo="
+          }
+        ],
+        "pending": {
+          "words": "HOST-RECORDS-pending-topic-2-4a7c98fb-ab11-44fb-af8f-944cf14330d6",
+          "publication": {
+            "envelope": {
+              "event_id": "cc5d682c-20f5-413d-bef0-7bd74df3ec83",
+              "source": "agent",
+              "source_session": "host-records-driver",
+              "source_event_id": "cc5d682c-20f5-413d-bef0-7bd74df3ec83",
+              "topic": "notifications.team.torn-sent-4a17a559-b123-4514-ad66-f8f20f0c3342",
+              "dedupe_key": "host-records-cc5d682c-20f5-413d-bef0-7bd74df3ec83",
+              "issued_at": 1798570182426,
+              "payload_summary": "HOST-RECORDS-pending-topic-2-4a7c98fb-ab11-44fb-af8f-944cf14330d6",
+              "trace_id": "cc5d682c-20f5-413d-bef0-7bd74df3ec83"
+            },
+            "ack": {
+              "stream": "ENVOY_NOTIFICATIONS",
+              "seq": 52,
+              "duplicate": false
+            }
+          },
+          "role": "HOST-RECORDS-ROLE-pending-2-86e5c671-5226-47cf-b120-a7bdd65dff87"
+        },
+        "observedSentDirectoryOrder": [
+          "93c3b37ac6172b7fe9882f66d9927ffc5e0cee5c1b2ccdedb65abaa049c3140e.json",
+          "8b3ad5bb4a467ab62294ae152039ed5817a3b85f987a32c7853ad6a50e401bd2.json",
+          "93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e.json",
+          "9098f3864ea0e1e614d00bcb8d9884bc0a907952d53fa85cab4bd3c5e0dae8ca.json",
+          "a771d667fb148321b4ac67fe86c3e8ab23fcfd90cf163eb737fcedbf896f0e2d.json",
+          "0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535.json",
+          "1e5355d26b11bb912f84fbc884ba80455882b5925b732d374909e7307b1bad44.json",
+          "aee8900e7d3ec24a0664206eda0b9410adeb5b58b25d952799a9c3ccab1ce177.json",
+          "783cd282365069ee0a5d36320a420f21b1885af22db1c4b46a7b3a534875974e.json",
+          "32c3eec44300da483910f94ab79fb08762d980398fe6329546cb1186129284d9.json",
+          "5f32f151ecced5cc6f9943d251cd395f069dc0e6fb266a3bfc93f7f3102af49a.json",
+          "e2c07d9ab80206fe471c3471bf823d320e03785c652a86b07d6c496d7ba0160b.json",
+          "883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7.json",
+          "9bc7794f76f7a0713ad3b353a8bfbdf996edfcd14882e4fcd1424c70eb47d4a0.json",
+          "e8593eb34e67e1e9ff0dde89072a090bbcf48d878b7068fbba9747a9f838bfe7.json",
+          "270ce95cb032f373700a8ce6ab38c0aa0f587d438b1b752100cec0b441ccd906.json",
+          "102d08e7670f847693fa2fa75eacc625f42ded2ec2c77a8c5326cb5580893f3e.json",
+          "ec6e684f01252ea0ac2095eeba35e808fe885371964b00030091575ee38745c8.json",
+          "1f483641fbef004b1eef5f2cc0df40d170f135c69e2b0038becee38733d07cfd.json"
+        ],
+        "takenMarkers": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c320-646f-79b1-826d-24759ae85885.taken/5a1a36e6-a785-4aee-b4a7-2bc076fe3356.taken",
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "base64": ""
+          },
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c320-646f-79b1-826d-24759ae85885.taken/2d2ba17d-afe1-4361-8eca-8ec24e3e81ef.taken",
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "base64": ""
+          }
+        ],
+        "intentionalFault": "only the final byte of the actual old target sent/<digest>.json was removed"
+      },
+      {
+        "stage": "head-migrated",
+        "headVisit": 2,
+        "generation": 4,
+        "validImport": [
+          {
+            "format": 1,
+            "required": true,
+            "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "id": "7e49e298-feb3-4656-9d46-a38fea26c181",
+            "recordedAt": 1798570184346,
+            "kind": "person-row",
+            "payload": {
+              "identity": {
+                "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                "source": "dispatch",
+                "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.2d2ba17d-afe1-4361-8eca-8ec24e3e81ef:aside",
+                "person": {
+                  "resource": "message",
+                  "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                  "attempt": 1,
+                  "mode": "aside",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                }
+              },
+              "attribution": {
+                "resource": "message",
+                "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                "attempt": 1,
+                "mode": "aside",
+                "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                "uuid": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                "runId": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                "contentDigest": "0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535",
+                "queueAt": 1798570172408,
+                "queueOutcome": "not-known"
+              }
+            }
+          },
+          {
+            "format": 1,
+            "required": true,
+            "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+            "id": "35a2ab1e-7c0e-4420-aa20-df504eee5909",
+            "recordedAt": 1798570184346,
+            "kind": "person-row",
+            "payload": {
+              "identity": {
+                "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                "source": "dispatch",
+                "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.2d2ba17d-afe1-4361-8eca-8ec24e3e81ef:steer",
+                "person": {
+                  "resource": "message",
+                  "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                  "attempt": 1,
+                  "mode": "steer",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                }
+              },
+              "attribution": {
+                "resource": "message",
+                "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                "attempt": 1,
+                "mode": "steer",
+                "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                "uuid": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                "runId": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                "contentDigest": "0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535",
+                "queueAt": 1798570172408,
+                "queueOutcome": "not-known"
+              }
+            }
+          }
+        ],
+        "warnings": [
+          {
+            "id": 2341,
+            "process_uuid": "pid:25795:2e3c5436-4b26-43ae-9204-1172d4589307",
+            "feedback_log_body": "MCP server stderr (bun): envoy: skipping unreadable Codex queue history /home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/1e5355d26b11bb912f84fbc884ba80455882b5925b732d374909e7307b1bad44.json \u2014 JSON Parse error: Expected '}'",
+            "file": "/home/runner/.cache/hrc-NNBxby/c/logs_2.sqlite"
+          },
+          {
+            "id": 2342,
+            "process_uuid": "pid:25795:2e3c5436-4b26-43ae-9204-1172d4589307",
+            "feedback_log_body": "MCP server stderr (bun): envoy: skipping unreadable Codex queue history /home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7.json \u2014 JSON Parse error: Expected '}'",
+            "file": "/home/runner/.cache/hrc-NNBxby/c/logs_2.sqlite"
+          }
+        ],
+        "pending": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 382185,
+            "end": 383873,
+            "route": "user",
+            "text": "envoy:\n  mark: deddf806f88e28e1f84968be\n  from: host-records-driver\n  at: \"2026-12-29T18:49:42Z\"\n  id: cc5d682c-20f5-413d-bef0-7bd74df3ec83\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: cc5d682c-20f5-413d-bef0-7bd74df3ec83\n      message: ...\n  summary: HOST-RECORDS-pending-topic-2-4a7c98fb-ab11-44fb-af8f-944cf14330d6"
+          }
+        ],
+        "pendingRole": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 390059,
+            "end": 391763,
+            "route": "user",
+            "text": "envoy:\n  mark: 870c223a2cd54f8cc25b9d0f 9e3a0bf6f5a3c0be75f93217\n  from: host-records-driver\n  at: \"2026-12-29T18:49:42Z\"\n  id: 89b9ded2f884dc0fb0d54d46bb8f58a3\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 89b9ded2f884dc0fb0d54d46bb8f58a3\n      message: ...\n  summary: HOST-RECORDS-ROLE-pending-2-86e5c671-5226-47cf-b120-a7bdd65dff87"
+          }
+        ],
+        "siblingRows": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 350909,
+            "end": 352273,
+            "route": "user",
+            "text": "HOST-RECORDS-valid-sibling-2-f396fdcc-b441-492b-ac75-af59f2d2023e"
+          }
+        ],
+        "targetRows": [
+          {
+            "path": "/home/runner/.cache/hrc-NNBxby/c/sessions/2026/12/29/rollout-2026-12-29T18-46-49-01a2c320-646f-79b1-826d-24759ae85885.jsonl",
+            "start": 343688,
+            "end": 345049,
+            "route": "user",
+            "text": "HOST-RECORDS-torn-target-2-26c78680-d1cb-4fc3-9e01-bb1069597bd8"
+          }
+        ],
+        "role": "host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4",
+        "follows": [
+          "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885",
+          "notifications.role.host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4",
+          "notifications.team.host-records-added-f3d6399d-b23a-47a6-8758-f9f23bc0470e",
+          "notifications.team.torn-sent-4a17a559-b123-4514-ad66-f8f20f0c3342"
+        ]
+      },
+      {
+        "stage": "complete",
+        "headVisits": 2,
+        "order": "base-D-base-D",
+        "warnings": [
+          {
+            "id": 2341,
+            "process_uuid": "pid:25795:2e3c5436-4b26-43ae-9204-1172d4589307",
+            "feedback_log_body": "MCP server stderr (bun): envoy: skipping unreadable Codex queue history /home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/1e5355d26b11bb912f84fbc884ba80455882b5925b732d374909e7307b1bad44.json \u2014 JSON Parse error: Expected '}'",
+            "file": "/home/runner/.cache/hrc-NNBxby/c/logs_2.sqlite"
+          },
+          {
+            "id": 2342,
+            "process_uuid": "pid:25795:2e3c5436-4b26-43ae-9204-1172d4589307",
+            "feedback_log_body": "MCP server stderr (bun): envoy: skipping unreadable Codex queue history /home/runner/.cache/hrc-NNBxby/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c320-646f-79b1-826d-24759ae85885/sent/883b540cfacb6fdc8d40c9d0ce8d6b3a157091a37c7a8fa3b29e049f992595c7.json \u2014 JSON Parse error: Expected '}'",
+            "file": "/home/runner/.cache/hrc-NNBxby/c/logs_2.sqlite"
+          }
+        ],
+        "follows": [
+          "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885",
+          "notifications.role.host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4",
+          "notifications.team.host-records-added-f3d6399d-b23a-47a6-8758-f9f23bc0470e",
+          "notifications.team.torn-sent-4a17a559-b123-4514-ad66-f8f20f0c3342"
+        ],
+        "role": "host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4"
+      }
+    ]
+  },
+  {
+    "selector": "upgrade/torn-sent-upgrade",
+    "observations": [
+      {
+        "stage": "old-release-stopped-and-torn",
+        "at": 1798569850557,
+        "base": "a42a01bc43a6fd2a63a8c226335e6c8e3605a841",
+        "order": "base-D",
+        "headVisit": 1,
+        "oldGeneration": 1,
+        "oldProcesses": [
+          {
+            "pid": 18552,
+            "state": "S",
+            "parent": 18445,
+            "started": "64250",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "thread": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+        "session": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+        "target": {
+          "path": "/home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c31d-3266-7271-a70e-b4cf76d9a3b4/sent/051bc3f8dbe07a9eecafadd587e3cbe5f69cbd5479db1dbf8a2e3281d8741c95.json",
+          "digest": "051bc3f8dbe07a9eecafadd587e3cbe5f69cbd5479db1dbf8a2e3281d8741c95",
+          "message": {
+            "words": "HOST-RECORDS-torn-target-1-e53ed612-4f25-442d-aed3-8239a7fff287",
+            "id": "53abd3f1-ed77-42bb-90ff-de438341f25f",
+            "delivery": {
+              "at": 1798569830481,
+              "session": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "data": "{\"event_id\":\"5025965ee8e2e9a36e6eaff56701b586\",\"source\":\"dispatch\",\"source_event_id\":\"b33be478b478f53286fb8552c76bda79\",\"topic\":\"notifications.agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4\",\"dedupe_key\":\"agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.53abd3f1-ed77-42bb-90ff-de438341f25f:steer\",\"issued_at\":1798569830475,\"payload_summary\":\"HOST-RECORDS-torn-target-1-e53ed612-4f25-442d-aed3-8239a7fff287\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"53abd3f1-ed77-42bb-90ff-de438341f25f\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"body\\\":\\\"HOST-RECORDS-torn-target-1-e53ed612-4f25-442d-aed3-8239a7fff287\\\",\\\"target\\\":\\\"session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-12-29T18:43:50.432991Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"trace_id\":\"6727c1ff6ca3d51a159d6313cbfe1a2a\",\"expects_reply\":\"optional\"}",
+              "reply": "_INBOX.xv1GSuV5w4Ts6qVP9iLMqS.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.HVMJUZHF7WA3ANKPRCHKSA7CWZ.HKMHOBIVVU2BWTELDSJCSYRIV3",
+              "headers": {
+                "Envoy-Stored-At": [
+                  "2026-12-29T18:43:50.480434205Z"
+                ],
+                "Envoy-First-Handling": [
+                  "receipt-v1-b5be4f31-887d-409d-a76d-d980d9925b53.5c448898-7ffa-44e9-9687-4e09c3a1b510"
+                ],
+                "Envoy-First-Handling-Reply": [
+                  "_INBOX.xv1GSuV5w4Ts6qVP9iLMqS.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.first.HVMJUZHF7WA3ANKPRCHKSA7CWZ"
+                ],
+                "Envoy-Subject": [
+                  "notifications.agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4"
+                ],
+                "Envoy-Stream-Seq": [
+                  "8"
+                ],
+                "Envoy-Stream-Id": [
+                  "ac91e840e7eee2426b4020db5520bed1"
+                ],
+                "Envoy-Delivered": [
+                  "1"
+                ]
+              }
+            }
+          },
+          "queue": {
+            "pid": 18949,
+            "started": "67247",
+            "at": 1798569830517,
+            "message": "HOST-RECORDS-torn-target-1-e53ed612-4f25-442d-aed3-8239a7fff287",
+            "frozen": false
+          },
+          "entry": {
+            "at": 1798569830512,
+            "eventId": "5025965ee8e2e9a36e6eaff56701b586",
+            "dispatchMessageId": "53abd3f1-ed77-42bb-90ff-de438341f25f",
+            "take": {
+              "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "messageId": "53abd3f1-ed77-42bb-90ff-de438341f25f"
+            }
+          },
+          "index": 0,
+          "before": {
+            "size": 246,
+            "sha256": "f8f3a9921a01c17ce2e60ee3ddfb2744cc7ab2aa2ccc9f8a3dc0eb6de73366dc",
+            "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU2OTgzMDUxMiwiZXZlbnRJZCI6IjUwMjU5NjVlZThlMmU5YTM2ZTZlYWZmNTY3MDFiNTg2IiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiI1M2FiZDNmMS1lZDc3LTQyYmItOTBmZi1kZTQzODM0MWYyNWYiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzFkLTMyNjYtNzI3MS1hNzBlLWI0Y2Y3NmQ5YTNiNCIsIm1lc3NhZ2VJZCI6IjUzYWJkM2YxLWVkNzctNDJiYi05MGZmLWRlNDM4MzQxZjI1ZiJ9fV19"
+          },
+          "after": {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c31d-3266-7271-a70e-b4cf76d9a3b4/sent/051bc3f8dbe07a9eecafadd587e3cbe5f69cbd5479db1dbf8a2e3281d8741c95.json",
+            "size": 245,
+            "sha256": "63b4cd97295c9beb9bd440958df485795b9e2978d64a210716eb30361806681b",
+            "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU2OTgzMDUxMiwiZXZlbnRJZCI6IjUwMjU5NjVlZThlMmU5YTM2ZTZlYWZmNTY3MDFiNTg2IiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiI1M2FiZDNmMS1lZDc3LTQyYmItOTBmZi1kZTQzODM0MWYyNWYiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzFkLTMyNjYtNzI3MS1hNzBlLWI0Y2Y3NmQ5YTNiNCIsIm1lc3NhZ2VJZCI6IjUzYWJkM2YxLWVkNzctNDJiYi05MGZmLWRlNDM4MzQxZjI1ZiJ9fV0="
+          },
+          "rows": [
+            {
+              "path": "/home/runner/.cache/hrc-8ubGfz/c/sessions/2026/12/29/rollout-2026-12-29T18-43-20-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.jsonl",
+              "start": 113705,
+              "end": 114913,
+              "route": "user",
+              "text": "HOST-RECORDS-torn-target-1-e53ed612-4f25-442d-aed3-8239a7fff287"
+            }
+          ]
+        },
+        "validSibling": {
+          "path": "/home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c31d-3266-7271-a70e-b4cf76d9a3b4/sent/71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa.json",
+          "size": 246,
+          "sha256": "22c1dc19669f12a1fc73ea7a0915130015de32d88cbaec3132d40cc00fd122b4",
+          "base64": "eyJzZW50IjpbeyJhdCI6MTc5ODU2OTg0MDUyMywiZXZlbnRJZCI6ImU0MTRjYmExNTAzNGI1ZjAwMDU5YjJhMTA4MmVkYWJhIiwiZGlzcGF0Y2hNZXNzYWdlSWQiOiI5ZTEwMTQ2Ny1kYWI1LTQ5MmItOWVhZi0xZWEzYmI2MDAzMGUiLCJ0YWtlIjp7InNlc3Npb25JZCI6IjAxYTJjMzFkLTMyNjYtNzI3MS1hNzBlLWI0Y2Y3NmQ5YTNiNCIsIm1lc3NhZ2VJZCI6IjllMTAxNDY3LWRhYjUtNDkyYi05ZWFmLTFlYTNiYjYwMDMwZSJ9fV19",
+          "digest": "71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa",
+          "message": {
+            "words": "HOST-RECORDS-valid-sibling-1-6e47e380-c41c-4ad0-921b-0e49bfda9924",
+            "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+            "delivery": {
+              "at": 1798569840498,
+              "session": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "data": "{\"event_id\":\"e414cba15034b5f00059b2a1082edaba\",\"source\":\"dispatch\",\"source_event_id\":\"717725079efe9a4109683647b4c9a9ba\",\"topic\":\"notifications.agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4\",\"dedupe_key\":\"agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.9e101467-dab5-492b-9eaf-1ea3bb60030e:steer\",\"issued_at\":1798569840495,\"payload_summary\":\"HOST-RECORDS-valid-sibling-1-6e47e380-c41c-4ad0-921b-0e49bfda9924\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"9e101467-dab5-492b-9eaf-1ea3bb60030e\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"body\\\":\\\"HOST-RECORDS-valid-sibling-1-6e47e380-c41c-4ad0-921b-0e49bfda9924\\\",\\\"target\\\":\\\"session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-12-29T18:44:00.469604Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"trace_id\":\"6549dbd2865bcfa1eadef6485ca8e4be\",\"expects_reply\":\"optional\"}",
+              "reply": "_INBOX.xv1GSuV5w4Ts6qVP9iLMqS.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.VNKPJJMJZZCBWBGLPZTGFDOKNH.7UT4YFDIB37VNNVGICWDOV5KMJ",
+              "headers": {
+                "Envoy-Delivered": [
+                  "1"
+                ],
+                "Envoy-Stored-At": [
+                  "2026-12-29T18:44:00.497275795Z"
+                ],
+                "Envoy-First-Handling": [
+                  "receipt-v1-b5be4f31-887d-409d-a76d-d980d9925b53.5c448898-7ffa-44e9-9687-4e09c3a1b510"
+                ],
+                "Envoy-First-Handling-Reply": [
+                  "_INBOX.xv1GSuV5w4Ts6qVP9iLMqS.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.first.VNKPJJMJZZCBWBGLPZTGFDOKNH"
+                ],
+                "Envoy-Subject": [
+                  "notifications.agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4"
+                ],
+                "Envoy-Stream-Seq": [
+                  "12"
+                ],
+                "Envoy-Stream-Id": [
+                  "ac91e840e7eee2426b4020db5520bed1"
+                ]
+              }
+            }
+          },
+          "queue": {
+            "pid": 19022,
+            "started": "68248",
+            "at": 1798569840526,
+            "message": "HOST-RECORDS-valid-sibling-1-6e47e380-c41c-4ad0-921b-0e49bfda9924",
+            "frozen": false
+          },
+          "entry": {
+            "at": 1798569840523,
+            "eventId": "e414cba15034b5f00059b2a1082edaba",
+            "dispatchMessageId": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+            "take": {
+              "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "messageId": "9e101467-dab5-492b-9eaf-1ea3bb60030e"
+            }
+          },
+          "index": 0,
+          "rows": [
+            {
+              "path": "/home/runner/.cache/hrc-8ubGfz/c/sessions/2026/12/29/rollout-2026-12-29T18-43-20-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.jsonl",
+              "start": 120765,
+              "end": 121976,
+              "route": "user",
+              "text": "HOST-RECORDS-valid-sibling-1-6e47e380-c41c-4ad0-921b-0e49bfda9924"
+            }
+          ],
+          "companions": [
+            {
+              "path": "/home/runner/.cache/hrc-8ubGfz/c/sessions/2026/12/29/rollout-2026-12-29T18-43-20-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.jsonl",
+              "row": {
+                "timestamp": "2026-12-29T18:44:10.261Z",
+                "ordinal": 100,
+                "type": "event_msg",
+                "payload": {
+                  "type": "item_completed",
+                  "thread_id": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                  "turn_id": "01a2c31d-f589-7731-b494-66f3db0cf1b4",
+                  "item": {
+                    "type": "UserMessage",
+                    "id": "01a2c31d-f594-74a3-b1ee-0123049c997a",
+                    "client_id": "01a2c31d-cfc4-79d0-b474-933fd34d20ce",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "HOST-RECORDS-valid-sibling-1-6e47e380-c41c-4ad0-921b-0e49bfda9924",
+                        "text_elements": []
+                      }
+                    ]
+                  },
+                  "started_at_ms": 1798569850261,
+                  "completed_at_ms": 1798569850261
+                }
+              },
+              "start": 121976,
+              "end": 122495,
+              "clientId": "01a2c31d-cfc4-79d0-b474-933fd34d20ce"
+            }
+          ]
+        },
+        "untouched": [
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/replay-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.json",
+            "size": 1222,
+            "sha256": "f4775c752d518b73041cac1792500034cedaa0a462e6d808a64ceba9b0d73fc8",
+            "base64": "eyJzdGF0ZSI6eyJ0b3BpY3MiOlsibm90aWZpY2F0aW9ucy5hZ2VudC4wMWEyYzMxZC0zMjY2LTcyNzEtYTcwZS1iNGNmNzZkOWEzYjQiLCJub3RpZmljYXRpb25zLnRlYW0uaG9zdC1yZWNvcmRzLWxlZnQtMzhhNDUwOTYtZThjNS00Y2NjLWI2ZWYtOGRhYWRlNGI4MmFmIiwibm90aWZpY2F0aW9ucy50ZWFtLnRvcm4tc2VudC1kNzExZmQzMC1hOTE3LTQyYTQtOTM4ZS0xOTZkYWZmYTA1ODMiXX0sImxlZGdlciI6W3siZXZlbnRfaWQiOiI5MDI2MTIzMjZjOTkwNDhlYjUyMGZmNGMzMWEwMTZmMiIsImRlZHVwZV9rZXkiOiJlbnZveS5yb2xlLmZvcndhcmQucHVibGlzaC4yNWJjMWJmNC02Y2UyLTQ2ZjQtYjM0Yy02NDE0OWFkZDRkYjMiLCJhdCI6MTc5ODU2OTgwMzk4OH0seyJldmVudF9pZCI6ImRkYThlYTk0LWU4MTktNDg3OS1hNWJiLWQxYjUzYTIwYTI5YSIsImF0IjoxNzk4NTY5ODExNTE0fSx7ImV2ZW50X2lkIjoiNzYxZGIxMTAzNTM5ODQ0MzM0YzM4NGIxM2IzZjU0YTMiLCJkZWR1cGVfa2V5IjoiYWdlbnQuMDFhMmMzMWQtMzI2Ni03MjcxLWE3MGUtYjRjZjc2ZDlhM2I0LjgwMjc2ZjVjLTk2YTMtNDg2MS05YzRjLTBiY2NiZGE1Y2NlMzpzdGVlciIsImF0IjoxNzk4NTY5ODIwNTk3fSx7ImV2ZW50X2lkIjoiNTAyNTk2NWVlOGUyZTlhMzZlNmVhZmY1NjcwMWI1ODYiLCJkZWR1cGVfa2V5IjoiYWdlbnQuMDFhMmMzMWQtMzI2Ni03MjcxLWE3MGUtYjRjZjc2ZDlhM2I0LjUzYWJkM2YxLWVkNzctNDJiYi05MGZmLWRlNDM4MzQxZjI1ZjpzdGVlciIsImF0IjoxNzk4NTY5ODMwNTczfSx7ImV2ZW50X2lkIjoiZTQxNGNiYTE1MDM0YjVmMDAwNTliMmExMDgyZWRhYmEiLCJkZWR1cGVfa2V5IjoiYWdlbnQuMDFhMmMzMWQtMzI2Ni03MjcxLWE3MGUtYjRjZjc2ZDlhM2I0LjllMTAxNDY3LWRhYjUtNDkyYi05ZWFmLTFlYTNiYjYwMDMwZTpzdGVlciIsImF0IjoxNzk4NTY5ODQwNTkwfV0sImNvbnN1bWVyIjp7InJlc3VtZSI6eyJzdHJlYW1faWQiOiJhYzkxZTg0MGU3ZWVlMjQyNmI0MDIwZGI1NTIwYmVkMSIsInNlcSI6MTJ9LCJmb2xsb3dzIjp7Im5vdGlmaWNhdGlvbnMudGVhbS50b3JuLXNlbnQtZDcxMWZkMzAtYTkxNy00MmE0LTkzOGUtMTk2ZGFmZmEwNTgzIjoxNzk4NTY5ODAyNjM2LCJub3RpZmljYXRpb25zLnRlYW0uaG9zdC1yZWNvcmRzLWxlZnQtMzhhNDUwOTYtZThjNS00Y2NjLWI2ZWYtOGRhYWRlNGI4MmFmIjoxNzk4NTY5ODExMTc5fX19Cg=="
+          },
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c31d-3266-7271-a70e-b4cf76d9a3b4.json",
+            "size": 161,
+            "sha256": "c2af854896f51824d47c351b05917b2b9f6cf2420f5171ae11332db531f5c5af",
+            "base64": "eyJoYW5kbGVkIjpbIjgwMjc2ZjVjLTk2YTMtNDg2MS05YzRjLTBiY2NiZGE1Y2NlMyMxIiwiNTNhYmQzZjEtZWQ3Ny00MmJiLTkwZmYtZGU0MzgzNDFmMjVmIzEiLCI5ZTEwMTQ2Ny1kYWI1LTQ5MmItOWVhZi0xZWEzYmI2MDAzMGUjMSJdLCJjb21tYW5kcyI6W10sInJvd3MiOltdfQo="
+          }
+        ],
+        "pending": {
+          "words": "HOST-RECORDS-pending-topic-1-d2dbfd0a-6df0-48ad-a414-bf28ecc04ebd",
+          "publication": {
+            "envelope": {
+              "event_id": "6959d84c-2f3b-4492-a66f-f24b607d59ab",
+              "source": "agent",
+              "source_session": "host-records-driver",
+              "source_event_id": "6959d84c-2f3b-4492-a66f-f24b607d59ab",
+              "topic": "notifications.team.torn-sent-d711fd30-a917-42a4-938e-196daffa0583",
+              "dedupe_key": "host-records-6959d84c-2f3b-4492-a66f-f24b607d59ab",
+              "issued_at": 1798569850549,
+              "payload_summary": "HOST-RECORDS-pending-topic-1-d2dbfd0a-6df0-48ad-a414-bf28ecc04ebd",
+              "trace_id": "6959d84c-2f3b-4492-a66f-f24b607d59ab"
+            },
+            "ack": {
+              "stream": "ENVOY_NOTIFICATIONS",
+              "seq": 15,
+              "duplicate": false
+            }
+          },
+          "role": "HOST-RECORDS-ROLE-pending-1-883648ca-c0b3-4e64-b970-60cdb4737a7d"
+        },
+        "observedSentDirectoryOrder": [
+          "bd48e3d20a2f0f64297d821c5b5546bfad5ad6223299885508ba2ba17e4ac888.json",
+          "051bc3f8dbe07a9eecafadd587e3cbe5f69cbd5479db1dbf8a2e3281d8741c95.json",
+          "4817016765848e99bd7e51c9d1f272d7356006e2d11ccaff24d76a9ee2a603ab.json",
+          "71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa.json",
+          "c68aff748a39ae12a19fcbc710b15def5e86a754ebcc949b67e9a0e1e2274b71.json"
+        ],
+        "takenMarkers": [
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c31d-3266-7271-a70e-b4cf76d9a3b4.taken/53abd3f1-ed77-42bb-90ff-de438341f25f.taken",
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "base64": ""
+          },
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/turns/01a2c31d-3266-7271-a70e-b4cf76d9a3b4.taken/9e101467-dab5-492b-9eaf-1ea3bb60030e.taken",
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "base64": ""
+          }
+        ],
+        "intentionalFault": "only the final byte of the actual old target sent/<digest>.json was removed"
+      },
+      {
+        "stage": "head-migrated",
+        "headVisit": 1,
+        "generation": 2,
+        "validImport": [
+          {
+            "format": 1,
+            "required": true,
+            "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+            "journalId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+            "id": "c9eff4a3-8465-49ab-9676-acb0a624f7e5",
+            "recordedAt": 1798569852476,
+            "kind": "person-row",
+            "payload": {
+              "identity": {
+                "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                "source": "dispatch",
+                "dedupeKey": "agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.9e101467-dab5-492b-9eaf-1ea3bb60030e:aside",
+                "person": {
+                  "resource": "message",
+                  "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                  "attempt": 1,
+                  "mode": "aside",
+                  "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4"
+                }
+              },
+              "attribution": {
+                "resource": "message",
+                "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                "attempt": 1,
+                "mode": "aside",
+                "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                "recipient": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                "uuid": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                "runId": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                "contentDigest": "71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa",
+                "queueAt": 1798569840523,
+                "queueOutcome": "not-known"
+              }
+            }
+          },
+          {
+            "format": 1,
+            "required": true,
+            "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+            "journalId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+            "id": "41be4811-a2a5-4ed4-9bdf-67da92a13fcd",
+            "recordedAt": 1798569852476,
+            "kind": "person-row",
+            "payload": {
+              "identity": {
+                "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                "source": "dispatch",
+                "dedupeKey": "agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.9e101467-dab5-492b-9eaf-1ea3bb60030e:steer",
+                "person": {
+                  "resource": "message",
+                  "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                  "attempt": 1,
+                  "mode": "steer",
+                  "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4"
+                }
+              },
+              "attribution": {
+                "resource": "message",
+                "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                "attempt": 1,
+                "mode": "steer",
+                "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                "recipient": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                "uuid": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                "runId": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                "contentDigest": "71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa",
+                "queueAt": 1798569840523,
+                "queueOutcome": "not-known"
+              }
+            }
+          }
+        ],
+        "warnings": [
+          {
+            "id": 820,
+            "process_uuid": "pid:19202:5d1b1d1c-4c09-4d36-8b1d-e9aa12c70ac3",
+            "feedback_log_body": "MCP server stderr (bun): envoy: skipping unreadable Codex queue history /home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c31d-3266-7271-a70e-b4cf76d9a3b4/sent/051bc3f8dbe07a9eecafadd587e3cbe5f69cbd5479db1dbf8a2e3281d8741c95.json \u2014 JSON Parse error: Expected '}'",
+            "file": "/home/runner/.cache/hrc-8ubGfz/c/logs_2.sqlite"
+          }
+        ],
+        "pending": [
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/sessions/2026/12/29/rollout-2026-12-29T18-43-20-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.jsonl",
+            "start": 142874,
+            "end": 144407,
+            "route": "user",
+            "text": "envoy:\n  mark: b27d1daf285f1d2bec464703\n  from: host-records-driver\n  at: \"2026-12-29T18:44:10Z\"\n  id: 6959d84c-2f3b-4492-a66f-f24b607d59ab\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 6959d84c-2f3b-4492-a66f-f24b607d59ab\n      message: ...\n  summary: HOST-RECORDS-pending-topic-1-d2dbfd0a-6df0-48ad-a414-bf28ecc04ebd"
+          }
+        ],
+        "pendingRole": [
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/sessions/2026/12/29/rollout-2026-12-29T18-43-20-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.jsonl",
+            "start": 150591,
+            "end": 152140,
+            "route": "user",
+            "text": "envoy:\n  mark: e02a3ce7ebb47f4f684d4f4e cd0f7a0669dfbead0bb7176e\n  from: host-records-driver\n  at: \"2026-12-29T18:44:10Z\"\n  id: 1a8c0bb1d554bdddf0332c84bdfe52c1\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 1a8c0bb1d554bdddf0332c84bdfe52c1\n      message: ...\n  summary: HOST-RECORDS-ROLE-pending-1-883648ca-c0b3-4e64-b970-60cdb4737a7d"
+          }
+        ],
+        "siblingRows": [
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/sessions/2026/12/29/rollout-2026-12-29T18-43-20-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.jsonl",
+            "start": 120765,
+            "end": 121976,
+            "route": "user",
+            "text": "HOST-RECORDS-valid-sibling-1-6e47e380-c41c-4ad0-921b-0e49bfda9924"
+          }
+        ],
+        "targetRows": [
+          {
+            "path": "/home/runner/.cache/hrc-8ubGfz/c/sessions/2026/12/29/rollout-2026-12-29T18-43-20-01a2c31d-3266-7271-a70e-b4cf76d9a3b4.jsonl",
+            "start": 113705,
+            "end": 114913,
+            "route": "user",
+            "text": "HOST-RECORDS-torn-target-1-e53ed612-4f25-442d-aed3-8239a7fff287"
+          }
+        ],
+        "role": "host-records-754ea6ca-d13e-4b72-a828-73e477f75e09",
+        "follows": [
+          "notifications.agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+          "notifications.role.host-records-754ea6ca-d13e-4b72-a828-73e477f75e09",
+          "notifications.team.host-records-left-38a45096-e8c5-4ccc-b6ef-8daade4b82af",
+          "notifications.team.torn-sent-d711fd30-a917-42a4-938e-196daffa0583"
+        ]
+      },
+      {
+        "stage": "complete",
+        "headVisits": 1,
+        "order": "base-D",
+        "warnings": [
+          {
+            "id": 820,
+            "process_uuid": "pid:19202:5d1b1d1c-4c09-4d36-8b1d-e9aa12c70ac3",
+            "feedback_log_body": "MCP server stderr (bun): envoy: skipping unreadable Codex queue history /home/runner/.cache/hrc-8ubGfz/c/plugins/data/codex-envoy-legion-plugins/codex-inbox/01a2c31d-3266-7271-a70e-b4cf76d9a3b4/sent/051bc3f8dbe07a9eecafadd587e3cbe5f69cbd5479db1dbf8a2e3281d8741c95.json \u2014 JSON Parse error: Expected '}'",
+            "file": "/home/runner/.cache/hrc-8ubGfz/c/logs_2.sqlite"
+          }
+        ],
+        "follows": [
+          "notifications.agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+          "notifications.role.host-records-754ea6ca-d13e-4b72-a828-73e477f75e09",
+          "notifications.team.host-records-left-38a45096-e8c5-4ccc-b6ef-8daade4b82af",
+          "notifications.team.torn-sent-d711fd30-a917-42a4-938e-196daffa0583"
+        ],
+        "role": "host-records-754ea6ca-d13e-4b72-a828-73e477f75e09"
+      }
+    ]
+  }
+]

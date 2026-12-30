@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `422 KEY_REUSED` says that the `Idempotency-Key` was used for a different request, and does not describe
-  that request.
-time: 2026-12-28T08:51:00Z
-custom:
-  Issue: INFRA-7328

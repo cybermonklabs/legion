@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# pod5.sh: the old-launcher schedule in a pod, on A joined with B, and on A alone (today's launcher)
+set -euo pipefail
+T=/legion/scratch/tmp/tester; W=/legion/workspaces/cybermonklabs/legion/infra-8612; D=/legion/scratch/tmp/infra8612.qSP3vY/merge
+A=ca3b03bb67ed68d65ec008b7f9ce826cf5cf7d65; B=0d46147c95252d8ecc06ba738e61ac705347e92d
+TR=$'Legion-Role: tester\nOmp-Session: 01a2bbc0-4be7-7b53-8a6f-e776d3cfb65d'; G=$(git -C $W rev-parse --absolute-git-dir); L=scripts/e2e/lib
+mkdir -p $T/pod5; export GIT_INDEX_FILE=$T/pod5/index
+put() { git -C $W update-index --add --cacheinfo "$1,$(git -C $W hash-object -w "$2"),$3"; }
+AB=$(git -C $W merge-tree --write-tree $A $B)
+make() { # <tree> <parent> <name>
+  rm -f "$GIT_INDEX_FILE"; git -C $W read-tree "$1"
+  (cd $D && git --git-dir="$G" --work-tree="$D" add -A -- ':(glob)scripts/e2e/**/host-records*' ':(glob)scripts/e2e/testdata/host-records-claude/**')
+  git -C $W show ":$L/host-records-options.ts" > $T/pod5/options.ts; git -C $W show ":$L/host-records-scenarios.ts" > $T/pod5/scenarios.ts
+  python3 - <<'P'
+import re
+T='/legion/scratch/tmp/tester/pod5/'
+def sub(f,a,b):
+    s=open(T+f).read(); assert s.count(a)==1,(f,a,s.count(a)); open(T+f,'w').write(s.replace(a,b))
+sub('options.ts','  { case: "lost-record", name: "old-pod-saves"','  { case: "lost-record", name: "old-launcher-saves", placement: ["pod"] },\n  { case: "lost-record", name: "old-pod-saves"')
+sub('scenarios.ts','import { pastedCards } from "./host-records-pasted-cards";','import { oldLauncherSaves } from "./host-records-old-launcher";\nimport { pastedCards } from "./host-records-pasted-cards";')
+sub('scenarios.ts','        case "old-pod-saves":','        case "old-launcher-saves":\n          await oldLauncherSaves(this, host);\n          break;\n        case "old-pod-saves":')
+P
+  put 100644 $T/pod5/options.ts $L/host-records-options.ts; put 100644 $T/pod5/scenarios.ts $L/host-records-scenarios.ts; put 100644 $T/host-records-old-launcher.ts $L/host-records-old-launcher.ts
+  local c1; c1=$(git -C $W commit-tree "$(git -C $W write-tree)" -p "$2" -m "test(e2e): an old pod's launcher saves nothing over its replacement, on $3 (INFRA-8612 tester, scratch)"$'\n\n'"$TR")
+  python3 - "$c1" "scratch/INFRA-8612-tester-pod-$3" <<'P'
+import sys
+c,b=sys.argv[1:]; s=open('/legion/scratch/tmp/tester/pod.yaml').read()
+s=s.replace('988ba57919610cf47144b3caa79e7ba6a484cac6',c).replace('scratch/INFRA-8612-tester-pod-988ba579',b).replace('name: Early Claude pod conformance','name: Tester pod trial',1)
+i=s.index('      - name: Check local keeper and Claude before the image build'); j=s.index('      - name: Read candidate build stamps')
+s=s[:i]+'''      - name: Build the driver's programs
+        run: |
+          b=$RUNNER_TEMP/startup-evidence/stack/bin; mkdir -p "$b"
+          go -C packages/envoy build -o "$b/natsd" ./internal/testnats/cmd/natsd
+          go -C packages/envoy build -o "$b/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+          go -C packages/envoy build -ldflags '-X main.presenceIntervalBuild=2s' -o "$b/envoy-listener" ./cmd/listener
+          go -C packages/envoy build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch
+          go -C packages/envoy build -o "$b/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+          go -C packages/daemon build -o "$b/legion" ./cmd/legion
+
+'''+s[j:]
+a='for selection in '; i=s.index(a); j=s.index('; do',i); s=s[:i]+a+'"lost-record --schedule old-launcher-saves"'+s[j:]
+s=s.replace('name=${words[0]}','name=${words[2]}').replace('grep -E "^(PASS|FAIL) " "$log" || tail -n 40 "$log"','grep -E "^(PASS|FAIL|REFUSED|LIST) " "$log" || tail -n 60 "$log"')
+open('/legion/scratch/tmp/tester/pod5/wf.yaml','w').write(s)
+P
+  put 100644 $T/pod5/wf.yaml .github/workflows/host-records-early-kind.yaml
+  local c2; c2=$(git -C $W commit-tree "$(git -C $W write-tree)" -p "$c1" -m "ci(e2e): run one pod schedule on $3 (INFRA-8612 tester, scratch)"$'\n\n'"$TR")
+  echo "$3 $c1 $c2" >> $T/pod5/refs
+}
+: > $T/pod5/refs
+AC=$(git -C $W commit-tree "$AB" -p $A -p $B -m "scratch: parts A and B joined (INFRA-8612 tester)"$'\n\n'"$TR")
+make "$AB" "$AC" a-with-b; make $A $A a-alone
+unset GIT_INDEX_FILE
+while read -r n c1 c2; do for f in $(git -C $W grep -hoE 'from "\.\./\.\./\.\./packages/[^"]+"' $c1 -- 'scripts/e2e/lib/host-records*.ts' | sed 's/from "..\/..\/..\///;s/"//' | sort -u); do git -C $W cat-file -e $c1:$f.ts 2>/dev/null || git -C $W cat-file -e $c1:$f 2>/dev/null || echo "$n LACKS $f"; done; git -C $W push -f origin "$c2:refs/heads/scratch/INFRA-8612-tester-pod-$n" 2>&1 | tail -1; done < $T/pod5/refs
+cat $T/pod5/refs; date -u +%T

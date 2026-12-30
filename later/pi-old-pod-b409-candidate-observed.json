@@ -1,0 +1,37 @@
+{
+  "run": 52625625528,
+  "product": "b40986ef56c578e16e561fb891a7f379b04260d6",
+  "driver": "8e51eaae08caf69ef70ae0ec566790a68c1e0ba6",
+  "fixture": "fa12f68cdaa460b15209f9a8356a6ea1fef8299b",
+  "verdict": "pass",
+  "complete": true,
+  "errors": [],
+  "driverSourceHashesCompared": 124,
+  "productSourceHashesCompared": {
+    "packages/claude-envoy/codex/hooks/hooks.json": "b1ac5c74c00113e1129a72ad582210e425a075f26bc51406f59572e53f8df284"
+  },
+  "typeEntriesQualified": true,
+  "controlUnobserved": true,
+  "actualNoOldSave": {
+    "thawed": "exited",
+    "first": {
+      "at": 1798583176745,
+      "pid": 31,
+      "event": "refused",
+      "number": 0,
+      "name": "SessionLeaseLostError",
+      "message": "SessionLeaseLostError: Session a916f209-3bc1-470e-a00f-80ad332819c7 is held by another omp process now, so the write to /run/pi/sessions/2026-12-29T22-25-25-214Z_a916f209-3bc1-470e-a00f-80ad332819c7.jsonl was refused. Nothing was written."
+    },
+    "saved": [],
+    "held": [
+      "f1d36e29",
+      "c5fbaaa5",
+      "92c20cde"
+    ]
+  },
+  "journalUnchanged": {
+    "unchanged": true,
+    "beforeUnpauseBytes": 17524,
+    "oldExitedBytes": 17524
+  }
+}

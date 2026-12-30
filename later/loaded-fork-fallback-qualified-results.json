@@ -1,0 +1,574 @@
+[
+  {
+    "side": "candidate",
+    "tested": "f7eb92fab21ae2c3420f4b4f8a8f53474524bd00",
+    "verdict": "pass",
+    "complete": true,
+    "patchedLines": [],
+    "reason": null,
+    "qualification": {
+      "commit": "f7eb92fab21ae2c3420f4b4f8a8f53474524bd00",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    "fixtureSHA256": "814808c1f1b968fbb99949260b648c9dbe09e4b48d096eef088221e8b0d13f13",
+    "helperSHA256": "2576789c33af63cd3ea428318862be8c79d6478a50ca9e5035717cf9987eb05a",
+    "events": [
+      {
+        "at": 1798581736650,
+        "step": "loaded-source-baseline",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "sourceServer": {
+          "pid": 17221,
+          "state": "S",
+          "parent": 17116,
+          "started": "56667",
+          "argv": [
+            "bun",
+            "./dist/envoy-channel.js",
+            "--host",
+            "codex"
+          ],
+          "exe": "/home/runner/.bun/bin/bun"
+        },
+        "childServer": {
+          "pid": 17628,
+          "state": "S",
+          "parent": 17116,
+          "started": "58962",
+          "argv": [
+            "bun",
+            "./dist/envoy-channel.js",
+            "--host",
+            "codex"
+          ],
+          "exe": "/home/runner/.bun/bin/bun"
+        },
+        "sizes": {
+          "/home/runner/.cache/hrc-eToSWl/c/sessions/2026/12/29/rollout-2026-12-29T22-01-34-01a2c3d2-aff9-7652-bb75-d6a323a0085b.jsonl": 103568
+        },
+        "startup": [
+          {
+            "path": "/home/runner/.cache/hrc-eToSWl/c/sessions/2026/12/29/rollout-2026-12-29T22-01-34-01a2c3d2-aff9-7652-bb75-d6a323a0085b.jsonl",
+            "start": 40268,
+            "text": "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands o"
+          },
+          {
+            "path": "/home/runner/.cache/hrc-eToSWl/c/sessions/2026/12/29/rollout-2026-12-29T22-01-34-01a2c3d2-aff9-7652-bb75-d6a323a0085b.jsonl",
+            "start": 41555,
+            "text": "<dispatch-first-skill>\nThis session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.\n\n# Dispatch first\n\n**Done when:** The work's Dispatch record holds its accepted requests, dec"
+          }
+        ]
+      },
+      {
+        "at": 1798581737505,
+        "step": "loaded-source-check",
+        "moment": "the source was displayed",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 17221,
+            "state": "S",
+            "parent": 17116,
+            "started": "56667",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 17628,
+            "state": "S",
+            "parent": 17116,
+            "started": "58962",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      },
+      {
+        "at": 1798581752508,
+        "step": "source-mail-stored-before-resume-prompt",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "left": "01a2c3d3-09af-7721-a70f-b6b66ce2dc26",
+        "posts": [
+          {
+            "words": "HOST-RECORDS-source-direct-before-resume-prompt-e294f147-e534-48f2-b73d-7aa9132c51a3",
+            "sequence": 14,
+            "eventId": "b390e541-91ca-4061-972b-c3d6a1f7796c",
+            "floor": 4
+          },
+          {
+            "words": "HOST-RECORDS-source-B-before-resume-prompt-bebc667b-b5ed-4d02-8bdf-9b03de0275e5",
+            "topic": "notifications.team.host-records-fork-b-7ba3bf46-9517-474b-9d37-4bfda03419a8",
+            "sequence": 15,
+            "eventId": "e5c2cbf8-ed1b-47ac-b227-f0dd31980d42",
+            "floor": 4
+          }
+        ],
+        "observationMs": 15000,
+        "sourceRows": [
+          [],
+          []
+        ],
+        "leftRows": [
+          [],
+          [
+            {
+              "path": "/home/runner/.cache/hrc-eToSWl/c/sessions/2026/12/29/rollout-2026-12-29T22-01-57-01a2c3d3-09af-7721-a70f-b6b66ce2dc26.jsonl",
+              "start": 54560,
+              "end": 56111,
+              "text": "envoy:\n  mark: 26b459f925c33ffe5472a2e6\n  from: host-records-driver\n  at: \"2026-12-29T22:02:17Z\"\n  id: e5c2cbf8-ed1b-47ac-b227-f0dd31980d42\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: e5c2cbf8-ed1b-47ac-b227-f0dd31980d42\n      message: ...\n  summary: HOST-RECORDS-source-B-before-resume-prompt-bebc667b-b5ed-4d02-8bdf-9b03de0275e5"
+            }
+          ]
+        ]
+      },
+      {
+        "at": 1798581752518,
+        "step": "loaded-source-check",
+        "moment": "the end of the window before the prompt",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 17221,
+            "state": "S",
+            "parent": 17116,
+            "started": "56667",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 17628,
+            "state": "S",
+            "parent": 17116,
+            "started": "58962",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      },
+      {
+        "at": 1798581753553,
+        "step": "loaded-source-check",
+        "moment": "the first human prompt",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 17221,
+            "state": "S",
+            "parent": 17116,
+            "started": "56667",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 17628,
+            "state": "S",
+            "parent": 17116,
+            "started": "58962",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      },
+      {
+        "at": 1798581755136,
+        "step": "pre-prompt-mail-shown-once-on-source",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "left": "01a2c3d3-09af-7721-a70f-b6b66ce2dc26",
+        "posts": [
+          {
+            "words": "HOST-RECORDS-source-direct-before-resume-prompt-e294f147-e534-48f2-b73d-7aa9132c51a3",
+            "sequence": 14,
+            "eventId": "b390e541-91ca-4061-972b-c3d6a1f7796c",
+            "floor": 4
+          },
+          {
+            "words": "HOST-RECORDS-source-B-before-resume-prompt-bebc667b-b5ed-4d02-8bdf-9b03de0275e5",
+            "topic": "notifications.team.host-records-fork-b-7ba3bf46-9517-474b-9d37-4bfda03419a8",
+            "sequence": 15,
+            "eventId": "e5c2cbf8-ed1b-47ac-b227-f0dd31980d42",
+            "floor": 4
+          }
+        ],
+        "sourceRows": [
+          [
+            {
+              "path": "/home/runner/.cache/hrc-eToSWl/c/sessions/2026/12/29/rollout-2026-12-29T22-01-34-01a2c3d2-aff9-7652-bb75-d6a323a0085b.jsonl",
+              "start": 122769,
+              "end": 124375,
+              "text": "envoy:\n  mark: c0a4881f30917a1057d84361\n  to: you (01a2c3d2-aff9-7652-bb75-d6a323a0085b)\n  from: host-records-driver\n  at: \"2026-12-29T22:02:17Z\"\n  id: b390e541-91ca-4061-972b-c3d6a1f7796c\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: b390e541-91ca-4061-972b-c3d6a1f7796c\n      message: ...\n  summary: HOST-RECORDS-source-direct-before-resume-prompt-e294f147-e534-48f2-b73d-7aa9132c51a3"
+            }
+          ],
+          [
+            {
+              "path": "/home/runner/.cache/hrc-eToSWl/c/sessions/2026/12/29/rollout-2026-12-29T22-01-34-01a2c3d2-aff9-7652-bb75-d6a323a0085b.jsonl",
+              "start": 130628,
+              "end": 132179,
+              "text": "envoy:\n  mark: db053ee461d3e641e3d34dc4\n  from: host-records-driver\n  at: \"2026-12-29T22:02:17Z\"\n  id: e5c2cbf8-ed1b-47ac-b227-f0dd31980d42\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: e5c2cbf8-ed1b-47ac-b227-f0dd31980d42\n      message: ...\n  summary: HOST-RECORDS-source-B-before-resume-prompt-bebc667b-b5ed-4d02-8bdf-9b03de0275e5"
+            }
+          ]
+        ],
+        "leftRows": [
+          [],
+          [
+            {
+              "path": "/home/runner/.cache/hrc-eToSWl/c/sessions/2026/12/29/rollout-2026-12-29T22-01-57-01a2c3d3-09af-7721-a70f-b6b66ce2dc26.jsonl",
+              "start": 54560,
+              "end": 56111,
+              "text": "envoy:\n  mark: 26b459f925c33ffe5472a2e6\n  from: host-records-driver\n  at: \"2026-12-29T22:02:17Z\"\n  id: e5c2cbf8-ed1b-47ac-b227-f0dd31980d42\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: e5c2cbf8-ed1b-47ac-b227-f0dd31980d42\n      message: ...\n  summary: HOST-RECORDS-source-B-before-resume-prompt-bebc667b-b5ed-4d02-8bdf-9b03de0275e5"
+            }
+          ]
+        ]
+      },
+      {
+        "at": 1798581796674,
+        "step": "loaded-source-check",
+        "moment": "the end of the row",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 17221,
+            "state": "S",
+            "parent": 17116,
+            "started": "56667",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 17628,
+            "state": "S",
+            "parent": 17116,
+            "started": "58962",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      },
+      {
+        "at": 1798581796659,
+        "step": "loaded-fork-resume-complete",
+        "source": "01a2c3d2-aff9-7652-bb75-d6a323a0085b",
+        "child": "01a2c3d3-09af-7721-a70f-b6b66ce2dc26",
+        "engine": {
+          "pid": 17116,
+          "state": "S",
+          "parent": 17111,
+          "started": "56615",
+          "argv": [
+            "/home/runner/work/_temp/evidence/follows-loaded-fork-resume/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+            "--no-daemon"
+          ],
+          "exe": "/home/runner/work/_temp/evidence/follows-loaded-fork-resume/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"
+        },
+        "topics": {
+          "a": "notifications.team.host-records-fork-a-7ba3bf46-9517-474b-9d37-4bfda03419a8",
+          "b": "notifications.team.host-records-fork-b-7ba3bf46-9517-474b-9d37-4bfda03419a8",
+          "c": "notifications.team.host-records-other-session-7ba3bf46-9517-474b-9d37-4bfda03419a8"
+        },
+        "prompt": "HOST-RECORDS-after-native-resume-a190e0dd-3a0d-4c9a-ac01-1a95463799ae",
+        "follows": {
+          "source": [
+            "notifications.team.host-records-fork-b-7ba3bf46-9517-474b-9d37-4bfda03419a8"
+          ],
+          "child": [
+            "notifications.team.host-records-fork-b-7ba3bf46-9517-474b-9d37-4bfda03419a8"
+          ]
+        },
+        "signsAtEnd": []
+      }
+    ]
+  },
+  {
+    "side": "parent",
+    "tested": "31c26a9b52deb319f97e8f07b0d95e7a4f27939c",
+    "verdict": "fail",
+    "complete": true,
+    "patchedLines": [],
+    "reason": "Error: Loaded-fork resume failed (registration): Timed out waiting for Codex plugin registration for 01a2c3d5-f677-7963-8a2e-cf1e660abd31 (90000 ms); last observed: 1737 reads found nothing; {\"status\":404}\n    at codexLoadedForkResume (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-fork-topics.ts:878:11)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)",
+    "qualification": {
+      "commit": "31c26a9b52deb319f97e8f07b0d95e7a4f27939c",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    "fixtureSHA256": "814808c1f1b968fbb99949260b648c9dbe09e4b48d096eef088221e8b0d13f13",
+    "helperSHA256": "2576789c33af63cd3ea428318862be8c79d6478a50ca9e5035717cf9987eb05a",
+    "events": [
+      {
+        "at": 1798581951255,
+        "step": "loaded-source-baseline",
+        "source": "01a2c3d5-f677-7963-8a2e-cf1e660abd31",
+        "sourceServer": {
+          "pid": 16580,
+          "state": "S",
+          "parent": 16474,
+          "started": "50353",
+          "argv": [
+            "bun",
+            "./dist/envoy-channel.js",
+            "--host",
+            "codex"
+          ],
+          "exe": "/home/runner/.bun/bin/bun"
+        },
+        "childServer": {
+          "pid": 16943,
+          "state": "S",
+          "parent": 16474,
+          "started": "52643",
+          "argv": [
+            "bun",
+            "./dist/envoy-channel.js",
+            "--host",
+            "codex"
+          ],
+          "exe": "/home/runner/.bun/bin/bun"
+        },
+        "sizes": {
+          "/home/runner/.cache/hrc-59gG47/c/sessions/2026/12/29/rollout-2026-12-29T22-05-09-01a2c3d5-f677-7963-8a2e-cf1e660abd31.jsonl": 103573
+        },
+        "startup": [
+          {
+            "path": "/home/runner/.cache/hrc-59gG47/c/sessions/2026/12/29/rollout-2026-12-29T22-05-09-01a2c3d5-f677-7963-8a2e-cf1e660abd31.jsonl",
+            "start": 40269,
+            "text": "This Codex session reaches Dispatch through the `dispatch` tool of the `envoy` MCP server, not a shell command: Codex puts no plugin command on the shell's PATH, and its sandbox keeps shell commands o"
+          },
+          {
+            "path": "/home/runner/.cache/hrc-59gG47/c/sessions/2026/12/29/rollout-2026-12-29T22-05-09-01a2c3d5-f677-7963-8a2e-cf1e660abd31.jsonl",
+            "start": 41555,
+            "text": "<dispatch-first-skill>\nThis session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.\n\n# Dispatch first\n\n**Done when:** The work's Dispatch record holds its accepted requests, dec"
+          }
+        ]
+      },
+      {
+        "at": 1798581952097,
+        "step": "loaded-source-check",
+        "moment": "the source was displayed",
+        "source": "01a2c3d5-f677-7963-8a2e-cf1e660abd31",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 16580,
+            "state": "S",
+            "parent": 16474,
+            "started": "50353",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 16943,
+            "state": "S",
+            "parent": 16474,
+            "started": "52643",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      },
+      {
+        "at": 1798581967100,
+        "step": "source-mail-stored-before-resume-prompt",
+        "source": "01a2c3d5-f677-7963-8a2e-cf1e660abd31",
+        "left": "01a2c3d6-4ff0-7843-a96e-bc71714f0d00",
+        "posts": [
+          {
+            "words": "HOST-RECORDS-source-direct-before-resume-prompt-f71e869b-9478-473f-a60a-81e546e03187",
+            "sequence": 13,
+            "eventId": "0bbb8bb6-26ee-4486-aaa1-f9ac20b0baf2",
+            "floor": 4
+          },
+          {
+            "words": "HOST-RECORDS-source-B-before-resume-prompt-7a647ebc-8d15-464d-991f-3cad06a543b3",
+            "topic": "notifications.team.host-records-fork-b-3365521b-0c1e-425e-991b-d966776c5a28",
+            "sequence": 14,
+            "eventId": "6d833e7a-d218-434e-8398-6c2c38a76820",
+            "floor": 4
+          }
+        ],
+        "observationMs": 15001,
+        "sourceRows": [
+          [],
+          []
+        ],
+        "leftRows": [
+          [],
+          [
+            {
+              "path": "/home/runner/.cache/hrc-59gG47/c/sessions/2026/12/29/rollout-2026-12-29T22-05-32-01a2c3d6-4ff0-7843-a96e-bc71714f0d00.jsonl",
+              "start": 54563,
+              "end": 56113,
+              "text": "envoy:\n  mark: ad5a284ba7782afd1929f135\n  from: host-records-driver\n  at: \"2026-12-29T22:05:52Z\"\n  id: 6d833e7a-d218-434e-8398-6c2c38a76820\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 6d833e7a-d218-434e-8398-6c2c38a76820\n      message: ...\n  summary: HOST-RECORDS-source-B-before-resume-prompt-7a647ebc-8d15-464d-991f-3cad06a543b3"
+            }
+          ]
+        ]
+      },
+      {
+        "at": 1798581967109,
+        "step": "loaded-source-check",
+        "moment": "the end of the window before the prompt",
+        "source": "01a2c3d5-f677-7963-8a2e-cf1e660abd31",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 16580,
+            "state": "S",
+            "parent": 16474,
+            "started": "50353",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 16943,
+            "state": "S",
+            "parent": 16474,
+            "started": "52643",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      },
+      {
+        "at": 1798581968037,
+        "step": "loaded-source-check",
+        "moment": "the first human prompt",
+        "source": "01a2c3d5-f677-7963-8a2e-cf1e660abd31",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 16580,
+            "state": "S",
+            "parent": 16474,
+            "started": "50353",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 16943,
+            "state": "S",
+            "parent": 16474,
+            "started": "52643",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      },
+      {
+        "at": 1798582058086,
+        "step": "loaded-source-check",
+        "moment": "the stop at registration",
+        "source": "01a2c3d5-f677-7963-8a2e-cf1e660abd31",
+        "signs": [],
+        "servers": [
+          {
+            "pid": 16580,
+            "state": "S",
+            "parent": 16474,
+            "started": "50353",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          },
+          {
+            "pid": 16943,
+            "state": "S",
+            "parent": 16474,
+            "started": "52643",
+            "argv": [
+              "bun",
+              "./dist/envoy-channel.js",
+              "--host",
+              "codex"
+            ],
+            "exe": "/home/runner/.bun/bin/bun"
+          }
+        ],
+        "startup": []
+      }
+    ]
+  }
+]

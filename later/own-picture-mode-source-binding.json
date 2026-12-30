@@ -1,0 +1,6 @@
+{
+  "wireFunctionSha256": "79a9470004c01beb3077d2fe63144819fb780da6906c94d6c8af0050aad42346",
+  "wireWholeSha256": "0d7559766f606297679943a3d1b1f0065f67edbd357eac16200c14fbbbfa5e26",
+  "qualifiedGateFromPriorDriverSha256": "cb3500e3e29378cb132ede539af5afe858646e294b492ba36b7de13aa6f193f3",
+  "note": "The gate-producing wire function was not edited by mode metadata updates; compare original preserved source before deciding carry."
+}

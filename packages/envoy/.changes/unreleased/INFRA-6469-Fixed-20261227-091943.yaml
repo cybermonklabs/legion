@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The merge bot refuses a pull request's 20-minute `Build and test` timeout if another
-  failure appears on any page or the annotation list is incomplete or ambiguous.
-  It also refuses incomplete or conflicting run, job and step results. A timeout
-  still cannot satisfy a required `ci` check.
-time: 2026-12-27T09:19:43Z
-custom:
-  Issue: INFRA-6469

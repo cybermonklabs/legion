@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/codex/codex-inbox.ts b/packages/claude-envoy/src/codex/codex-inbox.ts
+--- a/packages/claude-envoy/src/codex/codex-inbox.ts
++++ b/packages/claude-envoy/src/codex/codex-inbox.ts
+@@ -500,7 +500,7 @@
+           `envoy: skipping unreadable Codex queue history ${file} — ${messageFor(error)}\n`,
+         )
+       }
+-      continue
++      throw error
+     }
+     for (const [index, entry] of sent.entries()) {
+       const fields = record(entry)

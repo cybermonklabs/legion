@@ -1,0 +1,31 @@
+handled-1|codex||||handled/after-answer handled/side-question handled/later-attempts handled/over-20000-records|
+handled-2|codex||||handled/source-collisions handled/answer-waits handled/codex-queue-refused handled/pod-new-thread|
+handled-3|codex||||handled/pod-thread-unloaded handled/pod-thread-unloaded-own-process handled/pod-thread-deleted handled/new-thread-unloaded|
+handled-4|codex||||handled/new-thread-interrupted handled/pod-new-thread-queued handled/pod-new-thread-interrupted handled/new-thread-unloaded-queued|
+handled-5|codex||||handled/pod-thread-unloaded-queued handled/turn-interrupted handled/pod-turn-interrupted handled/new-thread-unloaded-shared|
+handled-6|codex||||handled/kill-at-the-row handled/retry-in-the-other-mode handled/pod-thread-unloaded-queued-shared|
+handled-1-code|codex|||HOST_RECORDS_CODE_MODE=1|handled/burst-admission|
+upgrade-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/legacy-takeover upgrade/return-and-back|
+lost-record-1-code|codex|||HOST_RECORDS_CODE_MODE=1|lost-record/record-deleted|
+lost-record-1|codex||||lost-record/quoted-native-line|
+lost-record-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||lost-record/unseen-post|
+follows-1|codex||||follows/restart-backlog follows/new-session follows/role-message|
+origin-1|codex||||origin/session-dispatch-collision|
+outage-1-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-damaged|
+cut-off-turn|codex||||handled/cut-off-turn|
+fork-new-process|codex||||follows/fork-topics-new-process|
+loaded-resume|codex||||follows/loaded-fork-resume follows/loaded-new-resume|
+loaded-role-resume|codex||||handled/loaded-role-resume|
+lost-controller-lane|codex||||follows/lost-controller-lane|
+torn-sent|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/torn-sent-upgrade upgrade/torn-sent-return-and-back|
+new-thread-role|codex||||handled/new-thread-role-held handled/new-thread-role-absent|
+claude-main-stop|claude||2.1.311||stop/main-early stop/main-late|
+claude-main-stop-reference|claude|a8c6bf7fad6212c0382308ab2999b213a7b88ae2|2.1.311|HOST_RECORDS_CLAUDE_MAIN_STOP_REFERENCE=1|stop/main-early stop/main-late|
+claude-cut-off-shared|claude||2.1.311||handled/cut-off-turn|
+words|codex||||handled/corrected-words handled/retry-with-its-own-key|
+late|codex||||handled/late-while-dispatch-is-away|
+upgrade-copies|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+expiry|codex||||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|5065a848bcca89844a6a43d0d1035ebd0b43d86a
+legacy-retry|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/attempt-two-after-72h|
+legacy-inode|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/replay-inode-follows|
+hook-kill|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/killed-after-the-hook|

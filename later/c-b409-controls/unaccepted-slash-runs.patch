@@ -1,0 +1,23 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -3054,9 +3054,18 @@
+     frame: HandledFrame
+   ): Promise<HandoffAcceptance | StoppedUserTurn | undefined> => {
+     const { address, claim, identity } = input;
+-    const accepted = await acceptedUserTurn(rendered, owner, input, frame).finally(() =>
++    let accepted = await acceptedUserTurn(rendered, owner, input, frame).finally(() =>
+       owner.asking.delete(handledAttemptKey(address.message_id, address.attempt))
+     );
++    if (accepted === undefined && commandKind(rendered.delivery.body) === "slash")
++      accepted = {
++        delivery: rendered.delivery,
++        turn: {
++          messageId: rendered.delivery.id,
++          body: rendered.delivery.body,
++          mode: rendered.delivery.mode === "aside" ? "aside" : "steer",
++        },
++      };
+     if (accepted === undefined || "stopped" in accepted) return accepted;
+     const { turn, delivery } = accepted;
+     if (turn.messageId !== address.message_id) {

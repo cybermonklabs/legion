@@ -1,0 +1,9 @@
+{
+  "exit": 0,
+  "standardTool": "Ubuntu age1.1.1 security package, SHA256 verified",
+  "ciphertextHashMatches": true,
+  "publicSentinelAbsent": true,
+  "decryptedRawSentinelPresent": true,
+  "privateEvidenceDirectory": "/legion/scratch/tmp/infra8612-private-raw.6t0l6lvt/collector-smoke.njcgks91",
+  "note": "Synthetic smoke only, no product/host/container behavior claim; private identity not stored here."
+}

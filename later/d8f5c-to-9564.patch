@@ -1,0 +1,113 @@
+diff --git a/packages/claude-envoy/tests/transcript-sources-codex.test.ts b/packages/claude-envoy/tests/transcript-sources-codex.test.ts
+index 67a770af780..06a712ea026 100644
+--- a/packages/claude-envoy/tests/transcript-sources-codex.test.ts
++++ b/packages/claude-envoy/tests/transcript-sources-codex.test.ts
+@@ -12,6 +12,7 @@ import { settled } from "@legion/test-fixtures/wait"
+ import { codexSources } from "../src/codex/codex-transcript-sources"
+ import { readKeptSourcesSync, statedSources } from "../src/transcript-sources"
+ import { waitFor } from "./channel-session-harness"
++import type { HistoryBase } from "./codex-record-fixture"
+ import { type ReopenServer, startReopenServer } from "./reopen-server"
+ import { rowReleases } from "./row-release"
+ import {
+@@ -35,7 +36,7 @@ interface CodexStart {
+ 
+ interface CodexRow {
+   readonly type: string
+-  readonly payload: Readonly<Record<string, unknown>>
++  readonly payload: Readonly<Record<string, unknown>> & { readonly history_base?: HistoryBase }
+ }
+ 
+ interface CodexRecording {
+@@ -43,8 +44,38 @@ interface CodexRecording {
+   readonly rollouts: Readonly<Record<string, readonly CodexRow[]>>
+ }
+ 
++const sizeOf = (rows: readonly CodexRow[]): number =>
++  Buffer.byteLength(rows.map((row) => `${JSON.stringify(row)}\n`).join(""))
++
++function withRowsLeftOut(
++  rows: readonly CodexRow[],
++  base: HistoryBase | undefined,
++): readonly CodexRow[] {
++  if (base === undefined) return rows
++  const leftOut = (text: string) => ({
++    ordinal: base.end_ordinal_exclusive - 1,
++    type: "event_msg",
++    payload: { type: "left_out_of_the_recording", text },
++  })
++  const bytes = base.end_byte_offset - sizeOf([...rows, leftOut("")])
++  return [...rows, leftOut(" ".repeat(bytes))]
++}
++
+ async function codexHome(version: string) {
+-  const { rollouts, starts } = await recording<CodexRecording>(`codex/forks-${version}.json`)
++  const recorded = await recording<CodexRecording>(`codex/forks-${version}.json`)
++  const { starts } = recorded
++  const bases = Object.values(recorded.rollouts).flatMap(
++    ([header]) => header?.payload.history_base ?? [],
++  )
++  const rollouts = Object.fromEntries(
++    Object.entries(recorded.rollouts).map(([file, rows]) => [
++      file,
++      withRowsLeftOut(
++        rows,
++        bases.find(({ thread_id }) => file.includes(thread_id)),
++      ),
++    ]),
++  )
+   const home = temporary()
+   const rolloutOf = (start: CodexStart) => join(home, "sessions", start.rollout)
+ 
+@@ -80,7 +111,7 @@ async function codexHome(version: string) {
+ test.each(["0.171.0", "0.180.0"])(
+   "a Codex %s session names every session that its transcript comes from, in its registration and in each answer",
+   async (version) => {
+-    const { rolloutOf, serve, starts } = await codexHome(version)
++    const { begin, rolloutOf, serve, starts } = await codexHome(version)
+     const [first, fork, second, , resumed] = starts
+     if (!first || !fork || !second || !resumed) throw new Error("the recording lacks a start")
+     expect([first, fork, second, resumed].map(({ source }) => source)).toEqual([
+@@ -102,13 +133,18 @@ test.each(["0.171.0", "0.180.0"])(
+     await expectStated(await serve(second), second.session_id, chain)
+     await expectStated(await serve(resumed), resumed.session_id, chain)
+ 
+-    await rm(keptOf(rolloutOf(second)))
+-    await rm(keptOf(rolloutOf(fork)))
+-    await rm(rolloutOf(first))
+-    await expectStated(await serve(second), second.session_id, {
++    const unproven: TranscriptSources = {
+       kind: "incomplete",
+       sessions: [fork.session_id, first.session_id],
+-    })
++    }
++    for (const start of [second, fork, first]) await rm(keptOf(rolloutOf(start)))
++    await expectStated(await serve(second), second.session_id, unproven)
++
++    await rm(keptOf(rolloutOf(second)))
++    await rm(rolloutOf(first))
++    await begin(second, temporary())
++    const kept = readKeptSourcesSync(rolloutOf(second))
++    expect(statedSources(kept, second.session_id)).toEqual(unproven)
+   },
+ )
+ 
+@@ -117,14 +153,16 @@ test.each<[string, number, readonly number[]]>([
+   ["a fork", 1, [0]],
+   ["a thread resumed with a history of its client's own", 2, []],
+ ])("Codex 0.154.0 starts %s as `startup`, so it cannot tell", async (_start, at, named) => {
+-  const { serve, starts } = await codexHome("0.154.0")
++  const { rolloutOf, rollouts, serve, starts } = await codexHome("0.154.0")
+   const start = starts[at]
+   if (start === undefined) throw new Error("the recording lacks a start")
+   expect(start.source).toBe("startup")
+ 
++  const parents = named.flatMap((parent) => starts[parent] ?? [])
++  for (const parent of parents) await writeRows(rolloutOf(parent), rollouts[parent.rollout] ?? [])
+   await expectStated(await serve(start), start.session_id, {
+     kind: "incomplete",
+-    sessions: named.flatMap((parent) => starts[parent]?.session_id ?? []),
++    sessions: parents.map(({ session_id }) => session_id),
+   })
+ })
+ 

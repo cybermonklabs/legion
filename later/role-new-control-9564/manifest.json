@@ -1,0 +1,53 @@
+{
+  "product": "9564e8757c78b993e64c3e8beeeca6236896ba44",
+  "source": "packages/claude-envoy/src/codex/codex-take-rule.ts",
+  "sourceSha256": "381c0e27744b3768809c368fc51fdbc4753caed6a1e215ea12fd0d126f2b5da0",
+  "mutatedSourceSha256": "90716b54041e8d070a73ff7991b7f2d4841858bad016dba891cc20b487711106",
+  "patch": "/legion/scratch/tmp/tester/later/role-new-control-9564/codex-held-role-as-none.patch",
+  "patchSha256": "a006c23081fe6ece7ee7862eb96d52b47666a0e9e5faa4c37b55313f7fc46f01",
+  "fixture": {
+    "path": "scripts/e2e/lib/host-records-codex-role-new.ts",
+    "sha256": "8b4af827fbe5460f452d65ac7f3a4185637b3f0db82ff5fab9194651a07bf880"
+  },
+  "mutation": "decideTake: outside a pod a held role answers leave, as no role does; a pod and an unknown role answer as before",
+  "selections": [
+    {
+      "host": "codex",
+      "placement": "local",
+      "store": "file",
+      "base": null,
+      "case": "handled",
+      "env": {},
+      "schedule": "new-thread-role-held"
+    }
+  ],
+  "unchangedCompanion": {
+    "host": "codex",
+    "placement": "local",
+    "store": "file",
+    "base": null,
+    "case": "handled",
+    "env": {},
+    "schedule": "new-thread-role-absent"
+  },
+  "expectedRed": "A message that Codex did not have at /new did not reach the new session that holds the role",
+  "qualifiedCause": [
+    "role-new.jsonl has before-the-first-prompt and once-the-new-session-is-served, each with the same stopped queue run in state T",
+    "the new-session row names the new thread as the holder of the claimed role, in the same Codex process",
+    "the fresh role mail has one row in the new thread",
+    "in after-the-fresh-role-mail the topic message has no row, no attempt and no queue run in either thread, and no frame to the new session",
+    "the red names topic; it can name others too, since the listener's own copies of direct and role mail do not pass this rule"
+  ],
+  "notQualified": [
+    "setup refusal",
+    "build or pack failure",
+    "the queue run ended before the new session was served",
+    "the fresh role mail did not show",
+    "a red that does not name topic",
+    "a message shown more than once",
+    "any other assertion"
+  ],
+  "runtimeRun": false,
+  "composition": "apply only to a separately recorded control product; overlay the byte-identical driver; never apply to the positive product",
+  "proofPatchRequired": false
+}

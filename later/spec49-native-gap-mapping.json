@@ -1,0 +1,12 @@
+{
+  "authority": "dispatch://INFRA-8612/comment/c8126863-e4a5-4c11-9950-28e79bdcf9b8",
+  "specVersion": 49,
+  "verificationVersion": 42,
+  "reader": "MapNativeGapPremise",
+  "currentCDEChangeNeeded": false,
+  "reason": "Current expiry c-gaps selectors are relay. Native older-copy checks belong later work under Verification42 placement.",
+  "futureNativePreciseNoticePremise": "Restored record contains handled own-session mailbox native message A with logStoredAt, lacks later B, and Envoy names B. Snapshot and restore both record and conversation.",
+  "roleOnlyOrRelayOnlyPremise": "Does not qualify precise rollback notice; approved lost-or-put-back notice may apply.",
+  "runtimeEvidence": "none; source coverage mapping only",
+  "laterN2SideFinding": "Old lost-or-put-back step copy may lack named-message identity in notice id. Sent to implementer for current-head inspection; not an observed product defect."
+}

@@ -1,0 +1,19 @@
+{
+  "candidateRun": 52625625528,
+  "controlRun": 52626165232,
+  "sourceReader": "ReadFenceCandidateRaw",
+  "fixtureTreesEqual": true,
+  "candidate": "pass, complete; old journal unchanged; old process exits without done",
+  "control": "intended fail; three held entries leaked; two cards",
+  "qualifier": {
+    "typeDiagnostics": 0,
+    "typeNegativeControl": "TS2322"
+  },
+  "limits": [
+    "stage starts OMP with exclusive flag, not daemon launch",
+    "no proof of refusal before database access",
+    "control reassigns lease holder artificially",
+    "lease-check-to-commit freeze untested",
+    "heartbeat alternative does not defeat tested unchanged-journal clause"
+  ]
+}

@@ -1,0 +1,318 @@
+[
+  {
+    "job": "tester-expiry",
+    "log": "expiry-reconnect-losses.log",
+    "lines": []
+  },
+  {
+    "job": "tester-expiry",
+    "log": "expiry-two-losses-quiet-control.log",
+    "lines": []
+  },
+  {
+    "job": "tester-expiry",
+    "log": "expiry-unread-losses.log",
+    "lines": []
+  },
+  {
+    "job": "tester-follows-1",
+    "log": "follows-new-session.log",
+    "lines": [
+      "PASS codex/local/follows/new-session"
+    ]
+  },
+  {
+    "job": "tester-follows-1",
+    "log": "follows-restart-backlog.log",
+    "lines": [
+      "PASS codex/local/follows/restart-backlog"
+    ]
+  },
+  {
+    "job": "tester-follows-1",
+    "log": "follows-role-message.log",
+    "lines": [
+      "PASS codex/local/follows/role-message"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "log": "handled-after-answer.log",
+    "lines": [
+      "PASS codex/local/handled/after-answer"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "log": "handled-later-attempts.log",
+    "lines": [
+      "PASS codex/local/handled/later-attempts"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "log": "handled-over-20000-records.log",
+    "lines": [
+      "PASS codex/local/handled/over-20000-records"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "log": "handled-side-question.log",
+    "lines": [
+      "PASS codex/local/handled/side-question"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "log": "handled-answer-waits.log",
+    "lines": [
+      "PASS codex/local/handled/answer-waits"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "log": "handled-burst-admission.log",
+    "lines": [
+      "PASS codex/local/handled/burst-admission"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "log": "handled-shared-server.log",
+    "lines": [
+      "REFUSED codex/local/handled/shared-server: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "log": "handled-source-collisions.log",
+    "lines": [
+      "PASS codex/local/handled/source-collisions"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "log": "handled-codex-queue-refused.log",
+    "lines": [
+      "PASS codex/local/handled/codex-queue-refused"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "log": "handled-custom-endpoint.log",
+    "lines": [
+      "REFUSED codex/local/handled/custom-endpoint: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "log": "handled-pod-new-thread.log",
+    "lines": [
+      "PASS codex/local/handled/pod-new-thread"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "log": "handled-pod-thread-unloaded.log",
+    "lines": [
+      "PASS codex/local/handled/pod-thread-unloaded"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "log": "handled-pod-thread-archived.log",
+    "lines": [
+      "REFUSED codex/local/handled/pod-thread-archived: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "log": "handled-pod-thread-deleted.log",
+    "lines": [
+      "PASS codex/local/handled/pod-thread-deleted"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "log": "handled-pod-thread-unloaded-own-process.log",
+    "lines": [
+      "PASS codex/local/handled/pod-thread-unloaded-own-process"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "log": "handled-pod-thread-unreadable.log",
+    "lines": [
+      "REFUSED codex/local/handled/pod-thread-unreadable: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "log": "handled-new-thread-interrupted.log",
+    "lines": [
+      "PASS codex/local/handled/new-thread-interrupted"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "log": "handled-new-thread-unloaded.log",
+    "lines": [
+      "PASS codex/local/handled/new-thread-unloaded"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "log": "handled-pod-new-thread-interrupted.log",
+    "lines": [
+      "PASS codex/local/handled/pod-new-thread-interrupted"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "log": "handled-pod-new-thread-queued.log",
+    "lines": [
+      "PASS codex/local/handled/pod-new-thread-queued"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "log": "handled-new-thread-unloaded-queued.log",
+    "lines": [
+      "PASS codex/local/handled/new-thread-unloaded-queued"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "log": "handled-pod-thread-unloaded-queued.log",
+    "lines": [
+      "PASS codex/local/handled/pod-thread-unloaded-queued"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "log": "handled-pod-turn-interrupted.log",
+    "lines": [
+      "PASS codex/local/handled/pod-turn-interrupted"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "log": "handled-turn-interrupted.log",
+    "lines": [
+      "PASS codex/local/handled/turn-interrupted"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "log": "handled-kill-at-the-row.log",
+    "lines": [
+      "PASS codex/local/handled/kill-at-the-row"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "log": "handled-new-thread-unloaded-shared.log",
+    "lines": [
+      "PASS codex/local/handled/new-thread-unloaded-shared"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "log": "handled-pod-thread-unloaded-queued-shared.log",
+    "lines": [
+      "FAIL codex/local/handled/pod-thread-unloaded-queued-shared: Timed out waiting for Codex to unload the older thread (120000 ms); last observed: read 395 had not returned after 140 ms"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "log": "handled-retry-in-the-other-mode.log",
+    "lines": [
+      "PASS codex/local/handled/retry-in-the-other-mode"
+    ]
+  },
+  {
+    "job": "tester-late",
+    "log": "handled-late-while-dispatch-is-away.log",
+    "lines": [
+      "PASS codex/local/handled/late-while-dispatch-is-away"
+    ]
+  },
+  {
+    "job": "tester-lost-record-1",
+    "log": "lost-record-quoted-native-line.log",
+    "lines": [
+      "PASS codex/local/lost-record/quoted-native-line"
+    ]
+  },
+  {
+    "job": "tester-lost-record-1",
+    "log": "lost-record-record-deleted.log",
+    "lines": [
+      "PASS codex/local/lost-record/record-deleted"
+    ]
+  },
+  {
+    "job": "tester-lost-record-1-base",
+    "log": "lost-record-unseen-post.log",
+    "lines": [
+      "PASS codex/local/lost-record/unseen-post"
+    ]
+  },
+  {
+    "job": "tester-origin-1",
+    "log": "origin-session-dispatch-collision.log",
+    "lines": [
+      "PASS codex/local/origin/session-dispatch-collision"
+    ]
+  },
+  {
+    "job": "tester-outage-1",
+    "log": "outage-records-damaged.log",
+    "lines": [
+      "PASS codex/local/outage/records-damaged"
+    ]
+  },
+  {
+    "job": "tester-upgrade-1-base",
+    "log": "upgrade-legacy-takeover.log",
+    "lines": [
+      "PASS codex/local/upgrade/legacy-takeover"
+    ]
+  },
+  {
+    "job": "tester-upgrade-1-base",
+    "log": "upgrade-return-and-back.log",
+    "lines": [
+      "PASS codex/local/upgrade/return-and-back"
+    ]
+  },
+  {
+    "job": "tester-upgrade-copies",
+    "log": "upgrade-killed-at-the-take.log",
+    "lines": [
+      "PASS codex/local/upgrade/killed-at-the-take"
+    ]
+  },
+  {
+    "job": "tester-upgrade-copies",
+    "log": "upgrade-other-mode-after-the-upgrade.log",
+    "lines": [
+      "PASS codex/local/upgrade/other-mode-after-the-upgrade"
+    ]
+  },
+  {
+    "job": "tester-words",
+    "log": "handled-corrected-words.log",
+    "lines": [
+      "PASS codex/local/handled/corrected-words"
+    ]
+  },
+  {
+    "job": "tester-words",
+    "log": "handled-retry-with-its-own-key.log",
+    "lines": [
+      "PASS codex/local/handled/retry-with-its-own-key"
+    ]
+  }
+]

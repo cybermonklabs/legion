@@ -1,0 +1,5 @@
+Part A, when its head is up (base = A's head, head = the whole repaired tree):
+- pi: upgrade/legacy-takeover, upgrade/cut-command (HOST_RECORDS_PI_UNCONFIRMED=1)
+- claude: upgrade/legacy-takeover (2.1.311)
+- codex: upgrade/legacy-takeover
+A red first half holds A; a red second half holds the later part.

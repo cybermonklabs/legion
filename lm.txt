@@ -1,0 +1,19 @@
+LIST kept-volume {"step":"rewritten-shorter","row":[1,1],"file":[1,1],"emptyLinesInTheRow":0,"isSame":true,"isFileTheStart":true}
+LIST kept-volume {"receipt":null}
+LIST kept-volume {"step":"confirmed","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":0,"isSame":true,"isFileTheStart":true}
+LIST kept-volume {"step":"at-the-next-start","row":[1,1,0],"file":[1,1,0],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"after-one-more-line","row":[1,1,0,1],"file":[1,1,0,1],"emptyLinesInTheRow":0,"isSame":true,"isFileTheStart":true}
+FAIL claude/pod/lost-record/kept-volume-before-the-rewrite: A line that was saved is gone after a start on the older volume
+kept-volume-before-the-rewrite failed
+LIST kept-volume {"step":"rewritten-shorter","row":[1,1],"file":[1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"without-its-last-save","row":[1,1,0],"file":[1,1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"at-the-next-start","row":[1,1,1],"file":[1,1,1],"emptyLinesInTheRow":0,"isSame":false,"isFileTheStart":false}
+LIST kept-volume {"step":"after-one-more-line","row":[1,1,1,1],"file":[1,1,1,1],"emptyLinesInTheRow":0,"isSame":true,"isFileTheStart":true}
+PASS claude/pod/lost-record/kept-volume-unsaved-rewrite
+kept-volume-unsaved-rewrite passed
+LIST long-unsaved {"shortMs":10847,"longMs":16831,"savedMs":16919,"before":245134,"atTheStart":83953236,"copies":1379,"row":[1,1,1380],"file":[1,1,1380]}
+PASS claude/pod/lost-record/long-unsaved
+long-unsaved passed
+FAIL claude/pod/lost-record/long-unsaved-slow: Timed out waiting for the long conversation to be saved (300000 ms); last observed: read 3286 had not returned after 9 ms
+long-unsaved-slow failed
+##[error]Process completed with exit code 1.

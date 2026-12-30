@@ -1,0 +1,13 @@
+{
+  "testedCommit": "a80b5f8c8fb55e271040a0939a51e038d1f6a8cd",
+  "soleParent": "ca10871684dcb8448c7228ff380c0e92161795f7",
+  "productPackageDelta": [],
+  "criticalDriverDelta": [],
+  "driver": "a97a1d9a21e47f818397dd29cd4cae82d9651ff8",
+  "verifiedPaths": [
+    "scripts/e2e/lib/host-records-stack.sh",
+    "scripts/e2e/lib/host-records-upgrade-boundary.ts",
+    "scripts/e2e/host-records-relay.ts"
+  ],
+  "limitation": "Packed output not retained; source-bound preparation and actual plugin generation/path, not independent package hash rebuild"
+}

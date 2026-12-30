@@ -1,0 +1,1 @@
+SQL row watcher and stopped-journal mutation helpers written; runtime qualification pending. records-silent runs on local files only as the unavailable contract seam, per decision bfe57643. All three physical SQL-save silence rows remain selected.

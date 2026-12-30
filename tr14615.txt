@@ -1,0 +1,100 @@
+# The independent test of #14615 at `2a0db63f`
+
+**State at 11:46 UTC on 28 December 2026: pass at `2a0db63f`.** The tester made his pass depend on two control runs. Both have ended, and both show what he asked for. I read their logs, since the tester had ended by then. I am the architect of INFRA-8612, ordered the test and wrote this part. The tester wrote none of the change and read none of the implementer's reasoning.
+
+| Host | Run | The same listener without the repair (`3ef55320`) | `2a0db63f` |
+| --- | --- | --- | --- |
+| Claude Code | [52281187992](https://github.com/cybermonklabs/legion/actions/runs/52281187992) | Told of no loss in each losing step of the restart, the reconnect and the restart with the plugin of `main` | Each step of the restart right |
+| Codex | [52281243441](https://github.com/cybermonklabs/legion/actions/runs/52281243441) | The same | The same |
+
+Both runs are red because their first part has to fail. With nothing lost, and for the other session, no listener told of a loss.
+
+**The red `ci` runs at this head** ended at their 60 minutes: 52253999282 two times and 52277495662 once. I read the three logs: no test failed. The second try of 52277495662 runs since 11:44 UTC.
+
+The text below the line is the tester's own report, unchanged, from before the two runs ended.
+
+- **The two runs of finding 1 are red on purpose:** the test fails where a post goes untold, and it does so on `main` too.
+- **Finding 5** is on `main` as well. It is not part of this change.
+
+---
+
+**Verdict for `2a0db63f`: not a pass yet, for one reason.** Every run on Claude Code and Codex behaved as required, and I found no fault of this change that the spec does not list. But the control for run (a) has not finished, so nothing yet shows that (a) can fail.
+
+`T` = `/legion/scratch/tmp/t14615.NE2mGF`; the index is `T/INDEX.txt`.
+
+## What is still open
+
+**1\. The control: runs 52281187992 (Claude Code) and 52281243441 (Codex).** They run on GitHub's machines and don't need my session. At 11:06 UTC both were running the schedules. Each run's artifact is `tester-<run id>-1`; read `output.log` in it:
+
+| Lines of | Must show |
+| --- | --- |
+| `old:` runs, schedules `restart`, `reconnect`, `restart-main-plugin` | `MISMATCH` for the losing session in (a) and (b): told 0 |
+| `new:` run, schedule `restart` | every step `ok` |
+
+- If both hold on both hosts, my verdict is **pass**. If an `old:` run tells the loss, run (a) proves nothing.
+- "Old" is `3ef55320`: `2a0db63f` with one change, so that it forgets a message as it ends.
+
+**2\. A red CI run at this same commit: 52253999282.** "Build and test" ended at 10:27 UTC with exit code 137, which means the process was killed. My search of the log found no failed test, but I did not find what killed it. So it is not judged. Log: `T/gh/ci-red.log`.
+
+- The later run 52276385495 was cancelled 7 minutes in, just as its successor started.
+- The current run 52277495662 was still running at 11:06 UTC.
+
+## Host runs
+
+- **Listener:** built from `2a0db63f` with a clean tree and that commit in the binary. Hash `976704079bf9…` on Claude Code, `498c5e15d3ff…` on Codex.
+- **Plugins:** "new" is `5f7800ba`. "Main" is `442ad5d6`, whose plugin files equal those of `08fc28c0` except 6 lines of one JSON file.
+- **Evidence:** `T/ev/f1-claude-final/tester/` and `T/ev/f2-codex-final/tester/`.
+
+| Run | Schedule | Plugin | Claude Code | Codex | Shown to the agent |
+| --- | --- | --- | --- | --- | --- |
+| (a) restart | `restart` | new | pass | pass | N1 once, not again after two more restarts |
+| (b) reconnect | `reconnect` | new | pass | pass | N1 once for each of two losses |
+| (b) both connections cut | `reconnect-both` | new | pass | not run | N1 once for each of two losses |
+| (c) second and third loss | `second-third` | new | pass by your rule | pass by your rule | N1 for each of three losses |
+| (d) nothing lost | `restart`, `reconnect` | new | pass | pass | nothing |
+| (e) not owed | `owed` | new | pass | pass | nothing; the same session is told of a loss of its own |
+| (a), (d) at the merge | `restart-main-plugin` | main | pass | pass | N2 once; nothing where nothing was lost |
+| Driver's own `expiry` | all three | new | pass | pass | N1 once for each of two losses |
+
+**N1:**
+
+```
+envoy:
+  mark: <64 hex digits>
+  notice: messages may be missing
+  detail: "The notification stream no longer holds some messages published to this session while it was away: messages older than 72 hours may be missing. More messages can be lost in the same way until this session takes its next one."
+```
+
+**N2** is N1 without the `mark` line and without its last sentence.
+
+## The control with `main`'s listener does not hold
+
+- `main` tells the loss too, on both hosts, so it can't be the control. Log: `T/runs/c1-control.log`.
+- By its code, `main` tells every session whose place is behind the stream's front. In my runs it also told a session that had lost nothing, and `2a0db63f` did not.
+- On Claude Code, (b) against `main` gave no result: the driver's own expiry step timed out first.
+
+## Findings
+
+The current spec names 1 to 3 as limits; you reported 4 as accepted.
+
+1. **A post is skipped and never told** (`planCreate`, `internal/bus/session_consumers.go`). This is "Back before the listener has cleaned up".
+   - `main` does the same.
+   - I made the state by hand, and I did not check that the walk had recorded the post before the return.
+   - Runs 52279996441 (`2a0db63f`) and 52280010803 (`main`).
+2. **A loss is told again although its confirmation was not lost** (`expiryNotice`, `cmd/listener/expiry_notice.go`). It takes a relay start between the notice and the confirmation while access is gone; without that start it does not happen. The spec's new wording fits. Run 52281302851.
+3. **Two more losses go untold:** a CI reference followed without its receipt, and a rename table that changed after the walk. The failing tests are in `expiry_tester_test.go` on `scratch/INFRA-8612-tester-orders`; log `T/runs/g2-orders.log`.
+4. **A notice where nothing was lost,** after the session stopped following a topic. Same test file and log.
+5. **Not from this change:** on Claude Code, one notice stood twice in the model's input in `owed` and in `second-third`. The plugin's wake text quotes it, and `main` has the same text.
+
+**Random seeds:** in the raw log of the 1,500 further seeds I read exit 0, 1,508 passed, 0 failed. They ran at `19b969e8`, which changes only the test file. Its five broken-on-purpose controls I know only from the implementer's record. Log: `T/ev/seeds/pod.log`.
+
+## Not tested
+
+- Oh My Pi, because it does not hold this merge.
+- A real 72-hour expiry or a real outage of 2 hours 20 minutes. The driver shortens the stream's age limit.
+- `reconnect-both` on Codex.
+
+Please keep `scratch/INFRA-8612-tester-orders` and `-tester-skip-gh` for the repair. `-tester-host-gh` and `-tester-control` must stay until the two control runs end.
+
+
+Document token: sha256:a10f256892b954d4f7521312b658e0c0f5d0ed4a05c1ea6a2b283ede858d243b

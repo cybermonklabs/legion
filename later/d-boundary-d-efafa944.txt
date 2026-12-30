@@ -1,0 +1,4 @@
+d-2.1.311-1|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311|HOST_RECORDS_UPGRADE_HALF=first|upgrade/legacy-takeover upgrade/return-and-back|
+d-2.1.311-2|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.311|HOST_RECORDS_UPGRADE_HALF=first|upgrade/cut-command upgrade/pasted-card|
+d-2.1.358-1|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358|HOST_RECORDS_UPGRADE_HALF=first|upgrade/legacy-takeover upgrade/return-and-back|
+d-2.1.358-2|claude|efafa944cb8d90c4b6383408c1a90fd0cd6e53ed|2.1.358|HOST_RECORDS_UPGRADE_HALF=first|upgrade/cut-command upgrade/pasted-card|

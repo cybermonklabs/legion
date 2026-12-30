@@ -1,0 +1,25 @@
+diff --git a/packages/claude-envoy/hooks/codex-hook.ts b/packages/claude-envoy/hooks/codex-hook.ts
+--- a/packages/claude-envoy/hooks/codex-hook.ts
++++ b/packages/claude-envoy/hooks/codex-hook.ts
+@@ -19,7 +19,6 @@
+   codexProcessId,
+   codexSessionRecordFile,
+   markSessionEnded,
+-  markSharedCodexThreadEnded,
+   pruneCodexSessionRecords,
+   readCodexSessionRecord,
+   recordOfProcess,
+@@ -96,11 +95,9 @@
+     )
+     return
+   }
+-  for (const { file, shared, record } of records) {
++  for (const { shared, record } of records) {
+     if (!recordOfProcess(record, started)) continue
+-    if (shared) {
+-      if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
+-    } else await markSessionEnded(pluginData, pid, input.session_id)
++    if (!shared) await markSessionEnded(pluginData, pid, input.session_id)
+   }
+ }
+ 

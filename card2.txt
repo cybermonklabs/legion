@@ -1,0 +1,2 @@
+from-release|claude|bcba0cb075ff26b6df2b0906d8777c59999e84fa|2.1.358||upgrade/card-in-a-turn
+from-main|claude|e812868ca113966f67a67fc45d6a43164582e988|2.1.358||upgrade/card-in-a-turn

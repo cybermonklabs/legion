@@ -1,0 +1,13 @@
+{
+  "driver": "a19e9a6a011c62acb0986c03dabe61902307b470",
+  "product": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "selectionFile": "d-plain.txt",
+  "selections": 51,
+  "ownedFixtureSources": 27,
+  "hostStarted": false,
+  "driverTypeDiagnostics": 0,
+  "dependencyTypeDiagnostics": 6,
+  "overallTscExit": 2,
+  "sourceReviewStatus": "individual fixture readers still pending",
+  "note": "Three explicit type annotations fixed TS7022 inference in container-cuts; no behavior fix or actual host result."
+}

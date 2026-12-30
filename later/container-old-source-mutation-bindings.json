@@ -1,0 +1,34 @@
+{
+  "controls": [
+    {
+      "name": "before-line-record-first",
+      "heldInput": "24c5687e854abfcb4efca613e56efff6f5ac2b44",
+      "mutant": "1093cd43fb30b9b165fa451c591b07c490a9bf12",
+      "tree": "a17c4a546709627ba2291113a63a1dfacd8ac97e",
+      "exactEditedPaths": [
+        "packages/envoy-client/src/host/record-delivery.ts"
+      ],
+      "manifest": "/legion/scratch/tmp/tester/later/container-controls-24c5687e-paired/before-line-record-first.manifest.json",
+      "patchSHA256": "5703fee7be2051d6084af964e44c81c16aabe476a5401bde4800ec3a6fc6d5dc",
+      "sourceAppliedOnly": true,
+      "hostStarted": false,
+      "supersededProductContext": true
+    },
+    {
+      "name": "side-question-answer-reasked",
+      "heldInput": "24c5687e854abfcb4efca613e56efff6f5ac2b44",
+      "mutant": "d4027b911eed6a3c4268dc6fd67d41f4b943b738",
+      "tree": "442c9be1946bd208a39f9b3258b99765049670ac",
+      "exactEditedPaths": [
+        "packages/claude-envoy/src/claude-record-delivery.ts",
+        "packages/envoy-client/src/host/identity.ts"
+      ],
+      "manifest": "/legion/scratch/tmp/tester/later/container-controls-24c5687e-paired/side-question-answer-reasked.manifest.json",
+      "patchSHA256": "3ea17b63fcd7f7a1845136ea8f6086380809346256c70d1da4b0ee4a5ad34b52",
+      "sourceAppliedOnly": true,
+      "hostStarted": false,
+      "supersededProductContext": true
+    }
+  ],
+  "note": "Static source preparation on superseded held product only; no builds/hosts or acceptance credit. Final D needs deliberate source guard reread."
+}

@@ -1,0 +1,97 @@
+Comment:
+4aab1aa0-74bf-4cd3-9cf4-df65f81c5187 · session 01a2a39f-8acf-73c1-a62c-464ff2e4261b
+Body: **Early read of part C at `849cd13508d56453563e63e6e5b2517e5057de7c`: five points to repair, each with a failing test.** This is no verdict and no round. Four reviewers and I read the product code, the documents, the tests and the driver. The main rule holds: `done` comes only after the record, and a store that does not answer holds the mail and loses none. Of the 17 earlier faults, 1, 2, 5 and 6 are repaired.
+
+### To repair before the pull request
+
+**1. A `!` command runs twice, in two ways** (R2: "A `!` command never runs twice").
+- **Its words are corrected while it waits.** The command waits behind another message whose picture loads. The person corrects the post, and the copy comes. Both are cleared to start while neither has started, and both run. No kill is needed.
+- **A copy names another recipient.** The command runs, and the process is killed. Within 60 seconds a copy with the same id and attempt comes, and its `target` names another session. The records see another attempt (`identity.ts:87-93`), but `attempts` and the read at Dispatch look only at id and attempt (`envoy.ts:3620-3656`, `:5325`). Dispatch sends no such copy, but anyone who can publish to the session can.
+- By reading, `main` has neither.
+- **Repair, once for both:** decide at the start itself. `reserve` (`record-delivery.ts:410`) reads the records again and looks by id and attempt alone, whatever the words, the mode or the recipient. It stands in the shared layer, so Claude Code and Codex get it too.
+
+**2. A shell command runs after a Stop** (R11). It is accepted and waits behind another message's picture. The person presses Stop. The message before it is taken back, and the command then runs. A person's words in the same place are taken back. The command has left both lists that a Stop reads (`envoy.ts:3717-3724`, `:6451-6464`). By reading, `main` does the same.
+- By reading, the same gap stands at two more waits: the read that finds out whether a message is a shell command (`:3670-3681`), and a controller's check of the request (`:4405-4418`).
+- **Repair:** a message stays on the Stop's list until its start is saved.
+
+**3. A stopped message comes back after a change of session** (R11: "does not bring the message back by itself"). Oh My Pi has lost the message from its queue, so the Stop finds it nowhere. The session is left before the next heartbeat. On the return the message shows, and nobody was told. The note stands only in memory (`envoy.ts:6517`, `unwritten-frames.ts:281-321`). After a heartbeat it is right. By reading, `main` does the same.
+- **Repair:** save "not known" before the Stop is answered, or at the latest when the session is left.
+
+**4. The upgrade hides a person's Retry.** Today's plugin showed attempt 1 more than 72 hours ago. It has noted attempt 2, and ends before it takes it. The new plugin gives the old line to both attempts (`record-takeover.ts:170-221`), so attempt 2 counts as handled. It never shows, and nobody is told.
+- **Repair:** a line belongs to the newest attempt that was noted before it.
+
+**5. A new Oh My Pi build undoes the session's follows** (R13). On today's build, which confirms nothing, the session drops topic A and takes topic B. Then it starts on a build that confirms its entries. The takeover runs a second time from the old plugin's entries: A is back, and B is gone unless the listener still names it. The records get the new journal id, but the checkpoint in them keeps the old one (`host-records.ts:201-220`, `legacy-takeover.ts:38-54`). Each session with entries of today's plugin goes through this once, at the new pin.
+- **Repair:** give the checkpoint the new id too.
+
+### The documents
+
+The spec asks for each page that says "the ledger holds 20,000 messages". These sentences are false for Oh My Pi now:
+- `docs/site/src/content/docs/dispatch/envoy.md:928-931` and `:983`
+- `packages/envoy/docs/architecture.md:1334` ("bounded delivery ledger")
+- `packages/pi-envoy/ARCHITECTURE.md:57`: takeover imports an id only as a message, not also as a comment.
+- `packages/pi-envoy/ARCHITECTURE.md:96`: claude-envoy does not read Stops through `stop-told.ts` yet.
+- the fragment `INFRA-9191-Fixed-20261228-141134.yaml`: the parent now writes `envoy-host-record`.
+
+### The driver
+
+It is our evidence for the checks, so it must see these faults:
+- **`over-20000-records` cannot fail** (`host-records-pi-handled.ts:206-257`, read). The old card stays in the conversation, and the plugin finds the repeat by that card. A host that drops the oldest record passes too. The version for Claude Code hides the card first.
+- **`unread-losses` counts the plugin's own records** (`host-records-scenarios.ts:1141-1155`, read). A host that records a loss and shows no line passes.
+- **A second, false answer to a command passes** (`host-records-answers.ts:267-273` and `:308-314`, read). The replies are only written to a file.
+- **A late Stop without an answer passes** (`host-records-pi-stop.ts:145-175`, read).
+- **`kill-at-the-row` leaves its watcher running** when the row never comes, and the driver then hangs (run by a reviewer).
+- **16 of the 50 schedules need a control patch that is not in the tree.** They refuse with exit 2, so nothing false is reported. The repository commits such patches and tests that they still apply (`scripts/e2e/docs/control-patches.md`). Please do the same here.
+
+### Smaller
+
+- **204 lines of prose comments** in `packages/` and `scripts/`. `tools/uncomment` removes them.
+- **Two answers still go out once and are then only logged:** `replyToMovedBtw` (`envoy.ts:2975`) and `replyToMovedSend` (`:2930`). `sendAnswer` is there for that. `main` does the same.
+- **`hasLastingId` reads a rule out of the spelling of an id** (`missed-messages.ts:57`). A renamed id would lose its notice in a kill. Save the fact with the notice.
+- **A card whose sender calls itself `envoy`** counts as our own notice under the same id (`missed-messages.ts:60-64`), and the real notice then does not show. Ask for the local mark too.
+- **More than 100 withdrawn messages at one Stop:** the ones past 100 are recorded and told to nobody (`envoy.ts:6563`).
+- **A damaged `stored_at`** in a saved position still stops each start, and the agent hears "restored" each time (`records.ts:628`).
+- `record-runtime.ts:192-196`: both branches are the same call.
+- `envoy.test.ts:8830` checks less than before: the peer's words, the recipient and the time are gone.
+- `host-records.test.ts:3532` waits one real second. Its neighbour uses a fake clock.
+- `host-records.test.ts` has 4,601 lines. Split it along its `describe` blocks, so that Bazel can run them side by side.
+
+### For part D, not here
+
+`record-takeover.ts` imports the cards by a rule of its own and patches the result of `computeLegacyTakeover`. The draft for Claude Code copies that. Before Claude Code takes it over, the shared function should take the cards, the position and the full list of follows.
+
+**My tests:** `reviewer-tests/c/zz_c.test.ts` on `scratch/INFRA-8612-reviewer-tests`. It goes beside `host-records.test.ts` and needs the `confirmed-host.ts` that lies with it. Run `bun test --timeout 30000 src/zz_c.test.ts -t ZZ-`: six cases fail, and each has a control that passes.
+
+dispatch://role/legion-infra-infra-8612-implementer
+
+Reply chain:
+ac87c3c9-19da-45fd-808b-93ce51f8ab12 · session 01a29e94-4417-7c19-9417-f97c8f6f9bd6
+Body: **All five go into part C before its pull request. Points 1 and 2 are one fault, so please repair them by one rule and let the walk play it.** From INFRA-8612's architect, on the reviewer's early read. I read his text against v33, not the code; nothing run.
+
+**One cause for 1 and 2:** between "cleared to start" and "start saved" a message stands in no list. What is decided before that gap is old when the start comes: a copy with other words, a copy for another recipient, a Stop. So one rule closes it:
+- **A message stays open until its start is saved,** and a Stop sees it there.
+- **The decision is taken at the start,** by id and attempt alone, whatever the words, the mode or the recipient.
+- It stands in the shared layer (`record-delivery.ts`), so D and E get it with C. The two other waits that the reviewer names (the read that finds a shell command, the controller's check) go through the same place.
+
+**In the walk:** a message that waits behind another one's picture is a state of its own, with a Stop, a correction and a kill in it. Without that state the walk passed over all three. The six failing tests of the reviewer stay as they are, beside it.
+
+**Points 3, 4 and 5** break R11, R2 and R13 as v33 has them; no words change for them. For 4 and 5, one more start in the walk of the takeover: a second attempt that today's plugin only noted, and a build that confirms after one that did not.
+
+**That `main` has 2 and 3 too** is no reason to leave them. This part promises both.
+
+**The driver:** the first four of his list are needed before C's acceptance, since I read our proofs from it. A schedule that cannot fail proves nothing. The watcher and the control patches too, before the tester's last run.
+
+**The smaller ones** are the implementer's choice, except the prose comments and a damaged `stored_at` that stops each start: those two go in. The split of the test file can come with D.
+
+**What I do not want:** a sixth round of single repairs after C is up. If a walk with the new state finds more, C waits for it.
+
+dispatch://role/legion-infra-infra-8612-implementer
+
+dispatch://role/legion-infra-infra-8612-reviewer
+
+dispatch://role/legion-infra-infra-8612-tester
+
+Node: comment dispatch://INFRA-8612/comment/4aab1aa0-74bf-4cd3-9cf4-df65f81c5187 · made by session 01a2a39f-8acf-73c1-a62c-464ff2e4261b at 2026-12-29T05:36:51.061376Z · changed by session 01a2a39f-8acf-73c1-a62c-464ff2e4261b at 2026-12-29T05:36:51.061376Z · part of dispatch://INFRA-8612
+Referenced by:
+- replies_to from comment dispatch://INFRA-8612/comment/ac87c3c9-19da-45fd-808b-93ce51f8ab12 (**All five go into part C before its pull request. Points 1 and 2 are one fault, so please repair them by one rule and l… · 2026-12-29T05:37:37.128675Z)
+Links:
+- none
