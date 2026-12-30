@@ -3,7 +3,11 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection } from "@milkdown/kit/prose/state";
 import { moveTableColumn, moveTableRow } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { comment, suggestDelete, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
+import {
+  comment,
+  suggestDelete,
+  suggestReplace,
+} from "proof-sdk-upstream/src/editor/plugins/marks";
 import * as Y from "yjs";
 import { retypeMark } from "../src/record-mark-retype";
 import { blockOf, childElement, peerUpdate, selectRange } from "./block-id-paste-fixture";
@@ -247,7 +251,8 @@ describe("a copy of marked words", () => {
 
       const marked: boolean[] = [];
       view.state.doc.descendants((node) => {
-        if (node.type.name === "image") marked.push(node.marks.some((mark) => mark.attrs.id === id));
+        if (node.type.name === "image")
+          marked.push(node.marks.some((mark) => mark.attrs.id === id));
         return true;
       });
       expect(marked).toEqual([true, false]);
