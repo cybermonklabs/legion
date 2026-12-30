@@ -12,11 +12,11 @@ import (
 // as each build's writer and the bridge write it, stores no vector and queues no search item,
 // while an issue's comment stores its vector and queues its item as before. No drain of a queue row
 // that names it writes its row of search_items, and a direct upsert of that row, as a base build's
-// fill sends, is dropped, so the keyword arm that reads search_items never answers it and its words
+// worker sends, is dropped, so the keyword arm that reads search_items never answers it and its words
 // never enter the index's statistics.
 //
-// The control drops search_items_comment_owner: the upsert a base build's fill or worker sends for
-// the direct post, whose comment source reads every comment, then stores its row, so it is the
+// The control drops search_items_comment_owner: the upsert a base build's worker sends for the
+// direct post, whose comment source reads every comment, then stores its row, so it is the
 // trigger that keeps that build's row out. This build's own drain leaves the post out by its comment
 // source's filter (searchItemSources) as well, so it cannot show the trigger.
 func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testing.T) {

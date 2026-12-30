@@ -196,6 +196,23 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 	return batch.Taken, true, 0, failed
 }
 
+func fileSearchItems(ctx context.Context, tx pgx.Tx, form versions.Form, idsOf map[string][]string) ([]searchItem, error) {
+	var items []searchItem
+	for _, source := range searchItemSourcesOf(form) {
+		ids := idsOf[source.kind]
+		if len(ids) == 0 {
+			continue
+		}
+		read, err := readSearchItems(ctx, tx, source, ids)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, read...)
+	}
+	_, err := upsertSearchItems(ctx, tx, items)
+	return items, err
+}
+
 // SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
 type SearchItemsBatch struct {
 	Taken int
@@ -245,17 +262,9 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		return batch, nil
 	}
 	readAt := time.Now()
-	var items []searchItem
-	for _, source := range searchItemSourcesOf(form) {
-		ids := claimed[source.kind]
-		if len(ids) == 0 {
-			continue
-		}
-		read, err := readSearchItems(ctx, tx, source, ids)
-		if err != nil {
-			return batch, err
-		}
-		items = append(items, read...)
+	items, err := fileSearchItems(ctx, tx, form, claimed)
+	if err != nil {
+		return batch, err
 	}
 	for _, item := range items {
 		delete(seen, searchItemKey{item.kind, item.id})
@@ -264,9 +273,6 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	for key := range seen {
 		goneKinds = append(goneKinds, key.kind)
 		goneIDs = append(goneIDs, key.id)
-	}
-	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
-		return batch, err
 	}
 	if len(goneIDs) > 0 {
 		if _, err := tx.Exec(ctx, deleteSearchItemsQuery, goneKinds, goneIDs); err != nil {

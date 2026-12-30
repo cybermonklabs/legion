@@ -590,10 +590,11 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 	})
 }
 
-// TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages runs the pass over posts
-// the base's worker had filed, with no worker running, so the queue holds each copied comment. A
-// trigger only the test installs fails the delete of a message's row whose comment has none.
-func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *testing.T) {
+// TestASearchFindsEveryCopiedPostAtEachCommitOfTheReleasePass runs the pass over posts the base's
+// worker had filed, with no worker running, so the queue holds each copied comment. Triggers only the
+// test installs fail a commit that leaves a post with no row, and end the write of the issue's row,
+// which waits first in the queue, as the statement_timeout does.
+func TestASearchFindsEveryCopiedPostAtEachCommitOfTheReleasePass(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := copiedPostsBase(t)
@@ -604,10 +605,20 @@ func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *
 	migrateSQL(t, db, `
 		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
 		select 'message', id::text, 'REL', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
-	migrateSQL(t, db, `delete from search_items_queue`)
+	if first := migrateRead[string](t, db, `select kind || ' ' || item_id from search_items_queue order by id limit 1`); first != "issue REL-1" {
+		t.Fatalf("the queue begins with %s, want issue REL-1", first)
+	}
 	if err := db.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations over the base's posts: %v", err)
 	}
+	migrateSQL(t, db, `
+		create function limit_ends_the_write() returns trigger language plpgsql as $$
+		begin
+		  raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$`)
+	migrateSQL(t, db, `
+		create trigger limit_ends_the_write before insert on search_items
+		for each row when (new.kind = 'issue') execute function limit_ends_the_write()`)
 	migrateSQL(t, db, `
 		create function found_by_its_words() returns trigger language plpgsql as $$
 		begin
@@ -617,7 +628,7 @@ func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *
 		  return old;
 		end $$`)
 	migrateSQL(t, db, `
-		create trigger found_by_its_words before delete on search_items
+		create constraint trigger found_by_its_words after delete on search_items deferrable initially deferred
 		for each row when (old.kind = 'message') execute function found_by_its_words()`)
 	if err := copyMovedPosts(ctx, db); err != nil {
 		t.Fatalf("the copy's release pass: %v", err)

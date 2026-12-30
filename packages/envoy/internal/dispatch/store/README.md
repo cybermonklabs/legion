@@ -530,7 +530,6 @@ A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200
 A later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
 Once every step has ended, the pass records the block texts the copy queued (below), gives the messages' rows of `search_items` to their comments (`store.FileMovedPosts`), and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment or has a row of `search_items`.
 One transaction writes the comments' rows of a batch and deletes the messages', so a search finds each post by its words at each moment, with no worker and whatever waits in `search_items_queue`.
-The worker then writes a copied comment's row again as it takes the queue, which changes nothing.
 Readiness holds a process of this build until then, whatever its roles (`readiness.PassMovedPostsCopy`), so the copy is no role's job.
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 

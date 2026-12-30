@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -263,6 +264,9 @@ func (s *Store) FileMovedPosts(ctx context.Context) (int, error) {
 			size = len(ids) / 2
 			continue
 		}
+		if len(ids) == 1 && err != nil {
+			return filed, fmt.Errorf("give the search item of message %s to its comment: %w", ids[0], err)
+		}
 		if err != nil {
 			return filed, fmt.Errorf("give %d search items of messages to their comments: %w", len(ids), err)
 		}
@@ -292,11 +296,7 @@ func (s *Store) fileMovedPostsBatch(ctx context.Context, after string, size int)
 	if ids, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(ids) == 0 {
 		return nil, 0, err
 	}
-	comments, err := readSearchItems(ctx, tx, commentSearchItemSource, ids)
-	if err != nil {
-		return ids, 0, err
-	}
-	if _, err := upsertSearchItems(ctx, tx, comments); err != nil {
+	if _, err := fileSearchItems(ctx, tx, versions.HeadForm, map[string][]string{"comment": ids}); err != nil {
 		return ids, 0, err
 	}
 	if _, err := tx.Exec(ctx, deleteMessageSearchItemsQuery, ids); err != nil {

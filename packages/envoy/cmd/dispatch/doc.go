@@ -691,9 +691,9 @@
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
 //     subscription write's lock on its person's row (lockPerson).
-//   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
-//     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (lockSnippetCachePublication); a
+//   - In store: the search items lock of the worker, the BM25 counts fill and the pass of the
+//     moved posts (lockSearchItems); the share lock that fill's batch takes on the rows it writes
+//     (lockBM25CountsFillRows); the snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
