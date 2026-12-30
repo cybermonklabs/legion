@@ -2,6 +2,7 @@
 ["TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin"]	300
 ["TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared"]	300
 ["TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress"]	300
+["TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject"]	300
 ["TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward"]	300
 ["TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle"]	300
 ["TestACloseSweepThatWaitedOutAReopenWritesNothing"]	300
