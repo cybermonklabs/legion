@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import TypedDict
 
 import incremental_watch._c_code as _c_code
@@ -26,6 +26,8 @@ from incremental_watch._kept import Kept
 from incremental_watch._places import (
     PACKAGES,
     Places,
+    answer_of_names,
+    kind_of,
     normal,
     on_path,
     places,
@@ -84,6 +86,10 @@ class Record(TypedDict):
     the others, what is there now is it, as `began` and `as_of` say."""
     wrote_in: list[str]
     """The directories in which the stage gave something a name, or took one away."""
+    found_in: dict[str, str | None]
+    """For some of `dirs` and `others_in`, the answer of the engine for the names that the stage was
+    given, without those that it made, or None where no directory was there. For the others, the
+    names of now are those that it saw, as `began` and `as_of` say."""
 
 
 # They are other ones in each session, and say where the user is, not what the project does.
@@ -155,6 +161,9 @@ class Seen:
         self.absent: set[str] = set()  # what it saw that is not there before it made the file
         self.again: set[str] = set()  # what it wrote and then read
         self.before: set[str] = set()  # what it saw in a directory that it then made
+        # For each directory that it made, how many `reads`, `links` and `lists` there were then.
+        self.then: dict[str, tuple[int, int, int]] = {}
+        self.stands: set[str] = set()  # those of `folders` that were there when it last wrote there
         self.programs: collections.Counter[str] = collections.Counter()
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
@@ -178,6 +187,10 @@ class Seen:
         self.modules: dict[tuple[str, str], list[Collection[str] | None]] = {}
         self.got: dict[str, int] = {}  # what the looks at a path found, as for `Listener.found`
         self.before_python: dict[str, None] = {}  # where it looked for one of Python's own
+        # What the lists of a directory gave, where they differ, and how many lists gave nothing.
+        self.given: dict[str, list[Names | None]] = {}
+        self.untold: collections.Counter[str] = collections.Counter()
+        self.places: set[str] = set()  # directories that the host made for its outputs
 
     def read(self, path: str) -> None:
         if path not in self.wrote:
@@ -243,9 +256,24 @@ class Seen:
 
     def list(self, path: str) -> None:
         self.lists[path] = None
+        self.untold[path] += 1
         _find_askers(path)
         if self.names.get(path) is not None and not self.has_names_of_begin(path):
             self.names[path] = None
+
+    def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None:
+        """The first list counts, and beside it one that differs. Of those that only made it wait
+        until somebody else changed something, it is the last."""
+        self.untold[path] -= 1
+        lists = self.given.setdefault(path, [])
+        if not lists or self._waited_for(path):
+            lists[:] = [names]
+        elif len(lists) == 1 and _is_newer(path, self.began):
+            others = _by_name(names or ()).keys() ^ _by_name(lists[0] or ()).keys()
+            changed = self.changed()
+            is_other = (names is None) != (lists[0] is None) and path not in changed
+            if is_other or any(f"{path}/{name}" not in changed for name in others):
+                lists.append(names)
 
     def ask(self, path: str) -> None:
         self.links[path] = None
@@ -274,20 +302,58 @@ class Seen:
         self._changes(path)
         if path not in self.removed:
             self.names.setdefault(path, {})
-        inside = path + "/"
-        seen = (*self.reads, *self.links, *self.lists)
-        self.before.update(one for one in seen if one.startswith(inside))
-        if path in self.lists:
-            self.before.add(path)
-        else:  # only whether it is there
-            self.before.discard(path)
+        self.then[path] = (len(self.reads), len(self.links), len(self.lists))
         self.folders.add(path)
+
+    def find_seen_before(self) -> None:
+        """Once for all directories: asked as each is made, it takes the longer the more the stage
+        has read."""
+        for at, seen in enumerate((self.reads, self.links, self.lists)):
+            newest = {path: count[at] for path, count in self.then.items()}
+            known = {"": 0}  # for each directory, the newest of it and those above it
+
+            def of(
+                folder: str, newest: dict[str, int] = newest, known: dict[str, int] = known
+            ) -> int:
+                if (count := known.get(folder)) is None:
+                    above = of(folder.rpartition("/")[0])
+                    count = known[folder] = max(above, newest.get(folder, 0))
+                return count
+
+            for number, path in enumerate(itertools.islice(seen, max(newest.values(), default=0))):
+                if number < of(path.rpartition("/")[0]):
+                    self.before.add(path)
+        numbers = {path: number for number, path in enumerate(self.lists)} if self.then else {}
+        for path, (*_, lists) in self.then.items():
+            if numbers.get(path, lists) < lists:
+                self.before.add(path)
+            else:  # only whether it is there
+                self.before.discard(path)
+
+    def makes_place(self, path: str) -> None:
+        self.places.add(path)
 
     def has_made(self, path: str) -> bool:
         return path in self.folders
 
+    def makes_inside(self, path: str) -> bool:
+        folder = path.rpartition("/")[0]
+        if folder not in self.stands:
+            is_own = folder in self.folders and folder not in self.removed and folder in self.names
+            if not is_own or there(folder) is None:
+                return False
+            self.stands.add(folder)
+        if path in self.wrote:
+            return True
+        if path in self.reads or path in self.got:
+            return False
+        self.wrote.add(path)
+        self.made.add(path)
+        return True
+
     def remove(self, path: str) -> None:
         self._changes(path)
+        self.stands.clear()  # one of them can be below it
         self.removed.add(path)
         self._can_be_listed(path)
 
@@ -415,6 +481,8 @@ class _Forked:
     def list(self, path: str) -> None:
         self._tell(b"d", path)
 
+    def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None: ...
+
     def ask(self, path: str) -> None:
         self._tell(b"q", path)
 
@@ -435,7 +503,12 @@ class _Forked:
     def make(self, path: str) -> None:
         self._tell(b"m", path)
 
+    def makes_place(self, path: str) -> None: ...
+
     def has_made(self, path: str) -> bool:
+        return False
+
+    def makes_inside(self, path: str) -> bool:
         return False
 
     def remove(self, path: str) -> None:
@@ -580,11 +653,11 @@ def begin(
     _start(root, scratch, aside)
 
 
-def _names(folder: str) -> dict[str, str]:
+def _names(folder: str, kind: Callable[[os.DirEntry[str]], str] | None = None) -> dict[str, str]:
     """Each with what it is. Nobody is told of this look."""
     try:
         with _hooks.quiet(), posix.scandir(folder) as entries:
-            return {entry.name: _kind(entry) for entry in entries}
+            return {entry.name: (kind or _kind)(entry) for entry in entries}
     except OSError:
         return {}
 
@@ -726,6 +799,7 @@ def _settle() -> Seen | None:
     pause()
     seen, _running = _running, None
     if seen is not None:
+        seen.find_seen_before()
         _hear_notes(seen, [*_left, *([] if _notes is None else [_notes])])
         _find_searches(seen)
         _find_modules(seen)
@@ -838,8 +912,11 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
         seen.missed[_ABOVE] = None
         for name in _LOOKED_FOR:
             seen.read(os.path.join(path, name))
-    elif kind == "d":  # who changed its names is known only once all notes are heard
+    elif kind in ("d", "D"):  # who changed its names is known only once all notes are heard
+        # D: a started Python's own code listed it, which counts as the stage's own listing does,
+        # also above the project
         seen.lists.setdefault(path)
+        seen.untold[path] += 1
     elif kind == "m":
         seen.folders.add(path)
         if path not in seen.removed:
@@ -1019,6 +1096,14 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         for path in seen.lists
         if path not in _dirs and counts.is_in_folders(path) and is_kept_there(path) and there(path)
     ]
+    # It asked for one that was not there. Then its own output made it, so it is there in each run,
+    # and the stage would see what others have in it.
+    own_dirs += [
+        path
+        for path in seen.places
+        if seen.got.get(path) == _hooks.NOTHING and path not in own_dirs and path not in listed
+        if path not in _dirs and counts.outside_of_folders(path) and is_kept_there(path)
+    ]
     made_in = collections.defaultdict[str, list[str]](list)
     if dirs or own_dirs:
         for path in sorted({*seen.made, *seen.folders}):
@@ -1037,7 +1122,13 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     if unseen := list(itertools.islice(others, _NAMED + 1)):
         words = ", ".join(map(short, unseen[:_NAMED]))
         earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
-    seen.since = {**before.since, **_as_of(seen, files, links, [*dirs, *own_dirs])}
+    found_in = dict[str, str | None]()
+    for path, names in _found_in(seen, dirs, own_dirs).items():
+        own_names = set(made_in.get(path, ()))
+        others = {name: kind for name, kind in (names or {}).items() if name not in own_names}
+        found_in[path] = None if names is None else answer_of_names(others)
+    listed_now = [path for path in (*dirs, *own_dirs) if path not in found_in]
+    seen.since = {**before.since, **_as_of(seen, files, links, listed_now)}
     for path, moment in seen.used_before.items():
         seen.since[path] = min(moment, seen.since.get(path, moment))
     return {
@@ -1076,7 +1167,63 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
             **{short(path): None for path in left if path in seen.absent},
         },
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
+        "found_in": {short(path): answer for path, answer in found_in.items()},
     }
+
+
+# What a list gave: from `os.listdir` names alone, and kinds too from `os.scandir`.
+Names = Sequence[_hooks.Name] | dict[str, str]
+
+
+def _by_name(names: Names) -> dict[str, str | None]:
+    if isinstance(names, dict):
+        return dict[str, str | None](names)
+    found = dict[str, str | None]()
+    for one in names:
+        if isinstance(one, str | bytes):
+            found[os.fsdecode(one)] = None
+        else:
+            found[os.fsdecode(one.name)] = kind_of(one)
+    return found
+
+
+def _found_in(seen: Seen, dirs: list[str], own_dirs: list[str]) -> dict[str, dict[str, str] | None]:
+    """The names that the stage was given in each of these that changed since then, or None where
+    nothing was there. Of what it changed there itself, what is there now counts: it would see that
+    again. And where the directory is its own, it is there in each run."""
+    found = dict[str, dict[str, str] | None]()
+    own = seen.changed() if dirs or own_dirs else set[str]()
+    makes = own.union(own_dirs)
+    for path in (*dirs, *own_dirs):
+        lists = [*_earlier.given.get(path, ()), *seen.given.get(path, ())]
+        if path in seen.places and seen.got.get(path) == _hooks.NOTHING:
+            lists.insert(0, ())
+        at = there(path)
+        began = min(seen.began, _earlier.since.get(path, seen.began))
+        if not lists or (at is not None and at.st_mtime_ns < began - _TICK_NS):
+            continue
+        is_gone = at is None and path not in makes
+        kinds = _names(path, kind_of)
+        of_now = {name: kind for name, kind in kinds.items() if f"{path}/{name}" in own}
+        views = [
+            None
+            if names is None and path not in makes
+            else {
+                name: kind or kinds.get(name, "file")
+                for name, kind in _by_name(names or ()).items()
+                if f"{path}/{name}" not in own
+            }
+            | of_now
+            for names in lists
+        ]
+        now = None if is_gone else kinds
+        # Where it saw several lists, one that is not that of now: with that one it runs once more.
+        others = [one for one in views if one != now]
+        if not others and seen.untold[path] + _earlier.untold[path] > 0:
+            continue
+        found[path] = others[0] if others else now
+        seen.given[path] = [found[path]]  # for the stages after it, which see what it made
+    return found
 
 
 def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, str | None]]:
@@ -1218,6 +1365,9 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
                 left[path] = None
                 _earlier.found(path, seen.got.get(path, _hooks.SOMETHING))
                 _earlier.since.setdefault(path, seen.since.get(path, seen.began))
+                if found is seen.lists:
+                    _earlier.given.setdefault(path, seen.given.get(path, []))
+                    _earlier.untold[path] += seen.untold[path]
             elif not is_declared:
                 _earlier.unseen[path] = found is seen.reads
     if is_all:
