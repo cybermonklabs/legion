@@ -722,9 +722,9 @@ export const experimentItemSchema = itemMembers
   .meta({ description: rulesBeyondJsonSchema });
 
 /**
- * `GET /projects/{key}/activity/experiments`: the project's confirmed experiment labels with
- * sessions in the window. `total` is null while the list may be incomplete (R8 over R1.4's count),
- * with `total_unknown` saying why; a chooser page has no generation pin.
+ * `GET /projects/{key}/activity/experiments`: the project's confirmed experiment labels, each with
+ * its sessions in the window. `total` is null while the list may be incomplete (R8 over R1.4's
+ * count), with `total_unknown` saying why; a chooser page has no generation pin.
  */
 export const experimentCollectionSchema = withReasons(
   listSchema(
@@ -733,12 +733,25 @@ export const experimentCollectionSchema = withReasons(
         label: name,
         /** A listed item is a confirmed experiment, so it always names one. */
         experiment: experimentIdSchema,
-        /** Never 0: a label with no returned tie has a null count, with the reason. */
-        sessions: z.int().positive().nullable(),
+        /**
+         * 0 once the membership gate proves that no session of the label is in the window, as its
+         * item counts it. Before that, a label with no returned tie has a null count, with the
+         * reason.
+         */
+        sessions: count.nullable(),
         sessions_unknown: reason,
       }),
       [{ reason: "sessions_unknown", numbers: ["sessions"] }]
-    )
+    ).superRefine((item, ctx) => {
+      // A reason beside a count says what it may miss, and a count of none that may miss a session
+      // is not known: shown as 0, it would show an unknown as 0.
+      if (item.sessions === 0 && item.sessions_unknown !== null)
+        ctx.addIssue({
+          code: "custom",
+          path: ["sessions_unknown"],
+          message: "0 sessions is a proved count, so sessions_unknown is null beside it",
+        });
+    })
   ).extend({
     total: count.nullable(),
     total_unknown: z

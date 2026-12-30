@@ -66,15 +66,7 @@ import type {
   SplitFacts,
   ToolFacts,
 } from "./v2-item";
-import {
-  exactMs,
-  type Known,
-  type Ms,
-  noTie,
-  partNames,
-  publishedHours,
-  windowText,
-} from "./v2-item";
+import { exactMs, type Known, type Ms, partNames, publishedHours, windowText } from "./v2-item";
 import { proveSavedTools, savedToolCuts, type ToolProof, verifiedToolsOf } from "./v2-tool-cuts";
 import { type ExperimentRead, type ExperimentSelection, withExperimentSelection } from "./window";
 
@@ -170,12 +162,13 @@ export interface CollectionFacts {
  * a data set without a membership read.
  *
  * The reader lists every label the data set holds. A label with no session in the window, which
- * the reader counts 0, has a null count with `noTie` (API design: "A label with no returned tie
- * has a null session count with a reason"), though its proved item counts 0. This read model knows
- * a label only by the writer's rows, which it keeps for a label with a tie in the data set's
- * window; a label with no tie there is unknown, and its item is NOT_FOUND too. A stored label whose
- * ID breaks LINUX-3995's rule names no experiment, so the reader leaves it out, and the list is
- * complete without it.
+ * the reader counts 0, keeps that 0 once membership is proved, as its item does: no record of a
+ * session is then missing, and a notice that could leave one out already nulls every count, with
+ * its words. Before that, the membership reason replaces it. This read model knows a label only by
+ * the writer's rows, which it keeps for a label with a tie in the data set's window; a label with
+ * no tie there is unknown, and its item is NOT_FOUND too. A stored label whose ID breaks
+ * LINUX-3995's rule names no experiment, so the reader leaves it out, and the list is complete
+ * without it.
  */
 export function readCollectionFromExperimentReader(
   model: ReadModel,
@@ -238,9 +231,7 @@ export function readCollectionFromExperimentReader(
                   ? sessions_unknown
                   : membershipUnproved,
             };
-          return sessions === 0
-            ? { label, experiment: id, sessions: null, sessions_unknown: noTie }
-            : { label, experiment: id, sessions, sessions_unknown };
+          return { label, experiment: id, sessions, sessions_unknown };
         }),
         total: totalUnknown === null ? list.total : null,
         total_unknown: totalUnknown,

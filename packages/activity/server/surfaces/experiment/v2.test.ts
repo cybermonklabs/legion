@@ -2800,7 +2800,7 @@ test("a listed collection item always names its experiment", async () => {
   ).toBe(false);
 });
 
-test("the collection lists a label with no tie in the window with a null count and the reason, whose proved item counts 0", async () => {
+test("the collection lists a label with no tie in the window with a proved count of 0, as its item counts it", async () => {
   using model = provedExperimentModel();
   withProject(model);
   const before = await get(model, collectionPath, window);
@@ -2815,7 +2815,6 @@ test("the collection lists a label with no tie in the window with a null count a
     day.from - 2 * hour,
     day.from - hour,
   ]);
-  const noTie = "no session of the experiment is in the window";
   const item = await get(
     model,
     "/api/v2/projects/ACME/activity/experiments/experiment%3Aexp-c",
@@ -2834,9 +2833,61 @@ test("the collection lists a label with no tie in the window with a null count a
   ]);
   expect(after.body.items).toEqual([
     ...before.body.items,
-    { label: "experiment:exp-c", experiment: "exp-c", sessions: null, sessions_unknown: noTie },
+    { label: "experiment:exp-c", experiment: "exp-c", sessions: 0, sessions_unknown: null },
   ]);
 });
+
+test.each([
+  ["sessions being added", "partial", "New sessions wait for the next refresh.", ""],
+  [
+    "transcripts.sessions",
+    "unknown",
+    "Replica status unavailable. Results may be incomplete.",
+    "transcripts.sessions. ",
+  ],
+])(
+  "a notice of %p beside a label with no tie in the window leaves its count null with the notice on both routes, never 0",
+  async (source, state, detail, prefix) => {
+    using model = provedExperimentModel();
+    withProject(model);
+    // The label's only tie ends an hour before the window, so without the notice both routes
+    // would count it 0.
+    labelTies(
+      model,
+      ["box-9", "earlier"],
+      [{ from: day.from - 2 * hour, to: day.from - hour }],
+      "ACME/experiment:exp-c"
+    );
+    model.db.run("INSERT INTO session_spans VALUES ('box-9', 'earlier', ?, ?)", [
+      day.from - 2 * hour,
+      day.from - hour,
+    ]);
+    model.db.run("INSERT INTO coverage VALUES (?, NULL, NULL, ?, ?, NULL)", [
+      source,
+      state,
+      detail,
+    ]);
+    const notice = `${prefix}${detail}`;
+    const listed = await get(model, collectionPath, window);
+    const item = await get(
+      model,
+      "/api/v2/projects/ACME/activity/experiments/experiment%3Aexp-c",
+      window
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.body.items).toContainEqual({
+      label: "experiment:exp-c",
+      experiment: "exp-c",
+      sessions: null,
+      sessions_unknown: notice,
+    });
+    expect([item.status, item.body.total.sessions, item.body.total.sessions_unknown]).toEqual([
+      200,
+      null,
+      notice,
+    ]);
+  }
+);
 
 test("the collection counts a label's tie whose session has no span in the window, as the item counts it", async () => {
   using model = provedExperimentModel();

@@ -1488,3 +1488,28 @@ test("membership proved, an experiment with no session in the day shows 0 sessio
     "/api/v2/projects/ACME/activity/experiments",
   ]);
 });
+
+test("membership proved, a label with no tie in the day shows 0 sessions in its chooser row", async () => {
+  using model = labelledDay();
+  // ACME-1 labels exp-c on one session, whose tie ended an hour before the day.
+  const ended = [day.from - 2 * hour, day.from - hour];
+  model.db.run(
+    "INSERT INTO experiment_label_ties VALUES ('ACME/experiment:exp-c', 'ACME-1', 'box-1', 'earlier', 'prover', ?, ?)",
+    ended
+  );
+  model.db.run(
+    `INSERT INTO experiment_memberships VALUES ('ACME/experiment:exp-c', 'box-1', 'earlier', NULL, 'prover', ?, ?, '["issue_label"]')`,
+    ended
+  );
+  model.db.run("INSERT INTO session_spans VALUES ('box-1', 'earlier', ?, ?)", ended);
+  proveMembership(model);
+  using served = serveModel(model);
+  const chooser = await chooserShown();
+  expect(chooser.rows).toEqual([
+    "experiment:forest-exp-a\n4 sessions",
+    "experiment:exp-b\n1 session",
+    "experiment:exp-c\n0 sessions",
+  ]);
+  expect(chooser.page).not.toContain("Sessions unknown");
+  expect(served.asked).toHaveLength(1);
+});

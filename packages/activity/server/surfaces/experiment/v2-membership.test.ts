@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import type { z } from "zod";
-import type { experimentItemSchema } from "../../../shared/experiment-api";
+import {
+  experimentCollectionSchema,
+  type experimentItemSchema,
+} from "../../../shared/experiment-api";
 import { createHandler } from "../../http";
 import { proveMembership } from "../../membership-coverage.fixture";
 import type { Model } from "../../model";
@@ -327,6 +330,37 @@ test("while membership is not proved, the collection's counts and total are null
     ],
     total: 2,
     total_unknown: null,
+  });
+});
+
+test("while membership is not proved, a label with no session in the window has a null count with the reason, never 0; proved, it counts 0", async () => {
+  using model = experimentModel();
+  withProject(model);
+  // ACME-1 labels exp-c on one session, whose tie ended an hour before the window, so the
+  // reader counts the label 0.
+  const ended = [day.from - 2 * hour, day.from - hour];
+  model.db.run(
+    "INSERT INTO experiment_label_ties VALUES ('ACME/experiment:exp-c', 'ACME-1', 'box-1', 'earlier', 'prover', ?, ?)",
+    ended
+  );
+  model.db.run(
+    `INSERT INTO experiment_memberships VALUES ('ACME/experiment:exp-c', 'box-1', 'earlier', NULL, 'prover', ?, ?, '["issue_label"]')`,
+    ended
+  );
+  const unproved = experimentCollectionSchema.parse(await get(model, collection, window));
+  proveMembership(model);
+  const proved = experimentCollectionSchema.parse(await get(model, collection, window));
+  expect(unproved.items).toContainEqual({
+    label: "experiment:exp-c",
+    experiment: "exp-c",
+    sessions: null,
+    sessions_unknown: notProved,
+  });
+  expect(proved.items).toContainEqual({
+    label: "experiment:exp-c",
+    experiment: "exp-c",
+    sessions: 0,
+    sessions_unknown: null,
   });
 });
 

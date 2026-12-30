@@ -1676,9 +1676,15 @@ describe("the collection's answer", () => {
       ]);
   });
 
-  test("each item is a label, its experiment and its session count, which is never 0: a label with no returned tie has a null count", () => {
+  test("each item is a label, its experiment and its session count, which is 0 only with no reason beside it, and null only with one", () => {
+    const why = "the store does not show the experiment's membership records complete";
     const first = holder(experimentCollectionSchema, collection, (answer) => answer.items[0]);
-    expect(accepts(first.schema, first.with({ sessions: 0 }))).toBe(false);
+    expect(accepts(first.schema, first.with({ sessions: 0, sessions_unknown: null }))).toBe(true);
+    expect(accepts(first.schema, first.with({ sessions: 0, sessions_unknown: why }))).toBe(false);
+    expect(accepts(first.schema, first.with({ sessions: null, sessions_unknown: why }))).toBe(true);
+    expect(accepts(first.schema, first.with({ sessions: null, sessions_unknown: null }))).toBe(
+      false
+    );
     expect(accepts(first.schema, first.with({ issues: ["ACME-12"] }))).toBe(false);
     for (const member of ["label", "experiment", "sessions", "sessions_unknown"])
       expect([member, accepts(first.schema, first.without(member))]).toEqual([member, false]);

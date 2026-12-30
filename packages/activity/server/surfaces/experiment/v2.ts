@@ -194,7 +194,7 @@ export function routes({ model, store }: { model: ReadModel; store: StoreReader 
     defineV2Route({
       path: "/api/v2/projects/{key}/activity/experiments",
       summary:
-        "List the project's confirmed experiment labels with sessions in the window [from, to), most sessions first, with each label's session count. total is null, with total_unknown, while the list may be incomplete. While the store does not show its membership records complete (membership_not_proved), each count is null and the list is ordered by label.",
+        "List the project's confirmed experiment labels, most sessions in the window [from, to) first, with each label's session count, which is 0 for a label with no session there. total is null, with total_unknown, while the list may be incomplete. While the store does not show its membership records complete (membership_not_proved), each count is null and the list is ordered by label.",
       query: { window: exactWindow(), page: listPage() },
       problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", ...modelCodes],
       schema: experimentCollectionSchema,
