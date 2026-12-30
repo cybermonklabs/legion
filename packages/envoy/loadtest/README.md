@@ -317,10 +317,11 @@ A fenced CronJob in the deployment repository dumps production's `dispatch` data
 `cluster.sh --help`), scrubs private text, renames private project keys (recorded renamed in *copy.json*), and ranks source and copy;
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
-`start --reuse-copy` restarts a finished copy.
+`start --reuse-copy` restarts a finished copy, given the projects that are private today (`--private-projects`).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
-Any change to the scrub's code or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy` names no private projects, so it compares the rules and the seed alone.
+Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse.
+The copy records no private project's key, so each command that starts one again (`start`, `tenfold`, `shape` and `failover` with `--reuse-copy`) takes the list from its caller and refuses a copy that another list scrubbed.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
@@ -396,7 +397,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `run-job` prints `tenfold`'s manifest.
    Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
-   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore; `--seed` swaps in synthetic data.
+   `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects`); `--seed` swaps in synthetic data.
    `<up's flags>` here stand for up's flags and the stub embedder's:
    `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
    Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal.
@@ -577,7 +578,7 @@ You give these inputs:
 
 | Input | Flag |
 | --- | --- |
-| A scratch instance that holds a finished copy, such as one that a [shape](cloudsql-shapes.md) run left with `--keep-instance`, and the *copy.json* of that copy | `--instance`, `--reuse-copy` |
+| A scratch instance that holds a finished copy, such as one that a [shape](cloudsql-shapes.md) run left with `--keep-instance`, the *copy.json* of that copy, and the keys of the projects that are private today, or `none` | `--instance`, `--reuse-copy`, `--private-projects` |
 | The prefix of scratch instances' names, and production's database address, which is refused | `--instance-prefix`, `--prod-address` |
 | The deployment's scratch-instance tool | `--tool-configmap`, `--tool-key`, `--scratch-sql-image` |
 | The name part of the clone made before the load, and when the sweeper deletes it | `--earlier-part`, `--delete-after` |
@@ -599,7 +600,7 @@ So the copy must hold no private project, as for every replay without `--probe`;
 
    ```bash
    packages/envoy/loadtest/cluster/cluster.sh failover --namespace "$test_namespace" \
-     --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" \
+     --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" --private-projects "$private_keys" \
      --tool-configmap "$tool_configmap" --tool-key "$tool_key" --earlier-part "$part" --delete-after "$delete_after" --keep-earlier \
      --sql-proxy-image "$proxy_image" --sql-proxy-service-account "$proxy_account" --sql-proxy-admin-address "$admin_address" \
      --dispatch-commit "$dispatch_commit" --layout split --api-replicas 3 --worker-replicas 2 \
