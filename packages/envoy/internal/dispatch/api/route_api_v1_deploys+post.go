@@ -38,8 +38,10 @@ var routePostV1Deploys = declareRoute(routeDecl{
 		"the stored row, a generation below the program's newest gives 409 DEPLOY_NOT_NEWEST, a new generation whose " +
 		"time precedes the program's current deploy gives 409 DEPLOY_NOT_NEWEST too, and any other generation " +
 		"records a new deploy whatever its commit, so a roll of the same build with a new config opens a new " +
-		"observation window. The record takes the advisory lock of its repository and program and no issue-owner " +
-		"lock.\n\n" +
+		"observation window where that row becomes current. Once the pair holds an Apply receipt, that is no " +
+		"longer so: a post with no receipt is stored as history, answers order_unresolved and leaves current " +
+		"where the receipts put it. The record takes the advisory lock of its repository and program and no " +
+		"issue-owner lock.\n\n" +
 		"apply_receipt records the Apply a verifier proved: origin_repository_id, run_id and run_attempt of the " +
 		"workflow run, each a positive decimal number as a string, record_key, 1 to 64 lowercase letters, digits " +
 		"or hyphens, and archive_digest, sha256: and 64 lowercase hexadecimal characters. With it, this " +

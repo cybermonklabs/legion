@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -121,15 +120,57 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 				}
 				return "unknown"
 			}
-			keyedRead := func(run, attempt, key string) []receiptDeploy {
+			keyedRead := func(server *receiptRig, run, attempt, key string) []receiptDeploy {
 				t.Helper()
-				return rig.read(version, "&program="+receiptProgram+"&origin_repository_id=171972716&run_id="+run+
+				return server.read(version, "&program="+receiptProgram+"&origin_repository_id=171972716&run_id="+run+
 					"&run_attempt="+attempt+"&record_key="+key)
+			}
+			absent := func(step, run, attempt, key string) {
+				t.Helper()
+				if before := keyedRead(rig, run, attempt, key); len(before) != 0 {
+					t.Fatalf("%s: the key %s/%s %s already reads %+v before any post of it", step, run, attempt, key, before)
+				}
+			}
+			holds := func(step string, server *receiptRig, run, attempt, key, build string, at time.Time, id int64) {
+				t.Helper()
+				read := keyedRead(server, run, attempt, key)
+				if len(read) != 1 || read[0].ID != id {
+					t.Fatalf("%s: the keyed read of %s/%s %s answered %+v; want row %d alone", step, run, attempt, key, read, id)
+				}
+				stored := read[0]
+				if stored.Commit != build || stored.URL != receiptApplyURL+key || !stored.DeployedAt.Equal(at.UTC().Truncate(time.Microsecond)) {
+					t.Fatalf("%s: the stored row is %+v; want commit %s, url %s and completion %s, the facts posted",
+						step, stored, build, receiptApplyURL+key, at.UTC().Format(time.RFC3339Nano))
+				}
+				if stored.Receipt == nil || stored.Receipt.RunID != run || stored.Receipt.RunAttempt != attempt ||
+					stored.Receipt.RecordKey != key || stored.Receipt.ArchiveDigest != receiptDigest ||
+					stored.Receipt.OriginRepositoryID != "171972716" {
+					t.Fatalf("%s: the stored receipt is %+v; want the key %s/%s %s of origin 171972716 with its digest",
+						step, stored.Receipt, run, attempt, key)
+				}
+				var writer struct {
+					Kind    string `json:"kind"`
+					ID      string `json:"id"`
+					Service string `json:"service"`
+				}
+				recorded := rig.demoRow(t, id).Writer
+				if err := json.Unmarshal([]byte(recorded), &writer); err != nil {
+					t.Fatalf("%s: row %d records the writer %s, which is not an actor: %v", step, id, recorded, err)
+				}
+				if writer.Kind != "session" || writer.ID != receiptSession || writer.Service != receiptService {
+					t.Fatalf("%s: row %d records the writer %s; want session %s of service %s",
+						step, id, recorded, receiptSession, receiptService)
+				}
 			}
 			post := func(step, name, run, attempt, key, build string, at time.Time, want int) demoStep {
 				t.Helper()
 				record := demoStep{Step: step, Version: version, Run: run + "/" + attempt, Key: key, Build: build[:2],
 					AppliedAt: at.UTC().Format(time.RFC3339), HistoryBefore: rig.rows(receiptProgram), CurrentBefore: currentOf()}
+				if want == http.StatusCreated {
+					absent(step, run, attempt, key)
+				} else {
+					holds(step+", before", rig, run, attempt, key, build, at, ids[name])
+				}
 				answer := rig.post(version, receiptSession, demoReceiptBody(build, key, at, run, attempt), want)
 				record.Status = want
 				if answer.Receipt != nil {
@@ -144,27 +185,7 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 						record.Answer = known
 					}
 				}
-				read := keyedRead(run, attempt, key)
-				if len(read) != 1 || read[0].ID != answer.ID {
-					t.Fatalf("%s: the keyed read of %s/%s %s answered %+v; want the answered row %d alone",
-						step, run, attempt, key, read, answer.ID)
-				}
-				stored := read[0]
-				if stored.Commit != build || stored.URL != receiptApplyURL+key || !stored.DeployedAt.Equal(at.UTC().Truncate(time.Microsecond)) {
-					t.Fatalf("%s: the stored row is %+v; want commit %s, url %s and completion %s, the facts posted",
-						step, stored, build, receiptApplyURL+key, at.UTC().Format(time.RFC3339Nano))
-				}
-				if stored.Receipt == nil || stored.Receipt.RunID != run || stored.Receipt.RunAttempt != attempt ||
-					stored.Receipt.RecordKey != key || stored.Receipt.ArchiveDigest != receiptDigest ||
-					stored.Receipt.OriginRepositoryID != "171972716" {
-					t.Fatalf("%s: the stored receipt is %+v; want the key %s/%s %s of origin 171972716 with its digest",
-						step, stored.Receipt, run, attempt, key)
-				}
-				writer := rig.demoRow(t, answer.ID).Writer
-				if !strings.Contains(writer, receiptSession) || !strings.Contains(writer, receiptService) {
-					t.Fatalf("%s: row %d records the writer %s; want the posting session %s and service %s",
-						step, answer.ID, writer, receiptSession, receiptService)
-				}
+				holds(step, rig, run, attempt, key, build, at, answer.ID)
 				record.HistoryAfter, record.CurrentAfter = rig.rows(receiptProgram), currentOf()
 				result.Steps = append(result.Steps, record)
 				return record
@@ -199,7 +220,9 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 				Build: demoBuildC[:2], AppliedAt: zero.UTC().Format(time.RFC3339),
 				HistoryBefore: rig.rows(receiptProgram), CurrentBefore: currentOf(), Status: http.StatusConflict,
 				Answer: apicode.DeployReceiptConflict.Name()}
+			holds("7, before", rig, "101", "1", "render", demoBuildA, zero, ids["a1"])
 			rig.refusal(version, receiptSession, demoReceiptBody(demoBuildC, "render", zero, "101", "1"), http.StatusConflict, apicode.DeployReceiptConflict)
+			holds("7, after", rig, "101", "1", "render", demoBuildA, zero, ids["a1"])
 			conflict.HistoryAfter, conflict.CurrentAfter = rig.rows(receiptProgram), currentOf()
 			result.Steps = append(result.Steps, conflict)
 			if conflict.HistoryAfter != 4 || conflict.CurrentAfter != "b" {
@@ -209,6 +232,7 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 			race := demoStep{Step: "8 post run 103 attempt 2 to two servers at once", Version: version, Run: "103/2",
 				Key: "render-b2", Build: demoBuildB[:2], AppliedAt: zero.Add(4 * time.Second).UTC().Format(time.RFC3339),
 				HistoryBefore: rig.rows(receiptProgram), CurrentBefore: currentOf()}
+			absent("8", "103", "2", "render-b2")
 			body := demoReceiptBody(demoBuildB, "render-b2", zero.Add(4*time.Second), "103", "2")
 			answers := make([]receiptDeploy, 2)
 			codes := make([]int, 2)
@@ -252,6 +276,9 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 				t.Fatalf("the two servers answered rows %d and %d, codes %v; want one row named twice", answers[0].ID, answers[1].ID, codes)
 			}
 			ids["b2"] = answers[0].ID
+			raced := zero.Add(4 * time.Second)
+			holds("8, the first server", rig, "103", "2", "render-b2", demoBuildB, raced, answers[0].ID)
+			holds("8, the second server", servers[1], "103", "2", "render-b2", demoBuildB, raced, answers[0].ID)
 			race.Status, race.Answer = codes[0], "b2"
 			race.ReceiptStatus, race.OrderOutcome = answers[0].Receipt.Status, answers[0].OrderOutcome
 			race.HistoryAfter, race.CurrentAfter = rig.rows(receiptProgram), currentOf()

@@ -472,6 +472,16 @@ func TestTheKeyedReadFindsTheRowOfEachApplyKey(t *testing.T) {
 			if len(current) != 1 || current[0].ID != second.ID || current[0].Receipt != nil {
 				t.Fatalf("the plain current list answered %+v; want the current row alone, with no receipt", current)
 			}
+			if _, err := rig.database.Pool.Exec(t.Context(),
+				`update projects set default_repo = null where default_repo = $1`, receiptRepo); err != nil {
+				t.Fatalf("unlink the repository from every project, the state a replay ledger reads in: %v", err)
+			}
+			unlinked := rig.read(version, receiptQuery(receiptProgram, "read-one"))
+			if len(unlinked) != 1 || unlinked[0].ID != first.ID || unlinked[0].Receipt == nil ||
+				unlinked[0].Receipt.RecordKey != "read-one" {
+				t.Fatalf("with no project naming the repository the key read %+v; want row %d, the row it named before",
+					unlinked, first.ID)
+			}
 		})
 	}
 }
