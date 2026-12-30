@@ -461,7 +461,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	if run {
 		obs.CheckRunID = githubPositiveUint64(object["id"])
 		if obs.CheckRunID == 0 {
-			log.Printf("github ci check run skipped: invalid id=%v", object["id"])
+			log.Printf("github ci check run skipped: its id is no positive integer repo=%s/%s", owner, repo)
 			return CIObservation{}, false
 		}
 		obs.CheckName = stringValue(object["name"])
@@ -890,15 +890,21 @@ func githubWorkflowFilename(body map[string]any) string {
 	return path
 }
 
+const notANumber = "not-a-number"
+
 func nestedNumberString(body map[string]any, keys ...string) string {
 	v := nested(body, keys...)
 	if v == nil {
 		return ""
 	}
-	if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) {
+	if f, ok := v.(float64); ok {
 		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
-	return fmt.Sprintf("%v", v)
+	text := fmt.Sprintf("%v", v)
+	if digits := strings.TrimPrefix(text, "-"); digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return notANumber
+	}
+	return text
 }
 
 func githubParentKind(event string, body map[string]any) string {
