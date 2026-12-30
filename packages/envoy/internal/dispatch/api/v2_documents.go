@@ -379,7 +379,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err == nil {
-		err = refuseNoProjectDocument(r, artifact)
+		err = core.RefuseNoProjectDocument(core.RequestAPIVersion(r), artifact)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

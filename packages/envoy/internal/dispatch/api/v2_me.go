@@ -141,9 +141,8 @@ func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	if _, broker := ciphertoken.Presented(r); broker {
-		_, me.SignInRequired = core.SignInRequiredOf(actor)
-	}
+	_, broker := ciphertoken.Presented(r)
+	me.SignInRequired = core.SignInRefusal(actor, broker) != nil
 	return me
 }
 

@@ -9,16 +9,13 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const AgentTokenUseForTest = agentTokenUse
+var AllowedProjectLoginForTest = AllowedProjectLogin
 
 const AskReadersForTest = askReaders
 
@@ -72,7 +69,7 @@ var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
 
 type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
-func CallerKindFactsBrowserLateOfForTest(v callerKindFacts) bool { return v.BrowserLate }
+func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
 var CommentPageQueryForTest = commentPageQuery
 
@@ -81,8 +78,6 @@ const CredentialPersonalTokenForTest = credentialPersonalToken
 const CredentialSharedTokenForTest = credentialSharedToken
 
 const CredentialSignInForTest = CredentialSignIn
-
-var CurrentSessionMoveForTest = CurrentSessionMove
 
 var DocumentCommentPageQueryForTest = documentCommentPageQuery
 
@@ -121,11 +116,6 @@ type LiveStreamFrameFieldsForTest struct {
 	From  *LiveSubscriptionStream
 }
 
-type LoneCRWarnerFieldsForTest struct {
-	Callers *auth.CallerLog
-	Clock   clock.Clock
-}
-
 type MountFieldsForTest struct {
 	Route *ApiRoute
 }
@@ -140,14 +130,8 @@ func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput 
 	return &IssueWaitsInput{field: f.Field, Provided: f.Provided, targets: f.Targets}
 }
 
-var NewLensForTest = NewLens
-
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
-func NewLoneCRWarnerForTest(f LoneCRWarnerFieldsForTest) *LoneCRWarner {
-	return &LoneCRWarner{Callers: f.Callers, Clock: f.Clock}
 }
 
 func NewMountForTest(f MountFieldsForTest) *Mount {
@@ -160,6 +144,10 @@ func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *Parent
 
 func NewParentStatusConflictIssueForTest(f ParentStatusConflictIssueFieldsForTest) *parentStatusConflictIssue {
 	return &parentStatusConflictIssue{Key: f.Key, Relation: f.Relation, Status: f.Status, Title: f.Title, of: f.Of, reason: f.Reason}
+}
+
+func NewRefusedBatchForTest(f RefusedBatchFieldsForTest) *RefusedBatch {
+	return &RefusedBatch{Err: f.Err}
 }
 
 type ParentStatusConflictBodyForTest = ParentStatusConflictBody
@@ -183,15 +171,19 @@ type ParentStatusConflictIssueForTest = parentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
 
-const ProjectPathSessionForTest = ProjectPathSessionForAPI
-
 var ReadCreateParentForTest = readCreateParent
 
 var ReadNoHistoryForTest = ReadNoHistory
 
+type RefusedBatchFieldsForTest struct {
+	Err error
+}
+
 const RelationParentForTest = relationParent
 
 type RouteAnswerForTest = RouteAnswer
+
+func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
 const SearchFallbackKeywordForTest = searchFallbackKeyword
 
@@ -215,11 +207,13 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = sightClass
+type SightClassForTest = SightClassForAPI
 
 const SightDeploymentForTest = SightDeploymentForAPI
 
 const SightOwnForTest = SightOwnForAPI
+
+func SightRowNounForTest(v *sightRow) string { return v.noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
 
