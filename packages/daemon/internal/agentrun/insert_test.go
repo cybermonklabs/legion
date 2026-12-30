@@ -59,8 +59,9 @@ func (p jobs) Update(update acpclient.Update) agentrun.Signal {
 	}
 	_ = json.Unmarshal(update.Raw, &line)
 	if line.Update.Meta.Died {
+		lost := *p.running
 		*p.running = nil
-		return agentrun.Signal{Died: true}
+		return agentrun.Signal{Died: true, Lost: lost}
 	}
 	if names := line.Update.Meta.Runs; names != nil {
 		*p.running = nil

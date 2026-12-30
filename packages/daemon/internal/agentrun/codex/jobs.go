@@ -48,8 +48,9 @@ type jobs struct {
 	commands map[acp.ToolCallId]*command
 	children map[acp.SessionId]*child
 	knows    func(agent, thread string, since time.Time, ends int) bool
-	// died is set when Codex died, until Update has said so.
+	// died is set when Codex died, until Update has said so, and lost are the jobs that ran then.
 	died bool
+	lost []agentrun.Job
 }
 
 type command struct {
@@ -88,9 +89,16 @@ func thread(session acp.SessionId) string {
 }
 
 func (j *jobs) background() []agentrun.Job {
+	if j.died {
+		return j.lost
+	}
+	return j.run(j.outlasts)
+}
+
+func (j *jobs) run(counts func(*command) bool) []agentrun.Job {
 	var all []agentrun.Job
 	for call, c := range j.commands {
-		if j.outlasts(c) {
+		if counts(c) {
 			all = append(all, c.job(call))
 		}
 	}
@@ -103,8 +111,10 @@ func (j *jobs) background() []agentrun.Job {
 	return all
 }
 
-// die forgets what the dead Codex had: its jobs, and the results that it had still to bring.
+// die forgets what the dead Codex had: its jobs, and the results that it had still to bring. A command of the
+// turn that ran is one of these jobs, because nothing says whether the model waited for it.
 func (j *jobs) die() {
+	j.lost = j.run(func(*command) bool { return true })
 	j.died, j.commands = true, nil
 	for session, c := range j.children {
 		j.children[session] = &child{title: c.title}

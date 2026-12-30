@@ -31,7 +31,7 @@ func (r *runner) heard(signal Signal) {
 	}
 	if signal.ofJobs() {
 		if signal.Died {
-			r.cut, r.dead = append(r.cut, r.cutOff(r.running...)...), true
+			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
 			r.notify()
 		}
 		for _, job := range signal.Ended {

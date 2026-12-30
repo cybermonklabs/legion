@@ -140,10 +140,7 @@ func (it *item) names(id string) bool {
 func (r *runner) runsOn() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var jobs []journal.Held
-	for _, job := range r.program.Background() {
-		jobs = append(jobs, journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldRuns})
-	}
+	jobs := running(r.program.Background())
 	if slices.Equal(jobs, r.running) {
 		return
 	}
@@ -151,6 +148,13 @@ func (r *runner) runsOn() {
 	if r.turn == nil {
 		r.saveRunning()
 	}
+}
+
+func running(jobs []Job) (held []journal.Held) {
+	for _, job := range jobs {
+		held = append(held, journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldRuns})
+	}
+	return held
 }
 
 func (r *runner) saveRunning() {
