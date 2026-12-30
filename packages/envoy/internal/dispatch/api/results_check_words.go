@@ -90,6 +90,9 @@ func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 
 // Recovered Markdown is evidence only if it matches the digest recorded with the result.
 func (m *checkWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer, artifact, block string, version int, digest string) (string, error) {
+	if q == nil {
+		return "", errCloseFactMissing
+	}
 	text, err := refs.RecordedBlockTextAt(ctx, q, artifact, block, version)
 	if err != nil || text != "" || version <= 0 {
 		return text, err

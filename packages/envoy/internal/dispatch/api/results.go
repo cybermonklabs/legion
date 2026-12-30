@@ -658,12 +658,13 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
+	closeChecks   bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
-		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
+		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads()); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
 		}
 	}
@@ -732,21 +733,19 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
+		live := reader.live()
+		if view.closeChecks {
+			live.trace = &factTrace{blocks: cloneCheckBlocks(checks)}
+			reader.asked = &closeKeySet{}
+		}
 		if gate != nil {
-			reader.gateHeads = gate.heads
+			live.gateHeads = gate.heads
 		}
-		reader.learn(ctx, checks)
-		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
-		if err != nil {
-			return issueCheckResults{}, nil, err
-		}
-		reader.headCI = headCI
-	}
-	if !atCut {
-		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, reader, err
+		if ciDerived, err := decideChecks(ctx, reader, issueKey, checks, gate); err != nil {
+			if !ciDerived {
+				return issueCheckResults{}, nil, err
 			}
+			return issueCheckResults{}, reader, err
 		}
 	}
 	if view.check != "" {
@@ -806,6 +805,21 @@ func resultRunBranch(run, reported string) (string, error) {
 
 func validResultRunBranch(branch string) bool {
 	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
+}
+
+func decideChecks(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (ciDerived bool, err error) {
+	reader.learn(ctx, checks)
+	headCI, err := deriveCIResults(ctx, reader, issueKey, checks, gate)
+	if err != nil {
+		return false, err
+	}
+	reader.headCI = headCI
+	for index := range checks {
+		if err := reader.answer(ctx, &checks[index]); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 func keepStandingResults(check *displaymodel.CheckBlock) {
@@ -954,9 +968,13 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 	return err
 }
 
-var verificationDocumentQuery = `select ` + docs.ArtifactColumns +
-	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
-		and ($2 = '' or slug = $2)` + roleHolderFirst
+var verificationDocumentQuery = verificationDocumentSQL(docs.ArtifactColumns, "$1", "$2")
+
+func verificationDocumentSQL(columns, issue, slug string) string {
+	return `select ` + columns +
+		roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, issue, model.ArtifactRoleVerification) + `
+		and (` + slug + ` = '' or slug = ` + slug + `)` + roleHolderFirst
+}
 
 var verificationDocumentQueryAtCut = `
 		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `

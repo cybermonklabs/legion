@@ -1,0 +1,382 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type closeRequestKey struct{}
+
+type closeRequest struct {
+	*closeAnswers
+	events  map[ciHeadKey]ciEventsRead
+	records map[ciRecordKey]ciRecordAnswer
+}
+
+type closeAnswers struct {
+	runs       map[ciHeadKey]ciListing
+	refreshed  map[mergeRow]bool
+	pulls      map[[2]string]commitPullsAnswer
+	holds      map[[3]string]delivery.HoldAnswer
+	defaults   map[string]defaultBranchAnswer
+	branches   map[[3]string]*delivery.BranchComparison
+	wholeReads []delivery.CIWholeRead
+	flushed    int
+}
+
+type ciEventsRead struct {
+	head cievents.Head
+	err  error
+}
+
+type ciRecordKey struct {
+	repo, sha, number string
+}
+
+type ciRecordAnswer struct {
+	state cistore.State
+	held  bool
+	err   error
+}
+
+type commitPullsAnswer struct {
+	pulls delivery.CommitPulls
+	err   error
+}
+
+func withCloseRequest(ctx context.Context) context.Context {
+	if _, held := ctx.Value(closeRequestKey{}).(*closeAnswers); held {
+		return ctx
+	}
+	return context.WithValue(ctx, closeRequestKey{}, &closeAnswers{})
+}
+
+func closeRequestOf(ctx context.Context) *closeRequest {
+	answers, held := ctx.Value(closeRequestKey{}).(*closeAnswers)
+	if !held {
+		answers = &closeAnswers{}
+	}
+	return &closeRequest{closeAnswers: answers}
+}
+
+func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
+	if *answers == nil {
+		*answers = map[K]V{}
+	}
+	(*answers)[key] = answer
+	return answer
+}
+
+func (r *closeRequest) keepPulls(repo, sha string, answer commitPullsAnswer) {
+	keepAnswer(&r.pulls, [2]string{strings.ToLower(repo), sha}, answer)
+}
+
+func (r *closeRequest) pullsAt(repo, sha string) (commitPullsAnswer, bool) {
+	answer, held := r.pulls[[2]string{strings.ToLower(repo), sha}]
+	return answer, held
+}
+
+func (r *closeRequest) firstRefresh(row mergeRow) bool {
+	if r.refreshed[row] {
+		return false
+	}
+	keepAnswer(&r.refreshed, row, true)
+	return true
+}
+
+func (r *closeRequest) refreshedRow(row mergeRow) bool {
+	return r != nil && r.refreshed[row]
+}
+
+func (r *closeRequest) ciAnswers() int {
+	return len(r.runs) + len(r.events) + len(r.records)
+}
+
+func (r *closeRequest) wantWholeRead(read delivery.CIWholeRead) {
+	if slices.ContainsFunc(r.pendingWholeReads(), func(held delivery.CIWholeRead) bool {
+		return held.Number == read.Number && held.SHA == read.SHA && strings.EqualFold(held.Repo, read.Repo)
+	}) {
+		return
+	}
+	r.wholeReads = append(r.wholeReads, read)
+}
+
+func (r *closeRequest) pendingWholeReads() []delivery.CIWholeRead {
+	return r.wholeReads[r.flushed:]
+}
+
+func (r *closeRequest) flushWholeReads(ctx context.Context, pool *store.Pool) error {
+	pending := r.pendingWholeReads()
+	if len(pending) == 0 {
+		return nil
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := delivery.RequestCIWholeReads(ctx, tx, pending); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	r.flushed = len(r.wholeReads)
+	return nil
+}
+
+type ciPolicy struct {
+	dispatch cievents.DispatchChecks
+	bucket   bool
+}
+
+type ciSource interface {
+	Read(context.Context, string, string) (cievents.Head, error)
+	recordReader() delivery.CIRecords
+	listings(context.Context, []delivery.NewestHead, map[ciHeadKey]bool) []ciListing
+	lineWordsAndServing(context.Context) (lineWords, bool, error)
+	checkMaps(context.Context, []string) (map[string]cichecks.Map, error)
+	subjects(context.Context, []delivery.AttributedHead) ([]checkStateSubject, error)
+	fallbackMarks(context.Context, []ciFallbackAsk) (map[ciFallbackAsk][]ciFallbackMark, error)
+	policy() ciPolicy
+	wantWholeRead(delivery.CIWholeRead)
+	noteHeads(context.Context, accesslog.CIHeads)
+	noteCannotDecide(string, ...any)
+}
+
+type liveCISource struct {
+	server   *server
+	q        queryer
+	request  *closeRequest
+	evidence cievents.Reader
+	records  delivery.CIRecords
+	asked    *closeKeySet
+	requests bool
+}
+
+func (s *server) ciSourceOf(q queryer, request *closeRequest) *liveCISource {
+	return &liveCISource{server: s, q: q, request: request, evidence: s.deps.ciEvidence(), records: s.deps.CIRecords}
+}
+
+func (c *liveCISource) policy() ciPolicy {
+	return ciPolicy{dispatch: c.server.deps.DispatchChecks, bucket: c.records != nil}
+}
+
+func (*viewCISource) noteHeads(context.Context, accesslog.CIHeads) {}
+
+func (c *liveCISource) noteHeads(ctx context.Context, counts accesslog.CIHeads) {
+	accesslog.NoteCIHeads(ctx, counts)
+}
+
+func (c *liveCISource) noteCannotDecide(message string, args ...any) {
+	c.server.log().Info(message, args...)
+}
+
+func (*viewCISource) noteCannotDecide(string, ...any) {}
+
+func (c *liveCISource) wantWholeRead(read delivery.CIWholeRead) {
+	if c.requests {
+		c.request.wantWholeRead(read)
+	}
+}
+
+func (*viewCISource) wantWholeRead(delivery.CIWholeRead) {}
+
+func (c *liveCISource) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	key := ciHeadKeyOf(repo, sha)
+	c.asked.ciHead(key)
+	if read, held := c.request.events[key]; held {
+		return read.head, read.err
+	}
+	var read ciEventsRead
+	read.head, read.err = c.evidence.Read(ctx, repo, sha)
+	keepAnswer(&c.request.events, key, read)
+	return read.head, read.err
+}
+
+func (c *liveCISource) recordReader() delivery.CIRecords {
+	if c.records == nil {
+		return nil
+	}
+	return c
+}
+
+func (c *liveCISource) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	key := ciRecordKey{repo: strings.ToLower(owner + "/" + repo), sha: sha, number: number}
+	if answer, held := c.request.records[key]; held {
+		return answer.state, answer.held, answer.err
+	}
+	var answer ciRecordAnswer
+	answer.state, answer.held, answer.err = c.records.Head(ctx, owner, repo, number, sha)
+	keepAnswer(&c.request.records, key, answer)
+	return answer.state, answer.held, answer.err
+}
+
+func (c *liveCISource) listings(ctx context.Context, heads []delivery.NewestHead, wanted map[ciHeadKey]bool) []ciListing {
+	listings := make([]ciListing, len(heads))
+	var fetch []int
+	for index, head := range heads {
+		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		if !wanted[key] {
+			continue
+		}
+		if listing, held := c.request.runs[key]; held {
+			listings[index] = listing
+		} else {
+			fetch = append(fetch, index)
+		}
+	}
+	if len(fetch) > 0 {
+		c.server.readCIHeads(ctx, heads, fetch, listings)
+	}
+	for _, index := range fetch {
+		keepAnswer(&c.request.runs, ciHeadKeyOf(heads[index].Repo, heads[index].HeadSHA), listings[index])
+	}
+	return listings
+}
+
+func (c *liveCISource) lineWordsAndServing(ctx context.Context) (lineWords, bool, error) {
+	return c.server.readLineWordsAndCIServing(ctx, c.q)
+}
+
+func (c *liveCISource) checkMaps(ctx context.Context, repos []string) (map[string]cichecks.Map, error) {
+	for _, repo := range repos {
+		c.asked.ciRepo(repo)
+	}
+	return cichecks.ReadHeads(ctx, c.q, repos)
+}
+
+func (c *liveCISource) subjects(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+	pulls := checkStateOpenPulls(heads)
+	for _, pull := range pulls {
+		c.asked.ciPull(pull)
+	}
+	formers, err := readFormerHeads(ctx, c.q, pulls)
+	if err != nil {
+		return nil, err
+	}
+	return checkStateSubjectsOf(heads, formers), nil
+}
+
+func (c *liveCISource) fallbackMarks(ctx context.Context, asks []ciFallbackAsk) (map[ciFallbackAsk][]ciFallbackMark, error) {
+	for _, ask := range asks {
+		c.asked.ciAsk(ask)
+	}
+	return readFallbackMarks(ctx, c.q, asks)
+}
+
+type viewCISource struct {
+	view    *closeCI
+	remote  *closeRemote
+	misses  *closeMisses
+	pending missedCI
+	missed  bool
+}
+
+func (c *viewCISource) policy() ciPolicy {
+	return ciPolicy{dispatch: c.view.dispatch, bucket: c.view.bucket}
+}
+
+func (c *viewCISource) miss() error {
+	if !c.missed && c.misses != nil {
+		c.misses.ci = append(c.misses.ci, c.pending)
+	}
+	c.missed = true
+	return errCloseFactMissing
+}
+
+func (c *viewCISource) Read(_ context.Context, repo, sha string) (cievents.Head, error) {
+	key := ciHeadKeyOf(repo, sha)
+	head, held := c.view.records.Head(key.repo, key.commit)
+	if !held {
+		c.misses.keys.ciHead(key)
+		return cievents.Head{}, errCloseFactMissing
+	}
+	return head, nil
+}
+
+func (c *viewCISource) recordReader() delivery.CIRecords {
+	if !c.view.bucket {
+		return nil
+	}
+	return c
+}
+
+func (c *viewCISource) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	key := ciRecordKey{repo: strings.ToLower(owner + "/" + repo), sha: sha, number: number}
+	answer, held := c.remote.records[key]
+	if !held {
+		return cistore.State{}, false, c.miss()
+	}
+	return answer.state, answer.held, answer.err
+}
+
+func (c *viewCISource) listings(_ context.Context, heads []delivery.NewestHead, wanted map[ciHeadKey]bool) []ciListing {
+	listings := make([]ciListing, len(heads))
+	for index, head := range heads {
+		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		if !wanted[key] {
+			continue
+		}
+		listing, held := c.remote.runs[key]
+		if !held {
+			listing.err = c.miss()
+		}
+		listings[index] = listing
+	}
+	return listings
+}
+
+func (c *viewCISource) lineWordsAndServing(context.Context) (lineWords, bool, error) {
+	return c.view.words, c.view.event, nil
+}
+
+func (c *viewCISource) checkMaps(_ context.Context, repos []string) (map[string]cichecks.Map, error) {
+	for _, repo := range repos {
+		key := strings.ToLower(repo)
+		if !c.view.mapRepos[key] {
+			c.misses.keys.ciRepo(key)
+			return nil, errCloseFactMissing
+		}
+	}
+	return cichecks.DecodeHeadsFor(c.view.maps, repos)
+}
+
+func (c *viewCISource) subjects(_ context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+	pulls := checkStateOpenPulls(heads)
+	var formers []checkStateFormer
+	for _, pull := range pulls {
+		held, read := c.view.formers[pull]
+		if !read {
+			c.misses.keys.ciPull(pull)
+			return nil, errCloseFactMissing
+		}
+		formers = append(formers, held...)
+	}
+	slices.SortStableFunc(formers, func(a, b checkStateFormer) int {
+		return cmp.Or(strings.Compare(a.pull.repo, b.pull.repo), cmp.Compare(a.pull.number, b.pull.number), strings.Compare(a.head, b.head))
+	})
+	return checkStateSubjectsOf(heads, formers), nil
+}
+
+func (c *viewCISource) fallbackMarks(_ context.Context, asks []ciFallbackAsk) (map[ciFallbackAsk][]ciFallbackMark, error) {
+	marks := make(map[ciFallbackAsk][]ciFallbackMark, len(asks))
+	for _, ask := range asks {
+		held, read := c.view.marks[ask]
+		if !read {
+			c.misses.keys.ciAsk(ask)
+			return nil, errCloseFactMissing
+		}
+		marks[ask] = held
+	}
+	return marks, nil
+}

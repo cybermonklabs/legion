@@ -72,7 +72,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 					map[string]any{"project": project, "title": "Deliver the repository override", "spec": "Override the repository\n", "repo": tc.issueRepo}, "alice")
 				issue = decodeBody[model.Issue](t, wantStatus(t, "create an issue naming its own repository", response, http.StatusCreated)).Key
 			}
-			rig := closeRig{routeTour: &routeTour{handler: handler, database: database, served: served}, project: project, issue: issue}
+			rig := verifiedCloseRig{routeTour: &routeTour{handler: handler, database: database, served: served}, project: project, issue: issue}
 			if tc.status == http.StatusOK && tc.projectRepo == tc.mergeRepo && reads.Load() == 0 {
 				t.Fatal("setting the project's default repository did not try the GitHub read")
 			}

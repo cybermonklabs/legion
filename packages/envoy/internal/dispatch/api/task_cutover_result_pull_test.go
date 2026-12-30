@@ -529,7 +529,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					}
 					t.Logf("dependent take=%d, replay=%d (same grant), fresh take=%d", take.Code, replay.Code, fresh.Code)
 				}
-				close := closeRig{routeTour: f.routeTour, issue: f.issue.Key, daemon: f.daemon}
+				close := verifiedCloseRig{routeTour: f.routeTour, issue: f.issue.Key, daemon: f.daemon}
 				response := close.close(t, f.daemon, uuid.NewString(), close.revision(t))
 				t.Logf("identity checked=%t, delivered=%t, dependent ready=%t, take=%d, verified close=%d",
 					checked, source.Delivered, ready, take.Code, response.Code)

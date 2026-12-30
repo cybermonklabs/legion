@@ -60,9 +60,15 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 	}
 	sees := closeSight(ctx)
 	for range closeCheckAttempts {
-		read, err := s.readVerifiedCloseChecks(ctx, key)
+		read, err := s.readVerifiedCloseState(ctx, key)
 		if err != nil {
 			return issueCloseState{}, err
+		}
+		confirmed := func() {}
+		if s.closeConfirming != nil {
+			if done := s.closeConfirming(ctx, key); done != nil {
+				confirmed = done
+			}
 		}
 		answer := issueCloseState{Issue: key, Blockers: []issueCloseBlocker{}}
 		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -87,7 +93,7 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				}
 			} else {
 				answer.State = "open"
-				blocks, err := s.verifiedCloseBlockers(ctx, tx, issue, read, sees, nil)
+				blocks, err := s.verifiedCloseStateBlockers(ctx, tx, issue, read, sees)
 				if err != nil {
 					return err
 				}
@@ -102,6 +108,7 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			}
 			return err
 		})
+		confirmed()
 		if !errors.Is(err, errStaleCloseChecks) {
 			return answer, err
 		}

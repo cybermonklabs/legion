@@ -190,6 +190,9 @@ _TEST_MEMBERSHIP = {
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
+        "close_differential_cold",
+        "close_differential_paths",
+        "close_differential_warm",
         "contracts",
         "cut_bounds",
         "dispatch_cli",
@@ -280,6 +283,9 @@ go_test(
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
+            _TEST_MEMBERSHIP["close_differential_cold"] +
+            _TEST_MEMBERSHIP["close_differential_paths"] +
+            _TEST_MEMBERSHIP["close_differential_warm"] +
             _TEST_MEMBERSHIP["issue_list_gathering"] +
             _TEST_MEMBERSHIP["issue_list_gathering_in_one_project"] +
             _TEST_MEMBERSHIP["issue_list_totals"] +
@@ -666,6 +672,9 @@ go_test_part(
         tags = _API_PART_TAGS,
     )
     for group in [
+        "close_differential_cold",
+        "close_differential_paths",
+        "close_differential_warm",
         "reads_rest_on",
         "references_access",
         "references_access_backlinks",

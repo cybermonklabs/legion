@@ -273,14 +273,7 @@ func approvedVerificationVersion(ctx context.Context, q queryer, artifactID stri
 }
 
 func readVerificationApproval(ctx context.Context, q queryer, artifactID string) (version int, required bool, err error) {
-	err = q.QueryRow(ctx, `
-		select coalesce(approved.version, 0), `+inboxsql.VerificationApprovalApplies+`
-		from artifacts a
-		join issues i on i.key = a.issue_key
-		join projects p on p.key = i.project_key
-		left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
-		where a.id = $1
-	`, artifactID).Scan(&version, &required)
+	err = q.QueryRow(ctx, verificationApprovalSQL("$1"), artifactID).Scan(&version, &required)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -288,6 +281,16 @@ func readVerificationApproval(ctx context.Context, q queryer, artifactID string)
 		return 0, false, fmt.Errorf("read the Verification approval of %s: %w", artifactID, err)
 	}
 	return version, required, nil
+}
+
+func verificationApprovalSQL(artifact string) string {
+	return `
+		select coalesce(approved.version, 0), ` + inboxsql.VerificationApprovalApplies + `
+		from artifacts a
+		join issues i on i.key = a.issue_key
+		join projects p on p.key = i.project_key
+		left join lateral (` + inboxsql.VerificationApprovalSQL + `) approved on true
+		where a.id = ` + artifact
 }
 
 const approvedCheckHistorySQL = `

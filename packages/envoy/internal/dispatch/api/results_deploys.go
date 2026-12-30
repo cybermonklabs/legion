@@ -287,9 +287,10 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	if c.deploys == nil {
 		c.deploys = map[string]currentDeploysAnswer{}
 	}
+	c.asked.deploy(*repo)
 	answer, held := c.deploys[*repo]
 	if !held {
-		answer.deploys, answer.err = delivery.CurrentDeploys(ctx, c.server.deps.Store.Pool, *repo)
+		answer = c.facts.Deploys(ctx, *repo)
 		c.deploys[*repo] = answer
 	}
 	if answer.err != nil {

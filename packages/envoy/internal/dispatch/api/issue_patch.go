@@ -190,6 +190,7 @@ type issueWriteCallStep struct {
 	claim       *requestKeyClaim
 	leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error)
 	moved       func(before model.Issue) statusChangeMove
+	readClose   func(ctx context.Context) (*closeCheckRead, error)
 	sweepsLater bool
 }
 
@@ -381,12 +382,33 @@ func (s *server) readIssueWrite(ctx context.Context, call issueWriteCall) (issue
 	return read, nil
 }
 
+func (s *server) closeAuthority(call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) closeAuthority {
+	ordinary := func(ctx context.Context) error {
+		return s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, added)
+	}
+	if call.close == nil {
+		return ordinary
+	}
+	return func(ctx context.Context) error {
+		pool, err := s.readyPool()
+		if err != nil {
+			return err
+		}
+		return call.close.authorizeAgain(ctx, pool, call.writer, call.key, ordinary)
+	}
+}
+
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ issueWriteResult, attemptErr error) {
 	requestCtx := ctx
 	if call.closeRetry != nil && call.closeRetry.ctx != nil {
 		ctx = call.closeRetry.ctx
 	}
 	readingClose := true
+	defer func() {
+		if errors.Is(attemptErr, errCloseRequestAnswered) {
+			attemptErr = nil
+		}
+	}()
 	defer func() {
 		if readingClose && call.closeRetry != nil && call.closeRetry.ctx != nil && call.closeRetry.ctx.Err() != nil &&
 			requestCtx.Err() == nil && errors.Is(attemptErr, context.DeadlineExceeded) {
@@ -424,10 +446,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		if input.Labels != nil {
 			replacement = &labels
 		}
-		if !call.close.needsManagingParent() {
-			if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
-				return issueWriteResult{}, err
-			}
+		authorize := s.closeAuthority(call, parentProvided, parent, replacement, labelsAdd)
+		if err := authorize(ctx); err != nil {
+			return issueWriteResult{}, err
 		}
 		if call.close != nil {
 			settleCtx := call.outliving
@@ -435,7 +456,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				settleCtx = ctx
 			}
 			s.settleIssueBeforeClose(settleCtx, key)
-			read, err := s.readVerifiedCloseChecks(ctx, key)
+			read, err := s.readVerifiedCloseChecks(ctx, key, authorize)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -445,12 +466,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			read, err := s.readCloseChecks(ctx, key, edit, false)
+			var read *closeCheckRead
+			if call.step != nil && call.step.readClose != nil {
+				read, err = call.step.readClose(ctx)
+			} else {
+				read, err = s.readCloseChecks(ctx, key, edit, authorize)
+			}
 			if err != nil {
 				return issueWriteResult{}, err
 			}
 			call.closeRead = read
 			if read != nil && read.refusal == nil {
+				if err := authorize(ctx); err != nil {
+					return issueWriteResult{}, err
+				}
 				s.settleIssueBeforeClose(call.outliving, key)
 			}
 		}
@@ -594,8 +623,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				return issueWriteResult{}, err
 			}
 		}
-		if input.CheckAdmission {
-			if err := store.LockDeliveryEvidenceForAdmission(ctx, tx); err != nil {
+		if input.CheckAdmission || closes && fold == nil {
+			if err := store.LockDeliveryEvidenceForCheckedCommit(ctx, tx); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -1131,7 +1160,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		changed = true
 	}
 	if recheckCloseBasis {
-		after, err := s.readCloseCheckInputs(ctx, tx, key)
+		after, _, err := s.readCloseCheckInputs(ctx, tx, key, false)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

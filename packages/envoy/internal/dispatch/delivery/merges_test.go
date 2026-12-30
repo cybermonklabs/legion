@@ -308,9 +308,10 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	for _, row := range []struct {
 		commit string
 		want   HoldAnswer
-	}{{after, Holds}, {before, DoesNotHold}, {unread, HoldUnknown}} {
-		if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want {
-			t.Fatalf("CommitHolds(%s, %s) = %v, want %v", row.commit, merge, got, row.want)
+		stored bool
+	}{{after, Holds, true}, {before, DoesNotHold, true}, {unread, HoldUnknown, false}} {
+		if got, stored := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want || stored != row.stored {
+			t.Fatalf("CommitHolds(%s, %s) = %v, stored %t; want %v, stored %t", row.commit, merge, got, stored, row.want, row.stored)
 		}
 	}
 	kept := func(commit string) (holds, found bool) {
@@ -337,14 +338,14 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	}
 
 	later := now.Add(24 * time.Hour)
-	if got := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds {
-		t.Fatalf("CommitHolds(%s) a day later = %v, want Holds", after, got)
+	if got, stored := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds || stored {
+		t.Fatalf("CommitHolds(%s) a day later = %v, stored %t; want Holds read from storage", after, got, stored)
 	}
-	if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold {
-		t.Fatalf("CommitHolds(%s) a day later = %v, want DoesNotHold", before, got)
+	if got, stored := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold || stored {
+		t.Fatalf("CommitHolds(%s) a day later = %v, stored %t; want DoesNotHold read from storage", before, got, stored)
 	}
-	if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown {
-		t.Fatalf("CommitHolds(%s) again = %v, want HoldUnknown", unread, got)
+	if got, stored := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown || stored {
+		t.Fatalf("CommitHolds(%s) again = %v, stored %t; want HoldUnknown, stored nowhere", unread, got, stored)
 	}
 	for commit, want := range map[string]int32{after: 1, before: 1, unread: 2} {
 		if got := reads[commit].Load(); got != want {
