@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -190,7 +190,7 @@
+ 	if edit == nil {
+ 		return nil, nil
+ 	}
+-	if edit.open.cursor != nil {
++	if edit.loaded.Doc != nil {
+ 		*edit = preloadedEdit{}
+ 		return nil, nil
+ 	}

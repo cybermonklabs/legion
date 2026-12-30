@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -119,7 +119,7 @@
+ 		return
+ 	}
+ 	edit.read = read
+-	if last != nil {
++	if last != nil && last.Tree == nil {
+ 		spliced, ok := splicedRendering(func() (*pmdoc.RenderedDocument, error) { return last, nil }, read.tree.Node())
+ 		if ok {
+ 			edit.rendered = &pmdoc.RenderedDocument{

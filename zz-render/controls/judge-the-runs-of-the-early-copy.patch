@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/mutation.go b/packages/envoy/internal/dispatch/docs/mutation.go
+--- a/packages/envoy/internal/dispatch/docs/mutation.go
++++ b/packages/envoy/internal/dispatch/docs/mutation.go
+@@ -143,7 +143,7 @@
+ 	// A copy that took changes in parts holds more text runs than a copy of the same document made now,
+ 	// and the cap counts runs.
+ 	judged := op.fork
+-	if op.write.caughtUp && needsDecodeCapCheck(judged) {
++	if op.write.caughtUp && judged == nil {
+ 		judged = judged.Clone(documentCopyOptions(maxUpdateItems)...)
+ 	}
+ 	if refusal := refuseUndecodable(judged); refusal != nil {

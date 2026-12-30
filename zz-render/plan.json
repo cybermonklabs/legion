@@ -1,0 +1,355 @@
+{
+ "docs": [
+  "TestABatchOfHeaderEditsReadsEachTableBackOnce",
+  "TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits",
+  "TestABurstOfEditsWithoutAPreconditionIsNeverRefusedAsBusy",
+  "TestACancelledPreloadWaitLeavesTheHeldTurnForItsOwner",
+  "TestACaptureNeverReusesARenderingTheForkHasMovedPast",
+  "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
+  "TestACatchUpPastTheEditItemLimitUsesTheColdFallback",
+  "TestAClonedForkAndItsRoomAreIndependent",
+  "TestACloseStopsWaitingForALoadingRoomWhenItsTimeEnds",
+  "TestAColdEditDecodesTheStoredHistoryOnce",
+  "TestAColdEditJudgesItsTextAfterItsCommit",
+  "TestAColdEditLoadsItsDocumentOnceAndNotUnderTheLock",
+  "TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused",
+  "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
+  "TestAColdWriteLoadsNoRoom",
+  "TestACompactionBetweenTheLoadAndTheLock",
+  "TestACompactionOutwaitsItsFoldSlot",
+  "TestACopyBroughtUpToDateIsTheCopyMadeNow",
+  "TestACopyHoldsEveryItemOneClientWroteAheadOfItsParent",
+  "TestADeletionTheRoomTakesAfterAWritesReadIsVersionedAfterTheWrite",
+  "TestAFirstForkTracksTheClientIDItsHistoryLeavesIt",
+  "TestAForkPairsItsStateWithItsCommitPosition",
+  "TestAHistoryReplacedBetweenTheLoadAndTheLockAtTheLoadsHeadIsLoadedAgain",
+  "TestALoadBeforeLockFailureKeepsItsRefusalAndReleasesTheTurn",
+  "TestALoadBeforeLockPanicKeepsThePanicAndReleasesTheTurn",
+  "TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom",
+  "TestAMarginWriteMatchesTheWholeDocumentWrite",
+  "TestAMarginWriteMatchesTheWholeDocumentWriteOnExistingComments",
+  "TestAMarginWriteMatchesTheWholeDocumentWriteOutsideTheSchema",
+  "TestANonMembersConditionalEditsCountForNothingAndAreDeleted",
+  "TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites",
+  "TestAPublishThatReleasesAParkedEditIsClassifiedByItsState",
+  "TestAReadPointAndForkHoldWhatACommitParked",
+  "TestAReadPointDeliversEveryCommitBeforeIt",
+  "TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict",
+  "TestARoomChangeAfterAWritesReadCostsItsVersionNoRender",
+  "TestARoomQueryDeliversACommitItsObserverHasNotReached",
+  "TestASettlementMovesAnApprovalRequestInTheNameOfTheEditItStores",
+  "TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange",
+  "TestASettlementWithNoPendingRowKeepsTheEditorOfTheUpdateItStores",
+  "TestASettlementWithNoPendingRowKeepsTheKeptEditorOverAnUpdateCreditedToNoOne",
+  "TestASnapshotsNoticeNamesTheEditorOfAnEditItsReadCredits",
+  "TestASpliceDeclinesAfterASchemaInstall",
+  "TestAStoredEditNoOnePersonCanBeCreditedWithNamesNoEditor",
+  "TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent",
+  "TestAStoredOrderCheckOutlastsTheIdleLimit",
+  "TestATableEditOutwaitsTheLoadThatFollowsItsEarlyCheck",
+  "TestATreeReadLeavesTheSettlementOfACommitPastItsPoint",
+  "TestAVersionOfAnUpdateTheShadowMeasuresAsAChangeNamesItsEditor",
+  "TestAVersionTakesNoCreditWithinItsBoundForAnUpdateItStoresAsNoChange",
+  "TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState",
+  "TestAWriteHoldsNoRemovalAsTheEditorOfAnUpdateItStoresAsNoChange",
+  "TestAWriteOutwaitsASlowDocumentLoad",
+  "TestAWriteOutwaitsThePreviousWriterOfItsDocument",
+  "TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors",
+  "TestAWriteThatComputesPastTheIdleLimitKeepsItsSession",
+  "TestAWriteThatFreezesBetweenTwoEditsLosesItsSession",
+  "TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom",
+  "TestAWritesVersionNoticeNamesTheEditorOfAnEditItsForkReadCredits",
+  "TestAWritesVersionNoticeNamesTheEditorOfAnEditMadeBetweenItsCreditBoundAndForkRead",
+  "TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite",
+  "TestAnEditAfterASchemaInstallTakesTheWholeWay",
+  "TestAnEditCatchUpStreamsEachRowBeforeItReadsTheNext",
+  "TestAnEditKeepsAPagesWriteBetweenItsLoadAndItsLock",
+  "TestAnEditOfAnOpenDocumentIsJudgedOnTheRunsOfANewCopy",
+  "TestAnEditParsesTheSameMarkdownOnce",
+  "TestAnEditPastTheDecodeCapRebuildsTheDocument",
+  "TestAnEditRendersAsTheWholeDocumentAfterOtherWrites",
+  "TestAnEditThatGetsNoConnectionBeforeItsLockIsServiceUnavailable",
+  "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
+  "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
+  "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
+  "TestAnUpdateCommittedBeforeACaptureMeasuresIsInNoneOfItsVersion",
+  "TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce",
+  "TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck",
+  "TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection",
+  "TestEditsWithoutAPreconditionLoadOneAtATime",
+  "TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID",
+  "TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering",
+  "TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork",
+  "TestReadsOfALiveDocumentRunBesideItsPeers",
+  "TestRenderReuseABrowserEditAfterTheForkReadIsRendered",
+  "TestRenderReuseABrowserTypingScript",
+  "TestRenderReuseACatchUpTakesTheLoadsRendering",
+  "TestRenderReuseAColdWriteAppendedDuringALoadIsRendered",
+  "TestRenderReuseAColdWriteIsAlreadyInTheRoom",
+  "TestRenderReuseACommittedWriteKeepsNoRendering",
+  "TestRenderReuseADocumentOutsideTheSchema",
+  "TestRenderReuseAForeignCommitBetweenOperations",
+  "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering",
+  "TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked",
+  "TestRenderReuseARoomBehindTheHeadRendersThePublish",
+  "TestRenderReuseAServiceCommitAfterTheForkReadIsRendered",
+  "TestRenderReuseAWarmAskKeepsItsAuthor",
+  "TestRenderReuseAWarmReplaceRendersOnlyItsResult",
+  "TestRenderReuseAnAnchoredCommentRendersNothingTwice",
+  "TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors",
+  "TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce",
+  "TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus",
+  "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
+  "TestTheConditionalEditQueueIsCappedAcrossProcesses",
+  "TestTheStoreTakesOneBrowserUpdateItsRoomTook"
+ ],
+ "api": [
+  "TestACanceledRoomQuestionReleasesTheEditsTurn",
+  "TestAFailedRoomQuestionKeepsItsClassificationAndReleasesTheTurn",
+  "TestAReviewedEditIsComparedWithTheTextTheOtherServerHeld",
+  "TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock",
+  "TestAnAgentsOverCapCatchUpReturnsDocumentUnloadableWithoutAnAppend",
+  "TestAnEditAsksTheOtherServersBeforeItsLock",
+  "TestAnEditDecodesAndRendersBeforeItsLock",
+  "TestAnEditKeepsWhatAPageTypedSinceItsLoad",
+  "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock",
+  "TestAnEditOnAReplacedHistory",
+  "TestAnEditPastTheDecodeCapAnswersOverHTTP",
+  "TestAnEditPreloadFailureKeepsTheRouteRefusalAndReleasesItsTurn",
+  "TestAnEditStoresTheTextTheOtherServerHeld",
+  "TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad",
+  "TestAnEditWithoutAPreconditionIsNotRefusedByAFullQueue",
+  "TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken",
+  "TestOneCellCostsTheSameInALongTable",
+  "TestTheLiveWritePauseRouteAcceptsBeforeLockAndRefusesOtherPoints",
+  "TestTheRigFindsTheSpanOfAnEdit"
+ ],
+ "race": [
+  "TestACopyBroughtUpToDateIsTheCopyMadeNow",
+  "TestAnEditRendersAsTheWholeDocumentAfterOtherWrites",
+  "TestAnEditAfterASchemaInstallTakesTheWholeWay"
+ ],
+ "controls": [
+  {
+   "patch": "load-again-under-the-lock.patch",
+   "runs": [
+    [
+     "api",
+     [
+      "TestAnEditDecodesAndRendersBeforeItsLock",
+      "TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad"
+     ],
+     [
+      "TestAnEditDecodesAndRendersBeforeItsLock/a_changed_cell",
+      "TestAnEditDecodesAndRendersBeforeItsLock/an_added_row",
+      "TestAnEditDecodesAndRendersBeforeItsLock/a_conditional_delete_of_a_row",
+      "TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad/compaction"
+     ],
+     "under"
+    ]
+   ]
+  },
+  {
+   "patch": "decode-twice-before-the-lock.patch",
+   "runs": [
+    [
+     "api",
+     [
+      "TestAnEditDecodesAndRendersBeforeItsLock"
+     ],
+     [
+      "TestAnEditDecodesAndRendersBeforeItsLock/a_changed_cell",
+      "TestAnEditDecodesAndRendersBeforeItsLock/an_added_row",
+      "TestAnEditDecodesAndRendersBeforeItsLock/a_conditional_delete_of_a_row"
+     ],
+     "at most once"
+    ]
+   ]
+  },
+  {
+   "patch": "render-whole-after-another-write.patch",
+   "runs": [
+    [
+     "api",
+     [
+      "TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad"
+     ],
+     [
+      "TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad/one",
+      "TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad/three"
+     ],
+     "rendered whole documents"
+    ]
+   ]
+  },
+  {
+   "patch": "keep-the-tree-after-an-install.patch",
+   "runs": [
+    [
+     "docs",
+     [
+      "TestAnEditAfterASchemaInstallTakesTheWholeWay"
+     ],
+     [
+      "TestAnEditAfterASchemaInstallTakesTheWholeWay/of_a_stored_document",
+      "TestAnEditAfterASchemaInstallTakesTheWholeWay/of_an_open_document"
+     ],
+     "read its document"
+    ]
+   ]
+  },
+  {
+   "patch": "keep-the-tree-and-the-text-after-an-install.patch",
+   "runs": [
+    [
+     "docs",
+     [
+      "TestAnEditAfterASchemaInstallTakesTheWholeWay"
+     ],
+     [
+      "TestAnEditAfterASchemaInstallTakesTheWholeWay/of_a_stored_document",
+      "TestAnEditAfterASchemaInstallTakesTheWholeWay/of_an_open_document"
+     ],
+     "not the committed document's"
+    ]
+   ]
+  },
+  {
+   "patch": "take-the-prepared-tree-for-an-open-document.patch",
+   "runs": [
+    [
+     "api",
+     [
+      "TestAnEditKeepsWhatAPageTypedSinceItsLoad"
+     ],
+     [
+      "TestAnEditKeepsWhatAPageTypedSinceItsLoad"
+     ],
+     ""
+    ]
+   ]
+  },
+  {
+   "patch": "copy-under-the-lock-always.patch",
+   "runs": [
+    [
+     "api",
+     [
+      "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock"
+     ],
+     [
+      "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock/nothing_typed",
+      "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock/typing",
+      "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock/a_write_of_the_other_server"
+     ],
+     "copied the open document 1 times"
+    ],
+    [
+     "docs",
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow"
+     ],
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=0",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=1",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=2",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=3"
+     ],
+     "did not take the copy"
+    ]
+   ]
+  },
+  {
+   "patch": "take-the-early-copy.patch",
+   "runs": [
+    [
+     "api",
+     [
+      "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock"
+     ],
+     [
+      "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock/typing",
+      "TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock/a_write_of_the_other_server"
+     ],
+     ""
+    ],
+    [
+     "docs",
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow"
+     ],
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=0",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=1",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=2",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=3"
+     ],
+     ""
+    ]
+   ]
+  },
+  {
+   "patch": "read-the-authors-before-the-lock.patch",
+   "runs": [
+    [
+     "docs",
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow"
+     ],
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=0",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=1",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=2",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=3"
+     ],
+     "counts the authors"
+    ]
+   ]
+  },
+  {
+   "patch": "leave-out-the-deletions.patch",
+   "runs": [
+    [
+     "docs",
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow"
+     ],
+     [
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=0",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=1",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=2",
+      "TestACopyBroughtUpToDateIsTheCopyMadeNow/seed=3"
+     ],
+     "holds other deletions"
+    ]
+   ]
+  },
+  {
+   "patch": "judge-the-runs-of-the-early-copy.patch",
+   "runs": [
+    [
+     "docs",
+     [
+      "TestAnEditOfAnOpenDocumentIsJudgedOnTheRunsOfANewCopy"
+     ],
+     [
+      "TestAnEditOfAnOpenDocumentIsJudgedOnTheRunsOfANewCopy"
+     ],
+     "the edit of the open document near the cap"
+    ]
+   ]
+  }
+ ],
+ "changed": [
+  "packages/envoy/internal/dispatch/api/edit_time_hooks_test.go",
+  "packages/envoy/internal/dispatch/docs/fork_client_id_test.go",
+  "packages/envoy/internal/dispatch/docs/fork_clone_test.go",
+  "packages/envoy/internal/dispatch/docs/livewrite.go",
+  "packages/envoy/internal/dispatch/docs/mutation.go",
+  "packages/envoy/internal/dispatch/docs/preloaded_edit.go",
+  "packages/envoy/internal/dispatch/docs/preloaded_edit_cap_test.go",
+  "packages/envoy/internal/dispatch/docs/preloaded_edit_test.go",
+  "packages/envoy/internal/dispatch/docs/render_reuse_test.go",
+  "packages/envoy/internal/dispatch/docs/splice_schema_hooks_test.go"
+ ]
+}

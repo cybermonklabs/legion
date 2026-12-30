@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -73,6 +73,9 @@
+ 	if err != nil {
+ 		return nil, editLoadError(err)
+ 	}
++	if _, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID()); err != nil {
++		return nil, err
++	}
+ 	if loaded.Doc == nil {
+ 		return nil, nil
+ 	}

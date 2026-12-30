@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -136,7 +136,7 @@
+ // prepared answers nothing after an install of another block schema: a new block can then be written
+ // in another way than the prepared text beside it.
+ func (e *preloadedEdit) prepared() (markedTree, *pmdoc.RenderedDocument) {
+-	if !e.read.schema.Served() {
++	if e.read.schema == (pmdoc.SchemaMark{}) {
+ 		return markedTree{}, nil
+ 	}
+ 	return e.read, e.rendered
+diff --git a/packages/envoy/internal/dispatch/pmdoc/layout.go b/packages/envoy/internal/dispatch/pmdoc/layout.go
+--- a/packages/envoy/internal/dispatch/pmdoc/layout.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout.go
+@@ -226,7 +226,7 @@
+ 			return "", nil, nil, false
+ 		}
+ 	}
+-	if !l.schema.Served() {
++	if l.schema == (SchemaMark{}) {
+ 		return "", nil, nil, false
+ 	}
+ 	return spliced.markdown, spliced.offsets, spliced.layout, true

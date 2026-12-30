@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -176,6 +176,8 @@
+ 		// No read of a view encodes from a state vector, so the encoding comes after point. It is of
+ 		// point exactly if the next look finds the document still there.
+ 		later := crdt.EncodeStateAsUpdateV1(live, edit.loaded.Doc.StateVector())
++		deletions := len(crdt.EncodeStateAsUpdateV1(live, live.StateVector())) - 1
++		later = append(append([]byte{}, later[:len(later)-deletions]...), 0)
+ 		if crdt.ApplyUpdateV1(edit.loaded.Doc, later, nil) != nil || parks(edit.loaded.Doc) {
+ 			break
+ 		}

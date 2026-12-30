@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/docs/livewrite.go b/packages/envoy/internal/dispatch/docs/livewrite.go
+--- a/packages/envoy/internal/dispatch/docs/livewrite.go
++++ b/packages/envoy/internal/dispatch/docs/livewrite.go
+@@ -345,6 +345,7 @@
+ 	if edit := preloadedFor(ctx, write); edit != nil {
+ 		copied, *edit = *edit, preloadedEdit{}
+ 	}
++	kept := copied.read
+ 	point, read, err := s.catchUpOpen(&copied, live)
+ 	if err != nil {
+ 		return nil, err
+@@ -367,7 +368,9 @@
+ 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
+ 	write.forkRead, write.forkRendering = read.mark, read.rendering
+ 	write.caughtUp = copied.caughtUp
+-	write.prepared, _ = copied.prepared()
++	if write.prepared, _ = copied.prepared(); write.prepared.tree.Node() == nil {
++		write.prepared = kept
++	}
+ 	return fork, nil
+ }
+ 

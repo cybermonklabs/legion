@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -157,7 +157,7 @@
+ // cannot serve: it is of another room, an item or a deletion in it waits for a missing one, or the
+ // document changed at each of openCatchUps looks.
+ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, pointRead, error) {
+-	if edit.open.cursor == nil || edit.open.cursor != s.cursorOf(live) {
++	if live != nil {
+ 		*edit = preloadedEdit{}
+ 		return roomPoint{}, pointRead{}, nil
+ 	}

@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -18,6 +18,7 @@
+ 	artifactID string
+ 	loaded     LoadedDocument
+ 	open       roomPoint
++	authors    uint64
+ 	caughtUp   bool
+ 	read       markedTree
+ 	rendered   *pmdoc.RenderedDocument
+@@ -89,6 +90,9 @@
+ 		return nil
+ 	}
+ 	edit := &preloadedEdit{artifactID: artifactID, open: roomPoint{cursor: cursor}}
++	state := s.lockState(artifactID)
++	edit.authors = state.creditSeq.Load()
++	s.unlockState(artifactID, state)
+ 	live.View(func(view *crdt.ApplyView) {
+ 		edit.open.seq = rendering.seq
+ 		edit.loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
+diff --git a/packages/envoy/internal/dispatch/docs/livewrite.go b/packages/envoy/internal/dispatch/docs/livewrite.go
+--- a/packages/envoy/internal/dispatch/docs/livewrite.go
++++ b/packages/envoy/internal/dispatch/docs/livewrite.go
+@@ -354,6 +354,8 @@
+ 		if fork, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
+ 			return nil, err
+ 		}
++	} else {
++		seq = copied.authors
+ 	}
+ 	write.clientID = fork.ClientID()
+ 	var hold *roomHold

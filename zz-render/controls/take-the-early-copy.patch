@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -169,7 +169,7 @@
+ 		if err != nil {
+ 			return roomPoint{}, pointRead{}, err
+ 		}
+-		if point == edit.open {
++		if point.cursor == edit.open.cursor {
+ 			read.mark.noPendingDeletes = true
+ 			return point, read, nil
+ 		}
