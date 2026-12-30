@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -173,10 +174,10 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 			select pg_terminate_backend(pid) from pg_locks
 			where locktype = 'advisory' and granted and objsubid = 2
 			  and database = (select oid from pg_database where datname = current_database())
-			  and classid = $1::oid and objid = hashtext($2)::oid`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+			  and classid = $1::oid and objid = hashtext($2)::oid`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
 			return err
 		}
-		_, err := other.Exec(testwait.Context(t), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease)
+		_, err := other.Exec(testwait.Context(t), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease)
 		return err
 	}
 	calls := &gitHubCalls{}
@@ -199,7 +200,7 @@ func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T)
 	}
 	h.clock.AwaitArmed(t, "the run's third wait for its lease", 1)
 	held := calls.count()
-	if _, err := other.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+	if _, err := other.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, webhookRedeliveryLease); err != nil {
 		t.Fatalf("give the lease back: %v", err)
 	}
 	h.clock.Advance(5 * time.Second)
