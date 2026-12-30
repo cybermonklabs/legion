@@ -135,5 +135,7 @@
   {"words": "record that c3 passed at 1a2b3c4 and request Kai's approval of this spec", "context": {"path": "/issues/DEMO-40/artifacts/spec-md", "project": "DEMO", "issue": "DEMO-40"}, "action": "POST /api/v2/issues/{key}/results", "also": ["POST /api/v2/artifacts/{id}/approval-requests"], "asks": false},
   {"words": "make a project LAB called Lab Experiments and file an issue in it for the first experiment", "context": {"path": "/"}, "action": "POST /api/v2/projects", "also": ["POST /api/v2/issues"], "asks": false},
   {"words": "release my claim on DEMO-27 and assign it to Robin", "context": {"path": "/issues/DEMO-27", "project": "DEMO", "issue": "DEMO-27"}, "action": "DELETE /api/v2/issues/{key}/claim", "also": ["PATCH /api/v2/issues/{key}"], "asks": false},
-  {"words": "resolve this comment thread and reply that the numbers were updated", "context": {"path": "/issues/DEMO-12/artifacts/spec-md", "project": "DEMO", "issue": "DEMO-12"}, "action": "PUT /api/v2/comments/{id}/state state=resolved", "also": ["POST /api/v2/issues/{key}/comments"], "asks": false}
+  {"words": "resolve this comment thread and reply that the numbers were updated", "context": {"path": "/issues/DEMO-12/artifacts/spec-md", "project": "DEMO", "issue": "DEMO-12"}, "action": "PUT /api/v2/comments/{id}/state state=resolved", "also": ["POST /api/v2/issues/{key}/comments"], "asks": false},
+  {"words": "make CORE-2 P1", "context": {"path": "/projects/CORE/issues", "project": "CORE"}, "action": "PATCH /api/v2/issues/{key}", "asks": false},
+  {"words": "mark CORE-3 as blocked by the issue called Export to CSV times out", "context": {"path": "/projects/CORE/issues", "project": "CORE"}, "action": "PATCH /api/v2/issues/{key}", "asks": false}
 ]

@@ -198,8 +198,8 @@ func TestARunOfRightAnswersMeetsTheFloorsAndKeepsEveryAnswer(t *testing.T) {
 	model := newStandIn(t, 0, asLabelled(t))
 	saved := filepath.Join(t.TempDir(), "answers.json")
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--out", saved)
-	if code != 0 || !strings.Contains(out, "RESULT: meets") || !strings.Contains(out, "right line: 137 of 137 (100.0%)") ||
-		!strings.Contains(out, "right action: 137 of 137 (100.0%)") {
+	if code != 0 || !strings.Contains(out, "RESULT: meets") || !strings.Contains(out, "right line: 139 of 139 (100.0%)") ||
+		!strings.Contains(out, "right action: 139 of 139 (100.0%)") {
 		t.Fatalf("exit %d, want 0 with every line and action right:\n%s", code, out)
 	}
 	if got := model.bearer.Load(); got != "Bearer the-decision-key" {
@@ -270,8 +270,8 @@ func TestTheSameAnswersAgainstTenChangedLabelsReadUnderTheFloor(t *testing.T) {
 	}
 	calls := model.calls.Load()
 	code, out := runBakeoff(t, "--score", saved, "--cases", changedPath)
-	if code != 1 || !strings.Contains(out, "right line: 127 of 137 (92.7%)") || !strings.Contains(out, "right action: 127 of 137 (92.7%)") {
-		t.Fatalf("scored against ten changed labels: exit %d, want 1 and 127 of 137 lines and actions right:\n%s", code, out)
+	if code != 1 || !strings.Contains(out, "right line: 129 of 139 (92.8%)") || !strings.Contains(out, "right action: 129 of 139 (92.8%)") {
+		t.Fatalf("scored against ten changed labels: exit %d, want 1 and 129 of 139 lines and actions right:\n%s", code, out)
 	}
 	if model.calls.Load() != calls {
 		t.Errorf("--score called the model")
@@ -282,7 +282,7 @@ func TestTheSameAnswersWithEveryChangeMovedMissOnlyTheActionFloor(t *testing.T) 
 	saved, model := measured(t)
 	calls := model.calls.Load()
 	code, out := runBakeoff(t, "--score", saved, "--moved")
-	if code != 1 || !strings.Contains(out, "right line: 137 of 137 (100.0%)") || !strings.Contains(out, "right action: 71 of 137 (51.8%)") {
+	if code != 1 || !strings.Contains(out, "right line: 139 of 139 (100.0%)") || !strings.Contains(out, "right action: 71 of 139 (51.1%)") {
 		t.Fatalf("scored with every change moved: exit %d, want 1, every line right and only the 71 actions of no write or new issues:\n%s", code, out)
 	}
 	if model.calls.Load() != calls {
@@ -299,7 +299,7 @@ func TestAModelThatReadsAllWordsAsAQuestionMissesTheLineFloor(t *testing.T) {
 		return labelled(c, id, offered)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
-	if code != 1 || !strings.Contains(out, "right line, line on top: 112 of 137") || !strings.Contains(out, "right action: 137 of 137") {
+	if code != 1 || !strings.Contains(out, "right line, line on top: 112 of 139") || !strings.Contains(out, "right action: 139 of 139") {
 		t.Fatalf("every words read as a question: exit %d, want 1 with 112 lines and every action right:\n%s", code, out)
 	}
 }
@@ -313,7 +313,7 @@ func TestAModelThatChoosesNoWriteMissesTheActionFloor(t *testing.T) {
 		return labelled(c, id, offered)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
-	if code != 1 || !strings.Contains(out, "right line: 137 of 137") || !strings.Contains(out, "right action: 66 of 137 (48.2%)") {
+	if code != 1 || !strings.Contains(out, "right line: 139 of 139") || !strings.Contains(out, "right action: 66 of 139 (47.5%)") {
 		t.Fatalf("no write chosen: exit %d, want 1 with every line right and only the 66 actions of none:\n%s", code, out)
 	}
 }
@@ -327,7 +327,7 @@ func TestAModelThatChoosesOneWriteForTwoChangesMissesTheActionFloor(t *testing.T
 		return labelled(c, id, offered)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
-	if code != 1 || !strings.Contains(out, "right action: 130 of 137 (94.9%)") {
+	if code != 1 || !strings.Contains(out, "right action: 132 of 139 (95.0%)") {
 		t.Fatalf("one write for two changes: exit %d, want 1 with the 7 cases of two changes wrong:\n%s", code, out)
 	}
 }
