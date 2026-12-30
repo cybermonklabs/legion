@@ -31,7 +31,7 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge` and `upgrade`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge` and `upgrade`.
 The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
@@ -45,6 +45,8 @@ The document-only arm records a pass at the observed default-branch revision and
 Without a readable typed writer or the attributed finalization, the case reports `UNKNOWN` and writes no completion record.
 The separate open-child probe checks the earlier transitions and records verified close as `UNKNOWN`.
 `outside-verified-close` requires one outside grant and one refused take, a report from the winning worker and verified close by the source daemon after the protected merge check.
+`launch-identity` makes GitHub's answers for the repository and for the pull request name different repositories while the first launch is confirmed.
+The launch must wait with its event settled and no process, then start once at the pull request's head when the answers agree, with no event of the issue in between.
 `review-pass-first` checks that an authored failure returns work to the implementer even after a GitHub approval.
 `review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
