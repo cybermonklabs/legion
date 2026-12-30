@@ -749,6 +749,36 @@ func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 	page.apply(watch(t, source).replay().Frames).want(claudeShown)
 }
 
+func TestALineThatIsMissingForGoodHoldsNothingUp(t *testing.T) {
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "One."))
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	page := newScreen(t).apply(v.replay().Frames)
+	l.mu.Lock()
+	l.lines = append(l.lines, nil)
+	reads := l.reads
+	l.mu.Unlock()
+	for _, words := range []string{"Three.", "Four."} {
+		l.say(programSession, person(words, words))
+		v.waitFor("the lines after the missing one", page, func() bool { return strings.Contains(page.text(), words) })
+	}
+	l.mu.Lock()
+	dials, asked := l.dials, l.reads-reads
+	l.mu.Unlock()
+	if dials != 1 || asked > 1 {
+		t.Errorf("the missing line cost %d joins and %d reads, want 1 and at most 1", dials, asked)
+	}
+	l.dropClients()
+	testwait.Eventually(t, "the view ends when the connection does", func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.ended == 1
+	})
+	v.stop()
+	newScreen(t).apply(watch(t, source).replay().Frames).want(page.text())
+}
+
 func TestAllPagesOfOneAgentShareOneConnection(t *testing.T) {
 	l := startLauncher(t)
 	l.say(programSession, claudeTurn...)
