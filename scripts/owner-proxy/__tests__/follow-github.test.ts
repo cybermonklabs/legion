@@ -272,20 +272,26 @@ test("the original rejected run is not its own successor", async () => {
   expect((await adapter.inspectGitHub(due, "follow-27", config, true)).progress).toBeUndefined();
 });
 
-test.each([{ related: [] }, { related: [{ number: 9 }, { number: 10 }] }])(
-  "a rejected deployment without a unique pull request reminds its owner on the run's commit ($related)",
-  async ({ related }) => {
+test.each([
+  { related: [], writer: "agent" },
+  { related: [{ number: 9 }, { number: 10 }], writer: "agent" },
+  { related: [], writer: "deployer" },
+  { related: [], writer: "agent", unbound: true },
+])(
+  "a rejected deployment without a unique pull request reminds its owner ($writer, $related, unbound: $unbound)",
+  async ({ related, writer, unbound }) => {
     const shaUrl = `https://github.com/example/deploy/commit/${head}`;
     const comments: unknown[] = [];
     const posts: string[] = [];
     const responses = {
       [runPath]: { ...run(1, "completed", "failure"), pull_requests: related },
       [`${commitCommentsPath}?per_page=100`]: comments,
+      [`/repos/example/deploy/deployments?sha=${head}&environment=production&per_page=100`]: [],
       "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
         { total_count: 0, workflow_runs: [] },
     };
     const adapter = fixture(responses, (cmd) => {
-      if (!cmd.includes("POST")) return identity(cmd, "agent");
+      if (!cmd.includes("POST")) return identity(cmd, writer);
       expect(cmd).toContain(commitCommentsPath.slice(1));
       const body = cmd.find((arg) => arg.startsWith("body="))?.slice(5);
       expect(body).toContain(
@@ -294,7 +300,7 @@ test.each([{ related: [] }, { related: [{ number: 9 }, { number: 10 }] }])(
       const posted = {
         id: 73,
         commit_id: head,
-        user: { login: "agent" },
+        user: { login: writer },
         created_at: completed,
         body,
       };
@@ -305,7 +311,13 @@ test.each([{ related: [] }, { related: [{ number: 9 }, { number: 10 }] }])(
     const due: FollowDue = {
       ...deploymentDue,
       step: "replacement_or_reply",
-      decision: { ...deploymentDue.decision, outcome: "rejected" },
+      decision: {
+        ...deploymentDue.decision,
+        outcome: "rejected",
+        revision: unbound
+          ? { run_id: 42, run_attempt: 1, environment_id: 8, environment: "production", head }
+          : deploymentDue.decision.revision,
+      },
     };
     const inspection = await adapter.inspectGitHub(due, "follow-27", config);
     expect(inspection.action?.target).toBe(`${shaUrl} @deployer`);
@@ -473,9 +485,14 @@ test.each([true, false])(
   }
 );
 
-test.each(["", "#environment-9", "#environment-8"])(
-  "an interval-overlapping replacement cannot hide a reply identifying the rejected environment (%j)",
-  async (anchor) => {
+test.each([
+  { anchor: "", successor: false },
+  { anchor: "#environment-9", successor: false },
+  { anchor: "#environment-8", successor: false },
+  { anchor: "", successor: true },
+])(
+  "rejected deployment uses a proven reply or replacement ($anchor, successor: $successor)",
+  async ({ anchor, successor }) => {
     const upper = "2026-03-02T20:10:00Z";
     const after = "2026-03-02T20:11:00Z";
     const adapter = fixture({
@@ -487,8 +504,11 @@ test.each(["", "#environment-9", "#environment-8"])(
       },
       "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
         {
-          total_count: 1,
-          workflow_runs: [{ ...run(1, "in_progress"), id: 43, created_at: upper }],
+          total_count: 2,
+          workflow_runs: [
+            { ...run(1, "in_progress"), id: 43, created_at: successor ? after : upper },
+            { ...run(1, "in_progress"), id: 44, created_at: successor ? after : undefined },
+          ],
         },
       "/repos/example/deploy/actions/runs/43/attempts/1/jobs?per_page=100": {
         total_count: 1,
@@ -504,6 +524,13 @@ test.each(["", "#environment-9", "#environment-8"])(
           state: "in_progress",
           creator: { login: "github-actions[bot]", type: "Bot" },
           log_url: "https://github.com/example/deploy/actions/runs/43/job/56",
+        },
+        {
+          id: 107,
+          environment: "production",
+          state: "in_progress",
+          creator: { login: "github-actions[bot]", type: "Bot" },
+          log_url: "https://github.com/example/deploy/actions/runs/44/job/57",
         },
       ],
       "/repos/example/deploy/pulls/9": { number: 9, user: { login: "deployer" } },
@@ -531,9 +558,18 @@ test.each(["", "#environment-9", "#environment-8"])(
       },
     };
     const result = await adapter.inspectGitHub(due, "follow-27", config, true);
-    expect(result.progress).toEqual(
-      anchor === "#environment-8" ? { at: after, ref: `${pull}#issuecomment-71` } : undefined
-    );
+    if (successor) {
+      expect(result).toEqual({
+        progress: {
+          at: after,
+          ref: "https://github.com/example/deploy/actions/runs/43/attempts/1",
+        },
+      });
+    } else {
+      expect(result.progress).toEqual(
+        anchor === "#environment-8" ? { at: after, ref: `${pull}#issuecomment-71` } : undefined
+      );
+    }
   }
 );
 

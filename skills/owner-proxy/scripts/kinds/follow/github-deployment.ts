@@ -79,32 +79,35 @@ export async function inspectDeployment(
     const handoff = readHandoff.ok ? readHandoff.value : undefined;
     if (handoff?.progress) return { progress: handoff.progress };
     const run = runOf(current);
-    if (!original.jobName) {
-      const proof = await gateProof(
-        source,
-        { ...run, attempt: original.attempt },
-        original.environment,
-        false
-      );
-      if (!proof.job)
-        throw new Error(`GitHub lacks a unique environment-to-job binding for ${source.item.ref}`);
-      original.jobName = proof.job.name;
-    }
+    let jobLookup: Promise<string | undefined> | undefined;
+    const getJobName = () =>
+      (jobLookup ??= original.jobName
+        ? Promise.resolve(original.jobName)
+        : gateProof(
+            source,
+            { ...run, attempt: original.attempt },
+            original.environment,
+            false
+          ).then((proof) => proof.job?.name));
     const rejectedBy = due.decision.interval?.upper ?? due.since;
+    let rerunFailure: { error: unknown } | undefined;
     if (attempt > original.attempt && run.started && later(run.started, rejectedBy)) {
-      const proof = await gateProof(source, run, original.environment, false);
-      if (proof.job?.name === original.jobName) {
-        return { progress: { at: run.started, ref: `${source.item.root}/attempts/${attempt}` } };
+      try {
+        const jobName = await getJobName();
+        if (jobName) {
+          const proof = await gateProof(source, run, original.environment, false);
+          if (proof.job?.name === jobName)
+            return {
+              progress: { at: run.started, ref: `${source.item.root}/attempts/${attempt}` },
+            };
+        }
+      } catch (error) {
+        rerunFailure = { error };
       }
     }
-    const progress = await newerWorkflowRun(
-      source,
-      current,
-      original.environment,
-      original.jobName,
-      due
-    );
+    const progress = await newerWorkflowRun(source, current, original.environment, getJobName, due);
     if (progress) return { progress };
+    if (rerunFailure) throw rerunFailure.error;
     if (!readHandoff.ok) throw readHandoff.error;
     if (handoff?.replyOverlaps)
       throw new Error("The deployment owner's reply falls within the decision interval");

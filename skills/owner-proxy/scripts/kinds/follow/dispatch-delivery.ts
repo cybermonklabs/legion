@@ -82,6 +82,21 @@ export async function dispatchDelivery(
     kind: "comment" | "message";
     threadLogins?: unknown;
   }[] = [];
+  let readFailure: { error: unknown } | undefined;
+  async function readCandidate(kind: "comment" | "message", path: string, id: unknown) {
+    try {
+      const detail = row(await read(path), `${kind} detail`);
+      const post = row(detail[kind], kind);
+      if (
+        post.id !== id ||
+        (scope.issue ? post.issue_key !== scope.issue : post.artifact_id !== scope.artifact)
+      )
+        throw new Error(`Dispatch returned a different ${kind}`);
+      return post;
+    } catch (error) {
+      readFailure ??= { error };
+    }
+  }
   for (const reply of replies) {
     if (timeOf(reply.created_at) > after && reply.deleted_at == null && addressesNextStep(reply)) {
       candidates.push({ post: reply, ref: scope.commentRef(reply.id), kind: "comment" });
@@ -100,14 +115,8 @@ export async function dispatchDelivery(
       existing.threadLogins = payload.thread_logins;
       continue;
     }
-    const detail = row(await read(`/api/v1/comments/${payload.id}`), "comment detail");
-    const post = row(detail.comment, "comment");
-    if (
-      post.id !== payload.id ||
-      (scope.issue ? post.issue_key !== scope.issue : post.artifact_id !== scope.artifact)
-    )
-      throw new Error("Dispatch returned a different comment");
-    if (post.deleted_at == null && addressesNextStep(post)) {
+    const post = await readCandidate("comment", `/api/v1/comments/${payload.id}`, payload.id);
+    if (post && post.deleted_at == null && addressesNextStep(post)) {
       candidates.push({ post, ref, kind: "comment", threadLogins: payload.thread_logins });
     }
   }
@@ -123,11 +132,8 @@ export async function dispatchDelivery(
       const id = text(payload.id);
       if (!id || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
         throw new Error("Dispatch returned an invalid message ID");
-      const detail = row(await read(`${scope.path}/messages/${id}`), "message detail");
-      const message = row(detail.message, "message");
-      if (message.id !== id || message.issue_key !== scope.issue)
-        throw new Error("Dispatch returned a different message");
-      if (message.deleted_at == null && addressesNextStep(message)) {
+      const message = await readCandidate("message", `${scope.path}/messages/${id}`, id);
+      if (message && message.deleted_at == null && addressesNextStep(message)) {
         candidates.push({
           post: message,
           ref: `dispatch://${scope.issue}/message/${id}`,
@@ -180,6 +186,7 @@ export async function dispatchDelivery(
       cause ??= failure;
     }
   }
+  if (readFailure) throw readFailure.error;
   return { cause, hold, retries };
 }
 

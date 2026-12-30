@@ -359,6 +359,39 @@ test.each([
   }
 );
 
+test.each([true, false])(
+  "a failed truncated-comment read preserves confirmed Inbox delivery, if present (%s)",
+  async (delivered) => {
+    const reply = { ...comment, mentions: [], deliveries: [] };
+    const otherId = "672a6884-ab89-4c56-8b92-190040000010";
+    const { inspect, operations } = fixture({
+      asker: { kind: "user", id: "requester@example.org" },
+      replies: [reply],
+      events: [
+        issueEvent(73, 13, "comment.created", after, {
+          ...reply,
+          id: otherId,
+          ask_id: null,
+          body: "Truncated preview",
+          body_truncated: true,
+        }),
+        issueEvent(72, 12, "comment.created", after, {
+          ...reply,
+          thread_logins: delivered ? ["requester@example.org"] : undefined,
+        }),
+      ],
+    });
+    if (delivered) {
+      expect(await inspect(question, mark, config)).toEqual({
+        delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+      });
+    } else {
+      await expect(inspect(question, mark, config)).rejects.toThrow(`/api/v1/comments/${otherId}`);
+    }
+    expect(operations).toEqual([]);
+  }
+);
+
 test("a delivered handoff preserves the supported cause without sending a second copy", async () => {
   const { inspect, operations } = fixture({
     replies: [comment],

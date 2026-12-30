@@ -109,11 +109,17 @@ export function createDispatchInspector(
     if (workflow?.progress) return { progress: workflow.progress };
     if (progressOnly) return {};
     const delivery = await dispatchDelivery(get, due, scope, target, mark, replies, events);
-    const diagnosis =
-      scope.issue && due.step !== "approval_progress" && !delivery.cause
-        ? await dispatchWorkflow(get, scope.issue, due)
-        : workflow;
-    const cause = delivery.cause ?? diagnosis?.cause ?? (await causeOf(get, scope, issue));
+    let cause: FollowInspection["cause"];
+    try {
+      const diagnosis =
+        scope.issue && due.step !== "approval_progress" && !delivery.cause
+          ? await dispatchWorkflow(get, scope.issue, due)
+          : workflow;
+      cause = delivery.cause ?? diagnosis?.cause ?? (await causeOf(get, scope, issue));
+    } catch (error) {
+      if (delivery.delivered) return { delivered: delivery.delivered };
+      throw error;
+    }
     if (delivery.delivered) {
       return { delivered: delivery.delivered, ...(cause.reason === "unresolved" ? {} : { cause }) };
     }

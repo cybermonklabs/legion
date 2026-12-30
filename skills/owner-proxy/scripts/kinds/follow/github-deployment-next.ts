@@ -8,7 +8,7 @@ import {
   issueCommentsPath,
   notifyOnThread,
 } from "./github-message.ts";
-import { type GitHubSource, later, login, positiveId } from "./github-source.ts";
+import { type GitHubSource, instant, later, login, positiveId } from "./github-source.ts";
 import type { FollowDue, FollowInspection } from "./types.ts";
 
 async function relatedPull(
@@ -60,18 +60,18 @@ export async function deploymentHandoff(
   const comments = await source.pages(`${path}?per_page=100`);
   if (commit && comments.some((comment) => comment.commit_id !== commit))
     throw new Error("GitHub returned comments for a different deployment commit");
-  const linked = comments.filter((entry) =>
-    stringField(entry, "body")
-      .split(/[\s<>()[\]"']+/)
-      .some((link) => {
-        const url = URL.parse(link);
-        return (
-          url?.origin === "https://github.com" &&
-          `https://github.com${url.pathname}` === source.item.root &&
-          url.hash === `#environment-${source.item.environmentId}`
-        );
-      })
-  );
+  const linked = comments.filter((entry) => {
+    const body = stringField(entry, "body");
+    if (body.trimEnd().endsWith(`<!-- ${mark} -->`)) return false;
+    return body.split(/[\s<>()[\]"']+/).some((link) => {
+      const url = URL.parse(link);
+      return (
+        url?.origin === "https://github.com" &&
+        `https://github.com${url.pathname}` === source.item.root &&
+        url.hash === `#environment-${source.item.environmentId}`
+      );
+    });
+  });
   const upper = due.decision.interval?.upper ?? due.since;
   const anchor = commit ? "commitcomment-" : "issuecomment-";
   const progress = rejected ? authorReply(linked, runOwner, root, upper, anchor) : undefined;
@@ -100,7 +100,7 @@ export async function newerWorkflowRun(
   source: GitHubSource,
   current: unknown,
   environment: Environment,
-  jobName: string,
+  getJobName: () => Promise<string | undefined>,
   due: FollowDue
 ) {
   const run = runOf(current);
@@ -112,28 +112,37 @@ export async function newerWorkflowRun(
     "workflow_runs",
     1000
   );
+  const rejectedBy = due.decision.interval?.upper ?? due.since;
+  let readFailure: { error: unknown } | undefined;
   for (const row of runs.reverse()) {
-    const candidate = runOf(row);
-    const related =
-      branch && origin
-        ? stringField(row, "head_branch") === branch &&
-          positiveId(field(field(row, "head_repository"), "id")) === origin
-        : candidate.head === run.head;
-    if (
-      !related ||
-      candidate.workflowFile !== run.workflowFile ||
-      candidate.workflowId !== run.workflowId ||
-      !later(candidate.created, run.created) ||
-      !later(candidate.created, due.decision.interval?.upper ?? due.since) ||
-      candidate.id === run.id
-    )
-      continue;
-    const proven = await gateProof(source, candidate, environment, false);
-    if (proven.job?.name === jobName) {
-      return {
-        at: candidate.created,
-        ref: `https://github.com/${source.repository}/actions/runs/${candidate.id}/attempts/${candidate.attempt}`,
-      };
+    const createdAt = instant(row.created_at);
+    if (!createdAt || !later(createdAt, run.created) || !later(createdAt, rejectedBy)) continue;
+    try {
+      const candidate = runOf(row);
+      const related =
+        branch && origin
+          ? stringField(row, "head_branch") === branch &&
+            positiveId(field(field(row, "head_repository"), "id")) === origin
+          : candidate.head === run.head;
+      if (
+        !related ||
+        candidate.workflowFile !== run.workflowFile ||
+        candidate.workflowId !== run.workflowId ||
+        candidate.id === run.id
+      )
+        continue;
+      const jobName = await getJobName();
+      if (!jobName) break;
+      const proven = await gateProof(source, candidate, environment, false);
+      if (proven.job?.name === jobName) {
+        return {
+          at: createdAt,
+          ref: `https://github.com/${source.repository}/actions/runs/${candidate.id}/attempts/${candidate.attempt}`,
+        };
+      }
+    } catch (error) {
+      readFailure ??= { error };
     }
   }
+  if (readFailure) throw readFailure.error;
 }
