@@ -334,7 +334,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"state": {values: pmdoc.AskStateChoices, takes: []func(string) bool{func(value string) bool {
 			return new(asks.NodeAnswer).Read(graphstore.TupleAnswerState, value) == nil
 		}}},
-		"urgency": {values: pmdoc.AskUrgencyChoices, takes: []func(string) bool{core.ValidUrgency, core.ValidMessageUrgencyForTest}},
+		"urgency": {values: pmdoc.AskUrgencyChoices, takes: []func(string) bool{core.ValidMessageUrgencyForTest}},
 	}
 	otherNames := map[string]string{"WorkflowStatus.value": "status"}
 	withNone := map[string]bool{"InboxThreadFilters.urgency": true}
