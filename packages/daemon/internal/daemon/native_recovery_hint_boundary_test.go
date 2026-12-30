@@ -408,7 +408,12 @@ func TestNativeReconciliationSharesTheTriageLabelAndParentEvent(t *testing.T) {
 	}
 }
 
-func TestNativeReconciliationSharesTheVerificationApprovalWithHandover(t *testing.T) {
+// TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact reads a person's approval of
+// a root's verification document once in a reconcile pass. The reconcile's verification branch notice
+// and the review fact both take the approval from that one lookup. The review fact applies the approval
+// once through the consumer handlers, prepared with the root's parked row. The approval is not of the
+// root's primary spec, so it may not queue a handover.
+func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *testing.T) {
 	t.Parallel()
 	const key, artifact, spec = "LEGION-214", "verification", "spec"
 	person := dispatch.Actor{Kind: "user", ID: "smoke"}
@@ -424,13 +429,15 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithHandover(t *testin
 			Attributes: map[string]string{"branches": claim.IssueBranch(key)}}},
 	}
 	board := &countedIssueEventBoard{event: hint, Client: dispatchBoard}
-	var applied bool
-	capture := taskLifecycleFactWrite(func(context.Context, pgx.Tx, intake.Fact) error {
-		applied = true
-		return nil
-	})
 	pool := isolatedOutboxPool(t)
-	queue := nativeStopQueue(t, pool, record.NewStore(), board, capture)
+	queue := nativeStopQueue(t, pool, record.NewStore(), board)
+	var approvals []intake.DispatchArtifact
+	queue.work.handlers = []intake.Handler{taskLifecycleFactWrite(func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
+		if approval, ok := fact.(intake.DispatchArtifact); ok {
+			approvals = append(approvals, approval)
+		}
+		return nil
+	})}
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "backlog", Labeled: true, Revision: 1,
 		Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "source", Role: "implementer", Merges: new(false)}}},
 		Tasks: []dispatch.WorkflowTaskSlot{{ID: "source", Key: "default/source", Role: "implementer"}}}
@@ -438,9 +445,15 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithHandover(t *testin
 	if err := queue.reconcile(t.Context(), hint); err != nil {
 		t.Fatal(err)
 	}
-	if dispatchBoard.parkedReads != 1 || applied {
-		t.Errorf("handover read the parked list %d times and applied an approval: %t, want one read and no handover for verification",
-			dispatchBoard.parkedReads, applied)
+	if dispatchBoard.parkedReads != 1 {
+		t.Errorf("the review fact read the parked list %d times, want 1", dispatchBoard.parkedReads)
+	}
+	if len(approvals) != 1 {
+		t.Errorf("the review fact applied %d approvals, want the verification approval once: %+v", len(approvals), approvals)
+	} else if approval := approvals[0]; approval.Key != key || approval.ArtifactID != artifact || !approval.PersonApproval() ||
+		approval.Issue == nil || approval.Issue.Key != key || approval.MayQueueHandover() {
+		t.Errorf("the review fact applied %+v, want the person's approval of %s with the parked row of %s, which may not queue a handover",
+			approval, artifact, key)
 	}
 	var notices int
 	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
