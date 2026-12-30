@@ -4139,7 +4139,7 @@ impl<'a> Engine<'a> {
                 let Ok(there) = fs::symlink_metadata(at) else { return false };
                 there.is_file()
                     && said.is_modified_before(&there)
-                    && checked.holds(&world::Stamp::of(&there), there.nlink())
+                    && checked.holds(&world::Stamp::of(&there), std::os::unix::fs::MetadataExt::nlink(&there))
             };
             let changed = |(name, output): (&String, &Output)| match output {
                 Output::Path(path) => {
