@@ -394,23 +394,36 @@ func TestCommandBarSaysWhyItWritesNoAskBlockIntoADocument(t *testing.T) {
 	}
 }
 
-func TestCommandBarRefusesADirectEditThatTakesAllTheTextOut(t *testing.T) {
+func TestCommandBarRefusesADirectEditThatLeavesNoText(t *testing.T) {
 	t.Parallel()
-	for name, left := range map[string]string{"no block": "", "an empty heading": "#", "an empty quote": ">", "an empty code block": "```\n```"} {
+	const (
+		tookText = "After that edit, spec.md would have no text, because the edit takes all its text out. A direct edit leaves some text in a document. Say what it should hold instead."
+		noText   = "After that edit, spec.md would have no text. A direct edit leaves some text in a document. Say what it should hold instead."
+		picture  = "![Export flow](https://example.com/export-flow.png)"
+	)
+	for name, tc := range map[string]struct{ document, left, want string }{
+		"no block":                     {blocksDocument, "", tookText},
+		"an empty heading":             {blocksDocument, "#", tookText},
+		"an empty quote":               {blocksDocument, ">", tookText},
+		"an empty code block":          {blocksDocument, "```\n```", tookText},
+		"a picture moved, and no text": {picture + "\n", "![Export flow](https://example.com/export-flow-2.png)", noText},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
-			issue := createInteractionIssue(t, w.alice, commandWitnessProject, "CSV export keeps files", blocksDocument)
+			issue := createInteractionIssue(t, w.alice, commandWitnessProject, "CSV export keeps files", tc.document)
+			f := blocksFixture{commandWitness: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
+			before := f.text(t)
 			blocks := topLevelBlockIDs(t, w.alice, issue.PrimaryArtifactID)
 			picks := map[string]string{"document": issue.PrimaryArtifactID}
 			for index := range blocks {
 				picks["do:"+strconv.Itoa(index)] = "remove"
 			}
 			kept := []map[string]string{}
-			if left != "" {
-				picks["do:0"], kept = "change", []map[string]string{{"id": blocks[0], "markdown": left}}
+			if tc.left != "" {
+				picks["do:0"], kept = "change", []map[string]string{{"id": blocks[0], "markdown": tc.left}}
 			}
-			written := commandJSON(t, map[string]any{"parts": []map[string]any{{"id": "1", "summary": "This takes all the text out.", "blocks": kept}}})
+			written := commandJSON(t, map[string]any{"parts": []map[string]any{{"id": "1", "summary": "This leaves no text.", "blocks": kept}}})
 			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:document", "direct"}, picks: picks}, string(written))
 			path := w.ask(t, goingRunInput{Words: "edit the spec directly: take everything out", Line: "do",
 				Context: &goingContextInput{Path: "/issues/" + issue.Key + "/spec", Issue: issue.Key, Project: commandWitnessProject}})
@@ -419,14 +432,13 @@ func TestCommandBarRefusesADirectEditThatTakesAllTheTextOut(t *testing.T) {
 				return run, run.State == "waiting" || run.State == "done" || run.State == "failed"
 			})
 			if run.State != "done" || run.Plan != nil {
-				t.Fatalf("a direct edit that leaves %s and no text ended %q with the plan %+v", name, run.State, run.Plan)
+				t.Fatalf("a direct edit that leaves %s ended %q with the plan %+v", name, run.State, run.Plan)
 			}
-			if got, want := w.replies(t, path), "That takes all the text out of spec.md, and a document keeps some text. Say what it should hold instead."; got != want {
-				t.Fatalf("reply = %q, want %q", got, want)
+			if got := w.replies(t, path); got != tc.want {
+				t.Fatalf("reply = %q, want %q; the reply says the edit takes text out only when the document had text", got, tc.want)
 			}
-			f := blocksFixture{commandWitness: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
-			if got := f.text(t); got != blocksDocument {
-				t.Fatalf("the refused edit changed the document: %q", got)
+			if got := f.text(t); got != before {
+				t.Fatalf("the refused edit changed the document from %q to %q", before, got)
 			}
 		})
 	}

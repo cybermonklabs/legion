@@ -47,12 +47,12 @@ func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, art
 		}
 		return goingplan.Observation{}, err
 	}
-	empty, err := leavesNoText(found.Markdown)
+	empty, err := holdsNoText(found.Markdown)
 	if err != nil {
 		return goingplan.Observation{}, err
 	}
 	if empty {
-		return goingplan.Observation{}, emptiedRefusal(artifact.Name)
+		return goingplan.Observation{}, noTextRefusal(artifact.Name, found.Runs)
 	}
 	base.Token = found.Token
 	if base.Approved, err = b.approvalVoided(ctx, artifact); err != nil {
@@ -66,12 +66,23 @@ func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, art
 	return blockEditsShown(issue, artifact, base, edits, found.Now, after), nil
 }
 
-func emptiedRefusal(name string) goingplan.Refusal {
-	return goingplan.Refusal{Reason: "a direct edit cannot take all the text out of a document",
-		Plain: "That takes all the text out of " + name + ", and a document keeps some text. Say what it should hold instead."}
+func noTextRefusal(name string, runs []docs.RewrittenRun) error {
+	took := ""
+	for _, run := range runs {
+		empty, err := holdsNoText(run.Before)
+		if err != nil {
+			return err
+		}
+		if !empty {
+			took = ", because the edit takes all its text out"
+			break
+		}
+	}
+	return goingplan.Refusal{Reason: "a direct edit cannot leave a document with no text",
+		Plain: "After that edit, " + name + " would have no text" + took + ". A direct edit leaves some text in a document. Say what it should hold instead."}
 }
 
-func leavesNoText(markdown string) (bool, error) {
+func holdsNoText(markdown string) (bool, error) {
 	if strings.TrimSpace(markdown) == "" {
 		return true, nil
 	}
