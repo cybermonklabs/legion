@@ -66,7 +66,6 @@ import { settled, waitFor } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -200,8 +199,6 @@ async function harness(input: {
   readonly recordTakes?: boolean
   readonly taken?: UserTurnRouterOptions["taken"]
   readonly servesPicture?: boolean
-  readonly holdsRow?: (sessionId: string, rows: readonly string[]) => Promise<boolean>
-  readonly rowOnDisk?: (sessionId: string, rows: readonly string[]) => Promise<void>
 }): Promise<Harness> {
   const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -279,8 +276,6 @@ async function harness(input: {
     },
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
     ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
-    holdsRow: input.holdsRow ?? NO_TRANSCRIPT.holdsRow,
-    rowOnDisk: input.rowOnDisk ?? NO_TRANSCRIPT.rowOnDisk,
   })
   return {
     accepts,
@@ -1829,59 +1824,6 @@ test("the kept text of a waiting post goes when a Stop withdraws it before its r
   }
 })
 
-test.each(["read", "withdrawn"] as const)(
-  "a Retry of a message that still waits joins it: one message, and both attempts end once it is %s",
-  async (end) => {
-    const mod = fakeMod({ "session.message": () => ({ as: "prompt", waits: true }) })
-    const session = await harness({ link: mod.link, accept: () => accepted("continue") })
-    const ends: unknown[] = []
-    try {
-      for (const attempt of [1, 2]) {
-        const write = await session.router.prepare(
-          frame(personSends("continue", { attempt })),
-          () => undefined,
-          () => undefined,
-        )
-        const outcome = await write?.handoff()
-        if (typeof outcome !== "object" || !("settlement" in outcome)) throw new Error("no wait")
-        void outcome.settlement.then((as) => ends.push([attempt, as]))
-      }
-      expect(mod.madeOf("session.message")).toHaveLength(1)
-      expect(session.accepts).toHaveLength(1)
-      expect(ends).toEqual([])
-      session.observe(
-        end === "read"
-          ? {
-              kind: "append",
-              uuid: "entered",
-              door: "delivery",
-              origin: { kind: "plugin", name: "claude-envoy", asUser: true },
-              message: {
-                content: [{ type: "text", text: "continue" }],
-                role: "user",
-                type: "user",
-              },
-              dispatchMessageId: MESSAGE,
-            }
-          : {
-              kind: "turn-complete",
-              turnId: "turn",
-              stopReason: "aborted",
-              stop: { token: "stop", withdrawn: [MESSAGE] },
-            },
-      )
-      if (end === "read") session.observe({ kind: "rows-read", uuids: ["entered"] })
-      await session.close()
-      const as = end === "read" ? "taken" : "withdrawn"
-      expect(ends).toHaveLength(2)
-      expect(ends).toContainEqual([1, as])
-      expect(ends).toContainEqual([2, as])
-    } finally {
-      await session.close()
-    }
-  },
-)
-
 test("one post more than the session can hold ends none of those that wait", async () => {
   let held = 0
   const mod = fakeMod({
@@ -2794,94 +2736,3 @@ for (const posted of ["success", "landed", "failed"] as const) {
     }
   })
 }
-
-for (const { holds, writes } of [
-  { holds: true, writes: 0 },
-  { holds: false, writes: 1 },
-]) {
-  test(`a waiting Send that comes again to a conversation that ${holds ? "holds" : "does not hold"} its row is written ${writes} times, and its kept text ends`, async () => {
-    const directory = turnDirectory()
-    const first = fakeMod({
-      "session.message": () => ({ as: "row", uuid: "row-1", waits: true }),
-    })
-    const before = await harness({ directory, link: first.link, accept: () => accepted("continue") })
-    expect(await before.router.route(frame(personSends("continue")))).toBe("waits")
-    await before.close()
-
-    const asked: unknown[] = []
-    const again = fakeMod({ "session.message": () => ({ as: "prompt" }) })
-    const after = await harness({
-      directory,
-      link: again.link,
-      holdsRow: async (session, rows) => {
-        asked.push({ session, rows })
-        return holds
-      },
-    })
-    expect(await after.router.route(frame(personSends("continue")))).toBe(true)
-    await after.close()
-
-    expect(asked).toEqual([{ session: SESSION, rows: ["row-1"] }])
-    expect(again.madeOf("session.message")).toHaveLength(writes)
-    expect(after.accepts).toEqual([])
-    expect((await readUserTurnState(after.stateFile)).waiting ?? []).toEqual([])
-  })
-}
-
-test("a Send that a request carried ends, and its kept text goes, once its row is on disk", async () => {
-  const mod = fakeMod({ "session.message": () => ({ as: "row", uuid: "row-1", waits: true }) })
-  const asked: unknown[] = []
-  const onDisk = Promise.withResolvers<void>()
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("continue"),
-    rowOnDisk: async (id, rows) => {
-      asked.push({ session: id, rows })
-      await onDisk.promise
-    },
-  })
-  const kept = async () => {
-    await session.close()
-    return (await readUserTurnState(session.stateFile)).waiting ?? []
-  }
-  const write = await session.router.prepare(
-    frame(personSends("continue")),
-    () => undefined,
-    () => undefined,
-  )
-  const outcome = await write?.handoff()
-  if (typeof outcome !== "object" || !("settlement" in outcome)) throw new Error("no wait")
-  const ends: unknown[] = []
-  const ended = Promise.resolve(outcome.settlement).then((as) => ends.push(as))
-  session.observe({ kind: "rows-read", uuids: ["row-1"] })
-  await until("the look at the transcript", () => asked.length === 1)
-
-  expect(asked).toEqual([{ session: SESSION, rows: ["row-1"] }])
-  expect(ends).toEqual([])
-  expect(await kept()).toHaveLength(1)
-  onDisk.resolve()
-  await ended
-  expect(ends).toEqual(["taken"])
-  expect(await kept()).toEqual([])
-})
-
-test("a Retry that joined a message fails with it, so that its own frame comes again", async () => {
-  const refusal = Promise.withResolvers<ModCallResults["session.message"]>()
-  const mod = fakeMod({ "session.message": () => refusal.promise })
-  const session = await harness({ link: mod.link, accept: () => accepted("continue") })
-  const prepared = async (attempt: number) =>
-    await session.router.prepare(
-      frame(personSends("continue", { attempt })),
-      () => undefined,
-      () => undefined,
-    )
-  const first = Promise.resolve((await prepared(1))?.handoff()).catch(() => undefined)
-  await until("the first write", () => mod.madeOf("session.message").length === 1)
-  const joined = await (await prepared(2))?.handoff()
-  if (typeof joined !== "object" || !("settlement" in joined)) throw new Error("no wait")
-  refusal.reject(new Error("the mod went away"))
-
-  await expect(joined.settlement).rejects.toThrow("the mod went away")
-  await first
-  await session.close()
-})

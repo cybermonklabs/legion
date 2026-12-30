@@ -63,7 +63,6 @@ import {
 } from "../src/session-identity"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
-import { readTakenMessages } from "../src/taken-messages"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
@@ -86,7 +85,6 @@ import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
 isolatePaneEnvironment()
 
@@ -495,7 +493,6 @@ async function paneSendHarness(
                   },
                 })
               : createUserTurnRouter({
-                  ...NO_TRANSCRIPT,
                   ...shared,
                   effortPicked: () => undefined,
                   inbox: notifier.notification,
@@ -681,7 +678,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
 
 // If this test fails because it is brittle, delete it.
 test("a Codex session answers a person's direct post that is a command at the direct-reply route", async () => {
-  const { commentReplies, nats, stateDirectory, stop } = await paneSendHarness({
+  const { commentReplies, nats, stop } = await paneSendHarness({
     host: "Codex",
     acceptedBody: "/compact",
   })
@@ -710,11 +707,6 @@ test("a Codex session answers a person's direct post that is a command at the di
         },
       },
     ])
-    await waitFor(
-      async () =>
-        (await readTakenMessages(stateDirectory, "ses_claude", new Set([DIRECT_POST]))).size === 1,
-      "the command's take",
-    )
   } finally {
     await stop()
   }

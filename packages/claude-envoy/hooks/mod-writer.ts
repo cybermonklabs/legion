@@ -28,10 +28,6 @@ const TURN_START_MS = 2_000
 
 const STOPPED_PROMPTS_MS = 500
 
-const OPEN_CARDS_MAX = 8
-
-const FOR_AN_ENDED_SESSION = { as: "prompt", waits: true } as const
-
 const CARD_RECORD_MAX = 256
 
 const CARD_KEY_PREFIX = "message:"
@@ -39,36 +35,21 @@ const CARD_KEY_PREFIX = "message:"
 export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
-  readonly rowStands: (uuid: string) => Promise<boolean | undefined>
   readonly storeGet: (key: string) => Promise<unknown>
   readonly storeSet: (key: string, value: unknown) => Promise<void>
   readonly storeDelete: (key: string) => Promise<void>
   readonly storeKeys: () => Promise<string[]>
 }
 
-interface Arrival {
-  readonly at: number
-  readonly order: number
-}
-
 interface WatchedRow {
   turnId?: string
-  missesRequest?: boolean
-  readonly arrival: Arrival
-  readonly content: readonly ModContentBlock[]
-  readonly eventId?: string
-  readonly id?: string
+  readonly at: number
   readonly message: ModUnreadMessage
-  readonly stamp: RowStamp
-  isHeld: boolean
-  isOpen: boolean
-  isStored: boolean
 }
 
 type PersonMessage = Extract<ModUnreadMessage, { readonly kind: "person" }>
 
 interface TurnPrompt {
-  readonly arrival: Arrival
   turnId?: string
   readonly eventId?: string
   readonly message: PersonMessage
@@ -86,8 +67,6 @@ export interface RowStamp {
 interface AwaitedRow {
   readonly text: string
   readonly stamp: RowStamp
-  readonly eventId?: string
-  isForeign: boolean
 }
 
 export type RecordedWrite = Exclude<ModCallResults["session.message"], { readonly deny: string }>
@@ -113,8 +92,6 @@ export interface MessageWriterOptions {
   readonly send: (event: ModEvent) => void
   readonly sleep: (ms: number) => Promise<void>
   readonly sessionId: () => string | undefined
-  /** Whether Claude Code has left the session for another one. */
-  readonly isSessionOver: (sessionId: string) => Promise<boolean>
 }
 
 export interface MessageWriter {
@@ -130,14 +107,8 @@ export interface MessageWriter {
   readonly turnStarted: (turnId: string) => void
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
-  readonly responded: () => void
-  readonly promptEnters: () => Promise<void>
   readonly stepRequested: () => void
-  readonly sessionEnded: () => void
-  readonly claimRow: (content: readonly ModContentBlock[], uuid: string) => RowStamp | undefined
-  /** The stamp of a row that the writer appends at this moment, by the row's content. */
-  readonly appending: (content: readonly ModContentBlock[]) => RowStamp | undefined
-  readonly claimForeignRow: (content: readonly ModContentBlock[]) => boolean
+  readonly claimRow: (content: readonly ModContentBlock[]) => RowStamp | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
@@ -148,21 +119,11 @@ export interface MessageWriter {
   readonly pointerPending: () => Promise<void> | undefined
 }
 
-function contentText(content: readonly ModContentBlock[]): string {
-  return content.map(({ text }) => (typeof text === "string" ? text : "")).join("\n")
-}
-
 export function createMessageWriter(options: MessageWriterOptions): MessageWriter {
   const { send, sleep } = options
   let turn: string | undefined
   let prompting = false
   let promptEpoch = 0
-  let sessionsEnded = 0
-  let interrupted = false
-  let responded = false
-  let requested = false
-  let held = 0
-  let arrivals = 0
   const watched = new Map<string, WatchedRow>()
   const turnPrompts = new Set<TurnPrompt>()
   const awaitedRows: AwaitedRow[] = []
@@ -172,11 +133,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let pointing: Promise<void> | undefined
   const writing = new Map<string, Promise<void>>()
   const writtenEvents = new Set<string>()
-  const storedPrompts = new Map<string, { turnId?: string; readonly eventId?: string }>()
-  const enteredEvents = new Set<string>()
-  const appendedRows = new Set<{ readonly text: string; readonly stamp: RowStamp }>()
-
-  const arrived = (): Arrival => ({ at: Date.now(), order: ++arrivals })
 
   const claudeAtLeast = (minimum: string): boolean =>
     modVersionAtLeast(options.claudeVersion() ?? "", minimum)
@@ -189,7 +145,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     eventId: string,
     write: RecordedWrite,
   ): Promise<void> => {
-    writtenEvents.add(eventId)
     try {
       await engine.storeSet(recordKey(eventId), write)
       const keys = (await engine.storeKeys()).filter((key) => key.startsWith(CARD_KEY_PREFIX))
@@ -199,66 +154,25 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     } catch {}
   }
 
-  const awaitRow = (
-    text: string,
-    stamp: RowStamp,
-    eventId?: string,
-  ): { readonly drop: () => void; readonly isAwaited: () => boolean } => {
-    const waiting: AwaitedRow = {
-      text,
-      stamp,
-      isForeign: false,
-      ...(eventId === undefined ? {} : { eventId }),
-    }
+  const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
+    const waiting: AwaitedRow = { text, stamp }
     awaitedRows.push(waiting)
     const drop = (): void => {
       const at = awaitedRows.indexOf(waiting)
       if (at !== -1) awaitedRows.splice(at, 1)
     }
-    return { drop, isAwaited: () => awaitedRows.includes(waiting) }
+    return { drop }
   }
 
-  const claimAwaited = (
-    content: readonly ModContentBlock[],
-    isForeign: boolean,
-  ): AwaitedRow | undefined => {
-    const text = contentText(content)
-    let found: AwaitedRow | undefined
-    for (const waiting of awaitedRows) {
-      if (!text.includes(waiting.text)) continue
-      if (found === undefined || waiting.text.length > found.text.length) found = waiting
-    }
-    if (found === undefined || found.isForeign !== isForeign) return undefined
-    awaitedRows.splice(awaitedRows.indexOf(found), 1)
-    return found
-  }
-
-  const settleRows = (rows: readonly WatchedRow[], how: "read" | "let go" = "read"): void => {
-    const open = rows.filter(({ isOpen }) => isOpen)
-    if (open.length === 0) return
-    for (const row of open) row.isOpen = false
-    const uuids = open.flatMap(({ id }) => id ?? [])
-    send({ kind: how === "read" ? "rows-read" : "rows-let-go", uuids })
-    const engine = options.engine()
-    if (engine === undefined) return
-    void (async () => {
-      for (const { eventId, id } of open) {
-        if (eventId === undefined || id === undefined) continue
-        await remember(engine, eventId, { as: "row", uuid: id })
-      }
-    })()
-  }
-
-  const settlePrompts = (carries: (turnId: string | undefined) => boolean): void => {
-    const read = [...storedPrompts].filter(([, { turnId }]) => carries(turnId))
-    if (read.length === 0) return
-    for (const [uuid] of read) storedPrompts.delete(uuid)
-    send({ kind: "rows-read", uuids: read.map(([uuid]) => uuid) })
-    const engine = options.engine()
-    if (engine === undefined) return
-    for (const [, { eventId }] of read) {
-      if (eventId !== undefined) void remember(engine, eventId, { as: "prompt" })
-    }
+  const claimRow = (content: readonly ModContentBlock[]): RowStamp | undefined => {
+    const text = content
+      .map((block) => (typeof block["text"] === "string" ? block["text"] : ""))
+      .join("\n")
+    const at = awaitedRows.findIndex((waiting) => text.includes(waiting.text))
+    const waiting = awaitedRows[at]
+    if (waiting === undefined) return undefined
+    awaitedRows.splice(at, 1)
+    return waiting.stamp
   }
 
   const unread = (): string[] => {
@@ -274,7 +188,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const unread: [string, WatchedRow][] = []
     for (const entry of watched) {
       const [uuid, row] = entry
-      if (row.isHeld || !leaves(uuid, row)) continue
+      if (!leaves(uuid, row)) continue
       delete row.turnId
       unread.push(entry)
     }
@@ -300,9 +214,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     text: string,
     asUser: boolean,
     stamp: RowStamp,
-  ): Promise<{ readonly drop?: string; readonly isForeign: boolean }> => {
+  ): Promise<{ readonly drop?: string }> => {
     prompting = true
-    const session = sessionsEnded
     const row = awaitRow(text, stamp)
     let answer: PromptSubmitResult
     try {
@@ -315,27 +228,27 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (answer.drop !== undefined) {
       row.drop()
       stopPrompting(stamp.wrote !== "pointer")
-      return { drop: answer.drop, isForeign: session !== sessionsEnded }
+      return { drop: answer.drop }
     }
     void sleep(PROMPT_ROW_MS).then(row.drop)
     guardTurnStart()
-    return { isForeign: session !== sessionsEnded }
+    return {}
   }
 
   const pointAt = (rows: readonly [string, WatchedRow][]): void => {
     const engine = options.engine()
     if (engine === undefined) return
     const run = async (): Promise<void> => {
-      const { drop, isForeign } = await submitPrompt(
+      const { drop } = await submitPrompt(
         engine,
         unreadRowPrompt(rows.map(([, row]) => row.message)),
         false,
         { wrote: "pointer" },
       )
-      if (drop !== undefined || isForeign) return
-      const quoted = rows.filter(([, row]) => row.message.kind === "card")
-      for (const [uuid] of quoted) watched.delete(uuid)
-      settleRows(quoted.map(([, row]) => row))
+      if (drop === HOST_STOPPED) return
+      for (const [uuid, row] of rows) {
+        if (row.message.kind === "card") watched.delete(uuid)
+      }
     }
     const pending = run().catch(() => undefined)
     pointing = pending
@@ -352,11 +265,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly deny: string; readonly as: "row"; readonly uuid?: undefined }
   > => {
-    const row = { text: contentText(content), stamp }
-    appendedRows.add(row)
-    const answer = await engine
-      .append({ message: { type: "user", content } })
-      .finally(() => appendedRows.delete(row))
+    const answer = await engine.append({ message: { type: "user", content } })
     if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
     send({
       kind: "append",
@@ -373,119 +282,50 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const rowText = ({ text }: PersonMessage): string =>
     claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION) ? personRow(text) : text
 
-  const rowOf = (
-    message: ModUnreadMessage,
-    content: readonly ModContentBlock[],
-    eventId: string | undefined,
-    arrival: Arrival,
-  ): Omit<WatchedRow, "isHeld" | "isStored"> => ({
-    arrival,
-    content: message.kind === "person" ? [{ type: "text", text: rowText(message) }] : content,
-    isOpen: true,
-    message,
-    stamp: messageStamp(message),
-    ...(eventId === undefined ? {} : { eventId }),
-  })
-
-  const watch = (key: string, row: WatchedRow): void => {
-    watched.set(key, row)
-    const cards = [...watched.values()].filter(
-      (each) => each.isOpen && each.message.kind === "card",
-    )
-    settleRows(cards.slice(0, Math.max(0, cards.length - OPEN_CARDS_MAX)), "let go")
-  }
-
   const writeRow = async (
     engine: WriterHost,
     message: ModUnreadMessage,
-    content: readonly ModContentBlock[],
-    eventId: string | undefined,
-    dropped?: TurnPrompt,
+    content: ModCallArguments["session.message"]["content"],
+    stamp: RowStamp,
+    pointed = true,
   ): Promise<ModCallResults["session.message"]> => {
-    const session = sessionsEnded
-    const row = rowOf(message, content, eventId, dropped?.arrival ?? arrived())
-    const written = await appendRow(engine, row.content, row.stamp)
+    const written = await appendRow(
+      engine,
+      message.kind === "person" ? [{ type: "text", text: rowText(message) }] : content,
+      stamp,
+    )
     if (written.deny !== undefined) return written
-    if (session === sessionsEnded) {
-      watch(written.uuid, {
-        ...row,
-        id: written.uuid,
-        isHeld: false,
-        isStored: turn === undefined,
-        missesRequest: turn !== undefined && !requested,
-        ...(turn === undefined ? {} : { turnId: turn }),
-      })
-      if (turn === undefined && !prompting && dropped === undefined) {
-        pointAtUnread((uuid) => uuid === written.uuid)
-      }
-    }
-    return { ...written, waits: true }
-  }
-
-  const holdRow = (
-    message: ModUnreadMessage,
-    content: readonly ModContentBlock[],
-    eventId: string | undefined,
-    arrival = arrived(),
-  ): string => {
-    held += 1
-    const key = `held-${Date.now().toString(36)}-${held}`
-    watch(key, {
-      ...rowOf(message, content, eventId, arrival),
-      isHeld: true,
-      isStored: false,
-      ...(message.kind === "card" ? { id: key } : {}),
+    watched.set(written.uuid, {
+      message,
+      at: Date.now(),
+      ...(turn === undefined ? {} : { turnId: turn }),
     })
-    return key
-  }
-
-  const writeHeld = async (engine: WriterHost): Promise<void> => {
-    if (noting !== undefined) await noting.promise
-    const session = sessionsEnded
-    const rows = [...watched]
-      .filter(([, { isHeld }]) => isHeld)
-      .sort(([, one], [, other]) => one.arrival.order - other.arrival.order)
-    for (const [key, row] of rows) {
-      const during = turn
-      const written = await appendRow(engine, row.content, row.stamp).catch(() => undefined)
-      if (session !== sessionsEnded) return
-      if (written === undefined || written.deny !== undefined || !watched.delete(key)) continue
-      watched.set(written.uuid, {
-        ...row,
-        id: row.id ?? written.uuid,
-        isHeld: turn !== during,
-        isStored: during === undefined,
-        ...(turn === undefined ? {} : { turnId: turn }),
-      })
+    if (turn === undefined && !prompting && pointed) {
+      pointAtUnread((uuid) => uuid === written.uuid)
     }
+    return written
   }
 
-  let writingHeld = Promise.resolve()
-  const writeHeldRows = (): Promise<void> => {
-    const engine = options.engine()
-    if (engine === undefined) return writingHeld
-    writingHeld = writingHeld.then(() => writeHeld(engine))
-    return writingHeld
-  }
-
-  const endPrompt = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
-    if (!turnPrompts.delete(prompt)) return
-    if (prompt.eventId !== undefined) await remember(engine, prompt.eventId, { as: "prompt" })
+  const endPrompt = async (
+    engine: WriterHost,
+    prompt: TurnPrompt,
+    write: RecordedWrite,
+  ): Promise<void> => {
+    turnPrompts.delete(prompt)
+    if (prompt.eventId !== undefined) await remember(engine, prompt.eventId, write)
   }
 
   const keepDropped = async (engine: WriterHost, prompt: TurnPrompt): Promise<void> => {
     if (!turnPrompts.has(prompt) || prompt.keeping) return
-    if (turn === undefined && interrupted) {
-      turnPrompts.delete(prompt)
-      holdRow(prompt.message, [], prompt.eventId, prompt.arrival)
-      return
-    }
     prompt.keeping = true
+    const { message } = prompt
+    const content = [{ type: "text", text: message.text }]
     try {
-      const written = await writeRow(engine, prompt.message, [], prompt.eventId, prompt)
+      const written = await writeRow(engine, message, content, messageStamp(message), false)
       if (written.deny !== undefined) return
-      turnPrompts.delete(prompt)
+      const recorded = endPrompt(engine, prompt, written)
       if (turn === undefined && !prompting) pointAtUnread((_, row) => row.turnId === undefined)
+      await recorded
     } catch {
     } finally {
       prompt.keeping = false
@@ -508,9 +348,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     message: PersonMessage,
     eventId: string | undefined,
   ): void => {
-    const row = awaitRow(message.text, messageStamp(message), eventId)
+    const row = awaitRow(message.text, messageStamp(message))
     const prompt: TurnPrompt = {
-      arrival: arrived(),
       message,
       answered: Promise.resolve(),
       dropped: false,
@@ -528,13 +367,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       )
       .then((entered) => {
         if (entered) {
-          turnPrompts.delete(prompt)
-          if (eventId !== undefined && row.isAwaited()) enteredEvents.add(eventId)
-          void sleep(PROMPT_ROW_MS).then(() => {
-            row.drop()
-            if (eventId === undefined || !enteredEvents.delete(eventId)) return
-            void remember(engine, eventId, { as: "prompt" })
-          })
+          void endPrompt(engine, prompt, { as: "prompt" })
+          void sleep(PROMPT_ROW_MS).then(row.drop)
           return
         }
         row.drop()
@@ -546,7 +380,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const writeMessage = async (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
-    session = sessionsEnded,
   ): Promise<ModCallResults["session.message"]> => {
     const note = noting
     if (note !== undefined) await note.promise
@@ -556,10 +389,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const entersTurn = (): boolean =>
       (turn !== undefined || prompting) && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
     if (message.kind === "person" && pointing !== undefined && !entersTurn()) await pointing
-    if (args.sessionId !== undefined && (await options.isSessionOver(args.sessionId))) {
-      return FOR_AN_ENDED_SESSION
-    }
-    if (session !== sessionsEnded) return FOR_AN_ENDED_SESSION
     if (message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
       return {
         as: "prompt",
@@ -570,33 +399,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       enterTurn(engine, message, args.eventId)
       return { as: "prompt", waits: true }
     }
+    let stoppedCard = false
     const stamp = messageStamp(message)
     if (turn === undefined && !prompting) {
       const sent = await submitPrompt(engine, message.text, message.kind === "person", stamp)
-      if (sent.isForeign) return FOR_AN_ENDED_SESSION
       if (sent.drop === undefined) return { as: "prompt" }
       if (sent.drop !== HOST_STOPPED || message.kind === "person") {
         return { deny: sent.drop, as: "prompt" }
       }
-      const uuid = holdRow(message, args.content, args.eventId)
-      return { as: "row", uuid, waits: true }
+      stoppedCard = true
     }
-    return await writeRow(engine, message, args.content, args.eventId)
-  }
-
-  const standingWrite = (eventId: string): RecordedWrite | undefined => {
-    for (const prompt of turnPrompts) {
-      if (prompt.eventId === eventId) return { as: "prompt", waits: true }
-    }
-    for (const row of watched.values()) {
-      if (row.eventId !== eventId || !row.isOpen) continue
-      if (row.id === undefined) return { as: "prompt", waits: true }
-      return { as: "row", uuid: row.id, waits: true }
-    }
-    for (const [uuid, prompt] of storedPrompts) {
-      if (prompt.eventId === eventId) return { as: "row", uuid, waits: true }
-    }
-    return enteredEvents.has(eventId) ? { as: "prompt", waits: true } : undefined
+    return await writeRow(engine, message, args.content, stamp, !stoppedCard)
   }
 
   const writeOnce = (
@@ -605,7 +418,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
     const settle = Promise.withResolvers<ModCallResults["session.message"]>()
-    const session = sessionsEnded
     const behind = writing.get(eventId)
     const run = (behind === undefined ? Promise.resolve() : behind.catch(() => undefined)).then(
       async () => {
@@ -622,11 +434,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
             recorded = undefined
           }
+          const waits = [...turnPrompts].some((prompt) => prompt.eventId === eventId)
           written =
-            recorded ??
-            standingWrite(eventId) ??
-            (await writeMessage(engine, { ...args, eventId }, session))
-          if (recorded === undefined && written.deny === undefined && written.waits !== true) {
+            recorded ?? (waits ? { as: "prompt", waits: true } : await writeMessage(engine, args))
+          if (
+            recorded === undefined &&
+            written.deny === undefined &&
+            !(written.as === "prompt" && written.waits)
+          ) {
+            writtenEvents.add(eventId)
             await remember(engine, eventId, written)
           }
         } catch (error) {
@@ -686,7 +502,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     noting = note
     const them = rows.length === 1 ? "it" : "them"
     const quoted = rows.map(([, row]) => {
-      const time = new Date(row.arrival.at).toISOString().slice(11, 19)
+      const time = new Date(row.at).toISOString().slice(11, 19)
       const excerpt = row.message.text.trim().split(/\s+/u).slice(0, 12).join(" ")
       return `${time}Z ${JSON.stringify(excerpt)}`
     })
@@ -694,7 +510,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const finished = (): ModWithdrawal => {
       for (const prompt of dropped) {
         withdrawn.add(prompt.message.messageId)
-        void endPrompt(engine, prompt)
+        void endPrompt(engine, prompt, { as: "prompt" })
       }
       return { token: armed.token, withdrawn: [...withdrawn] }
     }
@@ -723,23 +539,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
   }
 
-  const keepOrHold = async (turnId: string, engine: WriterHost | undefined): Promise<void> => {
-    for (const [uuid, row] of [...watched]) {
-      if (row.turnId !== turnId) continue
-      if (!row.isHeld) {
-        const stands = await engine?.rowStands(uuid)
-        if (watched.get(uuid) !== row) continue
-        if (stands ?? (responded || row.isStored)) {
-          row.isStored = true
-          settleRows([row])
-          continue
-        }
-        row.isHeld = true
-      }
-      delete row.turnId
-    }
-  }
-
   const turnEnded = async (
     turnId: string,
     reason: ModTurnReason,
@@ -748,14 +547,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const armed = withdrawal?.turnId === turnId ? withdrawal : undefined
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
-    interrupted = reason === "aborted"
-    settlePrompts((of) => of === turnId)
-    const leaveTurn = (): Promise<void> => {
-      if (reason === "aborted") {
-        writingHeld = writingHeld.then(() => keepOrHold(turnId, engine))
-      }
-      return writingHeld
-    }
     if (
       armed === undefined ||
       reason !== "aborted" ||
@@ -767,14 +558,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         delete prompt.turnId
         if (prompt.dropped && engine !== undefined) void keepDropped(engine, prompt)
       }
-      await leaveTurn()
       return undefined
     }
     const stop = commitWithdrawal(armed, turnId, engine)
     committed = { token: armed.token, stop }
-    const ended = await stop
-    await leaveTurn()
-    return ended
+    return await stop
   }
 
   return {
@@ -782,16 +570,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     writeOnce,
     turnStarted: (turnId: string): void => {
       turn = turnId
-      interrupted = false
-      responded = false
-      requested = false
       prompting = false
       promptEpoch += 1
-      for (const row of watched.values()) {
-        row.turnId ??= turnId
-        row.missesRequest = false
-      }
-      for (const prompt of storedPrompts.values()) prompt.turnId ??= turnId
+      for (const row of watched.values()) row.turnId ??= turnId
       for (const prompt of turnPrompts) prompt.turnId ??= turnId
     },
     turnEnded,
@@ -803,44 +584,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       for (const row of watched.values()) if (row.turnId === turnId) delete row.turnId
     },
     stepRequested: (): void => {
-      requested = true
-      settlePrompts(() => true)
-      const read = [...watched].filter(([, row]) => {
-        if (row.isHeld || (row.turnId !== turn && row.turnId !== undefined)) return false
-        const misses = row.missesRequest === true
-        row.missesRequest = false
-        return !misses
-      })
-      for (const [uuid] of read) watched.delete(uuid)
-      settleRows(read.map(([, row]) => row))
-      void writeHeldRows()
-    },
-    responded: (): void => {
-      responded = true
-    },
-    promptEnters: writeHeldRows,
-    sessionEnded: (): void => {
-      sessionsEnded += 1
-      watched.clear()
-      turnPrompts.clear()
-      storedPrompts.clear()
-      enteredEvents.clear()
-      for (const waiting of awaitedRows) waiting.isForeign = true
-    },
-    claimRow(content, uuid) {
-      const claimed = claimAwaited(content, false)
-      if (claimed?.eventId !== undefined) enteredEvents.delete(claimed.eventId)
-      if (claimed?.stamp.dispatchMessageId !== undefined) {
-        storedPrompts.set(uuid, {
-          ...(turn === undefined ? {} : { turnId: turn }),
-          ...(claimed.eventId === undefined ? {} : { eventId: claimed.eventId }),
-        })
+      for (const [uuid, row] of watched) {
+        if (row.turnId === turn || row.turnId === undefined) watched.delete(uuid)
       }
-      return claimed?.stamp
     },
-    appending: (content) =>
-      [...appendedRows].find(({ text }) => text === contentText(content))?.stamp,
-    claimForeignRow: (content) => claimAwaited(content, true) !== undefined,
+    claimRow,
     turn: () => turn,
     idle: () =>
       turn === undefined &&

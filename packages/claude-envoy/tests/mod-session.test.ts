@@ -145,7 +145,7 @@ test("a person's message answers with the row an append wrote, and with none for
   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
   const delivered = { content: BLOCKS, eventId: EVENT, messageId: MESSAGE, text: "ship it" }
 
-  expect(await stored.session.deliver(delivered)).toEqual({ row: "row-person" })
+  expect(await stored.session.deliver(delivered)).toBe("row-person")
   expect(stored.written).toEqual([
     {
       content: BLOCKS,
@@ -155,7 +155,7 @@ test("a person's message answers with the row an append wrote, and with none for
   ])
 
   const prompted = driven(() => ({ as: "prompt" }))
-  expect(await prompted.session.deliver(delivered)).toEqual({})
+  expect(await prompted.session.deliver(delivered)).toBeUndefined()
 })
 
 test("a person's prompt the session dropped is reported, and a refused row throws", async () => {
@@ -165,7 +165,7 @@ test("a person's prompt the session dropped is reported, and a refused row throw
 
   expect(
     await dropped.session.deliver({ ...delivered, failed: (error) => failures.push(error) }),
-  ).toEqual({})
+  ).toBeUndefined()
   await settled()
   expect(String(failures[0])).toContain("a UserPromptSubmit hook blocked it")
 

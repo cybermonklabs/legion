@@ -262,7 +262,6 @@ export type ModEvent =
       readonly stop?: ModWithdrawal
     }
   | { readonly kind: "command-complete"; readonly token: string }
-  | { readonly kind: "rows-read" | "rows-let-go"; readonly uuids: readonly string[] }
   | {
       readonly kind: "append"
       readonly uuid: string
@@ -415,8 +414,6 @@ export interface ModCallArguments {
     readonly content: readonly ModContentBlock[]
     readonly message: ModUnreadMessage | ModStatusMessage
     readonly serverVerifiedAbsent?: true
-    /** The session that the message is for. The server can learn of a switch after the mod. */
-    readonly sessionId?: string
   }
   "session.state": undefined
   "session.withdraw": {
@@ -449,12 +446,7 @@ export interface ModCallArguments {
 
 export interface ModCallResults {
   "session.message":
-    | {
-        readonly as: "row"
-        readonly uuid: string
-        readonly waits?: true
-        readonly deny?: undefined
-      }
+    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | {
         readonly as: "prompt"
         readonly waits?: true
