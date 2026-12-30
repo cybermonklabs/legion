@@ -2484,11 +2484,57 @@ test("a shell command's report takes over the person's own message rather than d
   const own = within(thread).getAllByTestId("agent-message-user");
   expect(own).toHaveLength(1);
   expect(own[0].textContent).toContain("!cat missing.txt");
-  expect(own[0].textContent).toContain("The command ended with exit status 1.");
+  expect(within(own[0]).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
   expect(own[0].getAttribute("data-message-id")).toBe("dispatch:m1");
   expect(within(thread).queryAllByTestId("agent-dispatch-reply")).toHaveLength(0);
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
+
+test("a person's !command output that Dispatch stored draws as a terminal block with the command, what it printed and its exit code", async () => {
+  renderLiveView({
+    agentState: {},
+    messages: [
+      { message: message("m1", "!cat missing.txt"), replies: [sessionReply("m1", SHELL_REPORT)] },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const row = await thread.findByTestId("agent-message-user");
+  const terminal = await within(row).findByTestId("agent-terminal");
+  expect(within(row).getByText("!cat missing.txt")).toBeInTheDocument();
+  expect(within(terminal).getByText("cat missing.txt")).toBeInTheDocument();
+  expect(within(terminal).getByTestId("agent-terminal-output").textContent).toBe(
+    "cat: missing.txt: No such file or directory"
+  );
+  expect(within(terminal).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
+  expect(row.textContent).not.toContain("```");
+  expect(row.textContent).not.toContain("The command ended with exit status 1.");
+});
+
+test.each([
+  ["tagged with a message Dispatch has not given yet", "m1"],
+  ["with no message of Dispatch", undefined],
+])(
+  "a replayed message that starts with ! and holds a fenced block, %s, draws as written and not as a command",
+  async (_, dispatchMessageId) => {
+    const text = "!Please explain this output\n\n```\nHello\n```";
+    renderLiveView({
+      agentState: {},
+      messages: [],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), text, dispatchMessageId)],
+    });
+
+    const thread = within(await screen.findByTestId("agent-thread"));
+    const row = await thread.findByTestId("agent-message-user");
+    await within(row).findByText("Hello");
+    expect(row.textContent).toContain("!Please explain this output");
+    expect(within(row).queryByTestId("agent-terminal")).toBeNull();
+    expect(row.textContent).not.toContain("exit 0");
+  }
+);
 
 test.each(["SIGTERM", "36"])(
   "a replayed report of a shell command killed by %s takes over the person's own message",
@@ -2518,7 +2564,7 @@ test.each(["SIGTERM", "36"])(
   }
 );
 
-test("a shell report replayed before the first stored read keeps its frame's row and position", async () => {
+test("a shell report replayed before the first stored read keeps its frame's row and position, and draws in the terminal block once Dispatch's copy arrives", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
   const at = Date.parse("2026-09-27T21:16:18Z");
@@ -2539,7 +2585,7 @@ test("a shell report replayed before the first stored read keeps its frame's row
   await thread.findByText(output);
   const [earlier, row, later] = thread.getAllByTestId("agent-message-user");
   expect(row).toHaveAttribute("data-message-id", frame.message.id);
-  const printed = within(row).getByText(output);
+  expect(within(row).queryByTestId("agent-terminal")).toBeNull();
   const followUp = "Try again from the project directory.";
   await act(async () => {
     firstRead.resolve([
@@ -2566,7 +2612,7 @@ test("a shell report replayed before the first stored read keeps its frame's row
   expect(users[1]).toBe(row);
   expect(users[2]).toBe(later);
   expect(row).toHaveAttribute("data-message-id", "dispatch:command");
-  expect(within(row).getByText(output)).toBe(printed);
+  expect(within(row).getByTestId("agent-terminal-output").textContent).toBe(output);
 });
 
 test("a stored shell command keeps its row through a live report and then the stored reply", async () => {
@@ -2622,7 +2668,7 @@ test("a stored shell command keeps its row through a live report and then the st
 test("a stored shell command report stays in its command row when replay arrives", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
-  const ending = "The command ended with exit status 1.";
+  const ending = "exit 1";
   const followUp = "Try again from the project directory.";
   const differentOutput = "Output from a different shell report.";
   const report = message("report", SHELL_REPORT, {
@@ -2730,10 +2776,11 @@ test("a stored shell report takes the earliest reply time without reordering its
 
   const thread = within(await screen.findByTestId("agent-thread"));
   const row = await thread.findByTestId("agent-message-user");
-  expect([...row.querySelectorAll("pre code")].map((code) => code.textContent?.trim())).toEqual([
-    output,
-    otherOutput,
-  ]);
+  expect(
+    [...row.querySelectorAll('[data-testid="agent-terminal-output"]')].map((code) =>
+      code.textContent?.trim()
+    )
+  ).toEqual([output, otherOutput]);
   expect(
     row.compareDocumentPosition(thread.getByText(before)) & Node.DOCUMENT_POSITION_PRECEDING
   ).toBeTruthy();
@@ -2748,13 +2795,15 @@ test.each([
     "!cat note.md",
     "````\na ``` fenced note\n````",
     ["a ``` fenced note"],
+    "exit 0",
   ],
-  ["empty", "!true", "The command printed nothing.", ["The command printed nothing."]],
+  ["empty", "!true", "The command printed nothing.", ["The command printed nothing."], "exit 0"],
   [
     "could not start",
     "!pwd",
     "The command printed nothing.\n\nThe command could not start: shell not found.",
     ["The command printed nothing.", "The command could not start: shell not found."],
+    null,
   ],
   [
     "cut and timed out",
@@ -2765,28 +2814,32 @@ test.each([
       "The output was cut at 8000 characters.",
       "The command was stopped after 120000 ms.",
     ],
+    null,
   ],
   [
     "stopped",
     "!wait",
     "The command printed nothing.\n\nThe command was stopped.",
     ["The command was stopped."],
+    null,
   ],
   [
     "killed",
     "!wait",
     "The command printed nothing.\n\nThe command was killed by SIGTERM.",
     ["The command was killed by SIGTERM."],
+    null,
   ],
   [
     "numbered signal",
     "!wait",
     "The command printed nothing.\n\nThe command was killed by 36.",
     ["The command was killed by 36."],
+    null,
   ],
 ] as const)(
-  "a %s shell report shows in the command row without replay",
-  async (_, command, report, lines) => {
+  "a %s shell report shows in the command row's terminal block without replay",
+  async (_, command, report, lines, exit) => {
     const source = message("command", command);
     const reply = sessionReply(source.id, `${command}\n\n${report}`);
     renderLiveView({
@@ -2799,7 +2852,9 @@ test.each([
     const thread = within(await screen.findByTestId("agent-thread"));
     const row = within(await thread.findByTestId("agent-message-user"));
     expect(row.getByText(command)).toBeInTheDocument();
-    for (const line of lines) expect(row.getByText(line)).toBeInTheDocument();
+    const terminal = within(row.getByTestId("agent-terminal"));
+    for (const line of lines) expect(terminal.getByText(line)).toBeInTheDocument();
+    expect(terminal.queryByTestId("agent-terminal-exit")?.textContent ?? null).toBe(exit);
     expect(thread.queryByTestId("agent-dispatch-reply")).toBeNull();
   }
 );
@@ -2866,7 +2921,7 @@ test("a shell command replay without a matching stored report leaves other repli
 
   const thread = within(await screen.findByTestId("agent-thread"));
   const own = within(await thread.findByTestId("agent-message-user"));
-  await own.findByText("The command ended with exit status 1.");
+  await own.findByText("exit 1");
   expect(thread.getAllByTestId("agent-dispatch-reply").map((row) => row.textContent)).toEqual([
     expect.stringContaining(comment),
     expect.stringContaining(nestedResult),
