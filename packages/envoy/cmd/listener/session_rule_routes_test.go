@@ -121,7 +121,7 @@ func requireProbeFailureAskedAgain(t *testing.T, rig *knownSessionRig, wakes *na
 // asked.
 func TestASessionWithNoEntryWhoseProbeIsDeniedIsAskedAgainInEveryRoute(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
+	_, uri := testnats.StartConfig(t, listenerGrantConfig(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))

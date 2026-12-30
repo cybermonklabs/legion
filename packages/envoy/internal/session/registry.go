@@ -1332,8 +1332,9 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	now := r.now()
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
+	held := ok && !cs.expired(now)
 	r.mu.RUnlock()
-	if !ok || cs.expired(now) {
+	if !held {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -1355,8 +1356,9 @@ func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, e
 	}
 	cs, ok := r.cache.Get(sessionID)
 	revision := r.cache.FenceFor(epoch, sessionID)
+	held := ok && !cs.expired(now)
 	r.mu.RUnlock()
-	if !ok || cs.expired(now) {
+	if !held {
 		return SessionEntry{}, revision, nats.ErrKeyNotFound
 	}
 	return cs.entry, revision, nil
