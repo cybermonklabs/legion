@@ -14,6 +14,8 @@ import (
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+const AnswerEndedQueryForTest = answerEndedQuery
+
 func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
 	return v.run
 }
@@ -29,6 +31,8 @@ type DocumentSocketReaderForTest = documentSocketReader
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
 
 var FindWrittenNodeForTest = findWrittenNode
+
+const KeyedClaimTriesForTest = keyedClaimTries
 
 const MeInboxChunkEntriesForTest = meInboxChunkEntries
 
