@@ -27,27 +27,38 @@ function mostAtOnce(directory: string, prefix: string): number {
   );
 }
 
+/** The worker of each marker file, `<route>-[<id>-]<pid>`, once each. */
+function workersOf(markers: readonly string[]): string[] {
+  return [...new Set(markers.map((name) => name.split("-").at(-1) ?? ""))];
+}
+
+/** How many of `reads` have ended so far. */
+function endings(reads: readonly Promise<unknown>[]): () => number {
+  let ended = 0;
+  for (const read of reads) void read.finally(() => ended++);
+  return () => ended;
+}
+
 processRow(
   "reads that wait on a slow store share one worker and leave another for reads of the read model",
   async () => {
     const directory = temp();
-    const { pool } = await recordedPool(2, { directory });
+    const releaseReads = join(directory, "release-reads");
+    const { pool } = await recordedPool(2, { directory, releaseReads });
     const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
     try {
       const handle = createHandler(pool, { deadlineMs: 10_000 });
       const store = (id: string) =>
         handle(new Request(`http://localhost/api/fixture/store?id=${id}`, { headers }));
-      const begunStore = performance.now();
       const reads = [store("a"), store("b")];
       await until("both store reads to start", () => started().length === 2);
-      const begun = performance.now();
+      const ended = endings(reads);
       const fast = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
-      expect(fast.status).toBe(200);
-      expect(performance.now() - begun).toBeLessThan(300);
+      const { pid } = await fast.json();
+      expect([fast.status, ended(), workersOf(started()).length]).toEqual([200, 0, 1]);
+      expect(workersOf(started())).not.toContain(String(pid));
+      await Bun.write(releaseReads, "");
       expect((await Promise.all(reads)).map(({ status }) => status)).toEqual([200, 200]);
-      // Both 2 s store reads ran at once, on one worker, so neither waited for the other.
-      expect(performance.now() - begunStore).toBeLessThan(3_500);
-      expect(new Set(started().map((name) => name.split("-").at(-1))).size).toBe(1);
     } finally {
       await pool.close();
     }
@@ -60,22 +71,24 @@ processRow(
     const directory = temp();
     // With three reads of the read model at once, the store lane has two workers; each holds at
     // most eight store reads.
-    const { pool } = await recordedPool(3, { directory });
+    const releaseReads = join(directory, "release-reads");
+    const { pool } = await recordedPool(3, { directory, releaseReads });
     const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
     const workers = () => new Set(started().map((name) => name.split("-").at(-1))).size;
     try {
       const handle = createHandler(pool, { deadlineMs: 20_000 });
-      // Each read waits 4 s, so the first sixteen are all in flight however slowly they start.
       const reads = Array.from({ length: 17 }, (_, id) =>
-        handle(new Request(`http://localhost/api/fixture/store?id=${id}&ms=4000`, { headers }))
+        handle(new Request(`http://localhost/api/fixture/store?id=${id}`, { headers }))
       );
       await until("the first sixteen store reads to start", () => started().length >= 16);
-      expect(workers()).toBe(2);
+      expect([started().length, workers()]).toEqual([16, 2]);
+      const ended = endings(reads);
       // The model lane is untouched.
-      const begun = performance.now();
       const fast = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
-      expect(fast.status).toBe(200);
-      expect(performance.now() - begun).toBeLessThan(300);
+      const { pid } = await fast.json();
+      expect([fast.status, ended()]).toEqual([200, 0]);
+      expect(workersOf(started())).not.toContain(String(pid));
+      await Bun.write(releaseReads, "");
       expect((await Promise.all(reads)).every(({ status }) => status === 200)).toBe(true);
       expect(mostAtOnce(directory, "store-")).toBe(16);
       expect(workers()).toBe(2);
@@ -101,22 +114,23 @@ processRow(
   "a read of the read model does not wait for a worker that holds only store reads",
   async () => {
     const directory = temp();
+    const releaseReads = join(directory, "release-reads");
     // A store read runs in the store lane, and two reads of the read model run at once.
-    const { pool } = await recordedPool(2, { directory });
+    const { pool } = await recordedPool(2, { directory, releaseReads });
     const started = (prefix: string) =>
       readdirSync(directory).filter((name) => name.startsWith(prefix));
     try {
       const handle = createHandler(pool, { deadlineMs: 10_000 });
-      const store = handle(
-        new Request("http://localhost/api/fixture/store?id=a&ms=3000", { headers })
-      );
+      const store = handle(new Request("http://localhost/api/fixture/store?id=a", { headers }));
       await until("the store read to start", () => started("store-").length === 1);
       const slow = handle(new Request("http://localhost/api/fixture/slow", { headers }));
       await until("the slow read to start", () => started("slow-").length === 1);
-      const begun = performance.now();
+      const ended = endings([store, slow]);
       const fast = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
-      expect(fast.status).toBe(200);
-      expect(performance.now() - begun).toBeLessThan(300);
+      const { pid } = await fast.json();
+      expect([fast.status, ended()]).toEqual([200, 0]);
+      expect(workersOf([...started("store-"), ...started("slow-")])).not.toContain(String(pid));
+      await Bun.write(releaseReads, "");
       expect([(await store).status, (await slow).status]).toEqual([200, 200]);
     } finally {
       await pool.close();

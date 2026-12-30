@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -671,16 +671,18 @@ processRow(
     const { pool, spawned } = await recordedPool(1, { directory });
     const started = (route: string) =>
       readdirSync(directory).filter((name) => name.startsWith(`${route}-`));
+    const epoch = () => performance.timeOrigin + performance.now();
     try {
       const patient = createHandler(pool, { deadlineMs: 10_000 });
-      const slow = patient(new Request("http://localhost/api/fixture/slow", { headers }));
+      const answered: string[] = [];
+      const slow = patient(new Request("http://localhost/api/fixture/slow", { headers })).finally(
+        () => answered.push("slow")
+      );
       await until("the slow read to start", () => started("slow").length === 1);
-      const begun = performance.now();
-      const fast = await patient(new Request("http://localhost/api/fixture/fast", { headers }));
-      const fastMs = performance.now() - begun;
-      expect((await slow).status).toBe(200);
-      expect(fast.status).toBe(200);
-      expect(fastMs).toBeGreaterThan(1_000);
+      const fast = await patient(
+        new Request("http://localhost/api/fixture/fast", { headers })
+      ).finally(() => answered.push("fast"));
+      expect([(await slow).status, fast.status, answered]).toEqual([200, 200, ["slow", "fast"]]);
 
       const stuck = (deadlineMs: number) =>
         createHandler(pool, { deadlineMs })(
@@ -689,20 +691,22 @@ processRow(
       const first = stuck(1_000);
       await until("the first stuck read to start", () => started("stuck").length === 1);
       const [firstMarker] = started("stuck");
-      const queuedAt = performance.now();
-      const second = await stuck(1_600);
-      expect(performance.now() - queuedAt).toBeLessThan(2_000);
-      expect((await first).status).toBe(503);
-      expect(second.status).toBe(503);
+      const arrivedFrom = epoch();
+      const second = stuck(1_600);
+      const arrivedBy = epoch();
+      expect([(await first).status, (await second).status]).toEqual([503, 503]);
       await until("the queued stuck read to start", () => started("stuck").length === 2);
       const queuedReader = spawned.find(
         ({ pid }) => started("stuck").includes(`stuck-${pid}`) && `stuck-${pid}` !== firstMarker
       );
       if (!queuedReader) throw new Error("No second worker ran the queued read.");
+      const deadline = await until("the queued read to record its deadline", () =>
+        Number(readFileSync(join(directory, `stuck-${queuedReader.pid}`), "utf8"))
+      );
+      expect(deadline - arrivedFrom).toBeGreaterThanOrEqual(1_600);
+      expect(deadline - arrivedBy).toBeLessThanOrEqual(1_600);
       await settled("the queued read's worker to exit", queuedReader.exited);
       expect(queuedReader.signalCode).toBe("SIGKILL");
-      // Counted from dispatch, the kill would come about 2,700 ms after the read arrived.
-      expect(performance.now() - queuedAt).toBeLessThan(2_200);
     } finally {
       await pool.close();
     }

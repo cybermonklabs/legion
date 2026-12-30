@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
-import { createHandler, defineRoute, type Route, routeRunner } from "./http";
+import { createHandler, defineRoute, type Route, requestDeadline, routeRunner } from "./http";
 import { openReadModel } from "./model";
 import { type ReadLane, serveReads, startReadPool } from "./read-pool";
 
@@ -113,8 +113,8 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
     defineRoute({
       path: fixturePoolRoutes.stuck,
       schema: z.null(),
-      handle() {
-        writeFileSync(join(directory, `stuck-${process.pid}`), "");
+      handle({ signal }) {
+        writeFileSync(join(directory, `stuck-${process.pid}`), String(requestDeadline(signal)));
         scratch
           .query(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"
