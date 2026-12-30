@@ -27,3 +27,9 @@ go_test(
         "//packages/daemon/internal/supervise",
     ],
 )
+
+# keep
+exports_files(
+    ["pods.go"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
