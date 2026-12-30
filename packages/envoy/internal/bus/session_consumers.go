@@ -1168,8 +1168,7 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 }
 
 // InfoByName reads the consumer called name and changes nothing: neither the session's record nor this
-// listener's mark of an unanswered filter update. Info can change both, so a caller that does not hold the
-// session's lock reads by name.
+// listener's mark of an unanswered filter update. Info can change both.
 func (s *SessionConsumers) InfoByName(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	info, err := s.client.consumerInfo(ctx, name)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {

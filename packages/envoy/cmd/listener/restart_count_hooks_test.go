@@ -1108,6 +1108,58 @@ func TestAFloorReadLeavesAnOpenReplacement(t *testing.T) {
 	}
 }
 
+// The session answered the message that its relay paused on, and the relay reads its consumer before it
+// acknowledges that message. Once the listener stops, the read leaves the replacement that another
+// listener left open, so that the next restart finishes it. Before the stop the read goes by the session
+// and gives the replacement up. Controls: a read by the session at the stop, and a read by name before it.
+func TestTheCheckOfAPausedMessageAtTheStopLeavesAnOpenReplacement(t *testing.T) {
+	t.Parallel()
+	for _, stops := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the listener stops: %t", stops), func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFresh)
+			storeAs(t, r.relayRig, landedCreateSession, "paused-")
+			pull := r.pullNow(t)
+			msg, err := pull.Next(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("take the message that the relay pauses on: %v", err)
+			}
+			pull.Stop()
+			r.stopsElsewhere(t, false)
+			open, before := freshSessionRecord(t, r.admin, landedCreateSession)
+			if open.Op == nil {
+				t.Fatalf("the plant did not take: the session's record %+v names no open replacement", open)
+			}
+			awaiting := func() int {
+				info, err := r.deps.consumers.consumers.InfoByName(testwait.Context(t), r.run.consumerName)
+				if err != nil {
+					t.Fatalf("read the relay's consumer: %v", err)
+				}
+				return info.NumAckPending
+			}
+			held := awaiting()
+			ctx, cancel := context.WithCancelCause(r.relays.ctx)
+			defer cancel(nil)
+			r.run.probe = &relayFrame{run: r.run, relay: r.run.relay, acker: msg.SessionAcker, streamID: r.streamID(t), streamSeq: msg.StreamSeq,
+				subject: msg.Subject, storedAt: msg.StoredAt, probed: true, answered: true, probeReply: bus.RelayReplyDone, whole: &relayToken{}}
+			if stops {
+				r.relays.beginStop(testwait.Context(t))
+				r.relays.relayReturned(ctx, r.run)
+			} else {
+				r.relays.settleProbeBeforeRewind(ctx, r.run)
+			}
+			testwait.Until(t, "the relay to acknowledge the message that it paused on", func() (int, bool) {
+				left := awaiting()
+				return left, left == held-1
+			})
+			now, revision := freshSessionRecord(t, r.admin, landedCreateSession)
+			if stops && revision != before || !stops && now.Op != nil {
+				t.Errorf("after the check the session's record is %+v at %d, with %+v at %d before it; want the replacement left open: %t", now, revision, open, before, stops)
+			}
+		})
+	}
+}
+
 // A session whose consumer is gone and whose creates the server refuses has none until a create is
 // taken, however the consumer went, and it enters the gauge once. Control: a relay that counts only
 // a restart which answers that it found none leaves the gauge at 0.
