@@ -5329,10 +5329,10 @@ copy_fill_counts_check() {
 }
 
 copy_detached() {
-  local name=$1 timeout=$2 desc=$3 script=$4 rc
+  local name=$1 timeout=$2 desc=$3 script=$4 then=${5:-} rc
   runner_start "$name" sh -c "$script" sh
   rc=$(runner_wait "$name" "$timeout")
-  [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log"
+  [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log${then:+; $then}"
 }
 
 # The immutable replay seed holds this many documents whose stored state no server since renders to
@@ -5393,7 +5393,7 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" started key private_count=0
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" started delete_words
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
@@ -5410,13 +5410,15 @@ copy_run() {
   copy_image_migration_require dispatch
   dispatch_stop
   listener_start
+  delete_words=$(copy_delete_words) || exit 1
 
   if "$resume" && copy_rank_clone_done; then
     note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
   else
     started=$(utc_ms)
     note "copy: making the ranking copy $COPY_RANK_DB of the source (loadgen copy -make-rank-copy)"
-    copy_detached copy-rank-make 14400 "loadgen copy -make-rank-copy" "$(copy_script copy-rank-make dispatch -make-rank-copy "")"
+    public_projects_put
+    copy_detached copy-rank-make 14400 "loadgen copy -make-rank-copy" "$(copy_script copy-rank-make dispatch -make-rank-copy "$PUBLIC_PROJECTS_FLAG")" "$delete_words"
     copy_guard copy ", so dispatch-rank was not applied; its message is above" "$COPY_RANK_DB"
     note "copy: ranking the source through dispatch-rank (loadgen copy -rank -rank-side clone)"
     if [ "$(state '.migrate_step // false')" = true ] && [ "$(state '.migrate_job != false')" = true ]; then
@@ -5433,11 +5435,11 @@ copy_run() {
     copy_step ranking "$started"
   fi
 
-  [ "$private" = none ] || for key in ${private//,/ }; do private_count=$((private_count + 1)); done
-  note "copy: multiplying the copy ($(copy_multiple_flags), private projects: $private_count)"
-  tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets"
+  note "copy: multiplying the copy ($(copy_multiple_flags))"
+  public_projects_put
+  tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets ${PUBLIC_PROJECTS_FLAG% }"
   started=$(utc_ms)
-  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
+  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
   copy_step multiply "$started"
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
@@ -7645,7 +7647,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty"
-REPLAY_MIX_VALUE_FLAGS="mix mix-top-up search-profile rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -8192,7 +8194,7 @@ install_checker() {
 }
 
 cmd_redeploy() {
-  parse "namespace run dispatch-commit" "" "$@"
+  parse "namespace run dispatch-commit public-projects" "" "$@"
   positional 0 "no positional arguments"
   local commit=${OPT[dispatch-commit]:-} image
   [ -n "$commit" ] || die "redeploy: --dispatch-commit is required"
@@ -8228,7 +8230,7 @@ redeploy_apply() {
 }
 
 cmd_rollout() {
-  parse "namespace run to-commit to-image" "" "$@"
+  parse "namespace run to-commit to-image public-projects" "" "$@"
   positional 0 "no positional arguments"
   local commit=${OPT[to-commit]:-} image
   [ -n "$commit" ] || die "rollout: --to-commit is required: the 40-hex commit whose envoy image Dispatch rolls to"
@@ -8360,12 +8362,60 @@ replay_mix_schedule_check() {
 
 private_projects_check() {
   local cmd=$1 given=${OPT[private-projects]:-}
-  [ -n "$given" ] || die "$cmd: --private-projects <keys|none> is required: 'none' where no project was switched to private since the recovery point (the copy finds by itself those that the restored database marks private), else the keys of those that were, comma-separated"
-  [ "$given" != none ] || return 0
-  [[ $given =~ ^[A-Z][A-Z0-9]*(,[A-Z][A-Z0-9]*)*$ ]] ||
-    die "$cmd: --private-projects is not a comma-separated list of project keys (uppercase letters and digits, beginning with a letter) or 'none'"
-  given=$(tr , '\n' <<<"$given" | LC_ALL=C sort -u | tr '\n' ,)
-  OPT[private-projects]=${given%,}
+  [ -n "$given" ] || die "$cmd: --private-projects none is required: the copy finds by itself the projects that the restored database marks private"
+  [ "$given" = none ] ||
+    die "$cmd: --private-projects takes none alone, and what was given is not printed. The copy finds by itself the projects that were private at the recovery point; for one that turned private later, delete the copy and take a newer recovery point"
+}
+
+# Refuses a copy that is known, before anything is created for it, to hold a project that production has closed.
+# loadgen copy asks the copy's own database again. No message quotes the file: one made with another query could
+# hold a private project's key.
+public_projects_check() {
+  local cmd=$1 file=$2 copy=${3:-} instance=${4:-} kept='[]' found
+  if [ -n "$copy" ]; then
+    ! jq -e '.source.kind == "seed"' "$copy" >/dev/null 2>&1 || return 0
+    kept=$(jq -ec '[.project_spans[]?.project] - (.private_projects // []) - ["PROBEA", "PROBEB"]' "$copy" 2>/dev/null) || kept='[]'
+  fi
+  [ -n "$file" ] || die "$cmd: --public-projects FILE is required on production's data: the projects that are public in production, read with public-projects.sql in the last 24 hours, since production can have closed one of the copy's since its recovery point"
+  [ -f "$file" ] || die "$cmd: --public-projects '$file' is not a file"
+  # shellcheck disable=SC2016 # jq's variables
+  found=$(jq -rn --argjson now "$(now)" --argjson kept "$kept" --slurpfile file "$file" '
+    ($file | if length == 1 then .[0] else error("not one value") end) as $r
+    | ($now - ($r.read_at | fromdateiso8601)) as $age
+    | if ($r.public_projects | length) == 0 then error("no project")
+      elif $age < 0 or $age > 86400 then "old"
+      else $kept - $r.public_projects | length end' 2>/dev/null) ||
+    die "$cmd: --public-projects '$file' is not what public-projects.sql prints, or names no project; make it again"
+  [ "$found" != old ] || die "$cmd: --public-projects '$file' was not read within the last 24 hours; make it again with public-projects.sql"
+  [ "$found" = 0 ] ||
+    die "$cmd: projects of the copy of --reuse-copy '$copy' that are not public in production: $found; delete this copy and take a newer recovery point: $(copy_delete_command "$instance")"
+}
+
+copy_delete_command() {
+  [ -n "$1" ] || {
+    printf 'cluster.sh down --namespace %s --run %s' "$NS" "${RUN:-RUN}"
+    return 0
+  }
+  local prefix=${OPT[instance-prefix]:-}
+  [ -n "$prefix" ] || [ ! -f "${STATE:-}" ] || prefix=$(state '.cloudsql.instance_prefix // empty')
+  local SCRATCH_PREFIX=${prefix:-PREFIX} SCRATCH_TOOL_CONFIGMAP=${SCRATCH_TOOL_CONFIGMAP:-CONFIGMAP} SCRATCH_TOOL_KEY=${SCRATCH_TOOL_KEY:-KEY} SCRATCH_SQL_IMAGE=${SCRATCH_SQL_IMAGE:-$SCRATCH_SQL_IMAGE_DEFAULT}
+  scratch_delete_command "$1"
+}
+
+copy_delete_words() {
+  local instance
+  instance=${OPT[prepared]:-$(state '.cloudsql.instance // empty')} || die "$CMD: reading the run's instance from state.json failed"
+  printf 'where the message asks for the copy to be deleted, that is: %s' "$(copy_delete_command "$instance")"
+}
+
+PUBLIC_PROJECTS_RUNNER=/work/public-projects.json PUBLIC_PROJECTS_FLAG=""
+
+# Puts the file into the runner at each check, so that a newer one at the same path counts.
+public_projects_put() {
+  PUBLIC_PROJECTS_FLAG=""
+  [ -n "${OPT[public-projects]:-}" ] || return 0
+  runner_put "${OPT[public-projects]}" "$PUBLIC_PROJECTS_RUNNER"
+  PUBLIC_PROJECTS_FLAG="-public-projects $PUBLIC_PROJECTS_RUNNER "
 }
 
 copy_check_opts() {
@@ -8444,7 +8494,7 @@ cmd_restore() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects public-projects recovery-point build-start mix" "resume" "$@"
   positional 0 "no positional arguments"
   local resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
@@ -8460,6 +8510,7 @@ cmd_copy() {
   require_own_issuer
   snapshot=$(copy_snapshot copy)
   build_start=$(copy_build_start copy)
+  ! state_is '.restore.kind != "seed" and (.restore != null or .database == "cloudsql")' || public_projects_check copy "${OPT[public-projects]:-}"
   if state_is '.restore.dump_prefix != null' && ! copy_image_migrated dispatch; then
     ensure_daemons
     put_loadgen
@@ -9811,6 +9862,23 @@ run_job_private_check() {
   done
 }
 
+run_job_public_check() {
+  local i word cmd=$1 file="" copy="" instance="" needs=""
+  case $cmd in start | tenfold | prepare | shape | failover | derive) needs=1 ;; esac
+  for ((i = 2; i < $#; i++)); do
+    word=${*:i + 1:1}
+    case ${!i} in
+      --seed-manifest) needs="" ;;
+      --prepare-record) ! jq -e '.seed != null' "$word" >/dev/null 2>&1 || needs="" ;;
+      --public-projects) file=$word ;;
+      --reuse-copy) copy=$word ;;
+      --prepared | --instance | --db-instance) instance=$word ;;
+    esac
+  done
+  [[ " $* " != *" --seed "* ]] || needs=""
+  [ -z "$needs$file" ] || public_projects_check "run-job: $cmd" "$file" "$copy" "$instance"
+}
+
 cmd_run_job() {
   local -a outer=() inner=()
   local a seen=0
@@ -9865,7 +9933,7 @@ cmd_run_job() {
         ;;
       --mix | --schedule | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --ci-backfill-check)
+        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -9903,6 +9971,7 @@ cmd_run_job() {
         ;;
     esac
   done
+  run_job_public_check "${inner[@]}"
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
   local args_json file_items
@@ -9992,7 +10061,7 @@ cmd_run_job() {
 }
 
 cmd_start() {
-  parse "namespace run reuse-copy private-projects" "" "$@"
+  parse "namespace run reuse-copy private-projects public-projects" "" "$@"
   positional 0 "no positional arguments"
   local file=${OPT[reuse-copy]:-}
   [ -n "$file" ] || die "start: --reuse-copy <copy.json> is required: the finished copy's copy.json"
@@ -10000,6 +10069,7 @@ cmd_start() {
   private_projects_check start
   use_run
   require_own_issuer
+  public_projects_check start "${OPT[public-projects]:-}" "$file" "$(state '.cloudsql.instance // empty')"
   reuse_copy_run "$file"
 }
 
@@ -10024,15 +10094,17 @@ reuse_copy_run() {
 }
 
 reuse_check_complete() {
-  local copy_id=$1 who=${2:-start --reuse-copy} script private=${OPT[private-projects]:-} flag=""
+  local copy_id=$1 who=${2:-start --reuse-copy} script private=${OPT[private-projects]:-} flag="" delete_words
   copy_load_state
+  delete_words=$(copy_delete_words) || exit 1
+  public_projects_put
   # shellcheck disable=SC2016 # expanded by the runner's sh
   [ -z "$private" ] || flag='-private-projects "$2" '
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  script=$(copy_script "" dispatch -check-complete "$flag"'-copy-id "$1"')
+  script=$(copy_script "" dispatch -check-complete "$PUBLIC_PROJECTS_FLAG$flag"'-copy-id "$1"')
   runner_check "$who: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
     "$who: copy $copy_id is not a complete copy on the run's database" \
-    ": a foreign or unfinished copy, or one that other privacy rules or other private projects scrubbed, is refused and no Dispatch is scaled up; its message is above" \
+    ": a foreign or unfinished copy, one that other privacy rules or other private projects scrubbed, or one with a project that is not public in production now, is refused and no Dispatch is scaled up; its message is above, and $delete_words" \
     "$script" "$copy_id" "$private"
   scrub_record "$copy_id"
 }
@@ -10131,8 +10203,10 @@ cmd_tenfold() {
     [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$recovery$build" ] ||
       die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --recovery-point and --build-start; give one or the other"
     private_projects_check tenfold
+    public_projects_check tenfold "${OPT[public-projects]:-}" "$reuse" "${OPT[db-instance]:-}"
   else
     copy_check_opts tenfold true
+    [ -n "$seed" ] || public_projects_check tenfold "${OPT[public-projects]:-}"
     private=${OPT[private-projects]}
     if [ "$database" = cloudsql ] && [ -z "$bucket" ]; then
       [ -n "$recovery" ] || die "tenfold: --recovery-point <RFC3339 UTC> is required: a database outside the pod that no dump is restored into holds a source whose snapshot time the run gives"
