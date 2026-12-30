@@ -39,7 +39,7 @@ var whatIsNoGate = map[string][]string{
 		"api.(*server).undoGoingEffects", "api.WaitingPairs", "core.DocumentAtAddress", "core.ReadIssueWriteRows", "core.relatedMatchKeywords",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.Closure", "refs.IssueDescendants",
-		"refs.readLinkRows", "refs.resolveEdges",
+		"refs.readLinkRows",
 	},
 	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "api.(*server).commitRunReport"},
 	"its answer is the same for every caller":                          {"core.(*Server).ReadLegionIssue", "core.(*Server).PrepareIssueWrite", "core.ReadNewComment"},
