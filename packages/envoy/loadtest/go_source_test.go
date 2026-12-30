@@ -22,17 +22,28 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// apiPackage is one package that the server's routes and their handlers are written in, by the
-// name its own files give it. server is its type of the server, whose methods the handlers are.
+// apiPackage is one package that the server's routes, their queries and their handlers are written in,
+// by the name its own files give it. server is its type of the server, whose methods the handlers are,
+// and empty for a package that has none.
 type apiPackage struct{ name, dir, server string }
 
 var (
-	apiCore     = apiPackage{name: "core", dir: "../internal/dispatch/api/core", server: "Server"}
 	apiPackages = []apiPackage{
 		{name: "api", dir: "../internal/dispatch/api", server: "server"},
-		apiCore,
+		{name: "core", dir: "../internal/dispatch/api/core", server: "Server"},
 		{name: "github", dir: "../internal/dispatch/api/github", server: "Server"},
+		{name: "routes", dir: "../internal/dispatch/asks/routes", server: "Routes"},
+		{name: "asking", dir: "../internal/dispatch/usecases/asking", server: "Asks"},
+		{name: "routing", dir: "../internal/dispatch/platform/routing"},
 	}
+	// apiServers are the types whose methods the reading follows: the server of each package, and the
+	// types through which the packages of the asks call it.
+	apiServers = append(slices.Clone(apiPackages),
+		apiPackage{name: "api", server: "askKit"},
+		apiPackage{name: "core", server: "AskKit"},
+		apiPackage{name: "core", server: "askServer"},
+		apiPackage{name: "routes", server: "Written"},
+	)
 )
 
 // apiFile is one file of a package of apiPackages. imports gives the package of apiPackages that a
@@ -72,7 +83,8 @@ type apiDeclaration struct {
 
 // apiSource is the source of apiPackages, read as one. Each name in it has its package before it, and
 // a method or a field of a server that server's type too: core.AsOfParameter, core.Server.GetArtifact.
-// calls holds what each function calls, and what each field that holds a function is set to.
+// calls holds what each function calls, and what each field that holds a function is set to. holds gives
+// the server that a field of another holds, and embeds the servers whose methods another has as its own.
 type apiSource struct {
 	fset         *token.FileSet
 	files        []*apiFile
@@ -80,6 +92,8 @@ type apiSource struct {
 	types        map[string]ast.Expr
 	funcs        map[string]apiFunction
 	fields       map[string]bool
+	holds        map[string]apiPackage
+	embeds       map[apiPackage][]apiPackage
 	declarations []apiDeclaration
 	calls        map[string]map[string]bool
 	modifiers    map[string]string
@@ -89,7 +103,7 @@ var theAPISource = sync.OnceValues(readAPISource)
 
 func readAPISource() (*apiSource, error) {
 	src := &apiSource{fset: token.NewFileSet(), values: map[string]apiValue{}, types: map[string]ast.Expr{}, funcs: map[string]apiFunction{},
-		fields: map[string]bool{}, calls: map[string]map[string]bool{}, modifiers: map[string]string{}}
+		fields: map[string]bool{}, holds: map[string]apiPackage{}, embeds: map[apiPackage][]apiPackage{}, calls: map[string]map[string]bool{}, modifiers: map[string]string{}}
 	for _, pkg := range apiPackages {
 		files, err := gosource.ParseDir(src.fset, pkg.dir, gosource.AllNonTest)
 		if err != nil {
@@ -104,8 +118,11 @@ func readAPISource() (*apiSource, error) {
 			src.declare(file)
 		}
 	}
-	for _, pkg := range apiPackages {
-		src.readFields(pkg, pkg.server)
+	for _, server := range apiServers {
+		src.readFields(server, server.server)
+	}
+	for _, file := range src.files {
+		src.readHeld(file)
 	}
 	var unread []error
 	for _, name := range slices.Sorted(maps.Keys(src.funcs)) {
@@ -168,10 +185,11 @@ func (src *apiSource) declare(file *apiFile) {
 		case *ast.FuncDecl:
 			name := file.name + "." + decl.Name.Name
 			if decl.Recv != nil {
-				if _, ok := src.serverType(file, decl.Recv.List[0].Type); !ok {
+				server, ok := src.serverType(file, decl.Recv.List[0].Type)
+				if !ok {
 					continue
 				}
-				name = file.member(decl.Name.Name)
+				name = server.member(decl.Name.Name)
 			}
 			src.funcs[name] = apiFunction{file: file, decl: decl}
 		}
@@ -195,6 +213,59 @@ func (src *apiSource) readFields(server apiPackage, typeName string) {
 	}
 }
 
+// readHeld reads which server each field of a server holds: from the field's type, or from the
+// literal that fills it where that type is an interface.
+func (src *apiSource) readHeld(file *apiFile) {
+	ast.Inspect(file.syntax, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.TypeSpec:
+			holder, ok := src.serverType(file, node.Name)
+			structure, isStruct := node.Type.(*ast.StructType)
+			if !ok || !isStruct {
+				break
+			}
+			for _, field := range structure.Fields.List {
+				held, ok := src.serverType(file, field.Type)
+				if !ok {
+					continue
+				}
+				for _, name := range field.Names {
+					src.holds[holder.member(name.Name)] = held
+				}
+				if len(field.Names) == 0 {
+					src.holds[holder.member(held.server)] = held
+					src.embeds[holder] = append(src.embeds[holder], held)
+				}
+			}
+		case *ast.CompositeLit:
+			holder, ok := src.serverType(file, node.Type)
+			if !ok {
+				break
+			}
+			for _, elt := range node.Elts {
+				kv, ok := elt.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				field, named := kv.Key.(*ast.Ident)
+				if held, ok := src.server(apiScope{file: file}, kv.Value); ok && named {
+					src.holds[holder.member(field.Name)] = held
+				}
+			}
+		}
+		return true
+	})
+}
+
+// promoted is server, then the servers it embeds, in the order in which Go looks a member up.
+func (src *apiSource) promoted(server apiPackage) []apiPackage {
+	servers := []apiPackage{server}
+	for i := 0; i < len(servers); i++ {
+		servers = append(servers, src.embeds[servers[i]]...)
+	}
+	return servers
+}
+
 func (src *apiSource) readQueryModifiers(file *apiFile, spec *ast.TypeSpec) {
 	structure, ok := spec.Type.(*ast.StructType)
 	if !ok {
@@ -211,9 +282,9 @@ func (src *apiSource) readQueryModifiers(file *apiFile, spec *ast.TypeSpec) {
 		key, _, _ := strings.Cut(reflect.StructTag(tag).Get("query"), ",")
 		switch {
 		case key == "":
-		case src.name(file, spec.Name) == "core.PageQuery":
+		case src.name(file, spec.Name) == "routing.PageQuery":
 			src.modifiers[key] = "pages a list (PageQuery)"
-		case src.name(file, field.Type) == "core.QuerySort":
+		case src.name(file, field.Type) == "core.QuerySort", src.name(file, field.Type) == "routing.QuerySort":
 			src.modifiers[key] = "orders a list (QuerySort)"
 		}
 	}
@@ -238,16 +309,16 @@ func (src *apiSource) serverType(file *apiFile, expr ast.Expr) (apiPackage, bool
 		expr = star.X
 	}
 	name := src.name(file, expr)
-	for _, pkg := range apiPackages {
-		if name == pkg.name+"."+pkg.server {
-			return pkg, true
+	for _, server := range apiServers {
+		if name == server.name+"."+server.server {
+			return server, true
 		}
 	}
 	return apiPackage{}, false
 }
 
-// server is the package of the server that expr is: a variable of one, one built in place, the type
-// of one before a method's name, or the core server inside another.
+// server is the server that expr is: a variable of one, one built in place, the type of one before a
+// method's name, one that a field of another holds, or one that a function of the source returns.
 func (src *apiSource) server(scope apiScope, expr ast.Expr) (apiPackage, bool) {
 	switch expr := expr.(type) {
 	case *ast.ParenExpr:
@@ -262,8 +333,18 @@ func (src *apiSource) server(scope apiScope, expr ast.Expr) (apiPackage, bool) {
 		server, ok := scope.servers[expr.Name]
 		return server, ok
 	case *ast.SelectorExpr:
-		if _, ok := src.server(scope, expr.X); ok && expr.Sel.Name == apiCore.server {
-			return apiCore, true
+		if holder, ok := src.server(scope, expr.X); ok {
+			for _, server := range src.promoted(holder) {
+				if held, ok := src.holds[server.member(expr.Sel.Name)]; ok {
+					return held, true
+				}
+			}
+		}
+	case *ast.CallExpr:
+		if name, err := src.function(scope, expr.Fun); err == nil {
+			if made := src.funcs[name]; made.decl != nil && made.decl.Type.Results != nil {
+				return src.serverType(made.file, made.decl.Type.Results.List[0].Type)
+			}
 		}
 	}
 	return apiPackage{}, false
@@ -286,8 +367,8 @@ func (src *apiSource) function(scope apiScope, expr ast.Expr) (string, error) {
 		}
 	case *ast.SelectorExpr:
 		if server, ok := src.server(scope, expr.X); ok {
-			for _, pkg := range []apiPackage{server, apiCore} {
-				if name := pkg.member(expr.Sel.Name); src.funcs[name].decl != nil || src.fields[name] {
+			for _, holder := range src.promoted(server) {
+				if name := holder.member(expr.Sel.Name); src.funcs[name].decl != nil || src.fields[name] {
 					return name, nil
 				}
 			}
@@ -473,9 +554,21 @@ func (src *apiSource) readDeclaration(file *apiFile, call *ast.CallExpr) error {
 	return nil
 }
 
-// handler is the function that serves a route: the one expr names, or the one a function literal's
-// single statement calls.
+// handler is the function that serves a route: the one expr names, the one a function literal's
+// single statement calls, or the one expr gives to a function of the source that adapts it, whose own
+// calls are then the handler's too.
 func (src *apiSource) handler(scope apiScope, expr ast.Expr) (string, error) {
+	if call, ok := expr.(*ast.CallExpr); ok && len(call.Args) == 1 {
+		adapter, err := src.function(scope, call.Fun)
+		if adapter == "" {
+			return "", err
+		}
+		adapted, err := src.function(scope, call.Args[0])
+		if calls := src.calls[adapted]; calls != nil {
+			calls[adapter] = true
+		}
+		return adapted, err
+	}
 	if literal, ok := expr.(*ast.FuncLit); ok && len(literal.Body.List) == 1 {
 		if stmt, ok := literal.Body.List[0].(*ast.ExprStmt); ok {
 			if call, ok := stmt.X.(*ast.CallExpr); ok {
@@ -635,6 +728,41 @@ func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 		}
 	}
 	return out
+}
+
+// TestTheReadingFollowsAnAskRouteIntoTheServer: the handlers of the asks are in a package of their
+// own, which calls the server through interfaces, from its handlers and from its use cases. A call
+// that the reading loses is no error of it, and a test of which routes reach the broker or the file
+// store would then pass for a route it never followed.
+func TestTheReadingFollowsAnAskRouteIntoTheServer(t *testing.T) {
+	t.Parallel()
+	declarations, calls := serverDeclarations(t), serverAPISource(t).calls
+	for _, c := range []struct{ route, handler, reaches string }{
+		{"GET /api/v1/asks/open", "routes.Routes.ListOpen", "core.Server.ReadDisplayTrees"},
+		{"POST /api/v1/asks/{id}/answer", "routes.Routes.Answer", "core.askServer.HoldAsk"},
+		{"PUT /api/v2/asks/{id}/state", "routes.Routes.PutStateV2", "core.askServer.HoldAsk"},
+		{"POST /api/v2/asks/{id}/rewrites", "routes.Routes.Rewrite", "api.server.runAskRewrite"},
+		{"POST /api/v1/issues/{key}/asks", "api.server.openIssueAsk", "core.askServer.HoldOwner"},
+	} {
+		decl := declarations[c.route]
+		if decl.handler != c.handler {
+			t.Errorf("the handler of %s (%s) reads as %q, want %s", c.route, decl.at, decl.handler, c.handler)
+		}
+		reached, pending := map[string]bool{decl.handler: true}, []string{decl.handler}
+		for len(pending) > 0 {
+			caller := pending[0]
+			pending = pending[1:]
+			for callee := range calls[caller] {
+				if !reached[callee] {
+					reached[callee] = true
+					pending = append(pending, callee)
+				}
+			}
+		}
+		if !reached[c.reaches] {
+			t.Errorf("the handler of %s reads as calling %v, and never %s", c.route, slices.Sorted(maps.Keys(reached)), c.reaches)
+		}
+	}
 }
 
 type goPackage struct {
