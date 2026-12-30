@@ -250,13 +250,15 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	return config, nil
 }
 
+// ErrQueryModeRefused is the refusal of a database address by the default_query_exec_mode that it sets.
+var ErrQueryModeRefused = errors.New("which Dispatch refuses: the store judges each statement of a batch by its text, and only cache_statement, the default, has Postgres parse the whole batch before a statement of it runs. Remove the parameter")
+
 func refuseQueryMode(config *pgx.ConnConfig) error {
 	mode := config.DefaultQueryExecMode
 	if mode == pgx.QueryExecModeCacheStatement {
 		return nil
 	}
-	return fmt.Errorf("%s sets default_query_exec_mode=%s, which Dispatch refuses: the store judges each statement of a batch by its text, and only cache_statement, the default, has Postgres parse the whole batch before a statement of it runs. Remove the parameter",
-		DSNSetting, strings.ReplaceAll(mode.String(), " ", "_"))
+	return fmt.Errorf("%s sets default_query_exec_mode=%s, %w", DSNSetting, strings.ReplaceAll(mode.String(), " ", "_"), ErrQueryModeRefused)
 }
 
 func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
