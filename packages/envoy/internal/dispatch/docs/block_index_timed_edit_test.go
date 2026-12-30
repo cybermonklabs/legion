@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -55,21 +57,23 @@ func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 	}
 }
 
-// mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (1,000) write themselves.
+// mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (1,000) write themselves. The
+// edit comes once below 2,000 blocks and once above them: a row that only moves counts for none, and there all of them do.
 func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 	for _, written := range []struct {
 		slug, what string
 		// block is one paragraph and its link, or one plan task and its paragraph.
 		block func(word string) func(index int) string
+		rows  int
 	}{
-		{"citing", "of paragraphs that each cite an issue", citing},
+		{"citing", "of paragraphs that each cite an issue", citing, 1},
 		{"tasks", "of plan tasks", func(word string) func(index int) string {
 			return func(index int) string { return fmt.Sprintf(":::plan_task{#%s%05d}\n%s.\n:::", word, index, word) }
-		}},
+		}, 2},
 	} {
 		blocks := func(count int, word string) string { return paragraphs(count, written.block(word)) }
 		document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%d", written.slug, run), blocks(deferBlockIndexBlocks/2, "Old"))
-		requireIndexed := func(what string) {
+		requireIndexed := func(what, document string) {
 			t.Helper()
 			if owed, err := h.service.owesBlockIndex(context.Background(), h.database.Pool, document); err != nil || owed {
 				t.Fatalf("%s %s left the index owed: %t (%v), want it to write the index itself", what, written.what, owed, err)
@@ -81,12 +85,53 @@ func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 				settleNow(h.service, document)
 				return time.Now(), nil
 			})
-		requireIndexed("the settlement")
-		h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: "an agent's edit that writes the largest index itself " + written.what, limit: editHoldLimit}, document,
-			model.EditOp{Op: "insert", After: "end", Markdown: blocks(deferBlockIndexBlocks/4, "More")})
-		requireIndexed("the edit")
+		requireIndexed("the settlement", document)
 		h.forget(t, document)
+
+		for _, place := range []struct {
+			slug, what string
+			edit       model.EditOp
+			moved      int
+		}{
+			{"below", "below 2,000 blocks", model.EditOp{Op: "insert", After: "end"}, 0},
+			{"above", "above 2,000 blocks", model.EditOp{Op: "insert", Before: "start"}, deferBlockIndexBlocks},
+		} {
+			document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%s-%d", written.slug, place.slug, run), blocks(deferBlockIndexBlocks/written.rows, "Old"))
+			stood := h.positions(t, document)
+			place.edit.Markdown = blocks(deferBlockIndexBlocks/4, "More")
+			what := fmt.Sprintf("an agent's edit that writes the largest index itself %s, %s", written.what, place.what)
+			h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: what, limit: editHoldLimit}, document, place.edit)
+			requireIndexed("the edit", document)
+			moved, stands := 0, h.positions(t, document)
+			for block, position := range stood {
+				if stands[block] != position {
+					moved++
+				}
+			}
+			if len(stood) != deferBlockIndexBlocks || moved != place.moved {
+				t.Fatalf("%s moved %d of %d blocks, want %d of %d", what, moved, len(stood), place.moved, deferBlockIndexBlocks)
+			}
+			h.forget(t, document)
+		}
 	}
+}
+
+func (h *lockHolds) positions(t *testing.T, document string) map[string]int {
+	t.Helper()
+	rows, err := h.database.Pool.Query(context.Background(), `select block_id, position from document_blocks where artifact_id = $1::uuid`, document)
+	if err != nil {
+		t.Fatalf("read the positions of the blocks: %v", err)
+	}
+	positions := map[string]int{}
+	var block string
+	var position int
+	if _, err := pgx.ForEachRow(rows, []any{&block, &position}, func() error {
+		positions[block] = position
+		return nil
+	}); err != nil {
+		t.Fatalf("read the positions of the blocks: %v", err)
+	}
+	return positions
 }
 
 func paragraphsFullOfLinks(word string) string {
