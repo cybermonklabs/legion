@@ -2912,12 +2912,21 @@ mod tests {
         for question in [file("a"), dir.clone()] {
             let world = World::new(&root);
             world.keep_all();
+            let wrote = SystemTime::now();
             fs::write(root.join("a"), "3").unwrap();
             fs::write(root.join("dir/newer"), "3").unwrap();
             fs::remove_file(root.join("dir/newer")).unwrap();
+            let look_late = false;
+            if look_late {
+                std::thread::sleep(2 * TICK);
+            }
             drop((world.answer(&question), world.since(&question, Moment::now(SystemTime::now()), true)));
+            let looked = SystemTime::now().duration_since(wrote).unwrap_or_default();
             assert_eq!(world.found_another(false, |_, _| false), None, "{question:?}");
-            assert!(world.found_another(true, |_, _| false).is_some(), "{question:?}");
+            assert!(
+                world.found_another(true, |_, _| false).is_some(),
+                "{question:?}: RESTORES-CONTROL from the write to the look {looked:?}, a tick is {TICK:?}"
+            );
         }
         // An answer about a directory into which an output is put back next is another one by then, and no other one is.
         for (question, is_other) in [(dir, true), (Question::Dir("beside".to_owned()), false)] {
