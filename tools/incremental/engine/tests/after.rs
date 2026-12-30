@@ -252,3 +252,65 @@ fn a_unit_whose_order_is_dropped_is_decided_again_where_the_other_wrote_what_it_
         assert_eq!(scratch.read("out/reader"), "2", "{:?}: reader kept what it read before: {ends:?}", reader.after);
     }
 }
+
+/// `maker` needs `reader`, and lists `maker@k` for each word in `keys`; `maker@k` writes its output `seen/maker@k` from
+/// `in/k`, and the list removes `seen/maker@k` of each word that is gone. `reader` reads `seen/maker@b`, and may come after
+/// `maker`: an order that closes a circle with the need, so it is dropped.
+fn made_and_read<'a>(scratch: &'a Scratch, reader: Unit) -> Closures<'a> {
+    let units = vec![Unit { makes: true, ..needs("maker", &["reader"]) }, reader];
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(Some(_)) => {
+            let keys = scratch.read("keys");
+            for key in ["a", "b"].into_iter().filter(|key| !keys.split(' ').any(|one| one == *key)) {
+                let _ = fs::remove_file(scratch.path(&format!("seen/maker@{key}")));
+            }
+            value(json!(keys.split(' ').map(|key| unit(&format!("maker@{key}"))).collect::<Vec<_>>()))
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| match name {
+        "maker" => done(name, vec![Asked::Alone(file("keys"))]),
+        "reader" => {
+            let seen = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
+            scratch.write("out/reader", &seen);
+            with_path(done(name, vec![Asked::Alone(file("seen/maker@b"))]), "text", "out/reader")
+        }
+        made => {
+            let (from, to) = (format!("in/{}", made.trim_start_matches("maker@")), format!("seen/{made}"));
+            scratch.write(&to, &scratch.read(&from));
+            with_path(done(made, vec![Asked::Alone(file(&from))]), "text", &to)
+        }
+    };
+    Closures::new(units, answer, run)
+}
+
+/// What `reader` read is removed by the list of `maker`, which runs after it in the same run, or `maker@b` writes it anew:
+/// `reader` is decided again in that run, or the run says that the next run starts it. It is never kept on what it read
+/// before, whether the order of `reader` after `maker` is said and dropped or not said.
+#[test]
+fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_kept_on_it() {
+    let mut wrong = Vec::new();
+    for (scene, edit) in [("b is gone", ("keys", "a")), ("b is made anew", ("in/b", "b2"))] {
+        for reader in [unit("reader"), after("reader", &["maker"])] {
+            let scratch = Scratch::new();
+            for (path, text) in [("keys", "a b"), ("in/a", "a"), ("in/b", "b")] {
+                scratch.write(path, text);
+            }
+            let mut plugin = made_and_read(&scratch, reader.clone());
+            let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
+            assert!(settled.values().all(|end| *end == KEPT), "{scene}, {:?}: {settled:?}", reader.after);
+            assert_eq!(scratch.read("out/reader"), "b", "{scene}, {:?}", reader.after);
+            scratch.write(edit.0, edit.1);
+            let (ends, later) = drive_and_later(&scratch, &mut plugin);
+            let now = fs::read_to_string(scratch.path("seen/maker@b")).unwrap_or_default();
+            let read = scratch.read("out/reader");
+            if read != now && !later.contains_key("reader") {
+                wrong.push(format!(
+                    "{scene}, after {:?}: reader holds {read:?}, there is {now:?}: {ends:?}",
+                    reader.after
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "kept on what it read before:\n{}", wrong.join("\n"));
+}
