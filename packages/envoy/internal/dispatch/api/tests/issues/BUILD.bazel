@@ -214,6 +214,7 @@ go_test(
         "project_exclusion_roster_test.go",
         "project_gated_steps_test.go",
         "project_labels_test.go",
+        "project_list_visibility_test.go",
         "project_privacy_state_test.go",
         "project_proven_sessions_test.go",
         "project_rank_order_create_test.go",
