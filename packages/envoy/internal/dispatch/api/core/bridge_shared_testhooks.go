@@ -522,7 +522,11 @@ func HubHeardChangesForTest(v *hubHeard) *bool { return &v.changes }
 
 func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
 
+func HubHeardErrorFreeRowForTest(v *hubHeard) bool { return v.errorFreeRow != nil }
+
 func HubHeardEventsForTest(v *hubHeard) *bool { return &v.events }
+
+func HubHeardFreshnessRowForTest(v *hubHeard) bool { return v.freshnessRow }
 
 func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
 

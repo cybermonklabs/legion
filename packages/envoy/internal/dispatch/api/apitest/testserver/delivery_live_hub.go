@@ -316,19 +316,35 @@ func snapshotFreshness(heard core.DeliveryFreshnessHeardForTest) apitest.Deliver
 	return snapshot
 }
 
-func (r *HubRig) IntakeOwes() string {
+func (r *HubRig) inboxHeard() core.HubHeardForTest {
 	core.DeliveryHubMuForTest(r.Hub).Lock()
 	generation := core.DeliveryHubGenerationForTest(r.Hub)
 	core.DeliveryHubMuForTest(r.Hub).Unlock()
 	inbox := core.HubGenerationInboxForTest(generation)
 	core.HubInboxMuForTest(inbox).Lock()
-	heard := *core.HubInboxHeardForTest(inbox)
-	core.HubInboxMuForTest(inbox).Unlock()
+	defer core.HubInboxMuForTest(inbox).Unlock()
+	return *core.HubInboxHeardForTest(inbox)
+}
+
+func (r *HubRig) WaitErrorFreeRowInInbox(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		heard := r.inboxHeard()
+		return "the hub's inbox holds no freshness row without an error", core.HubHeardErrorFreeRowForTest(&heard)
+	})
+}
+
+func (r *HubRig) IntakeOwes() string {
+	heard := r.inboxHeard()
 	switch {
 	case core.HubHeardConnectedForTest(&heard):
 		return "the catch-up a connected listener is owed"
 	case *core.HubHeardChangesForTest(&heard):
 		return "a catch-up of the change log"
+	case core.HubHeardErrorFreeRowForTest(&heard):
+		return "a freshness row without an error"
+	case core.HubHeardFreshnessRowForTest(&heard):
+		return "a read of the freshness row"
 	case *core.HubHeardEventsForTest(&heard):
 		return "a read of the event log"
 	case r.Count(0, NoteIs("events seeded")) == 0:

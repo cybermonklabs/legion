@@ -355,22 +355,21 @@ func TestAHubPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
 // on failing must not each leave a retry behind.
 func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	t.Parallel()
+	clock := testserver.NewStillHubClock()
 	inbox := core.NewHubInboxForTest(core.HubInboxFieldsForTest{Filled: make(chan struct{}, 1)})
 	events := func(heard *core.HubHeardForTest) { *core.HubHeardEventsForTest(heard) = true }
-	if !core.HubInboxRetryForTest(inbox, "events", events) || core.HubInboxRetryForTest(inbox, "events", events) {
+	if !core.HubInboxRetryForTest(inbox, clock, "events", events) || core.HubInboxRetryForTest(inbox, clock, "events", events) {
 		t.Fatal("two failed reads of the events must leave one retry waiting")
 	}
-	if !core.HubInboxRetryForTest(inbox, "changes", func(heard *core.HubHeardForTest) { *core.HubHeardChangesForTest(heard) = true }) {
+	if !core.HubInboxRetryForTest(inbox, clock, "changes", func(heard *core.HubHeardForTest) { *core.HubHeardChangesForTest(heard) = true }) {
 		t.Fatal("a failed read of the changes has no retry, because one of the events waits")
 	}
-	var heard core.HubHeardForTest
-	testwait.Until(t, "both retries", func() (core.HubHeardForTest, bool) {
-		again := core.HubInboxTakeForTest(inbox)
-		events, changes := core.HubHeardEventsForTest(&heard), core.HubHeardChangesForTest(&heard)
-		*events, *changes = *events || *core.HubHeardEventsForTest(&again), *changes || *core.HubHeardChangesForTest(&again)
-		return heard, *events && *changes
-	})
-	if !core.HubInboxRetryForTest(inbox, "events", events) {
+	clock.Advance(time.Second)
+	heard := core.HubInboxTakeForTest(inbox)
+	if !*core.HubHeardEventsForTest(&heard) || !*core.HubHeardChangesForTest(&heard) {
+		t.Fatalf("a second after both reads failed the inbox asks for %+v, want a read of the events and one of the changes", heard)
+	}
+	if !core.HubInboxRetryForTest(inbox, clock, "events", events) {
 		t.Fatal("a read that fails after its retry ran must have another")
 	}
 }

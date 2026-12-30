@@ -25,7 +25,7 @@ type hubInbox struct {
 
 type hubHeard struct {
 	connected, events, changes, freshnessRow bool
-	freshness                                *string
+	errorFreeRow                             *deliveryFreshnessRow
 	projects, issues                         map[string]struct{}
 }
 
@@ -36,7 +36,20 @@ func (b *hubInbox) put(add func(*hubHeard)) {
 	Signal(b.filled)
 }
 
-func (b *hubInbox) retry(source string, add func(*hubHeard)) bool {
+func (b *hubInbox) retry(clock HubClock, source string, add func(*hubHeard)) bool {
+	if !b.firstToRetry(source) {
+		return false
+	}
+	clock.At(clock.Now().Add(hubReadRetry), func() {
+		b.put(func(heard *hubHeard) {
+			delete(b.retrying, source)
+			add(heard)
+		})
+	})
+	return true
+}
+
+func (b *hubInbox) firstToRetry(source string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, waits := b.retrying[source]; waits {
@@ -46,12 +59,6 @@ func (b *hubInbox) retry(source string, add func(*hubHeard)) bool {
 		b.retrying = map[string]struct{}{}
 	}
 	b.retrying[source] = struct{}{}
-	time.AfterFunc(hubReadRetry, func() {
-		b.put(func(heard *hubHeard) {
-			delete(b.retrying, source)
-			add(heard)
-		})
-	})
 	return true
 }
 
@@ -77,7 +84,7 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 	}
 	notices.Handle(events.LogChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
 	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
-	notices.Handle(deliveryFreshnessChannel, func(row string) { tell(func(heard *hubHeard) { heard.freshness = &row }) })
+	notices.Handle(deliveryFreshnessChannel, func(row string) { tell(func(heard *hubHeard) { heard.hearFreshness(row) }) })
 	notices.Handle(legion.StateChannel, func(project string) { tell(func(heard *hubHeard) { named(&heard.projects, project) }) })
 	notices.Handle(workflowstore.RunsChannel, func(issue string) { tell(func(heard *hubHeard) { named(&heard.issues, issue) }) })
 	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
@@ -95,8 +102,8 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 	if heard.connected {
 		h.dirtyLegionViews(g)
 	}
-	if heard.freshness != nil {
-		h.applyFreshness(g, *heard.freshness)
+	if heard.errorFreeRow != nil {
+		h.applyFreshness(g, *heard.errorFreeRow)
 	}
 	if heard.freshnessRow || heard.connected {
 		h.readFreshness(g)
@@ -113,7 +120,7 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 }
 
 func (h *DeliveryHub) retryRead(g *hubGeneration, failed string, err error, again func(*hubHeard)) {
-	if g.ctx.Err() == nil && g.inbox.retry(failed, again) {
+	if g.ctx.Err() == nil && g.inbox.retry(h.Clock, failed, again) {
 		slog.Warn(failed, "error", err)
 	}
 }

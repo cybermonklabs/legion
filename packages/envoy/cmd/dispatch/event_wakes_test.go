@@ -12,13 +12,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -226,8 +229,13 @@ func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 
 // TestEachWriteReachesTheOtherProcessWithinASecond makes each write on one process and reads its
 // events on the other's live feed, and when the outbox published them, each within a second of the
-// start of the write's transaction. The search items' worker takes what the write queued within two
-// seconds, since it rests for one after a pass.
+// commit of its write. The search items' worker takes what the write queued within two seconds, since
+// it rests for one after a pass.
+//
+// The test sees no commit itself, so it looks at the log all through the write (committing) and
+// times each event from the last look that did not see it. A look takes both of its clocks before its
+// snapshot: this process's before it is sent, and the database's now(), at which its transaction
+// began. So no event is timed from a moment after its commit, which would hide a slow wake.
 func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1, testnats.Start)
@@ -236,10 +244,9 @@ func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
 	waitForEveryEventPublished(t, rig.database)
 	for _, write := range rig.writes(t) {
-		before := rig.count(t, `select coalesce(max(id), 0) from events`)
-		rig.make(t, write)
+		written := rig.committing(t, func() { rig.make(t, write) })
 		if !write.eventless {
-			rig.requireActedWithinASecond(t, live, before, write.name)
+			rig.requireActedWithinASecond(t, live, written, write.name)
 		}
 		queued := time.Now()
 		testwait.Until(t, "the search items' worker to take what "+write.name+" queued", func() (int64, bool) {
@@ -255,7 +262,7 @@ func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 // TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond runs one process with the api and rooms
 // roles beside one with worker, and comments in the first. The first process's own live feed shows
 // each comment's event, and the second process publishes it and stores the comment's search item,
-// each within a second of the start of the write. The comments are four seconds apart, so the search
+// each within a second of the comment's commit. The comments are four seconds apart, so the search
 // items' worker, which rests for a second after a pass, is at rest when one commits.
 func TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond(t *testing.T) {
 	t.Parallel()
@@ -268,23 +275,25 @@ func TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond(t *testing.T) {
 	defer next.Stop()
 	for _, body := range []string{"The ibex", "The okapi", "The quokka"} {
 		<-next.C
-		before := rig.count(t, `select coalesce(max(id), 0) from events`)
-		began := time.Now()
-		rig.a.call(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", fmt.Sprintf(`{"body":%q}`, body), http.StatusCreated)
+		written := rig.committing(t, func() {
+			rig.a.call(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", fmt.Sprintf(`{"body":%q}`, body), http.StatusCreated)
+		})
+		if len(written) == 0 {
+			t.Fatalf("the comment %q put no event in the log", body)
+		}
 		testwait.Until(t, "the worker process to store the search item of the comment "+body, func() (int64, bool) {
 			stored := rig.count(t, `select count(*) from search_items where kind = 'comment' and strpos(text, $1) > 0`, body)
 			return stored, stored == 1
 		})
-		if took := time.Since(began); took > wakesWithin {
+		if took := time.Since(written[0].uncommitted.here); took > wakesWithin {
 			t.Errorf("the search item of the comment %q was stored after %v, want at most %v", body, took, wakesWithin)
 		}
-		rig.requireActedWithinASecond(t, live, before, "the comment "+body)
+		rig.requireActedWithinASecond(t, live, written, "the comment "+body)
 	}
 }
 
-func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, before int64, write string) {
+func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, written []wakesEvent, write string) {
 	t.Helper()
-	written := r.eventsAbove(t, before)
 	if len(written) == 0 {
 		t.Errorf("%s put no event in the log", write)
 	}
@@ -292,11 +301,11 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, bef
 		frame := live.await(t, fmt.Sprintf("event %d (%s) of %s on the feed", event.id, event.kind, write), func(frame liveFrame) bool {
 			return frame.event.ID == event.id
 		})
-		if took := frame.at.Sub(event.at); took > wakesWithin {
-			t.Errorf("event %d (%s) of %s reached the feed after %v, want at most %v", event.id, event.kind, write, took, wakesWithin)
+		if took := frame.at.Sub(event.uncommitted.here); took > wakesWithin {
+			t.Errorf("event %d (%s) of %s reached the feed %v after its commit, want at most %v", event.id, event.kind, write, took, wakesWithin)
 		}
-		if took := r.published(t, event.id).Sub(event.at); took > wakesWithin {
-			t.Errorf("event %d (%s) of %s was published after %v, want at most %v", event.id, event.kind, write, took, wakesWithin)
+		if took := r.published(t, event.id).Sub(event.uncommitted.database); took > wakesWithin {
+			t.Errorf("event %d (%s) of %s was published %v after its commit, want at most %v", event.id, event.kind, write, took, wakesWithin)
 		}
 	}
 }
@@ -384,7 +393,8 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 
 // TestARolledBackWriteGivesNoReaderWork has Postgres refuse each write's commit, and then commits a
 // comment on another issue. The other process's feed and views, the notification stream and the
-// Legion facts show nothing but that comment.
+// Legion facts show nothing but that comment. Each process also publishes its GitHub rate report at
+// every full minute, whatever is written, so the stream may show that too.
 func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1, testnats.Start)
@@ -421,6 +431,7 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("refuse every commit but the marker's: %v", err)
 	}
+	rateReport := contracts.GithubRateSubject(contracts.GithubRateScopeNone, githubrateevents.ProgramDispatch, "")
 	const refusals = `select case when is_called then last_value else 0 end from refused_commits`
 	facts := rig.factsSettled(t)
 	for n, write := range writes {
@@ -447,6 +458,10 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the marker after %s from the notification stream: %v", write.name, err)
 			}
+			if message.Subject == rateReport {
+				t.Logf("passed over the GitHub rate report that came after %s", write.name)
+				continue
+			}
 			if !strings.Contains(string(message.Data), rig.marker) {
 				t.Errorf("%s was rolled back, and the outbox published on %s: %s", write.name, message.Subject, message.Data)
 				continue
@@ -461,25 +476,83 @@ func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	}
 }
 
+type wakesMoment struct{ here, database time.Time }
+
 type wakesEvent struct {
-	id   int64
-	kind string
-	at   time.Time
+	id          int64
+	kind        string
+	uncommitted wakesMoment
 }
 
-func (r *wakesRig) eventsAbove(t *testing.T, id int64) []wakesEvent {
+func (r *wakesRig) committing(t *testing.T, write func()) []wakesEvent {
 	t.Helper()
-	rows, err := r.database.Pool.Query(t.Context(), `select id, type, created_at from events where id > $1 order by id`, id)
+	ctx := testwait.Context(t)
+	conn, err := pgx.Connect(ctx, r.databaseURL(t))
 	if err != nil {
-		t.Fatalf("read the events above %d: %v", id, err)
+		t.Fatalf("connect to watch the event log: %v", err)
 	}
-	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (event wakesEvent, err error) {
-		return event, row.Scan(&event.id, &event.kind, &event.at)
-	})
-	if err != nil {
-		t.Fatalf("read the events above %d: %v", id, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+	watch := &commitWatch{conn: conn, seen: map[int64]struct{}{}}
+	if watch.above, err = watch.start(ctx); err != nil {
+		t.Fatalf("read where the event log stands: %v", err)
 	}
-	return written
+	ended, watched := make(chan struct{}), make(chan error, 1)
+	go func() { watched <- watch.until(ctx, ended) }()
+	end := sync.OnceValue(func() error { close(ended); return <-watched })
+	defer func() { _ = end() }()
+	write()
+	if err := end(); err != nil {
+		t.Fatalf("watch the event log: %v", err)
+	}
+	return watch.committed
+}
+
+type commitWatch struct {
+	conn      *pgx.Conn
+	above     int64
+	last      wakesMoment
+	seen      map[int64]struct{}
+	committed []wakesEvent
+}
+
+const commitLookEvery = 2 * time.Millisecond
+
+func (w *commitWatch) start(ctx context.Context) (newest int64, err error) {
+	w.last.here = time.Now()
+	return newest, w.conn.QueryRow(ctx, `select now(), coalesce(max(id), 0) from events`).Scan(&w.last.database, &newest)
+}
+
+func (w *commitWatch) until(ctx context.Context, ended <-chan struct{}) error {
+	for over := false; !over; {
+		select {
+		case <-ended:
+			over = true
+		case <-time.After(commitLookEvery):
+		}
+		if err := w.look(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *commitWatch) look(ctx context.Context) error {
+	at := wakesMoment{here: time.Now()}
+	var ids []int64
+	var kinds []string
+	if err := w.conn.QueryRow(ctx, `
+		select now(), coalesce(array_agg(id order by id), '{}'), coalesce(array_agg(type order by id), '{}') from events where id > $1
+	`, w.above).Scan(&at.database, &ids, &kinds); err != nil {
+		return err
+	}
+	for n, id := range ids {
+		if _, seen := w.seen[id]; !seen {
+			w.seen[id] = struct{}{}
+			w.committed = append(w.committed, wakesEvent{id: id, kind: kinds[n], uncommitted: w.last})
+		}
+	}
+	w.last = at
+	return nil
 }
 
 func (r *wakesRig) published(t *testing.T, id int64) time.Time {

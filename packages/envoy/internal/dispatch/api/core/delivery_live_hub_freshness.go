@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type deliveryFreshnessRow struct {
@@ -17,25 +16,26 @@ type deliveryFreshnessRow struct {
 	LastError       *string    `json:"last_error"`
 }
 
-const deliveryFreshnessErrorLength = 1000
-
-func freshnessError(lastError *string) *string {
-	if lastError == nil {
-		return nil
-	}
-	cut := text.HeadRunes(*lastError, deliveryFreshnessErrorLength)
-	if cut == *lastError {
-		return lastError
-	}
-	return &cut
-}
-
-func (h *DeliveryHub) applyFreshness(g *hubGeneration, payload string) {
+func (heard *hubHeard) hearFreshness(payload string) {
 	var row deliveryFreshnessRow
 	if err := json.Unmarshal([]byte(payload), &row); err != nil {
 		slog.Warn("dispatch: delivery live hub could not read a freshness notification", "error", err)
 		return
 	}
+	if row.LastError != nil {
+		heard.errorFreeRow, heard.freshnessRow = nil, true
+		return
+	}
+	heard.errorFreeRow, heard.freshnessRow = &row, false
+}
+
+func (b *hubInbox) holdsErrorFreeRow() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.heard.errorFreeRow != nil
+}
+
+func (h *DeliveryHub) applyFreshness(g *hubGeneration, row deliveryFreshnessRow) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -51,12 +51,12 @@ func (h *DeliveryHub) readFreshness(g *hubGeneration) {
 		h.retryRead(g, "dispatch: delivery live hub could not read the freshness row; retrying", err, func(heard *hubHeard) { heard.freshnessRow = true })
 		return
 	}
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.hearFreshnessLocked(g, deliveryFreshnessRow{
-		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: freshnessError(settings.LastError),
-	}, now)
+	if g.inbox.holdsErrorFreeRow() {
+		return
+	}
+	h.applyFreshness(g, deliveryFreshnessRow{
+		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
+	})
 }
 
 func (h *DeliveryHub) hearFreshnessLocked(g *hubGeneration, row deliveryFreshnessRow, now time.Time) {
