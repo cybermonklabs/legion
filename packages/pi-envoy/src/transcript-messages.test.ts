@@ -595,12 +595,13 @@ test("while a branch grows at its tip, each read of its kept projection hands th
   expect(reads.get(100)).toBe(readsOfTheFirst);
 });
 
-test("entries a branch gains that hold a runtime note placed by the whole branch make its projection again, and that projection is not kept", () => {
+test("a branch that holds a runtime note placed by the whole branch is projected again on each read, into the array handed out before while that array stays its start", () => {
+  const reads = new Map<number, number>();
   const projection = keptBranchProjection(() => undefined);
-  const branch = [reply(100), reply(101)];
+  const branch = [reply(100, reads), reply(101, reads)];
   const first = projection.messages(branch, 0, noOrigin);
 
-  const late = reply(103);
+  const late = reply(103, reads);
   const note = {
     customType: RUNTIME_CONTEXT_ENTRY,
     data: { after: journalMessageFingerprint(late), kind: "prewalk-plan", text: "The plan." },
@@ -608,14 +609,105 @@ test("entries a branch gains that hold a runtime note placed by the whole branch
     timestamp: new Date(1_000).toISOString(),
     type: "custom",
   };
-  const noted = [...branch, note, reply(102)];
+  const noted = [...branch, note, reply(102, reads)];
   const second = projection.messages(noted, 0, noOrigin);
-  expect(second).not.toBe(first);
+  expect(second).toBe(first);
   expect(shown(second)).toEqual([100, 101, "omp:n1", 102]);
 
-  const third = projection.messages([...noted, late], 0, noOrigin);
+  const placed = [...noted, late];
+  const third = projection.messages(placed, 0, noOrigin);
   expect(third).not.toBe(second);
+  expect(shown(second)).toEqual([100, 101, "omp:n1", 102]);
   expect(shown(third)).toEqual([100, 101, 102, 103, "omp:n1"]);
+
+  const readsBefore = reads.get(100) ?? 0;
+  const fourth = projection.messages([...placed, reply(104, reads)], 0, noOrigin);
+  expect(fourth).toBe(third);
+  expect(shown(fourth)).toEqual([100, 101, 102, 103, "omp:n1", 104]);
+  expect(reads.get(100)).toBeGreaterThan(readsBefore);
+});
+
+function pictureEntry(index: number): Record<string, unknown> {
+  const bytes = Buffer.alloc(48);
+  bytes.writeUInt32LE(index);
+  return {
+    id: `p${index}`,
+    message: {
+      content: [{ text: "Generated a picture", type: "text" }],
+      details: { images: [{ data: bytes.toString("base64"), mimeType: "image/png" }] },
+      isError: false,
+      role: "toolResult",
+      timestamp: index,
+      toolCallId: `picture-${index}`,
+      toolName: "generate_image",
+    },
+    type: "message",
+  };
+}
+
+test("T9 a live commit while the branch holds a note placed by the whole branch reads only the projected messages added since the last one", () => {
+  let reads = 0;
+  const counted = new WeakMap<readonly unknown[], readonly unknown[]>();
+  const countReads = (messages: readonly unknown[]) => {
+    let proxy = counted.get(messages);
+    if (proxy === undefined) {
+      proxy = new Proxy(messages, {
+        get(target, property, receiver) {
+          if (typeof property === "string" && /^\d+$/u.test(property)) reads += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      counted.set(messages, proxy);
+    }
+    return proxy;
+  };
+  const note = {
+    customType: RUNTIME_CONTEXT_ENTRY,
+    data: { after: "a message that no branch holds", kind: "prewalk-plan", text: "The plan." },
+    id: "n1",
+    timestamp: new Date(1_000).toISOString(),
+    type: "custom",
+  };
+  const pictures = Array.from({ length: 150 }, (_, index) => pictureEntry(index + 1));
+  const branch: unknown[] = [...pictures.slice(0, 10), note, ...pictures.slice(10)];
+  const projection = keptBranchProjection(() => undefined);
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  publisher.attachHistory("s1", {
+    read: () => ({
+      messages: countReads(projection.messages([...branch], 0, noOrigin)),
+      withMessageBodies: (use) => use(async (message) => message),
+    }),
+  });
+  publisher.noteViewer();
+  publisher.restore(projection.messages([...branch], 0, noOrigin));
+  const perCommit: number[] = [];
+  for (let index = 151; index <= 160; index += 1) {
+    const entry = pictureEntry(index);
+    branch.push(entry);
+    reads = 0;
+    publisher.record(
+      "agentstream.s1.frames",
+      transcriptMessage(entry),
+      false,
+      undefined,
+      "journal"
+    );
+    perCommit.push(reads);
+  }
+  let held = publisher.retainedBytes;
+  for (const { charge } of publisher.retainedRows()) held -= charge;
+  expect({ held, perCommit }).toEqual({ held: 0, perCommit: Array.from({ length: 10 }, () => 2) });
+  const listed = publisher
+    .replay("s1")
+    .frames.find(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "picture-160"
+    );
+  expect(listed?.kind === "tool-result" && listed.result.images).toHaveLength(1);
 });
 
 test("a projection made again is handed to its reader a message at a time, and kept only once read to its end", () => {

@@ -914,12 +914,24 @@ export interface KeptBranchProjection {
   ) => readonly unknown[];
 }
 
+function grownFrom(handed: unknown[], projected: readonly unknown[]): unknown[] | undefined {
+  if (projected.length < handed.length) return undefined;
+  for (let index = 0; index < handed.length; index += 1) {
+    if (projected[index] !== handed[index]) return undefined;
+  }
+  for (let index = handed.length; index < projected.length; index += 1) {
+    handed.push(projected[index]);
+  }
+  return handed;
+}
+
 export function keptBranchProjection(
   noteDispatchFirst: (hasDispatchFirst: boolean) => void
 ): KeptBranchProjection {
   let kept:
     | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
     | undefined;
+  let handed: unknown[] | undefined;
   function* projectAgain(
     branch: readonly unknown[],
     start: number,
@@ -931,10 +943,12 @@ export function keptBranchProjection(
       const step = stream.next();
       if (step.done === true) {
         noteDispatchFirst(step.value.hasDispatchFirst);
+        const projected = (handed && grownFrom(handed, messages)) ?? messages;
+        handed = projected;
         if (!step.value.placedByWholeBranch) {
-          kept = { length: branch.length, messages, start, tip: branch.at(-1) };
+          kept = { length: branch.length, messages: projected, start, tip: branch.at(-1) };
         }
-        return messages;
+        return projected;
       }
       messages.push(step.value);
       yield step.value;
