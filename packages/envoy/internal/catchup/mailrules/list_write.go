@@ -1,6 +1,8 @@
 package mailrules
 
 // ListEntry supplies an entry's identity and ordering numbers.
+// FirstNumber and FirstWrite identify a list or handover repeated for its age.
+// A handover that goes back into the log can carry FirstNumber beside its own first writing.
 type ListEntry struct {
 	LogID         string
 	Number        uint64
@@ -44,6 +46,7 @@ type NewListWriteFacts struct {
 }
 
 // BeginListWrite preserves every judged base and never reuses an aged-out entry's count.
+// Only a renewal of the same kind of list or handover keeps its first writing.
 func BeginListWrite(f NewListWriteFacts) ListWrite {
 	count := max(f.Finished.Count, f.LastCount)
 	entry := ListEntry{LogID: f.LogID, WriteID: f.WriteID, Kind: f.Kind}
@@ -61,13 +64,10 @@ func BeginListWrite(f NewListWriteFacts) ListWrite {
 		entry.OfList = listName(f.Finished)
 		entry.OwnEnd = f.Finished.Kind == "session_end" || f.Finished.OwnEnd
 	}
-	if f.Renewal && f.Finished.LogID == f.LogID {
+	if f.Renewal && f.Finished.LogID == f.LogID && f.Finished.Kind == f.Kind && (f.Kind == "list" || f.Kind == "handover") {
 		entry.FirstWrite = firstWrite(f.Finished)
 		entry.OfWrite = f.Finished.OfWrite
-		entry.FirstNumber = f.Finished.FirstNumber
-		if entry.FirstNumber == 0 {
-			entry.FirstNumber = f.Finished.Number
-		}
+		entry.FirstNumber = firstNumber(f.Finished)
 		entry.OfList, entry.TopicsMissing, entry.OwnEnd, entry.BeforeMove = f.Finished.OfList, f.Finished.TopicsMissing, f.Finished.OwnEnd, f.Finished.BeforeMove
 	}
 	write := ListWrite{Entry: entry, After: entry.Before, LogID: f.LogID}
@@ -154,16 +154,22 @@ func listName(entry ListEntry) uint64 {
 	if entry.Kind == "handover" && entry.OfList != 0 {
 		return entry.OfList
 	}
+	return firstNumber(entry)
+}
+
+func firstNumber(entry ListEntry) uint64 {
 	if entry.FirstNumber != 0 {
 		return entry.FirstNumber
 	}
 	return entry.Number
 }
 
-// ListPredecessorLost detects a missing entry without substituting the landing predecessor.
-func ListPredecessorLost(rowLogID, rowID string, next ListEntry) bool {
+// ListPredecessorLost compares a writing's predecessor with fan-out's durable row.
+// Without a row, began decides whether the slice had passed the entry at next.Before.
+// A began that is absent, unread or of another log counts as passed.
+func ListPredecessorLost(rowLogID, rowID string, began LogPosition, next ListEntry) bool {
 	if rowID == "" {
-		return next.BeforeID != "" || next.FirstNumber != 0
+		return (next.BeforeID != "" || next.FirstNumber != 0) && (began.LogID != next.LogID || next.Before >= began.LogSeq)
 	}
 	return rowLogID == next.LogID && rowID != next.WriteID && rowID != next.BeforeID
 }

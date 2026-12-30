@@ -5,7 +5,7 @@ _SEARCH_PARTS = {
     "mailrules_log_losses_test": "^TestTheNewerListWinsAfterEachLoss$$/^two_losses_in_the_log$$",
     "mailrules_loss_in_each_store_test": "^TestTheNewerListWinsAfterEachLoss$$/^one_loss_in_each_store$$",
     "mailrules_new_log_test": "^TestTheNewerListWinsAfterEachLoss$$/^a_new_log_identity$$",
-    "mailrules_service_list_test": "^TestListShortRuleModelV2$$/^service_list$$",
+    "mailrules_service_list_test": "^TestListShortRuleModel$$/^service_list$$",
 }
 
 go_library(
@@ -50,9 +50,13 @@ go_test(
         "list_base_normalize_test.go",
         "list_base_test.go",
         "list_base_write_test.go",
+        "list_handover_write_test.go",
         "list_identity_test.go",
+        "list_last_write_test.go",
+        "list_limits_test.go",
         "list_loss_test.go",
         "list_number_test.go",
+        "list_program_write_test.go",
         "list_rights_test.go",
         "list_short_action_test.go",
         "list_short_adapter_test.go",
@@ -72,12 +76,16 @@ go_test(
         "receipt_test.go",
         "reconcile_model_end_test.go",
         "reconcile_model_test.go",
+        "reconcile_repair_test.go",
         "reconcile_test.go",
         "recovery_edges_test.go",
         "refusal_finish_test.go",
         "refusal_test.go",
         "replay_page_test.go",
+        "report_list_test.go",
         "report_test.go",
+        "topics_bounds_test.go",
+        "topics_bus_test.go",
         "topics_test.go",
         "whole_wanted_test.go",
     ],
@@ -88,6 +96,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":mailrules"],
     env_inherit = ["ENVOY_LIST_RULE_MODEL"],
+    deps = ["//packages/envoy/internal/bus"],
 )
 
 # keep

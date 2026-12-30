@@ -4,8 +4,8 @@
 # must fail: TestTheCopyOfAListIsNeverBehindTheLog/same_count_another_identity
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -31,3 +31,3 @@
+@@ -36,3 +36,3 @@
  		found := *f.Landing
--		if found.Count > entry.Count {
+-		if found.Count > entry.Count || found.Count == entry.Count && entry.WriteID != f.Finished.WriteID && found.WriteID != entry.WriteID {
 +		if found.Count >= entry.Count {
  			entry = found

@@ -4,6 +4,7 @@ import "testing"
 
 func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 	finished := ListEntry{LogID: "l", Number: 9, WriteID: "finished", Count: 2, Kind: "handover"}
+	atFirst := &ListBaseRead{LogID: "l", Number: 9, First: 1, Leader: true, AllServers: true}
 	for _, tc := range []struct {
 		name      string
 		landing   ListEntry
@@ -30,7 +31,7 @@ func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 		{"log below the place of fanout", ListEntry{LogID: "l", Number: 2, WriteID: "old", Count: 1}, 11, 2, "old", 9, false, 2, "finished"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, Landing: &tc.landing, Fanout: LogPosition{"l", tc.passed}, Row: LogPosition{"l", tc.rowNumber}, RowID: tc.rowID, LogLast: tc.logLast})
+			got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, AtFirst: atFirst, Landing: &tc.landing, Fanout: LogPosition{"l", tc.passed}, Row: LogPosition{"l", tc.rowNumber}, RowID: tc.rowID, LogLast: tc.logLast})
 			if (got.Take != nil) != tc.take || got.LogBehind != tc.behind || (got.Rewrite != nil) != (!tc.take && tc.behind == 0) {
 				t.Fatalf("got %+v", got)
 			}
@@ -46,7 +47,7 @@ func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 		})
 	}
 	finished.BeforeID = "stale"
-	if got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, LogLast: 9}); got.Rewrite == nil || got.Rewrite.Entry.Before != 0 || got.Rewrite.Entry.BeforeID != "" {
+	if got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, AtFirst: atFirst, LogLast: 9}); got.Rewrite == nil || got.Rewrite.Entry.Before != 0 || got.Rewrite.Entry.BeforeID != "" {
 		t.Fatalf("missing landing retained predecessor: %+v", got)
 	}
 }

@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
 @@ -77,4 +77,4 @@
  func CheckListRequestSize(r ListChange) string {
--	if !r.Whole && (topicBytes(TopicList{Topics: r.Add}) > 64000 || topicBytes(TopicList{Topics: r.Remove}) > 64000 || topicBytes(TopicList{Topics: r.Saved}) > 64000) {
-+	if topicBytes(TopicList{Topics: r.Add}) > 64000 || topicBytes(TopicList{Topics: r.Remove}) > 64000 || topicBytes(TopicList{Topics: r.Saved}) > 64000 {
+-	if !r.Whole && (topicBytes(TopicList{Topics: r.Add}) > topicListMaxBytes || topicBytes(TopicList{Topics: r.Remove}) > topicListMaxBytes || topicBytes(TopicList{Topics: r.Saved}) > topicListMaxBytes) {
++	if topicBytes(TopicList{Topics: r.Add}) > topicListMaxBytes || topicBytes(TopicList{Topics: r.Remove}) > topicListMaxBytes || topicBytes(TopicList{Topics: r.Saved}) > topicListMaxBytes {
  		return "list_too_large"
  	}

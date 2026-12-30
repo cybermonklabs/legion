@@ -3,10 +3,10 @@
 # must fail: TestAHigherBaseReadsTheLastEntryBeforeCountingLoss
 --- a/packages/envoy/internal/catchup/mailrules/list_base.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_base.go
-@@ -45,5 +45,5 @@
+@@ -121,5 +121,5 @@
  	if higher {
 -		if !f.NewestRead {
 +		if false {
  			out.Status = "read_last"
- 			return out
+ 			return out, gap
  		}

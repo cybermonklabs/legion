@@ -3,6 +3,13 @@ package mailrules
 
 import "slices"
 
+// A mailbox holds a copy for mailKeptMS, 72 hours.
+const (
+	openGapsMax    = 32
+	notedRangesMax = 256
+	mailKeptMS     = 259200000
+)
+
 // Gap describes a loss under a caller-supplied fresh 32-digit lowercase hexadecimal ID.
 type Gap struct {
 	ID        string
@@ -84,12 +91,11 @@ func GapAlreadyNoted(f GapCauseFacts) bool {
 	return true
 }
 
-// GapDecision withholds the record write and requests an error log if no loss pair can fit it.
+// GapDecision withholds the record write if no loss pair can make room.
+// GapsFull asks the caller to log an error and to try again later.
 type GapDecision struct {
 	Gaps     []Gap
 	Write    bool
-	Retry    bool
-	LogError bool
 	GapsFull bool
 }
 
@@ -114,7 +120,7 @@ func AddGap(open []Gap, next Gap, joinedID string) GapDecision {
 	out := make([]Gap, len(open)+1)
 	copy(out, open)
 	out[len(open)] = next
-	if len(out) <= 32 {
+	if len(out) <= openGapsMax {
 		return GapDecision{Gaps: out, Write: true}
 	}
 	for newer := len(out) - 1; newer > 0; newer-- {
@@ -130,7 +136,7 @@ func AddGap(open []Gap, next Gap, joinedID string) GapDecision {
 			return GapDecision{Gaps: out, Write: true}
 		}
 	}
-	return GapDecision{Retry: true, LogError: true, GapsFull: true}
+	return GapDecision{GapsFull: true}
 }
 
 func joinLostGaps(older, newer Gap, id string) Gap {
@@ -151,12 +157,22 @@ func CombineGapDiscoveries(discoveries []Gap, id string) Gap {
 	return out
 }
 
-// LostGapStart accepts any preceding chain entry's stored time, including a fan-out gap.
+// LostGapStart uses the stored time of the newest taken entry that a later copy names,
+// including a fan-out gap, not simply the latest copy handed out.
+// If the reader's Behind names no such entry above after, the caller supplies the stored
+// time of after's predecessor when readable, otherwise nil. Nil opens the start at
+// 72 hours before now; the caller performs any reads.
 func LostGapStart(now int64, previousStoredAt *int64) (since int64, openStart bool) {
 	if previousStoredAt != nil {
 		return *previousStoredAt, false
 	}
-	return now - 259200000, true
+	return now - mailKeptMS, true
+}
+
+// FanoutGapStart preserves the supplied gap-entry time and opens the start for every
+// reason except subagent_mail_before_list, including unknown reasons.
+func FanoutGapStart(reason string, entrySince int64) (since int64, openStart bool) {
+	return entrySince, reason != "subagent_mail_before_list"
 }
 
 // ConfirmGaps ends only the saved IDs, without interpreting their Session hints.
@@ -213,7 +229,7 @@ func NoteMailboxLoss(record MailboxNumbers, f MailboxLossFacts) MailboxRecoveryD
 	}
 	decision := AddGap(record.Gaps, discovery, f.JoinedID)
 	if !decision.Write {
-		return MailboxRecoveryDecision{Retry: decision.Retry, LogError: decision.LogError, GapsFull: decision.GapsFull}
+		return MailboxRecoveryDecision{GapsFull: decision.GapsFull}
 	}
 	slices.SortFunc(noted, func(a, b NumberRange) int {
 		if a.From < b.From {
@@ -234,9 +250,9 @@ func NoteMailboxLoss(record MailboxNumbers, f MailboxLossFacts) MailboxRecoveryD
 		}
 	}
 	noted = noted[:n]
-	if n > 256 {
-		noted[n-256].From = noted[0].From
-		noted = slices.Delete(noted, 0, n-256)
+	if n > notedRangesMax {
+		noted[n-notedRangesMax].From = noted[0].From
+		noted = slices.Delete(noted, 0, n-notedRangesMax)
 	}
 	out := record
 	out.Gaps, out.NotedLost = decision.Gaps, noted

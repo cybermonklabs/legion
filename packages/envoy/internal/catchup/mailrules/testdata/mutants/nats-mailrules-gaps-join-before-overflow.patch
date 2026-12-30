@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
 @@ -92,3 +92,3 @@
--	if len(out) <= 32 {
+-	if len(out) <= openGapsMax {
 +	if len(out) <= 1 {
  		return GapDecision{Gaps: out, Write: true}
  	}

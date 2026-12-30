@@ -7,7 +7,7 @@ import (
 
 func TestAnImplausibleListBaseCountsAsNullWithoutHoldingTheLog(t *testing.T) {
 	entry := ListEntry{LogID: "l", Number: 10, WriteID: "saved", Kind: "list"}
-	facts := ListBaseFacts{LogID: "l", Newest: &entry, LogLast: 20, Base: &LogPosition{"l", 1000021}, Start: true}
+	facts := ListBaseFacts{LogID: "l", Finished: &entry, LogLast: 20, Base: &LogPosition{"l", 1000021}, Start: true}
 	got := ClassifyListBase(facts)
 	if got.Status != "changed" || got.Base != nil || !got.NumberTooHigh || !got.Gap || got.Lost || got.WholeWanted != nil {
 		t.Fatalf("implausible number became a lost list or a wait: %+v", got)
@@ -48,11 +48,11 @@ func TestTheListBaseCeilingUsesEveryKnownCurrentLogNumber(t *testing.T) {
 		{"row", func(f *ListBaseFacts) { f.Row = LogPosition{"l", 40} }},
 		{"copy", func(f *ListBaseFacts) { f.CopyNumbers = []LogPosition{{"old", math.MaxUint64}, {"l", 40}} }},
 		{"mark", func(f *ListBaseFacts) { f.WholeWanted = &WholeWanted{Above: LogPosition{"l", 40}} }},
-		{"renewal", func(f *ListBaseFacts) { f.Newest = &ListEntry{LogID: "l", Number: 40, FirstNumber: 10, Kind: "list"} }},
+		{"renewal", func(f *ListBaseFacts) { f.Finished = &ListEntry{LogID: "l", Number: 40, FirstNumber: 10, Kind: "list"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := ListEntry{LogID: "l", Number: 10, Kind: "list"}
-			f := ListBaseFacts{LogID: "l", Newest: &entry, NewestRead: true, Start: true, Base: &LogPosition{"l", 1000040}}
+			f := ListBaseFacts{LogID: "l", Finished: &entry, NewestRead: true, Start: true, Base: &LogPosition{"l", 1000040}}
 			tc.set(&f)
 			got := ClassifyListBase(f)
 			if got.Status != "no_list" || got.NumberTooHigh || !got.Lost || got.Base != f.Base || got.WholeWanted == nil {
@@ -65,7 +65,7 @@ func TestTheListBaseCeilingUsesEveryKnownCurrentLogNumber(t *testing.T) {
 		})
 	}
 	entry := ListEntry{LogID: "l", Number: 10, Kind: "list"}
-	got := ClassifyListBase(ListBaseFacts{LogID: "l", Newest: &entry, NewestRead: true, Start: true, Base: &LogPosition{"l", 1000011}, Fanout: LogPosition{"old", math.MaxUint64}, Row: LogPosition{"old", math.MaxUint64}, CopyNumbers: []LogPosition{{"old", math.MaxUint64}}})
+	got := ClassifyListBase(ListBaseFacts{LogID: "l", Finished: &entry, NewestRead: true, Start: true, Base: &LogPosition{"l", 1000011}, Fanout: LogPosition{"old", math.MaxUint64}, Row: LogPosition{"old", math.MaxUint64}, CopyNumbers: []LogPosition{{"old", math.MaxUint64}}})
 	if !got.NumberTooHigh || got.Base != nil {
 		t.Fatalf("old-log evidence lifted the ceiling: %+v", got)
 	}
@@ -74,7 +74,7 @@ func TestTheListBaseCeilingUsesEveryKnownCurrentLogNumber(t *testing.T) {
 func TestTheListBaseCeilingDoesNotOverflow(t *testing.T) {
 	entry := ListEntry{LogID: "l", Number: 10, Kind: "list"}
 	for _, last := range []uint64{math.MaxUint64 - 1, math.MaxUint64 - 999999, math.MaxUint64 - 1000000} {
-		got := ClassifyListBase(ListBaseFacts{LogID: "l", Newest: &entry, NewestRead: true, LogLast: last, Base: &LogPosition{"l", math.MaxUint64}, Start: true})
+		got := ClassifyListBase(ListBaseFacts{LogID: "l", Finished: &entry, NewestRead: true, LogLast: last, Base: &LogPosition{"l", math.MaxUint64}, Start: true})
 		if got.NumberTooHigh || got.Base == nil || !got.Lost {
 			t.Fatalf("valid high number overflowed at %d: %+v", last, got)
 		}
@@ -95,7 +95,7 @@ func TestAnImplausibleBaseDoesNotRepeatAnOpenGapOrAWholeSignIn(t *testing.T) {
 	entry := ListEntry{LogID: "l", Number: 10, WriteID: "saved", Kind: "list"}
 	for _, whole := range []bool{false, true} {
 		for _, open := range []bool{false, true} {
-			facts := ListBaseFacts{LogID: "l", LogLast: 20, Newest: &entry, Base: &LogPosition{"l", 1000021}, Start: true, Whole: whole, OpenLostGap: open}
+			facts := ListBaseFacts{LogID: "l", LogLast: 20, Finished: &entry, Base: &LogPosition{"l", 1000021}, Start: true, Whole: whole, OpenLostGap: open}
 			got := ClassifyListBase(facts)
 			if got.Status != "changed" || got.Base != nil || !got.NumberTooHigh || got.Gap != (!whole && !open) {
 				t.Fatalf("whole %v open lost %v: %+v", whole, open, got)
@@ -153,7 +153,7 @@ func TestAnImplausibleBaseRaisesAnAlarmWithoutAStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base := &LogPosition{"l", 1000021}
 			t.Run("classification", func(t *testing.T) {
-				got := ClassifyListBase(ListBaseFacts{LogID: "l", LogLast: 20, Newest: &entry, Base: base, Whole: tc.whole, OpenLostGap: tc.open})
+				got := ClassifyListBase(ListBaseFacts{LogID: "l", LogLast: 20, Finished: &entry, Base: base, Whole: tc.whole, OpenLostGap: tc.open})
 				if got.Status != "changed" || !got.NumberTooHigh || got.Gap || got.Base != nil {
 					t.Fatalf("ordinary call hid an implausible base or noted a gap: %+v", got)
 				}
@@ -175,7 +175,7 @@ func TestAnImplausibleStartGapHasAnOpenSeventyTwoHourStart(t *testing.T) {
 		if present {
 			current = &entry
 		}
-		classified := ClassifyListBase(ListBaseFacts{LogID: "l", LogLast: 20, Newest: current, Base: &LogPosition{"l", 1000021}, Start: true, Now: 900000000})
+		classified := ClassifyListBase(ListBaseFacts{LogID: "l", LogLast: 20, Finished: current, Base: &LogPosition{"l", 1000021}, Start: true, Now: 900000000})
 		if !classified.Gap || classified.GapSince != 640800000 || !classified.OpenStart || !classified.NumberTooHigh || classified.BaseLost {
 			t.Fatalf("classification omitted the possible loss start: %+v", classified)
 		}

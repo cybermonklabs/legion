@@ -32,7 +32,7 @@ func TestEachLossIsToldOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			open := []Gap{old}
 			got := AddGap(open, tc.add, gapThree)
-			if !got.Write || got.Retry || got.LogError || !reflect.DeepEqual(got.Gaps, []Gap{old, tc.add}) || open[0] != old {
+			if !got.Write || got.GapsFull || !reflect.DeepEqual(got.Gaps, []Gap{old, tc.add}) || open[0] != old {
 				t.Fatalf("distinct loss or input changed: %+v", got)
 			}
 			if left := ConfirmGaps(got.Gaps, gapReceipts(old)); !reflect.DeepEqual(left, []Gap{tc.add}) {
@@ -89,7 +89,7 @@ func TestTheThirtyThirdGapJoinsOnlyTheNewestLossesOfOneMailbox(t *testing.T) {
 	for i := range open {
 		open[i].Kind = "went_to"
 	}
-	if got := AddGap(open, Gap{ID: gapFour, Kind: "lost", Session: "a", MailboxID: "m", Since: 1}, gapOne); got.Write || !got.Retry || !got.LogError || !got.GapsFull || got.Gaps != nil {
+	if got := AddGap(open, Gap{ID: gapFour, Kind: "lost", Session: "a", MailboxID: "m", Since: 1}, gapOne); got.Write || !got.GapsFull || got.Gaps != nil {
 		t.Fatalf("loss was swallowed or a move gap was joined: %+v", got)
 	}
 }
@@ -104,11 +104,34 @@ func TestAJoinedGapStaysAtTheLaterMembersPlace(t *testing.T) {
 	before := append([]Gap(nil), open...)
 	got := AddGap(open, next, "ffffffffffffffffffffffffffffffff")
 	joined := Gap{ID: "ffffffffffffffffffffffffffffffff", Kind: "lost", Session: "a", MailboxID: "m", LastLost: 7, Since: 20}
-	if !got.Write || got.Retry || got.LogError || len(got.Gaps) != 32 || got.Gaps[29] != joined || got.Gaps[30] != open[31] || got.Gaps[31] != next {
+	if !got.Write || got.GapsFull || len(got.Gaps) != 32 || got.Gaps[29] != joined || got.Gaps[30] != open[31] || got.Gaps[31] != next {
 		t.Fatalf("joined loss moved behind later noted gaps or reused an id: %+v", got)
 	}
 	if !reflect.DeepEqual(open, before) || len(ConfirmGaps(got.Gaps, gapReceipts(open[20], open[30]))) != 32 {
 		t.Fatal("joining changed the input or an old receipt ended the joined gap")
+	}
+	rest := fullGapRecord()
+	older := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 4, Since: 20}
+	next = Gap{ID: gapThree, Kind: "lost", Session: "a", MailboxID: "other", LastLost: 9, Since: 10}
+	for _, tc := range []struct {
+		name  string
+		later Gap
+		want  GapDecision
+	}{
+		{"new loss of another mailbox", Gap{ID: gapTwo, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 7, Since: 50}, GapDecision{Gaps: slices.Concat(rest[:10], rest[11:20], []Gap{joined}, rest[21:], []Gap{next}), Write: true}},
+		{"new loss without an older pair", Gap{ID: gapTwo, Kind: "lost", Session: "b", MailboxID: "m", LastLost: 7, Since: 50}, GapDecision{GapsFull: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := fullGapRecord()
+			open[10], open[20] = older, tc.later
+			before := slices.Clone(open)
+			if got := AddGap(open, next, joined.ID); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+			if !reflect.DeepEqual(open, before) {
+				t.Fatal("overflow changed the input")
+			}
+		})
 	}
 }
 
@@ -320,6 +343,31 @@ func TestAFanoutGapIsTheCopyBeforeALoss(t *testing.T) {
 	}
 }
 
+func TestOnlySubagentMailBeforeListGivesAFanoutGapASureStart(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		open   bool
+	}{
+		{"stood_still", true},
+		{"log_lost", true},
+		{"bucket_lost", true},
+		{"list_missing", true},
+		{"before_first_copy", true},
+		{"list_chain_broken", true},
+		{"chain_not_readable", true},
+		{"row_lost", true},
+		{"subagent_mail_before_list", false},
+		{"reason_of_a_later_release", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			since, open := FanoutGapStart(tc.reason, 1234)
+			if since != 1234 || open != tc.open {
+				t.Fatalf("got %d, %v; want 1234, %v", since, open, tc.open)
+			}
+		})
+	}
+}
+
 func TestALowerLossIsNotCoveredByAHigherNotedNumber(t *testing.T) {
 	for _, first := range []struct {
 		name           string
@@ -380,7 +428,7 @@ func TestNotedLossRangesNeedEveryNumberAndJoinOnlyAtTheirBound(t *testing.T) {
 		full[i] = Gap{ID: gapOne, Kind: "went_to"}
 	}
 	refused := NoteMailboxLoss(MailboxNumbers{MailboxID: "m", Gaps: full}, MailboxLossFacts{ID: gapTwo, Losses: []MailboxLoss{{Gap: Gap{Kind: "lost", MailboxID: "m"}, LostThrough: 1}}})
-	if refused.Write || !refused.Retry || refused.Record.NotedLost != nil {
+	if refused.Write || !refused.GapsFull || refused.Record.NotedLost != nil {
 		t.Fatalf("ranges were noted without their gap: %+v", refused)
 	}
 }
@@ -389,7 +437,7 @@ func TestRecoveredBasesUseTheTailTimeOrAnOpenStart(t *testing.T) {
 	entry := ListEntry{LogID: "now", Number: 8, WriteID: "new", Kind: "list"}
 	for _, old := range []string{"previous", "older"} {
 		for _, first := range []uint64{1, 4} {
-			got := ClassifyListBase(ListBaseFacts{LogID: "now", PreviousLogID: "previous", LogLossAt: 123, Now: 900000000, Base: &LogPosition{old, 3}, BaseWrite: "lost", Newest: &entry, AtBase: &ListBaseRead{LogID: "now", Number: 3, First: first, Leader: true, AllServers: true}})
+			got := ClassifyListBase(ListBaseFacts{LogID: "now", PreviousLogID: "previous", LogLossAt: 123, Now: 900000000, Base: &LogPosition{old, 3}, BaseWrite: "lost", Finished: &entry, AtBase: &ListBaseRead{LogID: "now", Number: 3, First: first, Leader: true, AllServers: true}})
 			lost := first == 1
 			wantSince := int64(123)
 			if old == "older" {
@@ -420,11 +468,14 @@ func TestChangedAndStoredBringTheRecomputedGapButTerminalAnswersDoNot(t *testing
 	facts.BaseLost = false
 	finished := ListEntry{Kind: "list", WriteID: "old", Count: 1}
 	next := ListEntry{Kind: "list", WriteID: "new", Count: 2}
-	since := WholeWantedGapSince(facts.WholeWanted, finished, next, true)
-	if since == nil || *since != 77 {
-		t.Fatalf("finishing a marked list did not owe its gap: %v", since)
+	mark, since := WholeWantedAfterList(facts.WholeWanted, finished, next, true)
+	if mark != nil || since == nil || *since != 77 {
+		t.Fatalf("finishing a marked list did not owe its gap: %+v, %v", mark, since)
 	}
-	if WholeWantedGapSince(facts.WholeWanted, finished, next, false) != nil || WholeWantedGapSince(nil, finished, next, true) != nil || WholeWantedGapSince(facts.WholeWanted, finished, finished, true) != nil {
+	_, service := WholeWantedAfterList(facts.WholeWanted, finished, next, false)
+	_, absent := WholeWantedAfterList(nil, finished, next, true)
+	_, unfinished := WholeWantedAfterList(facts.WholeWanted, finished, finished, true)
+	if service != nil || absent != nil || unfinished != nil {
 		t.Fatal("a service write, absent mark or unfinished program list invented a finishing gap")
 	}
 	held := gap
@@ -455,7 +506,7 @@ func TestWholeListKeepsTheFinishedConditionWhenTheLogIsOlder(t *testing.T) {
 	copy := ListEntry{LogID: "l", Number: 2, WriteID: "copy", Count: 2, Kind: "list"}
 	last := ListEntry{LogID: "l", Number: 1, WriteID: "old", Count: 1, Kind: "list"}
 	base := LogPosition{"l", 3}
-	lost := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Newest: &copy, Last: &last, NewestRead: true, Now: 100})
+	lost := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &copy, Newest: &last, NewestRead: true, Now: 100})
 	if lost.Status != "no_list" || !lost.BaseLost {
 		t.Fatalf("the lost base did not ask for the whole list: %+v", lost)
 	}
@@ -472,7 +523,7 @@ func TestWholeListKeepsTheFinishedConditionWhenTheLogIsOlder(t *testing.T) {
 	}
 	back := repair.Rewrite.Entry
 	back.Number = 4
-	answer := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Newest: &back, AtBase: &ListBaseRead{LogID: "l", Number: 3, Leader: true, AllServers: true}})
+	answer := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &back, AtBase: &ListBaseRead{LogID: "l", Number: 3, Leader: true, AllServers: true}})
 	if answer.Status != "changed" || !answer.BaseLost || !answer.Gap {
 		t.Fatalf("the rewritten copy hid the lost base: %+v", answer)
 	}
@@ -481,7 +532,7 @@ func TestWholeListKeepsTheFinishedConditionWhenTheLogIsOlder(t *testing.T) {
 func TestAHandoverAtBaseComparesOfWriteNotOnlyItsNumber(t *testing.T) {
 	current := ListEntry{LogID: "l", Number: 9, WriteID: "now", Kind: "list"}
 	handover := ListEntry{LogID: "l", Number: 3, WriteID: "handover", OfWrite: "other", OfList: 3, Kind: "handover"}
-	facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 3}, BaseWrite: "lost", Newest: &current, AtBase: &ListBaseRead{LogID: "l", Number: 3, Leader: true, SessionMatches: true, Entry: &handover}}
+	facts := ListBaseFacts{LogID: "l", Base: &LogPosition{"l", 3}, BaseWrite: "lost", Finished: &current, AtBase: &ListBaseRead{LogID: "l", Number: 3, Leader: true, SessionMatches: true, Entry: &handover}}
 	if got := ClassifyListBase(facts); got.Status != "changed" || !got.BaseLost || !got.Gap {
 		t.Fatalf("the handover's number authenticated another list: %+v", got)
 	}
@@ -563,7 +614,7 @@ func TestAFullRecordLetsMailMakeRoomBeforeItsListCanStand(t *testing.T) {
 		t.Fatalf("a full-gap page without a retry time was accepted: %+v, %v", page, err)
 	}
 	failed := AddListBaseGap(gaps, Gap{ID: gapOne, Kind: "lost", MailboxID: "m"}, gapTwo)
-	if !failed.GapsFull || !failed.Retry || !failed.LogError || failed.Write {
+	if !failed.GapsFull || failed.Write {
 		t.Fatalf("list gap did not report its distinct no-room cause: %+v", failed)
 	}
 	recovery := RecoverMailbox(MailboxNumbers{MailboxID: "old", Gaps: gaps}, MailboxRecoveryFacts{MailboxID: "new", Gap: Gap{ID: gapOne, Kind: "lost", MailboxID: "new"}})
@@ -579,7 +630,7 @@ func TestRestoredListProofPrecedesEvery(t *testing.T) {
 		t.Fatalf("restore did not retain its every mark: %+v", restore)
 	}
 	for _, proof := range []string{"through", "write", "none", "null"} {
-		facts := ListBaseFacts{LogID: "now", PreviousLogID: "before", Base: &LogPosition{"before", 8}, BaseWrite: "kept", Newest: &entry, WholeWanted: restore.WholeWanted}
+		facts := ListBaseFacts{LogID: "now", PreviousLogID: "before", Base: &LogPosition{"before", 8}, BaseWrite: "kept", Finished: &entry, WholeWanted: restore.WholeWanted}
 		switch proof {
 		case "through":
 			facts.Through = 8
@@ -613,7 +664,7 @@ func TestAnEqualDifferentWriteNotesItsGapWithoutReadingTheLog(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			base := LogPosition{"l", 8}
-			got := ClassifyListBase(ListBaseFacts{LogID: "l", LogLast: 95, Newest: &entry, Base: &base, BaseWrite: "old", AtBase: test.read, Now: 900000000})
+			got := ClassifyListBase(ListBaseFacts{LogID: "l", LogLast: 95, Finished: &entry, Base: &base, BaseWrite: "old", AtBase: test.read, Now: 900000000})
 			if got.Status != "changed" || !got.Gap || !got.BaseLost || !got.OpenStart || got.GapSince != 900000000-259200000 {
 				t.Fatalf("the equal replacement did not note its gap: %+v", got)
 			}

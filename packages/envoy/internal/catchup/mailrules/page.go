@@ -5,6 +5,11 @@ import (
 	"slices"
 )
 
+const (
+	answerMaxBytes    = 1 << 20
+	replacedPlacesMax = 64
+)
+
 // PageFacts supplies exact encoded byte costs and a wait chosen by the caller.
 // MailboxGaps is keyed by the record owner's session, not by the gap's session.
 // EnvelopeBytes includes the fixed fields and every through entry that the page can name.
@@ -48,11 +53,12 @@ type PageDecision struct {
 }
 
 // BuildPage ends at the first size, copy, mailbox or unread boundary.
+// At most 64 replaced mailboxes precede the own mailbox, which has a separate place.
 func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
-	if f.EnvelopeBytes < 0 || f.EnvelopeBytes > 1048576 {
+	if f.EnvelopeBytes < 0 || f.EnvelopeBytes > answerMaxBytes {
 		return PageDecision{}, errors.New("mailrules: page envelope exceeds the answer limit")
 	}
-	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == 32 && (f.NoList || f.SignInFirst || f.GapNoRoom) {
+	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
 		if f.RetryAfterMS <= 0 {
 			return PageDecision{}, errors.New("mailrules: full-gap page has no retry time")
 		}
@@ -74,7 +80,7 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 			return PageDecision{}, errors.New("mailrules: replaced mail follows own mail")
 		}
 		seen[stretch.session] = true
-		if stretch.session != f.Own && len(out.Through) < 64 {
+		if stretch.session != f.Own && len(out.Through) < replacedPlacesMax {
 			out.Through = append(out.Through, MailboxPlace{stretch.session, stretch.after})
 		}
 	}
@@ -105,7 +111,7 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 		if stretch.session == f.Own && f.OwnBlocked {
 			return wait()
 		}
-		if i == 64 {
+		if i == replacedPlacesMax && stretch.session != f.Own {
 			return stop()
 		}
 		if stretch.session == f.Own {
@@ -119,7 +125,7 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 			if hasGapID(out.Gaps, gap.Gap.ID) {
 				continue
 			}
-			if len(out.Gaps) == 32 || gap.AnswerBytes > 1048576-out.AnswerBytes {
+			if len(out.Gaps) == openGapsMax || gap.AnswerBytes > answerMaxBytes-out.AnswerBytes {
 				return cut()
 			}
 			out.AnswerBytes += gap.AnswerBytes
@@ -132,8 +138,8 @@ func BuildPage(f PageFacts, stretches []Stretch) (PageDecision, error) {
 				bytes -= step.GapBytes
 			}
 			copyFull := step.Disposition == "copy" && len(out.Copies) == 100
-			gapFull := newGap && len(out.Gaps) == 32
-			if copyFull || gapFull || bytes > 1048576-out.AnswerBytes {
+			gapFull := newGap && len(out.Gaps) == openGapsMax
+			if copyFull || gapFull || bytes > answerMaxBytes-out.AnswerBytes {
 				return cut()
 			}
 			out.AnswerBytes += bytes

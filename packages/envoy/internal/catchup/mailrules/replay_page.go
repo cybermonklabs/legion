@@ -11,13 +11,13 @@ type ReplayPageCopy struct {
 
 // AddReplayCopies uses only space left after ordinary mail and changes no through or more.
 func AddReplayCopies(page PageDecision, copies []ReplayPageCopy) ([]ReplayPageCopy, error) {
-	if page.AnswerBytes < 0 || page.AnswerBytes > 1048576 {
+	if page.AnswerBytes < 0 || page.AnswerBytes > answerMaxBytes {
 		return nil, errors.New("mailrules: replay page has invalid byte cost")
 	}
 	if page.GapsFull {
 		return nil, nil
 	}
-	left := 1048576 - page.AnswerBytes
+	left := answerMaxBytes - page.AnswerBytes
 	var out []ReplayPageCopy
 	for _, copy := range copies {
 		if copy.AnswerBytes < 0 {

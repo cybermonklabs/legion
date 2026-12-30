@@ -1,0 +1,18 @@
+# nats-mailrules-handover-keeps-another-entrys-number: a handover keeps its first number although another list stands there.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverKeepsOnlyANumberThatIsStillItsOwn/another_entry_of_the_session/once
+# must fail: TestAHandoverKeepsOnlyANumberThatIsStillItsOwn/an_entry_of_another_session/once
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -102,10 +102,7 @@
+ 	case number < read.First:
+ 		return number, nil
+ 	case read.Entry != nil:
+-		if read.SessionMatches && firstWrite(*read.Entry) == firstWrite(entry) {
+-			return number, nil
+-		}
+-		return 0, nil
++		return number, nil
+ 	case read.OtherSubject:
+ 		return 0, nil
+ 	case !read.AllServers:

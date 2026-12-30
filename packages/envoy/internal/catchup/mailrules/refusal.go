@@ -2,6 +2,8 @@ package mailrules
 
 import "slices"
 
+const reservationsMax = 256
+
 // RefusalReservation keeps a notice's identity across every retry of its writes.
 type RefusalReservation struct {
 	Seq    uint64
@@ -56,7 +58,7 @@ func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) R
 	if f.CopySession != f.Session || f.Visibility == "deny" {
 		return RefusalDecision{Status: "not_here"}
 	}
-	if f.Visibility != "allow" || len(f.Reservations) >= 256 {
+	if f.Visibility != "allow" || len(f.Reservations) >= reservationsMax {
 		return RefusalDecision{Status: "later"}
 	}
 	out := make([]RefusalReservation, len(f.Reservations)+1)

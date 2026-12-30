@@ -1,0 +1,11 @@
+# nats-mailrules-recovered-entry-wins-unfinished-count-tie: a recovered entry beats the last log entry at equal count although the finished copy owns neither.
+# package: ./internal/catchup/mailrules/
+# must fail: TestBeforeListRewriteUsesTheLastLogEntryToBreakAnUnfinishedCountTie/below_finished_number/neither_finished
+# must fail: TestBeforeListRewriteUsesTheLastLogEntryToBreakAnUnfinishedCountTie/above_finished_number/neither_finished
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -36,3 +36,3 @@
+ 		found := *f.Landing
+-		if found.Count > entry.Count || found.Count == entry.Count && entry.WriteID != f.Finished.WriteID && found.WriteID != entry.WriteID {
++		if found.Count > entry.Count {
+ 			entry = found

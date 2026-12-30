@@ -2,6 +2,8 @@ package mailrules
 
 import "slices"
 
+const topicListMaxBytes = 64000
+
 // TopicRefusal preserves each reason until the host acknowledges the topic.
 type TopicRefusal struct {
 	Topic   string
@@ -74,6 +76,9 @@ func topicBytes(list TopicList) int {
 	}
 	for _, refusal := range list.TakenOff {
 		add(refusal.Topic)
+	}
+	for _, waiting := range list.Waiting {
+		add(waiting.Topic)
 	}
 	return total
 }

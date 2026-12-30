@@ -3,9 +3,10 @@
 # must fail: TestAMailboxRecoveryCutsNumbersWithItsGap
 --- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
 +++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
-@@ -64,6 +64,6 @@
+@@ -79,7 +79,7 @@
+ 	}
+ 	through := mailboxRecoveryThrough(f.Parts)
  	out.MailboxID = f.MailboxID
- 	out.Gaps = gap.Gaps
 -	out.Place = clipMailboxPlace(record.Place, through)
 +	out.Place = record.Place
  	out.OthersPlace = clipMailboxPlace(record.OthersPlace, through)

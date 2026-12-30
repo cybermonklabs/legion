@@ -3,10 +3,12 @@
 # must fail: TestAHandoverNamesTheListItRepeats
 --- a/packages/envoy/internal/catchup/mailrules/list_write.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_write.go
-@@ -143,5 +143,5 @@
+@@ -152,7 +152,7 @@
+ 
  func listName(entry ListEntry) uint64 {
  	if entry.Kind == "handover" && entry.OfList != 0 {
 -		return entry.OfList
 +		return entry.Number
  	}
- 	if entry.FirstNumber != 0 {
+ 	return firstNumber(entry)
+ }

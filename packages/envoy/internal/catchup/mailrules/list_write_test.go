@@ -82,13 +82,14 @@ func TestALateSendingKeepsThePredecessorItWasBuiltOn(t *testing.T) {
 	if late.Entry.BeforeID != "B" || renewal.After != 3 || renewal.Entry.BeforeID != "D" {
 		t.Fatalf("a sending named the entry that later occupied its condition: late %+v, renewal %+v", late, renewal)
 	}
-	if !ListPredecessorLost("l", "B", renewal.Entry) {
+	began := LogPosition{"l", 1}
+	if !ListPredecessorLost("l", "B", began, renewal.Entry) {
 		t.Fatal("fan-out did not find the missing D between B and its renewal")
 	}
-	if ListPredecessorLost("l", "renewal", renewal.Entry) {
+	if ListPredecessorLost("l", "renewal", began, renewal.Entry) {
 		t.Fatal("a list written back reported its loss twice")
 	}
-	if ListPredecessorLost("old", "B", renewal.Entry) {
+	if ListPredecessorLost("old", "B", began, renewal.Entry) {
 		t.Fatal("a row of another log proved a loss")
 	}
 }
@@ -106,9 +107,38 @@ func TestAMissingFanoutRowNeedsAFirstEntryWitness(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, logID := range []string{"", "l", "old"} {
-				if got := ListPredecessorLost(logID, "", tc.next); got != tc.want {
+				if got := ListPredecessorLost(logID, "", LogPosition{}, tc.next); got != tc.want {
 					t.Fatalf("missing row under %q: %v", logID, got)
 				}
+			}
+		})
+	}
+}
+
+func TestAMissingFanoutRowIsLostOnlyOnceItsSliceHadPassedTheEntryBefore(t *testing.T) {
+	first := ListEntry{LogID: "l", WriteID: "initial"}
+	next := ListEntry{LogID: "l", WriteID: "next", Before: 20, BeforeID: "before"}
+	renewal := ListEntry{LogID: "l", FirstNumber: 5, WriteID: "renewal", FirstWrite: "first", Before: 20, BeforeID: "before"}
+	for _, tc := range []struct {
+		name  string
+		began LogPosition
+		next  ListEntry
+		want  bool
+	}{
+		{"the_entry_before_above_began", LogPosition{"l", 19}, next, true},
+		{"the_entry_before_at_began", LogPosition{"l", 20}, next, true},
+		{"the_entry_before_below_began", LogPosition{"l", 21}, next, false},
+		{"began_missing", LogPosition{}, next, true},
+		{"began_unread_in_the_current_log", LogPosition{"l", 0}, next, true},
+		{"began_in_another_log", LogPosition{"old", 21}, next, true},
+		{"a_renewal_first_written_below_began", LogPosition{"l", 20}, renewal, true},
+		{"a_renewal_of_an_entry_below_began", LogPosition{"l", 21}, renewal, false},
+		{"a_first_entry_after_began", LogPosition{"l", 1}, first, false},
+		{"a_first_entry_with_began_missing", LogPosition{}, first, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ListPredecessorLost("", "", tc.began, tc.next); got != tc.want {
+				t.Fatalf("began %+v, next %+v: %v, want %v", tc.began, tc.next, got, tc.want)
 			}
 		})
 	}
@@ -133,6 +163,29 @@ func TestANewHandoverKeepsTheRepeatedListIdentity(t *testing.T) {
 				t.Fatalf("handover identity: %+v", got)
 			}
 		})
+	}
+}
+
+func TestAnEndOrNewHandoverOfARenewedListIsItsOwnFirstWriting(t *testing.T) {
+	renewed := ListEntry{LogID: "l", Number: 20, FirstNumber: 10, WriteID: "renewal", FirstWrite: "first", Kind: "list"}
+	for _, kind := range []string{"session_end", "move_end", "handover"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, renewal := range []bool{false, true} {
+				got := BeginListWrite(NewListWriteFacts{LogID: "l", Finished: renewed, Kind: kind, WriteID: "next", Renewal: renewal}).Entry
+				if got.WriteID != "next" || got.FirstWrite != "" || got.FirstNumber != 0 || got.BeforeID != "renewal" {
+					t.Fatalf("renewal=%v carried on the repeated list's first writing: %+v", renewal, got)
+				}
+				if kind == "handover" && (got.OfWrite != "first" || got.OfList != 10) {
+					t.Fatalf("renewal=%v forgot the repeated list: %+v", renewal, got)
+				}
+			}
+		})
+	}
+	handover := BeginListWrite(NewListWriteFacts{LogID: "l", Finished: renewed, Kind: "handover", WriteID: "handover"}).Entry
+	handover.Number = 21
+	again := BeginListWrite(NewListWriteFacts{LogID: "l", Finished: handover, Kind: "handover", WriteID: "again", Renewal: true}).Entry
+	if again.FirstWrite != "handover" || again.FirstNumber != 21 || again.OfWrite != "first" || again.OfList != 10 {
+		t.Fatalf("a handover written again for its age lost its own first writing: %+v", again)
 	}
 }
 

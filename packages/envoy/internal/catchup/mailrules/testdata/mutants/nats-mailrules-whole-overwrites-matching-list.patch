@@ -1,4 +1,4 @@
-# nats-mailrules-review-whole-overwrites-matching-list: a whole request overwrites a matching list instead of returning changed.
+# nats-mailrules-whole-overwrites-matching-list: a whole request overwrites a matching list instead of returning changed.
 # package: ./internal/catchup/mailrules/
 # must fail: TestAWholeListIsTakenOnlyWhereTheOrdinaryCallHasNoList
 --- a/packages/envoy/internal/catchup/mailrules/list_base.go

@@ -41,6 +41,29 @@ func TestAGiveAgainIsDatedAfterTheOpenShowing(t *testing.T) {
 	}
 }
 
+func TestAGiveAgainIsDatedAfterAFinishedShowing(t *testing.T) {
+	facts := GiveAgainFacts{Now: 300000000, Session: "a", MailboxID: "m", Place: 9, Known: true}
+	first := SelectGiveAgain(facts, GiveAgainRequest{})
+	if first.Stretch == nil || first.Stretch.GivenAt != 300000000 {
+		t.Fatalf("the first showing was not dated now: %+v", first)
+	}
+	facts.Open = AdvanceReplay(first.Stretch, []ReplayReceipt{{300000000, "a", 9}})
+	if facts.Open != nil {
+		t.Fatalf("the receipt did not finish the first showing: %+v", facts.Open)
+	}
+	facts.LastGivenAt = first.Stretch.GivenAt
+	for _, tc := range []struct{ now, want int64 }{{299999999, 300000001}, {300000000, 300000001}, {300000001, 300000001}, {300000002, 300000002}} {
+		facts.Now = tc.now
+		got := SelectGiveAgain(facts, GiveAgainRequest{})
+		if got.Status != "marked" || got.EndsOpen || got.Stretch == nil || got.Stretch.GivenAt != tc.want {
+			t.Fatalf("at %d the new showing shares or precedes the finished one's time: %+v", tc.now, got)
+		}
+		if left := AdvanceReplay(got.Stretch, []ReplayReceipt{{300000000, "a", 9}}); left == nil || left.Next != 1 {
+			t.Fatalf("at %d a receipt of the finished showing ended the new one: %+v", tc.now, left)
+		}
+	}
+}
+
 func TestAReplayReceiptEndsOnlyItsShowing(t *testing.T) {
 	open := &ReplayStretch{Session: "a", Next: 4, To: 5, GivenAt: 100}
 	if got := AdvanceReplay(open, []ReplayReceipt{{99, "a", 4}, {100, "other", 4}, {100, "a", 3}, {100, "a", 6}}); got == nil || got.Next != 4 {
@@ -84,7 +107,7 @@ func TestSparseReplayReceiptsPassThroughApplyReceipt(t *testing.T) {
 }
 
 func TestReplayJudgesEachCopyNow(t *testing.T) {
-	stretch := ReplayStretch{Next: 1, To: 9, Since: 10}
+	stretch := ReplayStretch{Next: 1, To: 9, Since: 10, GivenAt: 1}
 	for _, tc := range []struct {
 		name string
 		copy ReplayCopyFacts
@@ -93,6 +116,8 @@ func TestReplayJudgesEachCopyNow(t *testing.T) {
 		{"message", ReplayCopyFacts{Seq: 1, LogAt: 10, State: "present", Visibility: "allow"}, "copy"},
 		{"old", ReplayCopyFacts{Seq: 1, LogAt: 9, State: "present"}, "skip"},
 		{"ended", ReplayCopyFacts{Seq: 1, State: "ended"}, "skip"},
+		{"absent on all three servers", ReplayCopyFacts{Seq: 1, State: "absent"}, "skip"},
+		{"unanswered copy of an old showing", ReplayCopyFacts{Seq: 1, LogAt: 1, State: "unanswered", Visibility: "allow"}, "later"},
 		{"hidden", ReplayCopyFacts{Seq: 1, LogAt: 10, Visibility: "deny"}, "skip"},
 		{"unread right", ReplayCopyFacts{Seq: 1, LogAt: 10, State: "present"}, "later"},
 		{"unread copy without time", ReplayCopyFacts{Seq: 1, State: "unread"}, "later"},

@@ -117,8 +117,8 @@ func TestWholeWantedStaysAcrossAnOwnEnd(t *testing.T) {
 	}
 	finished := ListEntry{LogID: "l", Number: 2, WriteID: "old", Count: 2, Kind: "list"}
 	ended := ListEntry{LogID: "l", Number: 13, WriteID: "end", Count: 3, Kind: "session_end"}
-	if WholeWantedAfterList(wanted, finished, ended, true) != wanted {
-		t.Fatal("own end cleared the mark")
+	if mark, gap := WholeWantedAfterList(wanted, finished, ended, true); mark != wanted || gap != nil {
+		t.Fatal("own end cleared the mark or invented a finishing gap")
 	}
 }
 
@@ -130,7 +130,7 @@ func TestANewerLowRowIsWrittenAboveTheOldKnownNumber(t *testing.T) {
 	if seen.Status != "repair" || seen.Entry.WriteID != "newer" || seen.Above.LogSeq != 9 {
 		t.Fatalf("newer row: %+v", seen)
 	}
-	got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: saved, Recovered: seen.Entry, Landing: &late, Above: &seen.Above, LogLast: 9})
+	got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: saved, Recovered: seen.Entry, Landing: &late, Above: &seen.Above, LogLast: 9, AtFirst: &ListBaseRead{LogID: "l", Number: 3, First: 1, Leader: true, SessionMatches: true, Entry: &row}})
 	if got.Rewrite == nil || got.Take != nil || got.Rewrite.Entry.WriteID != "newer" || got.Rewrite.Entry.Kind != "handover" || got.Rewrite.Above != 9 || got.Rewrite.After != 4 {
 		t.Fatalf("newer row was replaced by the late list: %+v", got)
 	}

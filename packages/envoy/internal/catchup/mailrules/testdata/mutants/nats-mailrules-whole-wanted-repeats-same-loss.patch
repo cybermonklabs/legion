@@ -7,5 +7,5 @@
 @@ -273,3 +273,3 @@
 -			if f.WholeWanted == nil || f.WholeWanted.Above.LogID != f.LogID || lost.LogSeq > f.WholeWanted.Above.LogSeq {
 +			if true {
- 				out.owedGap = out.owedGap.join(unknownListGap(f.Now))
+ 				gap = gap.join(unknownListGap(f.Now))
  			}

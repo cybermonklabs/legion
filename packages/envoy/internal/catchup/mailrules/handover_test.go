@@ -52,6 +52,35 @@ func TestTheEndOfTheChainReadsAndNobodyElse(t *testing.T) {
 	}
 }
 
+func TestAReplacementIsHeldOnlyByAnotherSuccessor(t *testing.T) {
+	ordinary := []HandoverNode{{Session: "a", Name: 10, Known: true, OnNewPath: true}}
+	replacedBy := func(to string) []HandoverNode {
+		return []HandoverNode{{Session: "a", Name: 12, To: to, Known: true, OnNewPath: true}, {Session: to, Name: 11, Known: true, OnNewPath: true}}
+	}
+	for _, tc := range []struct {
+		name  string
+		nodes []HandoverNode
+		facts ReplacementFacts
+		want  ReplacementDecision
+	}{
+		{"ordinary_gone", ordinary, ReplacementFacts{}, ReplacementDecision{Status: "write"}},
+		{"ordinary_live", ordinary, ReplacementFacts{Live: true}, ReplacementDecision{Status: "later"}},
+		{"ordinary_presence_unread", ordinary, ReplacementFacts{PresenceUnread: true}, ReplacementDecision{Status: "later"}},
+		{"ordinary_suspended", ordinary, ReplacementFacts{Mark: "standing"}, ReplacementDecision{Status: "later"}},
+		{"another_successor_of_a_gone_session", replacedBy("c"), ReplacementFacts{}, ReplacementDecision{Status: "held", By: "c"}},
+		{"another_successor_of_a_live_session", replacedBy("c"), ReplacementFacts{Live: true}, ReplacementDecision{Status: "held", By: "c"}},
+		{"the_askers_stored_handover", replacedBy("b"), ReplacementFacts{HandoverStored: true}, ReplacementDecision{Status: "taken"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := tc.facts
+			facts.Proof, facts.Move, facts.Asker, facts.Chain = "same", "new", "b", FollowHandovers("a", tc.nodes)
+			if got := JudgeReplacement(facts); got != tc.want {
+				t.Fatalf("got %+v, want %+v from chain %+v", got, tc.want, facts.Chain)
+			}
+		})
+	}
+}
+
 func TestAHandoverEndsAtAnOlderOwnList(t *testing.T) {
 	for _, number := range []uint64{10, 12, 14} {
 		chain := []HandoverNode{
@@ -107,6 +136,123 @@ func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
 	} {
 		if got := HandledElsewhere(tc.seq, tc.place, tc.unseen, tc.before, tc.own, tc.woke, tc.daemon); got != tc.want {
 			t.Fatalf("%+v: %q", tc, got)
+		}
+	}
+}
+
+func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
+	first := ListEntry{LogID: "l", Number: 10, WriteID: "a-to-b", OfList: 4, OfWrite: "a", Count: 2, Kind: "handover"}
+	finished := BeginListWrite(NewListWriteFacts{LogID: "l", LogLast: 24, Finished: first, Kind: "handover", WriteID: "renewal", Renewal: true}).Entry
+	finished.Number = 25
+	facts := LandingFacts{LogID: "l", RecordLogID: "l", Finished: finished, Landing: &first, LogLast: 22, Fanout: LogPosition{"l", 25}, Row: LogPosition{"l", 25}, RowID: "renewal"}
+	waiting := BeforeListRewrite(facts)
+	if waiting.Rewrite != nil || waiting.ReadFirst != nil || waiting.LogBehind != 3 || waiting.Writing.Entry.FirstNumber != 10 {
+		t.Fatalf("the number was judged before the log had passed it: %+v", waiting)
+	}
+	facts.LogLast = 25
+	unread := BeforeListRewrite(facts)
+	if unread.Rewrite != nil || unread.ReadFirst == nil || *unread.ReadFirst != (LogPosition{"l", 10}) {
+		t.Fatalf("the first number was guessed: %+v", unread)
+	}
+	facts.AtFirst = &ListBaseRead{LogID: "l", Number: 10, First: 1, Leader: true, SessionMatches: true, Entry: &first}
+	back := BeforeListRewrite(facts)
+	if back.Rewrite == nil || back.ReadFirst != nil || back.Rewrite.Entry.FirstNumber != 10 || back.Rewrite.Entry.OfList != 4 || back.Rewrite.Entry.OfWrite != "a" {
+		t.Fatalf("the handover lost its first number: %+v", back)
+	}
+	landed := back.Rewrite.Entry
+	landed.Number = 26
+	chain := []HandoverNode{{Session: "a", Name: firstNumber(landed), To: "b", Known: true, OnNewPath: true}, {Session: "b", Name: 20, To: "c", Known: true, OnNewPath: true}, {Session: "c", Name: 21, Known: true, OnNewPath: true}}
+	if got := FollowHandovers("a", chain); got.End != "c" {
+		t.Fatalf("the chain ends at %+v", got)
+	}
+}
+
+func TestAHandoverKeepsOnlyANumberThatIsStillItsOwn(t *testing.T) {
+	once := ListEntry{LogID: "l", Number: 10, WriteID: "handover", OfList: 4, OfWrite: "list", Count: 2, Kind: "handover"}
+	renewed := once
+	renewed.Number, renewed.FirstNumber, renewed.WriteID, renewed.FirstWrite = 25, 10, "renewal", "handover"
+	stranger := ListEntry{LogID: "l", Number: 10, WriteID: "stranger", Kind: "list"}
+	at := func(read ListBaseRead) *ListBaseRead {
+		read.LogID, read.Number, read.First, read.Leader = "l", 10, max(read.First, 1), true
+		return &read
+	}
+	for _, tc := range []struct {
+		name string
+		read *ListBaseRead
+		want uint64
+		asks bool
+	}{
+		{"its first writing stands", at(ListBaseRead{SessionMatches: true, Entry: &once}), 10, false},
+		{"nothing stands", at(ListBaseRead{AllServers: true}), 10, false},
+		{"below the log", at(ListBaseRead{First: 11}), 10, false},
+		{"another entry of the session", at(ListBaseRead{SessionMatches: true, Entry: &stranger}), 0, false},
+		{"an entry of another session", at(ListBaseRead{Entry: &once}), 0, false},
+		{"another subject", at(ListBaseRead{OtherSubject: true}), 0, false},
+		{"unread", nil, 0, true},
+		{"unavailable", at(ListBaseRead{Unavailable: true}), 0, true},
+		{"not on every server", at(ListBaseRead{}), 0, true},
+		{"another number", &ListBaseRead{LogID: "l", Number: 9, First: 1, Leader: true, AllServers: true}, 0, true},
+		{"another log", &ListBaseRead{LogID: "old", Number: 10, First: 1, Leader: true, AllServers: true}, 0, true},
+		{"a follower", &ListBaseRead{LogID: "l", Number: 10, First: 1, AllServers: true}, 0, true},
+	} {
+		for name, finished := range map[string]ListEntry{"once": once, "renewed": renewed} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				got := BeforeListRewrite(LandingFacts{LogID: "l", RecordLogID: "l", Finished: finished, LogLast: 30, AtFirst: tc.read})
+				checkFirstNumber(t, got, tc.want, tc.asks, LogPosition{"l", 10})
+				if got.Writing.Entry.OfList != 4 {
+					t.Fatalf("the repeated list lost its number under the same log: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestAHandoverUnderANewLogKeepsASharedNumber(t *testing.T) {
+	for _, tc := range []struct {
+		name, previous string
+		known          bool
+		through, want  uint64
+		asks           bool
+	}{
+		{"shared", "old", true, 10, 10, false},
+		{"above through", "old", true, 9, 0, false},
+		{"an older identity", "between", true, 90, 0, false},
+		{"no identity before", "", true, 90, 0, false},
+		{"unread", "", false, 0, 0, true},
+	} {
+		for name, finished := range map[string]ListEntry{
+			"once":    {LogID: "old", Number: 10, WriteID: "handover", OfList: 4, OfWrite: "list", Count: 2, Kind: "handover"},
+			"renewed": {LogID: "old", Number: 95, FirstNumber: 10, WriteID: "renewal", FirstWrite: "handover", OfList: 4, OfWrite: "list", Count: 3, Kind: "handover"},
+		} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				got := BeforeListRewrite(LandingFacts{LogID: "new", RecordLogID: "new", Finished: finished, LogLast: 90, PreviousRead: tc.known, PreviousLogID: tc.previous, Through: tc.through})
+				checkFirstNumber(t, got, tc.want, tc.asks, LogPosition{"old", 10})
+				if got.Writing.Entry.OfList != 0 || got.Writing.Entry.OfWrite != "list" {
+					t.Fatalf("the repeated list kept its old number or lost its writing: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+func checkFirstNumber(t *testing.T, got LandingDecision, want uint64, asks bool, position LogPosition) {
+	t.Helper()
+	if asks {
+		if got.Rewrite != nil || got.ReadFirst == nil || *got.ReadFirst != position {
+			t.Fatalf("a missing fact was guessed: %+v", got)
+		}
+		return
+	}
+	if got.Rewrite == nil || got.ReadFirst != nil || got.Rewrite.Entry.FirstNumber != want {
+		t.Fatalf("got %+v, want the first number %d", got, want)
+	}
+}
+
+func TestOnlyAHandoverKeepsItsFirstNumberWhenItGoesBack(t *testing.T) {
+	for _, kind := range []string{"list", "session_end", "move_end"} {
+		got := BeforeListRewrite(LandingFacts{LogID: "l", RecordLogID: "l", Finished: ListEntry{LogID: "l", Number: 25, FirstNumber: 10, WriteID: "renewal", FirstWrite: "first", Count: 2, Kind: kind}, LogLast: 30})
+		if got.Rewrite == nil || got.ReadFirst != nil || got.Rewrite.Entry.FirstNumber != 0 || got.Rewrite.Entry.FirstWrite != "first" {
+			t.Fatalf("%s: %+v", kind, got)
 		}
 	}
 }

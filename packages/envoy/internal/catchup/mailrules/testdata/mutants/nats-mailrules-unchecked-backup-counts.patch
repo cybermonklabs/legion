@@ -6,5 +6,5 @@
 @@ -103,3 +103,3 @@
 -	if !f.RowKnown || !f.AllSlicesPlaced || (!f.RecordsCurrent && !f.BackupReached) {
 +	if !f.RowKnown || !f.AllSlicesPlaced {
- 		return ReconcileDecision{Status: "later"}
+ 		return ReconcileDecision{Status: "later"}, owedListGap{}, owedListGap{}
  	}

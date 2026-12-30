@@ -5,6 +5,6 @@
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
 @@ -132,3 +132,3 @@
  	}
--	return GapDecision{Retry: true, LogError: true, GapsFull: true}
+-	return GapDecision{GapsFull: true}
 +	return GapDecision{Gaps: slices.Clone(open), Write: true}
  }

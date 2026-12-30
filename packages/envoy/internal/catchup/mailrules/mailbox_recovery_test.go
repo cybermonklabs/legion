@@ -10,7 +10,7 @@ func TestAMailboxRecoveryCutsNumbersWithItsGap(t *testing.T) {
 	next := Gap{Kind: "lost", Session: "a", MailboxID: "new", LastLost: 8, Since: 200}
 	record := MailboxNumbers{MailboxID: "old", Place: Position{12, "l", 90}, OthersPlace: Position{6, "l", 80}, Gaps: []Gap{open}, Refused: []RefusalReservation{{4, "kept"}, {8, "edge"}, {9, "gone"}}, Late: []LateCopy{{Position: Position{7, "l", 70}, GivenAt: 1}, {Position: Position{8, "l", 80}, GivenAt: 2}, {Position: Position{10, "l", 100}, GivenAt: 3}}, GivenAgain: &ReplayStretch{Session: "a", MailboxID: "old", Next: 5, To: 12, Since: 1, GivenAt: 2}}
 	got := RecoverMailbox(record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"store-old", "store-old", 8}}, Gap: next})
-	if !got.Write || got.Retry || got.Record.MailboxID != "new" || got.Record.Place != (Position{8, "l", 90}) || got.Record.OthersPlace != (Position{6, "l", 80}) {
+	if !got.Write || got.GapsFull || got.Record.MailboxID != "new" || got.Record.Place != (Position{8, "l", 90}) || got.Record.OthersPlace != (Position{6, "l", 80}) {
 		t.Fatalf("identity and places were not cut together: %+v", got)
 	}
 	if !reflect.DeepEqual(got.Record.Gaps, []Gap{open, next}) || !reflect.DeepEqual(got.Record.Refused, []RefusalReservation{{4, "kept"}, {8, "edge"}}) || !reflect.DeepEqual(got.Record.Late, []LateCopy{{Position: Position{7, "l", 70}, GivenAt: 1}, {Position: Position{8, "l", 80}, GivenAt: 2}}) {
@@ -23,7 +23,7 @@ func TestAMailboxRecoveryCutsNumbersWithItsGap(t *testing.T) {
 		t.Fatal("recovery changed its input")
 	}
 	repeated := RecoverMailbox(got.Record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"store-old", "store-old", 1}}, Gap: next})
-	if repeated.Write || repeated.Retry || !reflect.DeepEqual(repeated.Record, got.Record) {
+	if repeated.Write || repeated.GapsFull || !reflect.DeepEqual(repeated.Record, got.Record) {
 		t.Fatalf("same identity cut twice or repeated its gap: %+v", repeated)
 	}
 	record.GivenAgain.Next = 9
@@ -100,14 +100,64 @@ func TestAnUnrelatedMailboxRecoveryOwesEveryRetainedCopy(t *testing.T) {
 	}
 }
 
+func TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled(t *testing.T) {
+	record := MailboxNumbers{MailboxID: "old", Place: Position{4, "l", 40}, OthersPlace: Position{9, "l", 90}, MaybeUpTo: MailboxSeq{"older", 99}}
+	facts := MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"store-old", "store-old", 6}}, Gap: Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "new", Since: 100}, Newest: 11}
+	got := RecoverMailbox(record, facts)
+	if !got.Write || got.Record.MailboxID != "new" || got.Record.OthersPlace.Seq != 6 || len(got.Record.Gaps) != 1 || got.Record.MaybeUpTo != (MailboxSeq{"new", 11}) {
+		t.Fatalf("the identity, gap, cut and uncertain number were not one write: %+v", got)
+	}
+	for _, tc := range []struct {
+		seq       uint64
+		own, woke bool
+		want      string
+	}{
+		{7, false, false, "maybe"}, {11, false, false, "maybe"}, {12, false, false, "no"},
+		{5, true, true, "maybe"}, {11, true, true, "maybe"}, {12, true, true, "no"},
+		{7, true, false, "no"},
+	} {
+		if word := HandledElsewhere(tc.seq, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, tc.own, tc.woke, false); word != tc.want {
+			t.Fatalf("copy %d, own %v, woke %v: %q, want %q", tc.seq, tc.own, tc.woke, word, tc.want)
+		}
+	}
+	facts.Newest = 40
+	repeated := RecoverMailbox(got.Record, facts)
+	if repeated.Write || repeated.Record.MaybeUpTo != (MailboxSeq{"new", 11}) {
+		t.Fatalf("a repeat under the same identity moved the uncertain number: %+v", repeated)
+	}
+	facts.MailboxID, facts.Gap.MailboxID, facts.Gap.ID, facts.Newest = "newer", "newer", gapTwo, 8
+	next := RecoverMailbox(got.Record, facts)
+	if !next.Write || len(next.Record.Gaps) != 2 || next.Record.MaybeUpTo != (MailboxSeq{"newer", 8}) {
+		t.Fatalf("a later recovery kept a number of the mailbox before it: %+v", next)
+	}
+}
+
+func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
+	record := MailboxNumbers{MailboxID: "m", Place: Position{4, "l", 40}, OthersPlace: Position{6, "l", 60}, MaybeUpTo: MailboxSeq{"m", 3}, Refused: []RefusalReservation{{5, "notice"}}, NotedLost: []NumberRange{{7, 8}}, WithheldNewest: &Position{9, "l", 90}}
+	facts := MailboxRecoveryFacts{MailboxID: "m", RecordsRestored: true, Gap: Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100}, Newest: 11}
+	got := RecoverMailbox(record, facts)
+	want := record
+	want.MaybeUpTo, want.Gaps = MailboxSeq{"m", 11}, []Gap{facts.Gap}
+	if !got.Write || !reflect.DeepEqual(got.Record, want) {
+		t.Fatalf("got %+v, want only the gap and the uncertain number beside %+v", got, record)
+	}
+	if word := HandledElsewhere(11, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, false, false, false); word != "maybe" {
+		t.Fatalf("a copy that others may have handled after the backup is %q", word)
+	}
+	facts.RecordsRestored, facts.Newest = false, 40
+	if repeated := RecoverMailbox(got.Record, facts); repeated.Write || repeated.Record.MaybeUpTo != (MailboxSeq{"m", 11}) {
+		t.Fatalf("the record under its present identities moved the uncertain number: %+v", repeated)
+	}
+}
+
 func TestAMailboxRecoveryWritesNoCutWithoutItsGap(t *testing.T) {
 	var gaps []Gap
 	for i := range 32 {
 		gaps = append(gaps, Gap{Kind: "went_to", Session: "a", MailboxID: "old", To: "b", Since: int64(i)})
 	}
 	record := MailboxNumbers{MailboxID: "old", Place: Position{12, "l", 90}, Gaps: gaps}
-	got := RecoverMailbox(record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"store-old", "store-old", 8}}, Gap: Gap{Kind: "lost", Session: "a", MailboxID: "new", Since: 100}})
-	if got.Write || !got.Retry || !got.LogError || got.Record.MailboxID != "" {
+	got := RecoverMailbox(record, MailboxRecoveryFacts{MailboxID: "new", Parts: []MailboxRecoveryPart{{"store-old", "store-old", 8}}, Gap: Gap{Kind: "lost", Session: "a", MailboxID: "new", Since: 100}, Newest: 11})
+	if got.Write || !got.GapsFull || got.Record.MailboxID != "" || got.Record.MaybeUpTo != (MailboxSeq{}) {
 		t.Fatalf("gap overflow allowed a partial identity transition: %+v", got)
 	}
 	if record.MailboxID != "old" || record.Place.Seq != 12 || len(record.Gaps) != 32 {

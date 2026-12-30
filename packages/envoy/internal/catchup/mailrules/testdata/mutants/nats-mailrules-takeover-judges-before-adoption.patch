@@ -1,4 +1,4 @@
-# nats-mailrules-review-takeover-judges-before-adoption: judging losses before adopting a selected entry hides the required reconciliation boundary.
+# nats-mailrules-takeover-judges-before-adoption: judging losses before adopting a selected entry hides the required reconciliation boundary.
 # package: ./internal/catchup/mailrules/
 # must fail: TestTakingOverAListRequiresAnotherReconciliation
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go

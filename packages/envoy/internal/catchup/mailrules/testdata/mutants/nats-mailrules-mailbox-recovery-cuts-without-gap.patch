@@ -7,4 +7,4 @@
  	gap := AddGap(record.Gaps, f.Gap, f.JoinedID)
 -	if !gap.Write {
 +	if false {
- 		return MailboxRecoveryDecision{Retry: gap.Retry, LogError: gap.LogError, GapsFull: gap.GapsFull}
+ 		return MailboxRecoveryDecision{GapsFull: gap.GapsFull}

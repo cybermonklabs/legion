@@ -8,7 +8,7 @@
  		}
  	}
 -	for _, position := range []*LogPosition{&f.Fanout, &f.Row, f.Base, f.Above} {
-+	base, _ := normalizedListBase(ListBaseFacts{LogID: f.LogID, Base: f.Base, LogLast: f.LogLast, Newest: f.Finished, Before: f.Before, Fanout: f.Fanout, Row: f.Row})
++	base, _ := normalizedListBase(ListBaseFacts{LogID: f.LogID, Base: f.Base, LogLast: f.LogLast, Finished: f.Finished, Before: f.Before, Fanout: f.Fanout, Row: f.Row})
 +	for _, position := range []*LogPosition{&f.Fanout, &f.Row, base, f.Above} {
  		if position != nil && position.LogID == f.LogID {
  			write.Above = max(write.Above, position.LogSeq)

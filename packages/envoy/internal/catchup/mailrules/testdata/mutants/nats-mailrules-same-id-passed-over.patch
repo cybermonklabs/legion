@@ -4,11 +4,9 @@
 # must fail: TestListRecoveryLossBoundaries/same_identity_skipped_by_fanout
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -47,6 +47,6 @@
--			passedOver := f.Fanout.LogID == f.LogID && f.Fanout.LogSeq >= found.Number && (f.Row.LogID != f.LogID || f.Row.LogSeq != found.Number || f.RowID != found.WriteID)
+@@ -46,4 +46,4 @@
+ 			}
+-			passedOver := passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, found)
 +			passedOver := false
  			if sameWriting && !passedOver {
  				return LandingDecision{Take: &found, Gap: newLogGap || (found.WriteID == f.Finished.WriteID && f.Finished.LogID == f.LogID && found.Number > f.Finished.Number)}
- 			}
- 		}
- 	}

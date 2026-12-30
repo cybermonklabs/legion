@@ -6,5 +6,5 @@
 @@ -196,3 +196,3 @@
 -	if f.RecordLogID != f.LogID && ((f.Finished != nil && f.Finished.LogID != f.LogID) || (f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)) {
 +	if f.Finished != nil && f.Finished.LogID != f.LogID {
- 		out.owedGap = unknownListGap(f.Now)
+ 		gap = unknownListGap(f.Now)
  		if f.PreviousLogID != "" && f.PreviousLogID == f.RecordLogID {

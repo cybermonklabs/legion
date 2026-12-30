@@ -6,7 +6,7 @@
 +++ b/packages/envoy/internal/catchup/mailrules/list_base.go
 @@ -138,5 +138,2 @@
 -	if base != nil && entry != nil && base.LogSeq == number && f.BaseWrite != listWriteName(*entry) {
--		out.owedGap, out.BaseLost = unknownListGap(f.Now), true
+-		gap, out.BaseLost = unknownListGap(f.Now), true
 -	}
 -	if base != nil && base.LogSeq < number {
 +	if base != nil && (base.LogSeq < number || base.LogSeq == number && entry != nil && f.BaseWrite != listWriteName(*entry)) {

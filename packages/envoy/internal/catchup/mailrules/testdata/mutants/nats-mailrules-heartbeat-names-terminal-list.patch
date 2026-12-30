@@ -1,0 +1,11 @@
+# nats-mailrules-heartbeat-names-terminal-list: heartbeat names terminal and previous-stay lists.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHeartbeatNamesOnlyACountingList
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -316,4 +316,3 @@
+ 	}
+-	entry := list.entry()
+-	return listCounts(&entry)
++	return true
+ }

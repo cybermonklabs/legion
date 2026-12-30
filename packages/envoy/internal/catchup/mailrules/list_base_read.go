@@ -1,6 +1,6 @@
 package mailrules
 
-// ListBaseRead is a numbered list read under the current identity; missing entries require all three servers.
+// ListBaseRead is one number of the log read under the current identity; missing entries require all three servers.
 type ListBaseRead struct {
 	LogID          string
 	Number         uint64

@@ -247,6 +247,43 @@ func TestAPageKeepsAtMostSixtyFourReplacedStartingPlaces(t *testing.T) {
 	}
 }
 
+func TestSixtyFourInheritedFetchesLeaveOwnMailItsPlace(t *testing.T) {
+	for _, tc := range []struct {
+		replaced int
+		wantOwn  bool
+	}{{63, true}, {64, true}, {65, false}} {
+		t.Run(fmt.Sprintf("%d_replaced", tc.replaced), func(t *testing.T) {
+			var stretches []Stretch
+			var wantThrough []MailboxPlace
+			for i := range tc.replaced {
+				session, start := fmt.Sprintf("a%02d", i), Position{Seq: uint64(i + 1)}
+				stretch, err := NewStretch(session, "m", start, start, nil, StretchFetching, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stretches = append(stretches, stretch)
+				if i < 64 {
+					wantThrough = append(wantThrough, MailboxPlace{session, start})
+				}
+			}
+			last := Position{200, "l", 300}
+			stretches = append(stretches, pageRecordStretch(t, "own", Position{199, "l", 290}, PageStep{Position: last, Before: 199, Disposition: "copy", AnswerBytes: 10}))
+			facts := PageFacts{Own: "own", MailboxID: "m", EnvelopeBytes: 100, RetryAfterMS: 5000, OwnBlocked: !OwnMailReady(60000, []InheritedWait{{TakenAt: 0}}), MailboxGaps: map[string][]PageRecordGap{"own": pageRecordGaps("own", 1, 1, 7)}}
+			var wantCopies []PageCopy
+			var wantGaps []Gap
+			wantBytes := 100
+			if tc.wantOwn {
+				wantThrough = append(wantThrough, MailboxPlace{"own", last})
+				wantCopies, wantGaps, wantBytes = []PageCopy{{"own", last}}, []Gap{facts.MailboxGaps["own"][0].Gap}, 117
+			}
+			page, err := BuildPage(facts, stretches)
+			if err != nil || !slices.Equal(page.Through, wantThrough) || !slices.Equal(page.Copies, wantCopies) || !slices.Equal(page.Gaps, wantGaps) || page.AnswerBytes != wantBytes || page.More || page.RetryAfterMS != 5000 {
+				t.Fatalf("the replaced mailboxes took the own mailbox's place or passed their bound: %+v, %v", page, err)
+			}
+		})
+	}
+}
+
 func TestAPageStopsBeforeItsThirtyThirdStepGap(t *testing.T) {
 	gaps := pageRecordGaps("a", 1, 33, 1)
 	steps := make([]PageStep, len(gaps))

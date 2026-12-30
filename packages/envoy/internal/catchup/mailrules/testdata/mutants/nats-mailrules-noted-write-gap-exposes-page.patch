@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/catchup/mailrules/page.go
 @@ -54,4 +54,4 @@
  	}
--	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == 32 && (f.NoList || f.SignInFirst || f.GapNoRoom) {
-+	if len(f.RecordedGaps) == 32 && (f.NoList || f.SignInFirst || f.GapNoRoom) {
+-	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
++	if len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
  		if f.RetryAfterMS <= 0 {
  			return PageDecision{}, errors.New("mailrules: full-gap page has no retry time")

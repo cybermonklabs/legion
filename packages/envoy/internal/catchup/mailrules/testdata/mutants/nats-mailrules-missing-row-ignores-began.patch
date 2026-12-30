@@ -1,0 +1,11 @@
+# nats-mailrules-missing-row-ignores-began: a missing row reports a loss even when its predecessor lies below the slice's first place.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMissingFanoutRowIsLostOnlyOnceItsSliceHadPassedTheEntryBefore/the_entry_before_below_began
+# must fail: TestAMissingFanoutRowIsLostOnlyOnceItsSliceHadPassedTheEntryBefore/a_renewal_of_an_entry_below_began
+--- a/packages/envoy/internal/catchup/mailrules/list_write.go
++++ b/packages/envoy/internal/catchup/mailrules/list_write.go
+@@ -169,3 +169,3 @@
+ 	if rowID == "" {
+-		return (next.BeforeID != "" || next.FirstNumber != 0) && (began.LogID != next.LogID || next.Before >= began.LogSeq)
++		return next.BeforeID != "" || next.FirstNumber != 0
+ 	}
