@@ -81,7 +81,7 @@ func TestALossIsToldAfterAFrontGapWhoseAnswerCameBeforeItsWrite(t *testing.T) {
 	awaitAcked(t, rig.consumers, rig.sessionID, first)
 	testwait.Receive(t, "the write of the front's gap to reach the record", write.Held())
 	write.Release()
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	standIn.close()
 	rig.relays.setOwned(false)
 

@@ -807,6 +807,50 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
 		rig.takes(t)
 		rig.requireLoss(t, "after a second loss with the same resume point", back, lose(t, rig))
 	})
+	t.Run("by a heartbeat after its relay's judgement was refused", func(t *testing.T) {
+		t.Parallel()
+		probe := &bucketWriteProbe{}
+		rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+		rig.join(t, expirySession)
+		back := expiryReturn{resume: &rig.resume, confirms: true}
+		answer := rig.comeBack(t, back)
+		if answer.gap || answer.key != nil {
+			t.Fatalf("UNKNOWN: the registration before the loss tells a gap: %s", answer.raw)
+		}
+		lost := lose(t, rig)
+		conflicts := probe.conflicts.Load()
+		probe.set(func() {
+			probe.beforeUpdate = func(key string) {
+				if key == rig.sessionID {
+					if err := putStoredAgain(probe.KeyValue, key); err != nil {
+						t.Errorf("move the record under the start's judgement: %v", err)
+					}
+				}
+			}
+		})
+		standIn := rig.attach(t, answerDone)
+		testwait.Eventually(t, "the start's judgement to lose its record revision", func() bool {
+			return len(linesIn(rig.harness.logs.String(), "session relay could not judge the session's expired mail; its next registration asks again", map[string]any{
+				"session_id": rig.sessionID,
+				"error":      fmt.Sprintf("session: record the expired mail of %s: %s", rig.sessionID, session.ErrRecordWrittenSince),
+			})) == 1
+		})
+		probe.set(func() { probe.beforeUpdate = nil })
+		if probe.conflicts.Load() <= conflicts {
+			t.Fatal("UNKNOWN: the start's judgement met no conflicting write")
+		}
+		rig.requireOwed(t, "after the start's judgement was refused", lost)
+		if reports := rig.readExpiry(t, rig.sessionID).Reports; len(reports) != 0 {
+			t.Fatalf("the refused judgement left the reports %+v, want none", reports)
+		}
+		rig.store(t, rig.inbox())
+		requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
+		answer = rig.comeBack(t, back)
+		if !answer.gap || answer.key == nil {
+			t.Fatalf("the heartbeat after the refused judgement tells no gap with a key: %s", answer.raw)
+		}
+		rig.requireReported(t, "in the heartbeat's answer", *answer.key, rig.lossKeys(t, lost)...)
+	})
 	t.Run("by a frame before any answer", func(t *testing.T) {
 		t.Parallel()
 		rig := newExpiryRig(t)

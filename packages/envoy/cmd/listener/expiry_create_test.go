@@ -244,7 +244,7 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
 
 	held.judged.Release()
 	rig.land(t, held)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 2)
 	rig.requireToldOnce(t, "once the consumer is made", back, lost)
 	rig.store(t, rig.inbox())
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
@@ -312,7 +312,7 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
 				held.requireSilent(t)
 				held.judged.Release()
 				rig.land(t, held)
-				rig.awaitReport(t)
+				rig.awaitReport(t, 1)
 			} else {
 				rig.deregister(t, rig.sessionID, "")
 				serverMakesIt()
