@@ -450,6 +450,40 @@ func TestTheEndOfATurnComesOnceWhenItIsSavedLate(t *testing.T) {
 	})
 }
 
+func TestTheClientsHaveTheEndAlsoWhenTheJournalCannotSave(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ends func(*rig)
+		last string
+	}{
+		"a stop":                 {func(r *rig) { r.stop() }, "over: stopped"},
+		"the end of the program": {func(r *rig) { r.host.die() }, "over: program_ended"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					return turn.Hold()
+				}
+				v := r.view("watch")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				defer r.journalAway()()
+				began := time.Now()
+				tc.ends(r)
+				pass(5 * time.Second)
+				v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "ends "+turn+" with _interrupted", tc.last)
+				if err := r.over(); err == nil {
+					t.Fatal("the end was saved, so this shows nothing")
+				}
+				if took := time.Since(began); took > 10*time.Second {
+					t.Fatalf("the end took %v, want 10 s at most", took)
+				}
+			})
+		})
+	}
+}
+
 func TestAClientThatReadsNothingDoesNotHoldTheEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)

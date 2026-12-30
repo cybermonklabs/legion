@@ -44,6 +44,7 @@ const (
 	killTimeout  = 10 * time.Second
 	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
+	savedTimeout = 4 * time.Second
 	leaveTimeout = 5 * time.Second
 )
 
@@ -211,9 +212,12 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	time.AfterFunc(closeTimeout, end)
 	r.prompts.Wait()
 	r.interrupt()
-	r.caughtUp(life)
+	saved, stopWaiting := context.WithTimeout(life, savedTimeout)
+	defer stopWaiting()
+	r.caughtUp(saved)
 	r.letGo(ctx, clients)
 	leave := time.After(leaveTimeout)
+	r.caughtUp(life)
 	r.tellOnce(life)
 	if ran {
 		r.tellReports(ctx)
