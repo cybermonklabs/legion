@@ -122,6 +122,9 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	asked := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+names.owner+"/asks", map[string]any{"question": "Which path?"})
 	apitest.RequireTaken(t, "ask on the visible issue", asked, http.StatusCreated)
 	ask := apitest.DecodeBody[model.Ask](t, asked).ID
+	said := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+names.owner+"/messages", map[string]any{"body": "A visible message"})
+	apitest.RequireTaken(t, "write on the visible issue", said, http.StatusCreated)
+	message := apitest.DecodeBody[model.Message](t, said).ID
 	after := apitest.EventHead(t, rig.Database)
 
 	paths, err := filepath.Glob("../../../model/testdata/event_payloads/*.json")
@@ -149,8 +152,12 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 			continue
 		}
 		payload := names.in(recorded.Payload, "").(map[string]any)
-		if strings.HasPrefix(recorded.Type, "ask.") && payload["id"] != nil {
-			payload["id"] = ask
+		for prefix, id := range map[string]string{"ask.": ask, "message.": message} {
+			for _, member := range []string{"id", "message_id"} {
+				if strings.HasPrefix(recorded.Type, prefix) && payload[member] != nil {
+					payload[member] = id
+				}
+			}
 		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {

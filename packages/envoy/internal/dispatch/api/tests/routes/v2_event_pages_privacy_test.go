@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -88,6 +89,9 @@ func TestV2EventPagesUseTheCanonicalActorProjection(t *testing.T) {
 	ask := uuid.NewString()
 	apitest.SeedExec(t, rig.Database, "an approval actor source", `insert into asks (id, issue_key, author, question)
 		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Approve?')`, ask, issue)
+	said := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "Visible message"})
+	apitest.RequireTaken(t, "write on the issue", said, http.StatusCreated)
+	message := apitest.DecodeBody[model.Message](t, said).ID
 	hidden := model.Actor{Kind: "session", ID: "hidden-summary-writer", Project: new(apitest.PrivateTestProject), Owner: new("hidden-owner")}
 	source := model.Actor{Kind: "session", ID: "source-summary-writer", Project: new(apitest.BrokerTestProject)}
 	human := model.Actor{Kind: "user", ID: "visible-human", Project: new(apitest.PrivateTestProject)}
@@ -116,6 +120,7 @@ func TestV2EventPagesUseTheCanonicalActorProjection(t *testing.T) {
 		actorCase{kind: "workflow.task.changed", actor: human},
 		actorCase{kind: "workflow.task.changed", actor: model.Actor{Kind: "session", ID: "legion-daemon:" + apitest.PrivateTestProject}, concealed: true},
 	)
+	first := 0
 	expected := map[int]model.Actor{}
 	stored := map[int]model.Actor{}
 	tx, err := rig.Database.Pool.Begin(t.Context())
@@ -131,6 +136,9 @@ func TestV2EventPagesUseTheCanonicalActorProjection(t *testing.T) {
 		var payload any = map[string]any{
 			"id": ask, "issue": issue, "kind": kind, "question": "Visible question", "body": "Visible body", "unused": strings.Repeat("unused payload ", 128),
 		}
+		if row.kind == "message.created" {
+			payload.(map[string]any)["id"] = message
+		}
 		if row.kind == "ask.opened" {
 			payload = model.NewAskEventPayload(model.Ask{
 				ID: ask, IssueKey: &issue, Kind: kind, Question: "Visible question", Author: model.BrowserActor("alice"),
@@ -139,6 +147,9 @@ func TestV2EventPagesUseTheCanonicalActorProjection(t *testing.T) {
 		event, err := rig.Deps.Events.Append(t.Context(), tx, core.IssueOwnerForTest(issue).Event(row.kind, row.actor, payload))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if first == 0 {
+			first = event.Seq
 		}
 		stored[event.Seq] = row.actor
 		expected[event.Seq] = row.actor
@@ -180,7 +191,13 @@ func TestV2EventPagesUseTheCanonicalActorProjection(t *testing.T) {
 			}
 		}
 		if len(seen) != len(expected) {
-			t.Fatalf("summary included %d of %d actor cases", len(seen), len(expected))
+			var missing []string
+			for index, row := range cases {
+				if !seen[first+index] {
+					missing = append(missing, fmt.Sprintf("%s by %s", row.kind, row.actor.ID))
+				}
+			}
+			t.Fatalf("summary leaves out %s", strings.Join(missing, ", "))
 		}
 		for _, version := range []string{"v1", "v2"} {
 			response := testserver.ListRead(t, rig.Handler, "/api/"+version+"/issues/"+issue+"/events?limit=100", apitest.ListReadOptions{Login: reader.login})

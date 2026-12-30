@@ -423,7 +423,7 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 			t.Fatalf("public event feed content type changed: %v", first.Header())
 		}
 		testserver.RequireListVary(t, first, "public event page")
-		bases, pages, answered := queries.bases.Load(), queries.pages.Load(), rig.Served.ListAnswers.Answered()
+		bases, pages, answered := queries.bases.Load(), queries.pages.Load(), core.ListAnswerCacheAnsweredForTest(rig.Served.ListAnswers)
 		conditional := testserver.ListRead(t, rig.Handler, path, apitest.ListReadOptions{Login: "bob", Etag: tags[path]})
 		apitest.RequireNotModified(t, conditional, tags[path], "all-public reference validator")
 		if conditional.Header().Get("Cache-Control") != wantCacheControl || conditional.Header().Get("Content-Encoding") != "" {
@@ -435,7 +435,7 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 		if warm.Header().Get("ETag") != tags[path] {
 			t.Fatalf("public kept response changed validator: %v", warm.Header())
 		}
-		if queries.bases.Load()-bases != 2 || queries.pages.Load() != pages || rig.Served.ListAnswers.Answered() != answered+1 || queries.take() != 0 {
+		if queries.bases.Load()-bases != 2 || queries.pages.Load() != pages || core.ListAnswerCacheAnsweredForTest(rig.Served.ListAnswers) != answered+1 || queries.take() != 0 {
 			t.Fatal("public conditional and kept reads must each read only the original basis, without a page or reference lookup")
 		}
 	}
@@ -452,7 +452,7 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 		t.Fatalf("need full readers with identical projects and different parties: bob=%+v carol=%+v", bob, carol)
 	}
 	privateTags := map[string]map[string]string{}
-	privateHeld, privateAnswers := rig.Served.ListAnswers.Held(), rig.Served.ListAnswers.Answered()
+	privateHeld, privateAnswers := rig.Served.ListAnswers.Held(), core.ListAnswerCacheAnsweredForTest(rig.Served.ListAnswers)
 	for _, path := range paths {
 		privateTags[path] = map[string]string{}
 		for _, login := range []string{"bob", "carol"} {
@@ -534,7 +534,7 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 			t.Fatalf("page without unresolved references made %d lookups", reads)
 		}
 	}
-	if rig.Served.ListAnswers.Held() != privateHeld || rig.Served.ListAnswers.Answered() != privateAnswers {
+	if rig.Served.ListAnswers.Held() != privateHeld || core.ListAnswerCacheAnsweredForTest(rig.Served.ListAnswers) != privateAnswers {
 		t.Fatal("privacy-context event pages read or wrote shared answer bytes")
 	}
 }

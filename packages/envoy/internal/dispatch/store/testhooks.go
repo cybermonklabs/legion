@@ -22,6 +22,12 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
 }
 
+// RowSecurityStampsForTest returns the stamp functions and triggers that the tables of classes keep their keys by.
+func RowSecurityStampsForTest(classes RowSecurityList, tables []string) (string, error) {
+	statements, err := rowSecuritySQL(classes, tables)
+	return statements.Stamps, err
+}
+
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
 	return counted
