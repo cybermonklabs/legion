@@ -443,6 +443,8 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 		}}}
 	case "artifact.human_edited":
 		return []namedPayload{{"the notes", map[string]any{"artifact_id": w.notes}}}
+	case "deploy.recorded":
+		return []namedPayload{{"no key a route reads", model.DeployRecordedEventPayload{}}}
 	}
 	return []namedPayload{{"no key a route reads", map[string]any{}}}
 }

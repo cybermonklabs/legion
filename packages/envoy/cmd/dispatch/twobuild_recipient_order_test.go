@@ -1,4 +1,4 @@
-//go:build multiprocess && recipientorder && testhooks && twobuild
+//go:build recipientorder
 
 package main
 
