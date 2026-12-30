@@ -112,6 +112,7 @@ type runtimeRun struct {
 	Push                                          int
 	PullNumber                                    int
 	BaseRef, BaseSHA                              string
+	Base                                          string
 }
 type runtimeCheck struct {
 	ID         int64         `json:"id"`

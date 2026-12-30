@@ -58,7 +58,7 @@ func (k *BrokerSocketKept) Set(until time.Time) {
 	k.mu.Unlock()
 }
 
-func ErrNoBrokerConfigured() *ApiError {
+func ErrNoBrokerConfigured() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
@@ -194,7 +194,7 @@ func notedSession(session string, credential *model.Credential) string {
 	return session
 }
 
-func BrokerTokenRefusal(err error) (*ApiError, bool) {
+func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return Errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true

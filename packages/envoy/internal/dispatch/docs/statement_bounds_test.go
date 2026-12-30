@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -125,7 +126,7 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 // a pg_advisory_lock of the test's before Postgres's own, which records the setting and then takes
 // the real lock (recordedLockWaits). Their search_path names pg_catalog after the test's schema, since
 // Postgres searches pg_catalog first where a path does not name it. The boot answers nil once the
-// lock is let go, and the ask names its node.
+// lock is let go, and the ask has its node.
 func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -161,8 +162,8 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("the boot answered %v after waiting for the step's lock, want nil", err)
 	}
 	bounds.requireNone(t, "the boot's wait for the step's lock")
-	if !askMarked(t, database, ask) {
-		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
+	if !askNodeStands(t, database, ask) {
+		t.Fatalf("the ask of %s has no node after the boot, want its phase 1 to have written it", issue)
 	}
 }
 
@@ -365,8 +366,8 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 
 func blockAskIn(t *testing.T, database *store.Store, document, blockID string) model.Ask {
 	t.Helper()
-	ask, err := ScanAsk(database.Pool.QueryRow(context.Background(),
-		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
+	ask, err := asks.Scan(database.Pool.QueryRow(context.Background(),
+		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
 	if err != nil {
 		t.Fatalf("read the ask of %s: %v", blockID, err)
 	}
