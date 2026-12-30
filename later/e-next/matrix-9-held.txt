@@ -1,0 +1,7 @@
+left-behind|claude||2.1.355||handled/left-by-the-conversation|
+side-question|claude||2.1.355||handled/side-question|
+terminal-retained|claude||2.1.355||handled/terminal-retained-handle|
+stop-not-known|claude||2.1.355||stop/stop-not-known-retry|
+line|claude||2.1.355||outage/line-stops-nothing|
+line-bridge|claude||2.1.355||outage/line-stops-nothing-by-bridge|
+keeper-message|claude||2.1.355||startup/keeper-message|

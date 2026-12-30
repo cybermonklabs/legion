@@ -1,0 +1,10 @@
+ended-in-the-hook|claude||2.1.355||handled/ended-before-its-request|
+ended-in-a-compaction|claude||2.1.355||handled/ended-in-a-compaction|
+beside-a-side-question|claude||2.1.355||handled/cards-beside-a-side-question|
+cut-off|claude||2.1.355||handled/cut-off-turn|
+kill-note|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/killed-after-the-note upgrade/killed-after-the-note-by-bridge|
+late-terminal|claude||2.1.355||handled/late-while-dispatch-is-away|
+copies-terminal|claude||2.1.355||handled/corrected-words|
+upgrade-copies-terminal|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/other-mode-after-the-upgrade|
+upgrade-copies-bridge|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/other-mode-after-the-upgrade-by-bridge|
+older-bridge|claude|92502a582524ca18fe6ba71bba34b10b05a1f6ea|2.1.355||upgrade/older-bridge|

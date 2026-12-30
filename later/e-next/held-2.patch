@@ -1,0 +1,319 @@
+diff --git a/packages/claude-envoy/codex/.codex-plugin/plugin.json b/packages/claude-envoy/codex/.codex-plugin/plugin.json
+index d320323e9e8..f0605e25ce5 100644
+--- a/packages/claude-envoy/codex/.codex-plugin/plugin.json
++++ b/packages/claude-envoy/codex/.codex-plugin/plugin.json
+@@ -64,6 +64,7 @@
+         "LEGION_CODEX_QUEUE_REMOTE",
+         "LEGION_CODEX_THREAD_FILE",
+         "LEGION_GENERATION",
++        "LEGION_HOST_RECORDS_PROOF_DIR",
+         "NATS_AUTH",
+         "NATS_NKEY_SEED",
+         "NATS_NKEY_SEED_FILE",
+diff --git a/packages/claude-envoy/src/claude-record-delivery.ts b/packages/claude-envoy/src/claude-record-delivery.ts
+index b536f71dedf..ce34f6b7256 100644
+--- a/packages/claude-envoy/src/claude-record-delivery.ts
++++ b/packages/claude-envoy/src/claude-record-delivery.ts
+@@ -94,6 +94,7 @@ import type {
+ } from "./envoy-channel-server"
+ import { passedOver } from "./held-elsewhere"
+ import { type HostFileSteps, hostFileSteps } from "./host-file-records"
++import { hostRecordsProof } from "./host-records-proof"
+ import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
+ import type { SessionIdentity } from "./session-identity"
+ import { StartupDeferral } from "./startup-deferral"
+@@ -1259,6 +1260,7 @@ export function createClaudeRecordDelivery(
+         const written = await guard(async () => {
+           start()
+           if (isHeld) return undefined
++          await hostRecordsProof("hand-over", { binding: runtime.binding, identity })
+           input.deliveryWritten?.(deliveryKey)
+           if (input.notifier.card === undefined) {
+             return await input.notifier.notification(notification, deliveryKey)
+diff --git a/packages/claude-envoy/src/host-file-records.ts b/packages/claude-envoy/src/host-file-records.ts
+index c76024b4c7c..9f5bccdb3b0 100644
+--- a/packages/claude-envoy/src/host-file-records.ts
++++ b/packages/claude-envoy/src/host-file-records.ts
+@@ -25,6 +25,7 @@ import {
+   sameBinding,
+   type Unavailable,
+ } from "@legion/envoy-client/host/records"
++import { provenFileRecords } from "./host-records-proof"
+ 
+ export interface HostFileRecordsOptions {
+   readonly file: string
+@@ -557,7 +558,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
+     }
+   }
+ 
+-  return {
++  return provenFileRecords(binding, {
+     capability: "confirmed",
+     async read(address) {
+       if (!sameBinding(binding, address))
+@@ -622,5 +623,5 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
+         ? unavailable(new Error("Row confirmation names no row"))
+         : { kind: "found", value: effect }
+     },
+-  }
++  })
+ }
+diff --git a/packages/claude-envoy/src/host-records-proof.ts b/packages/claude-envoy/src/host-records-proof.ts
+new file mode 100644
+index 00000000000..fae04cad9d0
+--- /dev/null
++++ b/packages/claude-envoy/src/host-records-proof.ts
+@@ -0,0 +1,202 @@
++import { appendFile, readFile } from "node:fs/promises"
++import { join } from "node:path"
++import { setTimeout as delay } from "node:timers/promises"
++import { messageFor } from "@legion/envoy-client/errors"
++import type { HandledIdentity } from "@legion/envoy-client/host/identity"
++import type {
++  Binding,
++  FoundRow,
++  HostRecord,
++  HostWrite,
++  RowReference,
++} from "@legion/envoy-client/host/records"
++import type { HostFileRecords } from "./host-file-records"
++
++export type HostRecordsProofOperation =
++  | "read"
++  | "findRow"
++  | "confirmRow"
++  | "append"
++  | "hand-over"
++  | "after-confirmRow"
++  | "after-append"
++  | "mod-before-next"
++  | "mod-after-next"
++export interface HostRecordsProofPoint {
++  readonly binding?: Binding
++  readonly uuid?: string
++  readonly dispatchMessageId?: string
++  readonly identity?: HandledIdentity | undefined
++  readonly row?: RowReference | undefined
++  readonly recordIds?: readonly string[]
++}
++
++export async function hostRecordsProof(
++  operation: HostRecordsProofOperation,
++  point: HostRecordsProofPoint,
++): Promise<{ readonly kind: "unavailable"; readonly reason: string } | undefined> {
++  const directory = process.env["LEGION_HOST_RECORDS_PROOF_DIR"]
++  if (directory === undefined || directory === "") return undefined
++  const identity = point.identity
++  const row = point.row
++  const event = {
++    at: Date.now(),
++    operation,
++    pid: process.pid,
++    ...(point.binding === undefined ? {} : { binding: point.binding }),
++    ...(point.uuid === undefined ? {} : { uuid: point.uuid }),
++    ...(point.dispatchMessageId === undefined
++      ? {}
++      : { dispatchMessageId: point.dispatchMessageId }),
++    ...(identity === undefined
++      ? {}
++      : {
++          identity: {
++            sessionId: identity.sessionId,
++            source: identity.source,
++            ...(identity.sender === undefined ? {} : { sender: identity.sender }),
++            ...(identity.wordsDigest === undefined
++              ? {}
++              : { wordsDigest: identity.wordsDigest }),
++            ...(identity.eventId === undefined ? {} : { eventId: identity.eventId }),
++            ...(identity.sourceEventId === undefined
++              ? {}
++              : { sourceEventId: identity.sourceEventId }),
++            ...(identity.dedupeKey === undefined ? {} : { dedupeKey: identity.dedupeKey }),
++            ...(identity.person === undefined
++              ? {}
++              : {
++                  person: {
++                    resource: identity.person.resource,
++                    id: identity.person.id,
++                    target: identity.person.target,
++                    mode: identity.person.mode,
++                    attempt: identity.person.attempt,
++                  },
++                }),
++          },
++        }),
++    ...(row === undefined
++      ? {}
++      : {
++          row: {
++            binding: row.binding,
++            journal: row.journal,
++            location: row.location,
++            ...(row.person === undefined
++              ? {}
++              : {
++                  person: {
++                    recipient: row.person.recipient,
++                    uuid: row.person.uuid,
++                    id: row.person.id,
++                    attempt: row.person.attempt,
++                    mode: row.person.mode,
++                  },
++                }),
++          },
++        }),
++    ...(point.recordIds === undefined ? {} : { recordIds: point.recordIds }),
++  }
++  await appendFile(join(directory, "events.jsonl"), JSON.stringify(event) + "\n", { mode: 0o600 })
++  for (;;) {
++    let control: { operation?: unknown; action?: unknown; eventId?: unknown }
++    try {
++      control = JSON.parse(
++        await readFile(join(directory, "control.json"), "utf8"),
++      ) as typeof control
++    } catch (error) {
++      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
++      if (error instanceof SyntaxError) {
++        await delay(10)
++        continue
++      }
++      throw error
++    }
++    if (
++      control.operation !== operation ||
++      (control.eventId !== undefined && control.eventId !== identity?.eventId)
++    )
++      return undefined
++    if (control.action === "unavailable")
++      return { kind: "unavailable", reason: `Proof control holds ${operation} unavailable` }
++    if (control.action !== "hold") return undefined
++    await delay(10)
++  }
++}
++
++type Refused = Awaited<ReturnType<typeof hostRecordsProof>>
++
++function identityIn(records: readonly HostRecord[]): HandledIdentity | undefined {
++  for (const { payload } of records) if ("identity" in payload) return payload.identity
++  return undefined
++}
++
++export function provenFileRecords(binding: Binding, store: HostFileRecords): HostFileRecords {
++  const foundFor = new Map<string, HandledIdentity>()
++  const step = async (
++    operation: HostRecordsProofOperation,
++    point: Omit<HostRecordsProofPoint, "binding">,
++  ): Promise<Refused> => {
++    try {
++      return await hostRecordsProof(operation, { binding, ...point })
++    } catch (error) {
++      return { kind: "unavailable", reason: messageFor(error) }
++    }
++  }
++  const append = async (
++    records: readonly HostRecord[],
++    save: () => Promise<HostWrite>,
++  ): Promise<HostWrite> => {
++    const point = { recordIds: records.map(({ id }) => id), identity: identityIn(records) }
++    const refused = await step("append", point)
++    if (refused !== undefined) return refused
++    const saved = await save()
++    return saved.kind === "committed" ? ((await step("after-append", point)) ?? saved) : saved
++  }
++  const find = async (
++    identity: HandledIdentity,
++    search: () => Promise<FoundRow>,
++  ): Promise<FoundRow> => {
++    const refused = await step("findRow", { identity })
++    if (refused !== undefined) return refused
++    const found = await search()
++    if (found.kind === "found" && process.env["LEGION_HOST_RECORDS_PROOF_DIR"]) {
++      foundFor.set(JSON.stringify(found.value), identity)
++    }
++    return found
++  }
++  const confirmRows: HostFileRecords["confirmRows"] = async (address, rows) => {
++    const points = rows.map((row) => ({ row, identity: foundFor.get(JSON.stringify(row)) }))
++    for (const point of points) {
++      const refused = await step("confirmRow", point)
++      if (refused !== undefined) return refused
++    }
++    const confirmed = await store.confirmRows(address, rows)
++    if (confirmed.kind !== "found") return confirmed
++    for (const point of points) {
++      const refused = await step("after-confirmRow", point)
++      if (refused !== undefined) return refused
++      foundFor.delete(JSON.stringify(point.row))
++    }
++    return confirmed
++  }
++  return {
++    ...store,
++    read: async (address) => (await step("read", {})) ?? (await store.read(address)),
++    findRow: (address, identity) => find(identity, () => store.findRow(address, identity)),
++    findRepeat: (address, identity, now) =>
++      find(identity, () => store.findRepeat(address, identity, now)),
++    append: (address, records) => append(records, () => store.append(address, records)),
++    recoverLegacyRecords: (records) => append(records, () => store.recoverLegacyRecords(records)),
++    confirmRows,
++    async confirmRow(address, row) {
++      const confirmed = await confirmRows(address, [row])
++      if (confirmed.kind !== "found") return confirmed
++      const [effect] = confirmed.value
++      return effect === undefined
++        ? { kind: "unavailable", reason: "Row confirmation names no row" }
++        : { kind: "found", value: effect }
++    },
++  }
++}
+diff --git a/packages/claude-envoy/src/mod-session.ts b/packages/claude-envoy/src/mod-session.ts
+index 6d3fa3ea51f..a99bdf8c808 100644
+--- a/packages/claude-envoy/src/mod-session.ts
++++ b/packages/claude-envoy/src/mod-session.ts
+@@ -19,6 +19,7 @@ import {
+ } from "../hooks/mod-protocol"
+ import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+ import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
++import { hostRecordsProof } from "./host-records-proof"
+ import type { ModLink } from "./mod-link"
+ import type { TmuxPaneInput } from "./session-title"
+ 
+@@ -374,6 +375,10 @@ export function modSession(options: ModSessionOptions): ModSession {
+       }
+     }
+     if (event.kind === "append" && event.dispatchMessageId !== undefined) {
++      void hostRecordsProof("mod-after-next", {
++        uuid: event.uuid,
++        dispatchMessageId: event.dispatchMessageId,
++      }).catch(() => undefined)
+       for (const message of open) {
+         if (message.messageId !== event.dispatchMessageId || message.row !== undefined) continue
+         waitForRow(message, event.uuid)
+@@ -506,6 +511,7 @@ export function modSession(options: ModSessionOptions): ModSession {
+       }
+       const { uuid } = arrived
+       if (row.uuid !== undefined && row.uuid !== uuid) return undefined
++      await hostRecordsProof("mod-before-next", { uuid, dispatchMessageId: row.messageId })
+       row.uuid = uuid
+       row.saving ??= row.save(uuid)
+       try {
+diff --git a/packages/claude-envoy/src/recorded-user-turns.ts b/packages/claude-envoy/src/recorded-user-turns.ts
+index 470aee79ac3..91825970abb 100644
+--- a/packages/claude-envoy/src/recorded-user-turns.ts
++++ b/packages/claude-envoy/src/recorded-user-turns.ts
+@@ -33,6 +33,7 @@ import {
+ } from "@legion/pi-shared/stop-told"
+ import type { ModContentBlock } from "../hooks/mod-protocol"
+ import { ChangedWordsError } from "./claude-record-delivery"
++import { hostRecordsProof } from "./host-records-proof"
+ import { ModRequestUnansweredError } from "./mod-link"
+ import { type DeliveredMessage, MessageWithdrawn, NoteRefused, PromptDropped } from "./mod-session"
+ import { StartupDeferral } from "./startup-deferral"
+@@ -389,6 +390,7 @@ export function createRecordedUserTurns<Effort>(
+               }
+               let attempted = false
+               try {
++                await hostRecordsProof("hand-over", { binding: runtime.binding, identity })
+                 const delivered = await mod.deliver({
+                   text: acceptedTurn.body,
+                   messageId: delivery.id,

@@ -1,0 +1,24 @@
+ended-in-the-hook|claude||2.1.355||handled/ended-before-its-request|
+ended-in-a-compaction|claude||2.1.355||handled/ended-in-a-compaction|
+beside-a-side-question|claude||2.1.355||handled/cards-beside-a-side-question|
+cut-off|claude||2.1.355||handled/cut-off-turn|
+kill-note|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/killed-after-the-note upgrade/killed-after-the-note-by-bridge|
+late-terminal|claude||2.1.355||handled/late-while-dispatch-is-away|
+copies-terminal|claude||2.1.355||handled/corrected-words|
+upgrade-copies-terminal|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/other-mode-after-the-upgrade|
+upgrade-copies-bridge|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/other-mode-after-the-upgrade-by-bridge|
+older-bridge|claude|92502a582524ca18fe6ba71bba34b10b05a1f6ea|2.1.355||upgrade/older-bridge|
+database|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/return-on-the-database|
+at-the-row|claude||2.1.355||handled/kill-at-the-row handled/saved-cards-kill handled/saved-cards-clear|
+saved-resume|claude||2.1.355||handled/saved-cards-resume handled/held-card handled/after-answer|
+upgrade-1|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/legacy-takeover upgrade/return-and-back upgrade/cut-command|
+upgrade-2|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/pasted-card upgrade/waiting-message upgrade/card-in-a-turn|
+accept-note|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/killed-after-accept-before-note upgrade/killed-after-accept-before-note-by-bridge upgrade/killed-after-accept-before-note-command upgrade/killed-after-accept-before-note-command-by-bridge|
+at-the-take|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||upgrade/killed-at-the-take upgrade/killed-at-the-take-by-bridge|
+stops|claude||2.1.355||stop/stop-unechoed stop/still-in-envoy stop/still-in-envoy-by-bridge|
+released-stop|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||stop/released-plugin-stop|
+follows|claude||2.1.355||follows/restart-backlog follows/new-session follows/role-message|
+forks|claude||2.1.355||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+clear-and-kills|claude||2.1.355||lost-record/record-deleted lost-record/marked-card-fork|
+retry-stop-terminal-355|claude||2.1.355||stop/retried-then-stopped|
+retry-stop-bridge-355|claude||2.1.355||stop/retried-then-stopped-by-bridge|

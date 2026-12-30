@@ -1,0 +1,11 @@
+left-behind|claude||2.1.355||handled/left-by-the-conversation|
+side-question|claude||2.1.355||handled/side-question|
+terminal-retained|claude||2.1.355||handled/terminal-retained-handle|
+stop-not-known|claude||2.1.355||stop/stop-not-known-retry|
+line|claude||2.1.355||outage/line-stops-nothing|
+line-bridge|claude||2.1.355||outage/line-stops-nothing-by-bridge|
+keeper-message|claude||2.1.355||startup/keeper-message|
+kill-points|claude||2.1.355||handled/effect-before-record handled/record-before-answer handled/before-effect|
+kinds|claude||2.1.355||handled/message-kinds handled/nats-restore|
+not-taken|claude||2.1.355||handled/answer-not-taken handled/answer-not-taken-by-bridge|
+outage|claude||2.1.355||outage/before-admission outage/after-exposure outage/records-silent|
