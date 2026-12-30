@@ -120,6 +120,9 @@ func TestAChangeChoosesItsRouteFromTheWritesOfItsGroup(t *testing.T) {
 			t.Errorf("the first call does not ask %s beside the group", id)
 		}
 	}
+	if !strings.Contains(first["several"].Instructions, "one write and a question that the assistant answers") {
+		t.Errorf("the several question counts every question as no second write: %q", first["several"].Instructions)
+	}
 	if got := offered(t, calls[1].questions["route"]); !same(got, createIssue, changeIssue, noRoute) {
 		t.Errorf("the route choice offers %v; want the group's writes and the explicit none, and never a read", got)
 	}
@@ -206,6 +209,57 @@ func TestTwoWritesChooseTwoOperationsTheSecondAfterTheFirst(t *testing.T) {
 	}
 }
 
+func TestWordsOfTwoWritesKeepAFirstRouteUnderTheFloor(t *testing.T) {
+	t.Parallel()
+	answer := func(call int, id string) agentloop.Decision {
+		if call == 1 && id == "several" {
+			return yes()
+		}
+		return firstThen("issues", picked(changeIssue, 0.3))(call, id)
+	}
+	chosen, _, err := choose(t, answer, Request{Words: "set this to P1 and ask Robin whether it ships"})
+	if err != nil || !slices.Equal(chosen, []string{changeIssue}) {
+		t.Fatalf("chosen = %v, %v; want the route under 0.4 kept, as the words ask for two writes", chosen, err)
+	}
+}
+
+func TestTheNextWriteWeighsTheIssueGroupWhenTheBarPostsItOnAnIssue(t *testing.T) {
+	t.Parallel()
+	answer := func(rule bool, next, third string) func(int, string) agentloop.Decision {
+		return func(call int, id string) agentloop.Decision {
+			switch {
+			case call == 1 && (id == "several" || id == "rule:feedback" && rule):
+				return yes()
+			case call == 2 && id == "next":
+				return picked(next, 0.8)
+			case call == 3 && id == "route":
+				return picked(third, 0.7)
+			}
+			return firstThen("asks", picked(resolveAsk, 0.8))(call, id)
+		}
+	}
+	chosen, calls, err := choose(t, answer(true, "agents", createIssue), Request{Words: "resolve this thread and reply that it is fixed"})
+	if err != nil || !slices.Equal(chosen, []string{resolveAsk, createIssue}) {
+		t.Fatalf("chosen = %v, %v; want the resolution, then the issue's write", chosen, err)
+	}
+	third := calls[2].questions["route"]
+	if got := offered(t, third); !same(got, messageAgent, createIssue, changeIssue, noRoute) {
+		t.Errorf("the next route offers %v; want the next group's writes and the issue group's", got)
+	}
+	if !strings.Contains(third.Instructions, "is a comment on that issue") {
+		t.Errorf("the next route does not say the rule that put the issue group in it: %q", third.Instructions)
+	}
+	_, calls, err = choose(t, answer(true, "issues", createIssue), Request{Words: "resolve this thread and reply that it is fixed"})
+	if got := offered(t, calls[2].questions["route"]); err != nil || !same(got, createIssue, changeIssue, noRoute) {
+		t.Errorf("the next route of the issue group offers %v, %v; want its writes once", got, err)
+	}
+	_, calls, err = choose(t, answer(false, "agents", messageAgent), Request{Words: "resolve this thread and close it"})
+	third = calls[2].questions["route"]
+	if got := offered(t, third); err != nil || !same(got, messageAgent, noRoute) || strings.Contains(third.Instructions, "is a comment on that issue") {
+		t.Errorf("with no rule the next route offers %v (%v) and says %q; want the next group's writes alone and no rule", got, err, third.Instructions)
+	}
+}
+
 func TestAWriteTheBarPostsOnAnIssueWeighsTheIssueGroupAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	answer := func(call int, id string) agentloop.Decision {
@@ -222,7 +276,7 @@ func TestAWriteTheBarPostsOnAnIssueWeighsTheIssueGroupAndSaysWhy(t *testing.T) {
 	if got := offered(t, route); !same(got, createIssue, changeIssue, messageAgent, noRoute) {
 		t.Errorf("the route offers %v; want the agents' writes and the issues' writes", got)
 	}
-	if !strings.Contains(route.Instructions, "is a message on the issue that the session works on") ||
+	if !strings.Contains(route.Instructions, "is a message on the issue that the session works on, never a message to the session itself") ||
 		strings.Contains(route.Instructions, "comment on the quote") {
 		t.Errorf("the route says the rules of %q; want the agent rule alone", route.Instructions)
 	}
