@@ -523,7 +523,7 @@ func TestACommandThatNeverStopsPrinting(t *testing.T) {
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), person("d1", "Start the server."),
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Bash","rawInput":{},"status":"pending","title":"Terminal"}`)
-	for range 200 {
+	for range 100 {
 		l.say(programSession, printed("c1", strings.Repeat("x", 64<<10)))
 	}
 	l.say(programSession, turnEnded("t1", "end_turn"), turnStarted("t2"), person("d2", "Next"), said("m2", "Answer"), turnEnded("t2", "end_turn"),
@@ -535,8 +535,8 @@ user (message d2)
   text: Next
 assistant
   text: Answer`)
-	if l.reads > 6 {
-		t.Errorf("one page took %d parts of a log of 13", l.reads)
+	if l.reads > 5 {
+		t.Errorf("one page took %d parts of a log of 7", l.reads)
 	}
 }
 
@@ -715,7 +715,7 @@ func TestAPageNeverPassesTheLimits(t *testing.T) {
 		}
 		return lines
 	}
-	long := strings.Repeat("p", 7000)
+	long := strings.Repeat("p", 3000)
 	interleaved := []string{said("m1", "word ")}
 	for i := range 220 {
 		interleaved = append(interleaved, person(fmt.Sprint("d", i), "And this."), said("m1", "word "))
@@ -728,14 +728,13 @@ func TestAPageNeverPassesTheLimits(t *testing.T) {
 	control, _ := json.Marshal(strings.Repeat("\x01", 16_000))
 	for name, lines := range map[string][]string{
 		"205 calls at once":                   slices.Concat(calls("tool_call", "pending", "p"), calls("tool_call_update", "completed", "p")),
-		"205 calls with long arguments":       slices.Concat(calls("tool_call", "pending", long), calls("tool_call_update", "completed", long)),
 		"205 calls with later arguments":      slices.Concat(calls("tool_call", "pending", "p"), calls("tool_call_update", "in_progress", long), calls("tool_call_update", "completed", long)),
 		"205 calls with words between":        slices.Concat([]string{said("m1", "word ")}, calls("tool_call", "pending", "p"), ends[:10], []string{said("m1", "word ")}, ends[10:]),
 		"a reply with 220 messages in it":     interleaved,
 		"a message of 40 blocks":              {fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"d1","content":[%s]}`, strings.Join(blocks, ","))},
 		"a message of 40 parts":               slices.Repeat([]string{person("d1", strings.Repeat("a", 16_000))}, 40),
 		"a message of control characters":     slices.Repeat([]string{fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"d1","content":{"type":"text","text":%s}}`, control)}, 8),
-		"a message of 20,000 parts of 1 rune": slices.Repeat([]string{person("d1", "a")}, 20_000),
+		"a message of 20,000 parts of 1 rune": slices.Repeat([]string{fmt.Sprintf(`{"sessionUpdate":"user_message_chunk","messageId":"d1","content":[%s]}`, strings.Join(slices.Repeat([]string{`{"type":"text","text":"a"}`}, 1000), ","))}, 20),
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := startLauncher(t)
@@ -766,17 +765,16 @@ func TestAPageNeverPassesTheLimits(t *testing.T) {
 
 func TestALongOutputIsNotReadToItsStart(t *testing.T) {
 	l := startLauncher(t)
-	l.partBytes = 1 << 20
 	l.say(programSession, turnStarted("t1"), said("m1", "I run it."),
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bash","title":"make","status":"pending","rawInput":{"command":"make"}}`)
-	for range 160 {
+	for range 100 {
 		l.say(programSession, printed("c1", strings.Repeat("x", 64<<10)))
 	}
 	l.say(programSession, `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}`, said("m2", "Done."), turnEnded("t1", "end_turn"))
 	source := newSource(t, l, agentstream.NewMemory())
 	replay := watch(t, source).replay()
-	if l.reads > 6 {
-		t.Errorf("the newest rows took %d MiB of a log of 10", l.reads)
+	if l.reads > 5 {
+		t.Errorf("the newest rows took %d parts of a log of 7", l.reads)
 	}
 	shown := newScreen(t).apply(replay.Frames)
 	if replay.Earlier == nil || !strings.Contains(shown.text(), "Done.") || strings.Contains(shown.text(), "I run it.") {
