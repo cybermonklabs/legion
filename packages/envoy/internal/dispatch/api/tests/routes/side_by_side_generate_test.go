@@ -22,11 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -50,7 +52,7 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 			})},
 		{id: "personal-unknown", what: "a personal token no row holds",
 			present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string {
-				return api.PersonalAgentTokenPrefix + strings.Repeat("A", 43)
+				return access.PersonalAgentTokenPrefix + strings.Repeat("A", 43)
 			})},
 		{id: "personal-revoked", what: "alice's personal token that she revoked",
 			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string { return w.endedTokens(t)["revoked_at"] })},
@@ -114,7 +116,7 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 
 func credentialMounts() []string {
 	var mounts []string
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 			mounts = append(mounts, route.Method+" "+route.Pattern)
 		}
@@ -173,7 +175,7 @@ func (w *callerWorld) endedTokens(t *testing.T) map[string]string {
 			token := testserver.PersonalTokenOwnedBy(t, w.database, "alice", model.ScopePerson)
 			w.ended[column] = token
 			apitest.SeedExec(t, w.database, "the end of a personal token", `update agent_tokens set `+column+` = now() - interval '1 hour' where prefix = $1`,
-				token[len(api.PersonalAgentTokenPrefix):len(api.PersonalAgentTokenPrefix)+api.AgentTokenPrefixLengthForTest])
+				token[len(access.PersonalAgentTokenPrefix):len(access.PersonalAgentTokenPrefix)+access.AgentTokenPrefixLengthForTest])
 		}
 	}
 	return w.ended

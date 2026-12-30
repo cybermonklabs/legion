@@ -9,8 +9,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -34,7 +34,7 @@ func TestTheServeModeOpensTheRoomsTheRecordersWorldHeldOpen(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("list the open rooms: status=%d body=%s", response.Code, apitest.CutBody(response.Body.String()))
 		}
-		return apitest.DecodeBody[api.ResidentRoomsForTest](t, response).Rooms
+		return apitest.DecodeBody[documents.ResidentRoomsForTest](t, response).Rooms
 	}
 	held := listed(recorder.handler)
 	if len(held) == 0 {

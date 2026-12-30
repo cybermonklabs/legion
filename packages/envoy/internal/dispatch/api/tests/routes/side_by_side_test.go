@@ -24,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -176,7 +178,7 @@ type sideBySideServed struct {
 	handler  http.Handler
 	database *store.Store
 	outbox   *apitest.RecordingOutboxPublisher
-	agents   *api.AgentPublishRecorder
+	agents   *conversations.AgentPublishRecorder
 	read     struct{ outbox, agents int }
 	resumed  []string
 	urls     map[string]string
@@ -384,7 +386,7 @@ func openSideBySideRooms(t *testing.T, served *api.ServerForTest) []string {
 func holdSideBySideRooms(t *testing.T, served *api.ServerForTest, rooms []string) {
 	t.Helper()
 	mux := http.NewServeMux()
-	api.DocumentSocketPathForTest.Handle(mux, api.ServerDocumentSocketHandlerForTest(served, api.ServerDepsForTest(served).Docs.(api.DocumentSocketForTest)))
+	api.DocumentSocketPathForTest.Handle(mux, api.ServerDocumentSocketHandlerForTest(served, api.ServerDepsForTest(served).Docs.(documents.DocumentSocketForTest)))
 	pages := httptest.NewServer(mux)
 	testcleanup.Add(t, pages.Close)
 	for _, room := range rooms {

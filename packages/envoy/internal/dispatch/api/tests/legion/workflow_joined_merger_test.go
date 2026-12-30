@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -401,11 +402,11 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 			}
 
-			gate := api.NewGateReader(deps, deps.ConflictWorker)
-			settler := api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			gate := apiMoveDelivery.NewGateReader(deps, deps.ConflictWorker)
+			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			settle := func(stage string) bool {
 				t.Helper()
-				more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), f.Issue.Key)
+				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), f.Issue.Key)
 				if err != nil {
 					t.Fatalf("%s: settle the joined pull without a merge bot: %v", stage, err)
 				}
@@ -413,7 +414,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			dueMarks := func() []int64 {
 				t.Helper()
-				marks, _, err := api.DueMarksOfForTest(t.Context(), f.Database.Pool, f.Issue.Key)
+				marks, _, err := apiMoveDelivery.DueMarksOfForTest(t.Context(), f.Database.Pool, f.Issue.Key)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -812,7 +813,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					return record, err
 				})
-				racingGate := api.NewGateReader(raceDeps, h.Evaluator.Worker)
+				racingGate := apiMoveDelivery.NewGateReader(raceDeps, h.Evaluator.Worker)
 				result, err := racingGate.ResultsAt(t.Context(), f.Issue.Key, joinHead, repo, base, joinPull)
 				if !retracted || !errors.Is(err, core.ErrReportStaleForTest) || result.Read || result.AcceptancePassed {
 					t.Errorf("gate interrupted by Verification retraction: retracted=%t result=%+v err=%v, want a stale refusal", retracted, result, err)
@@ -1206,7 +1207,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if due := dueMarks(); len(due) == 0 {
 					t.Fatal("the protected merge and Verification approval left no due work for native settlement")
 				}
-				if err := api.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
+				if err := apiMoveDelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
 					t.Fatalf("settle the finalized protected merge: %v", err)
 				}
 				if got := apitest.TaskAttemptIn(t, f.Workflow(t), join.Run); got.Delivered != tc.wantDelivered {
@@ -1462,7 +1463,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							}
 						}
 
-						checks, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(gate), t.Context(), f.Issue.Key, next, false, api.NewCIGateForTest(repo, joinPull), nil)
+						checks, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(gate), t.Context(), f.Issue.Key, next, false, apiMoveDelivery.NewCIGateForTest(repo, joinPull), nil)
 						if err != nil {
 							t.Fatal(err)
 						}

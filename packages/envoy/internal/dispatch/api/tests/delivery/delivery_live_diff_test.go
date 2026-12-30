@@ -17,7 +17,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -233,7 +234,7 @@ func liveDiff(t *testing.T, held, next core.DeliveryLiveEncodedForTest) (core.De
 	return delta, true
 }
 
-func liveApplyRevs(held core.DeliveryLiveRevs, changes api.DeliveryLiveRevChanges) core.DeliveryLiveRevs {
+func liveApplyRevs(held core.DeliveryLiveRevs, changes access.DeliveryLiveRevChanges) core.DeliveryLiveRevs {
 	flat := liveFlatRevs(held)
 	for list, revs := range changes.Items {
 		for id, rev := range revs {
@@ -782,10 +783,10 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
-		"events_start.json": api.LiveEventsStartForTest("events-1", 41, true),
+		"events_start.json": access.LiveEventsStartForTest("events-1", 41, true),
 		"event.json":        event,
-		"ended.json":        api.LiveEndedForTest("events-1", api.LiveEndedBehindForTest),
-		"agent.json":        api.LiveAgentFrameForTest("agent-1", api.AgentEventResponderForTest, api.ResponderEventForTest(true)),
+		"ended.json":        access.LiveEndedForTest("events-1", access.LiveEndedBehindForTest),
+		"agent.json":        access.LiveAgentFrameForTest("agent-1", access.AgentEventResponderForTest, access.ResponderEventForTest(true)),
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")
@@ -833,10 +834,10 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	}
 	for name, kind := range map[string]string{
 		"subscribe_timeline.json": core.DeliveryLiveTimelineForTest,
-		"subscribe_events.json":   api.LiveEventsViewForTest,
-		"subscribe_agent.json":    api.LiveAgentViewForTest,
+		"subscribe_events.json":   access.LiveEventsViewForTest,
+		"subscribe_agent.json":    access.LiveAgentViewForTest,
 	} {
-		frame := apitest.DecodeSocketFrameAs[api.LiveSubscribe](t, read(name))
+		frame := apitest.DecodeSocketFrameAs[access.LiveSubscribe](t, read(name))
 		if frame.Type != "subscribe" || frame.Sub == "" || frame.View.Kind != kind {
 			t.Errorf("%s = %+v, want a subscribe to a %s view", name, frame, kind)
 			continue
@@ -846,20 +847,20 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 		switch kind {
 		case core.DeliveryLiveTimelineForTest:
 			var resume *core.DeliveryLiveResume
-			resume, err = api.DecodeLiveResumeForTest[core.DeliveryLiveResume](frame.Resume)
+			resume, err = access.DecodeLiveResumeForTest[core.DeliveryLiveResume](frame.Resume)
 			complete = resume != nil && frame.View.Window != nil && frame.View.Query != nil
-		case api.LiveEventsViewForTest:
+		case access.LiveEventsViewForTest:
 			var resume *core.EventsLiveResume
-			resume, err = api.DecodeLiveResumeForTest[core.EventsLiveResume](frame.Resume)
+			resume, err = access.DecodeLiveResumeForTest[core.EventsLiveResume](frame.Resume)
 			complete = resume != nil
-		case api.LiveAgentViewForTest:
-			complete = !api.HasLiveResumeForTest(frame.Resume) && frame.View.SessionID != nil
+		case access.LiveAgentViewForTest:
+			complete = !access.HasLiveResumeForTest(frame.Resume) && frame.View.SessionID != nil
 		}
 		if err != nil || !complete {
 			t.Errorf("%s = %+v with resume %s, want every member its view's kind takes, as that kind's (%v)", name, frame, frame.Resume, err)
 		}
 	}
-	unsubscribe := apitest.DecodeSocketFrameAs[api.LiveUnsubscribe](t, read("unsubscribe.json"))
+	unsubscribe := apitest.DecodeSocketFrameAs[access.LiveUnsubscribe](t, read("unsubscribe.json"))
 	if unsubscribe.Type != "unsubscribe" || unsubscribe.Sub == "" {
 		t.Errorf("unsubscribe.json = %+v, want an unsubscribe the socket reads", unsubscribe)
 	}

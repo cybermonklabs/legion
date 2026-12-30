@@ -12,14 +12,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
 func init() {
 	AddTourSteps("reference-reads", referenceReadsTourSteps)
-	AddTourSteps("reference-reads, each read", func() []TourStep { return ReferenceReadSteps(api.ReferenceReadRoutesForTest) })
+	AddTourSteps("reference-reads, each read", func() []TourStep { return ReferenceReadSteps(graph.ReferenceReadRoutes) })
 }
 
 func referenceReadsTourSteps() []TourStep {

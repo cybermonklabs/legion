@@ -33,6 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -269,7 +271,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 		world: sidebyside.World{
 			Name: name, Writes: !building.reads, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
 			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: apitest.TestServerURL, Armed: w.armed,
-			TagKey: apitest.TestSigningKey.Derive(api.QuestionMapETagKeyInfo)[0], Rooms: openSideBySideRooms(t, w.served), GitHubTokenKey: sideBySideTokenKey(),
+			TagKey: apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)[0], Rooms: openSideBySideRooms(t, w.served), GitHubTokenKey: sideBySideTokenKey(),
 			Unset: sideBySideUnset((*api.ServerDepsForTest(w.served))),
 		},
 		lines: json.NewEncoder(written),
@@ -744,7 +746,7 @@ func TestTheRecorderHandsItsHandlerARequestWithNoBodyAsItCame(t *testing.T) {
 	t.Parallel()
 	recordStep(t, "", func(*store.Store) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			api.RequireAbsentReversalBodyForTest(w, r)
+			going.RequireAbsentReversalBodyForTest(w, r)
 		}
 	}, func(_ *testing.T, _ *sideBySideRecording, send func(string, string, io.Reader)) {
 		send(http.MethodPut, "/reversal", nil)

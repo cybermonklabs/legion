@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -73,12 +73,12 @@ func TestTheRecorderSendsEachReadOfReferenceReadsOrNamesWhyNot(t *testing.T) {
 			toured[step.Name] = true
 		}
 	}
-	for _, read := range api.ReferenceReadRoutesForTest {
+	for _, read := range graph.ReferenceReadRoutes {
 		if name := "read " + read; !written[name] || toured[name] {
 			t.Errorf("the step %q is written: %v, and is of the route tour: %v; want it written for the side-by-side run alone", name, written[name], toured[name])
 		}
 	}
-	reads := append(slices.Clone(api.ReferenceReadRoutesForTest), unmade, unrouted)
+	reads := append(slices.Clone(graph.ReferenceReadRoutes), unmade, unrouted)
 	lines, unbuilt := recordTourSteps(t, testserver.ReferenceReadSteps(reads))
 	why := map[string]string{}
 	for _, step := range unbuilt {

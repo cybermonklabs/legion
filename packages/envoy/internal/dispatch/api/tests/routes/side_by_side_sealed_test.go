@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -62,11 +63,11 @@ func TestTheWorldsKeyOpensTheGitHubTokensItsServerSeals(t *testing.T) {
 
 func TestAQuestionMapTagOpensWithItsCapturedProducerContext(t *testing.T) {
 	t.Parallel()
-	key := apitest.TestSigningKey.Derive(api.QuestionMapETagKeyInfo)[0]
-	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: api.NewQuestionMapETagSealForTest([][]byte{key})}})
+	key := apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)[0]
+	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: graph.NewQuestionMapETagSeal([][]byte{key})}})
 	captured := captureSideBySideQuestionMaps(served)
 	state := core.QuestionMapTagStateForTest{DocID: "b719d43c-110a-4abc-87b2-602d56cde614", DocRev: 4}
-	aad := api.ServerQuestionMapAADForTest(served, true, "artifact", state.DocID, model.Actor{Kind: "user", ID: "alice"})
+	aad := graph.ServerQuestionMapAADForTest(&graph.Server{Server: served.Server}, true, "artifact", state.DocID, model.Actor{Kind: "user", ID: "alice"})
 
 	tag, err := core.QuestionMapETagSealSealForTest(*api.ServerQuestionMapSealForTest(served), aad, state)
 	if err != nil {
@@ -123,7 +124,7 @@ func TestAQuestionMapTagOpensWithItsCapturedProducerContext(t *testing.T) {
 		t.Fatal("two different states opened to equal JSON")
 	}
 
-	priorSeal := api.NewQuestionMapETagSealForTest([][]byte{key})
+	priorSeal := graph.NewQuestionMapETagSeal([][]byte{key})
 	priorTag, err := core.QuestionMapETagSealSealForTest(priorSeal, aad, state)
 	if err != nil {
 		t.Fatal("the unwrapped producer could not seal the conditional fixture")
@@ -147,11 +148,11 @@ func TestAQuestionMapTagOpensWithItsCapturedProducerContext(t *testing.T) {
 
 func TestAQuestionMapTagRefusesAlteredAuthenticatedInput(t *testing.T) {
 	t.Parallel()
-	key := apitest.TestSigningKey.Derive(api.QuestionMapETagKeyInfo)[0]
-	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: api.NewQuestionMapETagSealForTest([][]byte{key})}})
+	key := apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)[0]
+	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: graph.NewQuestionMapETagSeal([][]byte{key})}})
 	captured := captureSideBySideQuestionMaps(served)
 	const document = "b719d43c-110a-4abc-87b2-602d56cde614"
-	aad := api.ServerQuestionMapAADForTest(served, false, "artifact", document, model.Actor{Kind: "user", ID: "alice"})
+	aad := graph.ServerQuestionMapAADForTest(&graph.Server{Server: served.Server}, false, "artifact", document, model.Actor{Kind: "user", ID: "alice"})
 	tag, err := core.QuestionMapETagSealSealForTest(*api.ServerQuestionMapSealForTest(served), aad, core.QuestionMapTagStateForTest{DocID: document, DocRev: 4})
 	if err != nil {
 		t.Fatal("the producer could not seal the fixture")
@@ -241,10 +242,10 @@ func TestAQuestionMapTagFromTheRouteOpensWithItsCapturedContext(t *testing.T) {
 
 func TestTheQuestionMapTagControlReturnsOnlyCapturedContext(t *testing.T) {
 	t.Parallel()
-	key := apitest.TestSigningKey.Derive(api.QuestionMapETagKeyInfo)[0]
-	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: api.NewQuestionMapETagSealForTest([][]byte{key})}})
+	key := apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)[0]
+	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: graph.NewQuestionMapETagSeal([][]byte{key})}})
 	captured := captureSideBySideQuestionMaps(served)
-	aad := api.ServerQuestionMapAADForTest(served, false, "artifact", "b719d43c-110a-4abc-87b2-602d56cde614", model.Actor{Kind: "user", ID: "alice"})
+	aad := graph.ServerQuestionMapAADForTest(&graph.Server{Server: served.Server}, false, "artifact", "b719d43c-110a-4abc-87b2-602d56cde614", model.Actor{Kind: "user", ID: "alice"})
 	tag, err := core.QuestionMapETagSealSealForTest(*api.ServerQuestionMapSealForTest(served), aad, core.QuestionMapTagStateForTest{DocID: "b719d43c-110a-4abc-87b2-602d56cde614", DocRev: 4})
 	if err != nil {
 		t.Fatal("the producer could not seal the fixture")
@@ -270,10 +271,10 @@ func TestTheQuestionMapTagControlReturnsOnlyCapturedContext(t *testing.T) {
 
 func TestTheRecorderKeepsAQuestionMapTagsCapturedAssociatedData(t *testing.T) {
 	t.Parallel()
-	key := apitest.TestSigningKey.Derive(api.QuestionMapETagKeyInfo)[0]
-	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: api.NewQuestionMapETagSealForTest([][]byte{key})}})
+	key := apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)[0]
+	served := api.NewServerForTest(core.ServerFieldsForTest{ServerQuestionsState: core.ServerQuestionsStateFieldsForTest{QuestionMapSeal: graph.NewQuestionMapETagSeal([][]byte{key})}})
 	captured := captureSideBySideQuestionMaps(served)
-	aad := api.ServerQuestionMapAADForTest(served, false, "artifact", "b719d43c-110a-4abc-87b2-602d56cde614", model.Actor{Kind: "user", ID: "alice"})
+	aad := graph.ServerQuestionMapAADForTest(&graph.Server{Server: served.Server}, false, "artifact", "b719d43c-110a-4abc-87b2-602d56cde614", model.Actor{Kind: "user", ID: "alice"})
 	lines := recordStep(t, "", func(*store.Store) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			tag, err := core.QuestionMapETagSealSealForTest(*api.ServerQuestionMapSealForTest(served), aad, core.QuestionMapTagStateForTest{DocID: "b719d43c-110a-4abc-87b2-602d56cde614", DocRev: 4})

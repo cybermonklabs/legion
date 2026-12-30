@@ -19,10 +19,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
@@ -253,7 +253,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		}
 		written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/constraints", body, "alice")
 		apitest.WantStatus(t, "write a constraint", written, http.StatusCreated)
-		return apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address
+		return apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address
 	}
 	takes("a constraint every reader sees", constraint(rig.issue, nil))
 	needs("a constraint its author alone sees", constraint(rig.issue, map[string]any{"visibility": graphstore.VisibilityAuthor}))
@@ -1238,7 +1238,7 @@ func TestARequirementNamesWhatInformedItBesideItsSource(t *testing.T) {
 		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	apitest.WantStatus(t, "alice writes a constraint she alone reads", authorOnly, http.StatusCreated)
-	private := apitest.DecodeBody[api.ConstraintReadForTest](t, authorOnly).Address
+	private := apitest.DecodeBody[issues.ConstraintReadForTest](t, authorOnly).Address
 	rig.refused("an agent names a constraint it does not read", created("unreadable", nodeOperationsAgent, private),
 		http.StatusBadRequest, "INFORMED_BY_UNREADABLE")
 	apitest.WantStatus(t, "alice names the constraint she reads", created("readable", "alice", private), http.StatusOK)
@@ -1374,7 +1374,7 @@ func TestARequirementStandsUnderAndIsInformedByOnlyAConstraintItsWriterMayName(t
 		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
 	}, "alice")
 	apitest.WantStatus(t, "alice writes a constraint she alone reads", written, http.StatusCreated)
-	private := apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address
+	private := apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address
 	ids := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	missing := ids.ReplaceAllString(private, uuid.NewString())
 	source := rig.source()
