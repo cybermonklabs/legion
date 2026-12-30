@@ -43,10 +43,9 @@ OLD_JOB = 58650
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
 # The step of ci.yaml's job ci that carries the build's time limit, and GitHub's own annotation of that limit, which
 # R16 requires before any Bazel record counts (spec, "A `ci` that stopped at its limit"). GitHub writes the limit the
-# step carries into the message, and ci.yaml has moved it (20 minutes at a1e28d8b, 60 now), so the number that counts
-# is the limit this deployment sets: .github/workflows/ci.yaml:440 gives `Build and test` `timeout-minutes: 60`, and
-# DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES is 60 in production's settings. Where a deployment sets no limit, the bot
-# takes no stop.
+# step carries into the message, so the number that counts is the limit this deployment sets: ci.yaml gives
+# `Build and test` `timeout-minutes: 60`, and DISPATCH_MERGE_BOT_CI_TIMEOUT_MINUTES is 60 in production's settings.
+# Where a deployment sets no limit, the bot takes no stop.
 BUILD_STEP = 'Build and test'
 TIMEOUT_MINUTES = 60
 
