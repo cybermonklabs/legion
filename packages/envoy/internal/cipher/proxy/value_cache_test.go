@@ -110,6 +110,25 @@ func TestAThousandEndedGrantsLeaveTheValueCache(t *testing.T) {
 	})
 }
 
+// TestARereadLeavesTheCountOfEntriesAsItIs: an entry whose values are read again after a reread of
+// their name still counts once, and the end of its grant takes that one away.
+func TestARereadLeavesTheCountOfEntriesAsItIs(t *testing.T) {
+	r, registry := newCacheRig(t, Options{Clock: fakeClock()})
+	g := addCacheGrants(r, 'e', 1, nil)[0]
+	takeValues(t, r, g)
+	r.proxy.DropName(workerName)
+	takeValues(t, r, g)
+	if reads, n := r.grants.valueReads(g.id), valueEntriesOf(t, registry); reads != 2 || n != 1 {
+		t.Fatalf("after %d reads of one grant's values broker_airlock_value_entries = %d; want 1 after 2", reads, n)
+	}
+	r.grants.endGrant(g.placeholder, g.id)
+	answer, body := connectWith(t, r, g.placeholder)
+	refusedEnded(t, "a CONNECT of the ended grant", answer, body, "1")
+	if n := valueEntriesOf(t, registry); n != 0 {
+		t.Fatalf("broker_airlock_value_entries = %d once the grant ended; want 0", n)
+	}
+}
+
 // TestAValueUnusedForAnHourLeaves: a grant that lasts until its session ends has no end of its own,
 // so its entry leaves an hour after a request last took it, at that hour exactly and not a
 // nanosecond before, with its values cleared; a use before the hour moves it. The grant's next
@@ -970,11 +989,12 @@ func TestRequestsWaitingAcrossAPolicyChangeShareTheRead(t *testing.T) {
 	}
 	go take()
 	testwait.Receive(t, "the first values read", gate.arrived)
+	before := grants.calls.Load()
 	go take()
 	go take()
-	testwait.Until(t, "the waiting requests to read the old policy version", func() (int64, bool) {
-		calls := grants.calls.Load()
-		return calls, calls >= 3
+	testwait.Until(t, "both waiting requests to read the old policy version", func() (int64, bool) {
+		calls := grants.calls.Load() - before
+		return calls, calls >= 2
 	})
 	gated.setPolicyVersion("policy-v2")
 	gate.open()

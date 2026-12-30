@@ -127,8 +127,8 @@ type grantReading struct {
 	decided bool
 	cut     *cutCall
 	// values is the grant's values, read for the calls that carry one; nil where the read was not
-	// made or failed, and valuesCut is a failed read's end of those calls, nil for a read
-	// that did not happen.
+	// made or failed, and valuesCut is a failed read's end of those calls, nil for a read that did
+	// not happen. One that found the grant itself over ends every call handled for the grant.
 	values    map[string]requests.AirlockSecret
 	valuesCut *cutCall
 }

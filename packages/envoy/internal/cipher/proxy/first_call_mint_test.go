@@ -36,8 +36,9 @@ func (pr *profileRig) revokesAsked() int {
 // repositories asks GitHub for no token, in either value form. The grant's first call asks for one
 // token of each installation of the profile, right after the release or more than a minute later,
 // and the next call asks for none: the token of the first call still reads its repository at GitHub.
-// That nothing is revoked is TestAnAirlockGrantMintsOnceForEachPodAndGeneration's (requests), which
-// waits for the give-backs a broker has started before it counts them.
+// That nothing is revoked, after either wait, is
+// TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing's (requests), which waits for the
+// give-backs a broker has started before it counts them.
 //
 // The negative control: let the release mint for its provider check, and the count at the release
 // is not zero.
@@ -83,17 +84,6 @@ func TestAReleaseMintsNothingAndTheFirstCallMintsOnce(t *testing.T) {
 	}
 }
 
-// usesOf is how many grant.used rows grantID has: one for each release of it, the session's or the
-// proxy's, that answered.
-func (pr *profileRig) usesOf(t *testing.T, grantID string) int {
-	t.Helper()
-	var uses int
-	if err := pr.st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind = 'grant.used' and grant_id = $1`, grantID).Scan(&uses); err != nil {
-		t.Fatalf("count the releases of grant %s: %v", grantID, err)
-	}
-	return uses
-}
-
 // TestARepositoryOutOfReachIsRefusedAtTheGrantsCalls: a grant that nobody was asked about, of a
 // repository the App's installation does not reach, is released: the session gets its placeholder,
 // the release writes its grant.used row, and GitHub is asked for no token. The first call is where
@@ -106,7 +96,7 @@ func TestARepositoryOutOfReachIsRefusedAtTheGrantsCalls(t *testing.T) {
 	world.github.Answer = proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: missing}
 	pr := newProfileRig(t, readProfile("", readOnly, scopeAllow), world, Options{})
 	grantID, released := pr.grant(t, profileName, "https://github.com/ada/"+missing)
-	if minted, uses := pr.mintsAsked(t), pr.usesOf(t, grantID); len(minted) != 0 || uses != 1 {
+	if minted, uses := pr.mintsAsked(t), grantUsed(t, pr.st, grantID); len(minted) != 0 || uses != 1 {
 		t.Fatalf("the release asked GitHub for %d tokens and wrote %d grant.used rows; want none and one", len(minted), uses)
 	}
 
@@ -124,7 +114,7 @@ func TestARepositoryOutOfReachIsRefusedAtTheGrantsCalls(t *testing.T) {
 			t.Fatalf("after call %d GitHub was asked for %d tokens; want one for each call", asked, len(minted))
 		}
 	}
-	if sent, uses := pr.upstream(0), pr.usesOf(t, grantID); len(sent) != 0 || uses != 1 {
+	if sent, uses := pr.upstream(0), grantUsed(t, pr.st, grantID); len(sent) != 0 || uses != 1 {
 		t.Fatalf("the service was sent %d calls and the grant has %d grant.used rows; want none and the release's one", len(sent), uses)
 	}
 }

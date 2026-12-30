@@ -40,6 +40,8 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -342,13 +344,19 @@ type mintPod struct {
 // stand-in's authority alone, and stops it when t ends.
 func (r *mintRig) pod(t *testing.T) *mintPod {
 	t.Helper()
+	return r.podAt(t, nil)
+}
+
+// podAt is pod with its proxy on clk, nil for the machine's own clock.
+func (r *mintRig) podAt(t *testing.T, clk clock.Clock) *mintPod {
+	t.Helper()
 	ca, err := proxy.NewAuthority(r.caCert, r.caKey, proxy.AuthorityOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := r.machine()
 	server := proxy.New(proxy.Options{
-		Grants: m, CA: ca, Log: slog.New(slog.DiscardHandler),
+		Grants: m, CA: ca, Log: slog.New(slog.DiscardHandler), Clock: clk,
 		Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
 			if host != githubname.APIHost {
 				return nil, fmt.Errorf("this test resolves %s alone, and the proxy asked for %s", githubname.APIHost, host)
@@ -860,9 +868,8 @@ func tokenScopesOf(installations map[string]secrets.Installation) map[string]sec
 // calls together for a reread that moved the value) begins that pod's next generation, which mints
 // once however many calls arrive at once, and leaves the other pod's alone. Nothing is revoked: a
 // token a generation stops spending lapses. A grant that ends before its first call costs no mint.
-// A grant of two installations costs one mint for each. A grant a person approved costs one mint for
-// its calls too, after the mint and the revoke of Create's check before the person is asked
-// (profile_check.go).
+// A grant a person approved costs one mint for its calls too, after the mint and the revoke of
+// Create's check before the person is asked (profile_check.go).
 //
 // The negative control is readRelease's mint and discard restored: the release then mints a token
 // itself and gives it back, so the first count fails at one token request and one revoke where it
@@ -904,19 +911,6 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 		r.requireMints(t, before, 0, 0, "after the ended grant's release and first call")
 	})
 
-	t.Run("a grant of two installations that names repositories", func(t *testing.T) {
-		before := r.count()
-		released := r.release(t, podA.Machine, r.ask(t, podA.Machine, "BOTH_PROOFS"), "BOTH_PROOFS")
-		r.requireMints(t, before, 0, 0, "after the session's release")
-		for _, call := range []string{"first", "second"} {
-			status, err := podA.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names["BOTH_PROOFS"].Slots[requests.GitHubSlot(standInOwner)])
-			if err != nil || status != http.StatusOK {
-				t.Fatalf("the %s call = %d, %v; want 200", call, status, err)
-			}
-			r.requireMints(t, before, 2, 0, "after the "+call+" call, one for each installation")
-		}
-	})
-
 	t.Run("a request a person approves", func(t *testing.T) {
 		before := r.count()
 		grantID := r.ask(t, podA.Machine, "APP_PROOFS")
@@ -927,4 +921,39 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 		podA.callsAtOnce(t, r.trust, released, "APP_PROOFS", 1)
 		r.requireMints(t, before, 1, 0, "after the approved grant's first call")
 	})
+}
+
+// TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing: a grant whose profile names
+// repositories costs one token of each installation, in either value form, whether its first call
+// comes at once or two minutes after its release. Nothing is minted before that call, the next call
+// mints nothing, and nothing is revoked at any of them. Each row has a pod of its own, which holds no
+// token of the grant's scope.
+func TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing(t *testing.T) {
+	t.Parallel()
+	r := newMintRig(t)
+	for _, row := range []struct {
+		name, slot string
+		mints      int
+	}{
+		{"BOTH_PROOFS", requests.GitHubSlot(standInOwner), 2},
+		{"AUTO_PROOFS", requests.SlotValue, 1},
+	} {
+		for _, wait := range []time.Duration{0, 2 * time.Minute} {
+			t.Run(row.name+", first call after "+wait.String(), func(t *testing.T) {
+				fake := clocktest.New(time.Now())
+				pod, before := r.podAt(t, fake), r.count()
+				released := r.release(t, pod.Machine, r.ask(t, pod.Machine, row.name), row.name)
+				r.requireMints(t, before, 0, 0, "after the session's release")
+				fake.Set(fake.Now().Add(wait))
+				r.requireMints(t, before, 0, 0, "after the wait")
+				for _, call := range []string{"first", "second"} {
+					status, err := pod.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names[row.name].Slots[row.slot])
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("the %s call = %d, %v; want 200", call, status, err)
+					}
+					r.requireMints(t, before, row.mints, 0, "after the "+call+" call")
+				}
+			})
+		}
+	}
 }

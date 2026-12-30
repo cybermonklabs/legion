@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -157,44 +158,76 @@ func TestACallWithNoPlaceholderReachesGitHubBesideARefusedGrant(t *testing.T) {
 	}
 }
 
+// TestACallWithNoPlaceholderReachesGitHubsOtherHosts: a git read of github.com and a read of GitHub's
+// upload host, each with no placeholder, reach their host while the grant that handles them is refused
+// its token, and ask for none.
+func TestACallWithNoPlaceholderReachesGitHubsOtherHosts(t *testing.T) {
+	const missing = "missing"
+	file := policytest.KindsFileOf(`[{"name": "`+profileKind+`", "hosts": ["`+gitHubGitHost+`", "`+gitHubUploadsHost+`"], "ways": ["mint"]}]`,
+		`{"name": "`+profileName+`", "source": "`+profileSource+`", "github": {"accounts": ["ada"], "permissions": `+readOnly+`}, "allow": [{"method": "GET", "pathPrefix": "/"}]}`)
+	world := readWorld()
+	world.hosts = []string{gitHubGitHost, gitHubUploadsHost}
+	world.github.Answer = proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: missing}
+	pr := newProfileRig(t, file, world, Options{})
+	pr.answerWith(func(http.ResponseWriter, *http.Request, proxyrulestest.Request) bool { return false })
+	_, released := pr.grant(t, profileName, "https://github.com/ada/"+missing)
+	client := pr.client(released.ProxyPassword)
+	for _, target := range []string{
+		"https://" + gitHubGitHost + "/ada/proofs.git/info/refs?service=git-upload-pack",
+		"https://" + gitHubUploadsHost + profileRepository + "/releases/1/assets",
+	} {
+		from := len(pr.requests())
+		answer, body := pr.get(client, target, "Authorization", commandCredential)
+		if sent := pr.upstream(from); answer.StatusCode != http.StatusOK || len(sent) != 1 || sent[0].Header.Get("Authorization") != commandCredential {
+			t.Errorf("GET %s = %d %s, and the host was sent %+v; want it once, its credential as the command sent it", target, answer.StatusCode, body, sent)
+		}
+	}
+	if minted := pr.mintsAsked(t); len(minted) != 0 {
+		t.Errorf("the calls asked GitHub for %d tokens: %+v; want none", len(minted), minted)
+	}
+}
+
 // TestAnOpenCallWithNoPlaceholderOutlivesTheRefusedToken: a call with no placeholder whose answer
 // stays open past a watch interval goes on, and the watch asks GitHub for no token. A call that
 // carries the refused grant's placeholder meanwhile gets that grant's refusal and leaves the open
 // call alone. The open call depends on the grant of its password and on the grant that handles it,
-// and the end of either ends it.
+// and the end of either ends it. All of it holds also where a working GitHub grant of the session
+// can be the one that handles the open call.
 func TestAnOpenCallWithNoPlaceholderOutlivesTheRefusedToken(t *testing.T) {
 	for _, end := range []struct {
 		what string
 		of   func(*refusedSession) sessionGrant
 	}{
 		{"the grant of its password", func(s *refusedSession) sessionGrant { return s.unbound }},
-		{"the grant that handles it", func(s *refusedSession) sessionGrant { return s.refused }},
+		{"the grant that handles it", func(s *refusedSession) sessionGrant { return s.handling(s.unbound) }},
 	} {
-		t.Run(end.what+" ends", func(t *testing.T) {
-			s := newRefusedSession(t, false)
-			client := s.client(s.unbound.password)
-			open := []*heldCall{startHeld(s.rig, client, heldRepository, "Authorization", commandCredential)}
-			awaitCalls(t, s.registry, 1)
-			stillCarried(t, s.rig, s.registry, "a call with no placeholder", s.refused.id, open)
-			if minted := s.mintsAsked(t); len(minted) != 0 {
-				t.Fatalf("the open call and its watch asked GitHub for %d tokens: %+v; want none", len(minted), minted)
-			}
+		for _, working := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s ends, a working GitHub grant beside it: %t", end.what, working), func(t *testing.T) {
+				s := newRefusedSession(t, working)
+				client, handling := s.client(s.unbound.password), s.handling(s.unbound).id
+				open := []*heldCall{startHeld(s.rig, client, heldRepository, "Authorization", commandCredential)}
+				awaitCalls(t, s.registry, 1)
+				stillCarried(t, s.rig, s.registry, "a call with no placeholder", handling, open)
+				if minted := s.mintsAsked(t); len(minted) != 0 {
+					t.Fatalf("the open call and its watch asked GitHub for %d tokens: %+v; want none", len(minted), minted)
+				}
 
-			answer, body := s.get(client, "https://"+boundHost+profileRepository, "Authorization", "Bearer "+s.refused.placeholder)
-			if answer.StatusCode != http.StatusForbidden || answer.Header.Get(codeHeader) != codeProfileMintRefused {
-				t.Fatalf("a call that carries the refused grant's placeholder = %d %s %s; want 403 %s", answer.StatusCode, answer.Header.Get(codeHeader), body, codeProfileMintRefused)
-			}
-			stillCarried(t, s.rig, s.registry, "after the refused grant's own call", s.refused.id, open)
-			if minted := s.mintsAsked(t); len(minted) != 1 {
-				t.Fatalf("GitHub was asked for %d tokens; want one, for the call that carried the placeholder", len(minted))
-			}
+				answer, body := s.get(client, "https://"+boundHost+profileRepository, "Authorization", "Bearer "+s.refused.placeholder)
+				if answer.StatusCode != http.StatusForbidden || answer.Header.Get(codeHeader) != codeProfileMintRefused {
+					t.Fatalf("a call that carries the refused grant's placeholder = %d %s %s; want 403 %s", answer.StatusCode, answer.Header.Get(codeHeader), body, codeProfileMintRefused)
+				}
+				stillCarried(t, s.rig, s.registry, "after the refused grant's own call", handling, open)
+				if minted := s.mintsAsked(t); len(minted) != 1 {
+					t.Fatalf("GitHub was asked for %d tokens; want one, for the call that carried the placeholder", len(minted))
+				}
 
-			if err := s.grants.machine.Load().RevokeGrant(t.Context(), end.of(s).id, s.enrollmentID, nil); err != nil {
-				t.Fatalf("RevokeGrant: %v", err)
-			}
-			s.watchTick(t)
-			endedWith(t, "the open call once "+end.what+" has ended", open, http.StatusProxyAuthRequired, codeGrantNotLive, "")
-		})
+				if err := s.grants.machine.Load().RevokeGrant(t.Context(), end.of(s).id, s.enrollmentID, nil); err != nil {
+					t.Fatalf("RevokeGrant: %v", err)
+				}
+				s.watchTick(t)
+				endedWith(t, "the open call once "+end.what+" has ended", open, http.StatusProxyAuthRequired, codeGrantNotLive, "")
+			})
+		}
 	}
 }
 
@@ -226,6 +259,61 @@ func TestAValuesReadForAnotherCallEndsNoCallWithNoPlaceholder(t *testing.T) {
 	if asked := len(s.mintsAsked(t)); asked != refused {
 		t.Errorf("the watch asked GitHub for %d tokens for a call that needs none", asked-refused)
 	}
+}
+
+// TestAValuesReadThatFindsTheGrantEndedEndsACallWithNoPlaceholder: two open calls of one grant share
+// its watch, one that carries its value and one that carries no placeholder. The watch's connection
+// read finds the grant live, the grant is revoked while GitHub answers the token request of the
+// watch's values read, and that read finds the grant ended. It ends both calls: the clock stands
+// still after it, so no later reading does.
+func TestAValuesReadThatFindsTheGrantEndedEndsACallWithNoPlaceholder(t *testing.T) {
+	s := newRefusedSession(t, true)
+	client := s.client(s.working.password)
+	carrying := startHeld(s.rig, client, heldRepository, "Authorization", "Bearer "+s.working.placeholder)
+	awaitCalls(t, s.registry, 1)
+	open := startHeld(s.rig, client, heldRepository, "Authorization", commandCredential)
+	awaitCalls(t, s.registry, 2)
+
+	asked, answer := make(chan struct{}, 1), make(chan struct{})
+	s.minting.AnswerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
+		if strings.HasSuffix(seen.Path, "/access_tokens") {
+			select {
+			case asked <- struct{}{}:
+			default:
+			}
+			<-answer
+		}
+		return s.stand.Answer(w, request, seen)
+	})
+	s.proxy.DropName(profileName)
+	s.watchTick(t)
+	testwait.Receive(t, "the token request of the watch's values read", asked)
+	if err := s.grants.machine.Load().RevokeGrant(t.Context(), s.working.id, s.enrollmentID, nil); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+	close(answer)
+	endedWith(t, "each open call once the values read found the grant ended", []*heldCall{carrying, open}, http.StatusProxyAuthRequired, codeGrantNotLive, "")
+}
+
+// TestTheWatchStillReadsTheValuesOnceACallWithNoPlaceholderLeft: the watch reads the grant's values
+// while an open call carries one, also after a call with no placeholder has left it. So when GitHub
+// stops serving the grant's repository and the name is reread, the call that carries the value ends.
+func TestTheWatchStillReadsTheValuesOnceACallWithNoPlaceholderLeft(t *testing.T) {
+	s := newRefusedSession(t, true)
+	client := s.client(s.working.password)
+	carrying := []*heldCall{startHeld(s.rig, client, heldRepository, "Authorization", "Bearer "+s.working.placeholder)}
+	awaitCalls(t, s.registry, 1)
+	leaving := startHeld(s.rig, client, heldRepository, "Authorization", commandCredential)
+	awaitCalls(t, s.registry, 2)
+	leaving.cancel()
+	testwait.Receive(t, "the call with no placeholder to end", leaving.done)
+	awaitCalls(t, s.registry, 1)
+
+	_, repository, _ := strings.Cut(profileTarget, "/ada/")
+	s.stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: repository})
+	s.proxy.DropName(profileName)
+	s.watchTick(t)
+	endedWith(t, "the call that carries the grant's value", carrying, http.StatusForbidden, codeProfileMintRefused, "("+repository+")")
 }
 
 // TestAWithheldNameEndsACallWithNoPlaceholder: a call with no placeholder is decided under a name of
