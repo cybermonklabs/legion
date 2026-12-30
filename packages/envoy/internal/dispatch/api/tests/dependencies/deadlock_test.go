@@ -28,8 +28,6 @@ func kindNamed(t *testing.T, name string) dependencyKind {
 	return dependencyKind{}
 }
 
-// repeated answers the same request as often as it is called, each time with a proof of its own. An
-// import is known again by its import_id, and every other write by its Idempotency-Key.
 func repeated(t *testing.T, request *http.Request) func() *http.Request {
 	t.Helper()
 	body, err := io.ReadAll(request.Body)
@@ -72,7 +70,6 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 			end if;
 			return new;
 		end $$`)
-	// ends sends the request while PostgreSQL ends the first attempts of every write.
 	ends := func(attempts int, request *http.Request) *httptest.ResponseRecorder {
 		apitest.SeedExec(t, rig.Database, "start to end writes", `alter sequence ended_writes restart`)
 		apitest.SeedExec(t, rig.Database, "start to end writes",

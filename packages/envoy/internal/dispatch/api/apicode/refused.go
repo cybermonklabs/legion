@@ -19,8 +19,6 @@ type Refused struct {
 	// Input is the member of the request's body that the refusal rests on, and is empty for a refusal
 	// that rests on none.
 	Input string
-	// Cause is the error that the refusal was made from, for a caller that decides whether to try
-	// again, and is nil for a refusal of the request itself.
 	Cause error
 }
 

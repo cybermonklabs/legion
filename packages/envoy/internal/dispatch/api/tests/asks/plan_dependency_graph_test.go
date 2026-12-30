@@ -30,8 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// queueDependencyWrites queues first and then second behind the tree of a root issue that both of them
-// lock, where PostgreSQL serves the waiters in turn, and answers both once it lets the tree go.
 func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, tree string, first, second *http.Request) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	ctx := t.Context()

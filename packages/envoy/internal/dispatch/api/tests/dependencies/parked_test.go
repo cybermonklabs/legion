@@ -21,8 +21,6 @@ type parkedMark struct{}
 
 type stoppedMark struct{}
 
-// writing is a request that runs beside the test. It stops once, after the first statement that stops
-// names and inside that statement's transaction, until the test resumes it.
 type writing struct {
 	stops   func(sql string, args []any) bool
 	stopped atomic.Bool
@@ -39,7 +37,6 @@ func takesATree(sql string) bool {
 	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock")
 }
 
-// holdsItsTrees stops a write at the end of its first round, where it holds the round's trees.
 func holdsItsTrees() func(string, []any) bool {
 	tookTrees := false
 	return func(sql string, _ []any) bool {
@@ -97,7 +94,6 @@ func (w *writing) answers(t *testing.T) *httptest.ResponseRecorder {
 	return testwait.Receive(t, "the write to answer", w.answer)
 }
 
-// holder is a transaction of the test that holds a lock which a write waits for.
 type holder struct {
 	tx      pgx.Tx
 	backend uint32

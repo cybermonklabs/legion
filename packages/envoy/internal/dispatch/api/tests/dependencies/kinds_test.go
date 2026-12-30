@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-// sentAs is the context key of the caller that a request was signed for.
 type sentAs struct{}
 
 const bootRepairPath = "/boot-repair/"

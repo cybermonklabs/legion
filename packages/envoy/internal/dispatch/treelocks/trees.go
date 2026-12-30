@@ -13,7 +13,6 @@ import (
 // Trees are the issue trees that a transaction holds, and the Holder of its later reads: it takes
 // no more locks.
 type Trees struct {
-	// Rounds is how many rounds of locks the write ran.
 	Rounds int
 
 	tx     pgx.Tx

@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// missesRounds makes the write learn a graph that is out of date in each of its three rounds.
-// It holds the tree that the write waits for, commits a change that leads into the next tree, and
-// lets go.
 func missesRounds(t *testing.T, database *store.Store, trees []string, begin func() *writing, change func(from, to string)) *httptest.ResponseRecorder {
 	t.Helper()
 	holder := holdTree(t, database, trees[0])
@@ -209,7 +206,6 @@ func (roles dependencyRoles) waitsOnTooManyTrees(role string) {
 		select $2, 'blocked_by', key from issues where project_key = $1 and number between 101 and 1124`, roles.project, roles.key(role))
 }
 
-// plantMany plants 1,024 issues under parent, or with none, numbered from first.
 func (roles dependencyRoles) plantMany(first int, parent string) {
 	roles.t.Helper()
 	apitest.SeedExec(roles.t, roles.rig.Database, "1,024 issues", `

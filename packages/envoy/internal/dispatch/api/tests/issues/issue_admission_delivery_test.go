@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// atStatement calls act once, on the goroutine of the write that runs with the context it answers,
-// before the first statement that stops matches.
 func atStatement(ctx context.Context, stops func(pgx.TraceQueryStartData) bool, act func()) context.Context {
 	done := false
 	return context.WithValue(ctx, apitest.StatementCounterHookKey{}, func(query pgx.TraceQueryStartData) {
@@ -31,8 +29,6 @@ func atStatement(ctx context.Context, stops func(pgx.TraceQueryStartData) bool, 
 	})
 }
 
-// afterTheAdmissionJudged matches the first statement of the admission of key after the one that
-// reads its unmet blockers.
 func afterTheAdmissionJudged(key string) func(pgx.TraceQueryStartData) bool {
 	judged := false
 	return func(query pgx.TraceQueryStartData) bool {

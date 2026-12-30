@@ -44,8 +44,6 @@ func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// lockedEligibilityNotices is events.IssueEligibilityNotices for the issues of locked, whose owners
-// the write holds.
 func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string) ([]model.Event, error) {
 	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, core.IssueEligibilityActor)
 	return slices.DeleteFunc(notices, func(notice model.Event) bool {

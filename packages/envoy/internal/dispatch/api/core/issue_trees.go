@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// issueTreesOf names the trees that the write of key locks. changes says whether the write can
-// change what a reader of the wait graph reads of key; one that only reads it, for an admission,
-// lets other readers go on.
 func issueTreesOf(key string, read issueWriteRead, changes bool) treelocks.Write {
 	if !changes {
 		return treelocks.Write{Shared: []string{key}}

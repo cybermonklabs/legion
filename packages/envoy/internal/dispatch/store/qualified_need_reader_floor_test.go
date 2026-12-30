@@ -323,8 +323,6 @@ func TestAnEarlierBuildsRegistrationWaitsForAnInFlightPlanWriteAndIsRefused(t *t
 	}
 }
 
-// awaitDeploymentLockWait waits until backend pid waits for the deployment dependency lock,
-// failing t if what answers first.
 func awaitDeploymentLockWait[A any](t *testing.T, pool *store.Pool, pid int32, what string, answered <-chan A) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what+" to wait for the deployment dependency lock", what, answered, func() (bool, bool) {

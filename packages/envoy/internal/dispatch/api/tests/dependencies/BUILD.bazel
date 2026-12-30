@@ -7,8 +7,15 @@ go_test(
     name = "dependencies_test",
     size = "small",  # keep
     srcs = [
+        "deadlock_test.go",
+        "held_test.go",
+        "import_ring_test.go",
         "kinds_test.go",
+        "lock_conflict_test.go",
         "main_test.go",
+        "parked_test.go",
+        "rank_set_test.go",
+        "verified_close_test.go",
         "witness_test.go",
     ],
     args = skipped_tests(),  # keep
@@ -36,10 +43,13 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
     ],
 )
 

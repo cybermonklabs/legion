@@ -22,7 +22,6 @@ const (
 	sharedLock    = "ShareLock"
 )
 
-// graph is a database of one project, whose issues a test writes with no lock.
 type graph struct {
 	t    *testing.T
 	pool *store.Pool
@@ -47,7 +46,6 @@ func (g graph) execOn(q execer, sql string, args ...any) {
 	}
 }
 
-// byLock is n free issue keys in the order of their trees' lock ids.
 func (g graph) byLock(n int) []string {
 	g.t.Helper()
 	var keys []string
@@ -78,7 +76,6 @@ const (
 	blockSQL = `insert into issue_links (issue_key, target_key, kind) values ($1, $2, 'blocked_by')`
 )
 
-// walkBlockers is a Walk over the blockers that issue waits on, at any distance.
 func walkBlockers(issue string) func(context.Context, pgx.Tx, Holder) error {
 	return func(ctx context.Context, tx pgx.Tx, holder Holder) error {
 		for level := []string{issue}; len(level) != 0; {
@@ -107,7 +104,6 @@ func (g graph) begin() pgx.Tx {
 	return tx
 }
 
-// holding is a transaction that holds the trees of roots exclusive.
 func (g graph) holding(roots ...string) pgx.Tx {
 	g.t.Helper()
 	tx := g.begin()
@@ -131,7 +127,6 @@ type locked struct {
 	err   error
 }
 
-// writer is one transaction that takes its locks beside the test's others.
 type writer struct {
 	graph
 	tx       pgx.Tx
@@ -174,7 +169,6 @@ func (w writer) lockNow(write Write) *Trees {
 	return w.trees()
 }
 
-// requireHeld compares the tree locks that the write's backend holds, by the roots of want.
 func (w writer) requireHeld(want map[string]string) {
 	w.t.Helper()
 	held := map[uint32]string{}

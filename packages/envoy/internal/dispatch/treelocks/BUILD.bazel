@@ -1,8 +1,39 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "treelocks",
-    srcs = ["holder.go"],
+    srcs = [
+        "faults_nohooks.go",
+        "faults_testhooks.go",
+        "holder.go",
+        "rounds.go",
+        "trees.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/treelocks",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "treelocks_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "rounds_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    embed = [":treelocks"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )

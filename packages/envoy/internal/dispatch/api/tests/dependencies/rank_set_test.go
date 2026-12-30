@@ -22,18 +22,14 @@ func holdProject(t *testing.T, database *store.Store, project string) holder {
 	})
 }
 
-// makesWait commits that the issue of role waits on far.
 func (roles dependencyRoles) makesWait(role string) func(far string) {
 	return func(far string) { linking(roles.t, roles.rig.Database)(roles.key(role), far) }
 }
 
-// waitedOn commits that far waits on the issue of role.
 func (roles dependencyRoles) waitedOn(role string) func(far string) {
 	return func(far string) { linking(roles.t, roles.rig.Database)(far, roles.key(role)) }
 }
 
-// linkWhileItWaits links a new issue of a new project while the write that begin starts waits for
-// the owner lock of project, once for each name of added.
 func linkWhileItWaits(t *testing.T, rig *dependencyRig, project string, link func(far string), added []string, begin func() *writing) *httptest.ResponseRecorder {
 	t.Helper()
 	holder := holdProject(t, rig.Database, project)
@@ -81,8 +77,7 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 		name    string
 		request func(dependencyRoles) *http.Request
 		link    func(dependencyRoles) func(far string)
-		// ranked names the project whose order the write moves and the two issues of it that change places.
-		ranked func(roles dependencyRoles, far string) (project, up, down string)
+		ranked  func(roles dependencyRoles, far string) (project, up, down string)
 	}{
 		{"an own priority with a higher board rank", requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"priority": 1, "rank": map[string]string{"before": roles.key("issue root")}}

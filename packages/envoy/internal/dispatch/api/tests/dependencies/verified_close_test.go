@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// aCloseRepeatsWhileItsTreeIsHeld closes an issue over a result that supersedes another one. The
-// close asks GitHub for that result's commit before it locks, so it waits for no lock: while another
-// write holds its tree it starts again, until its limit.
 func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
 	const branch = "main"
 	rig := testserver.NewAfterMergeRig(t)
