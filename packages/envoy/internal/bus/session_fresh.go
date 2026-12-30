@@ -329,8 +329,8 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	start.CreatedAt = sel.Info.Created
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
-	updated, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
-	start.Updated, start.OvertookUpdate = updated.made, updated.overtook
+	changed, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
+	start.Updated = changed
 	return start, err
 }
 
@@ -353,8 +353,8 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	if created {
 		return s.published(ctx, sel, result, filters)
 	}
-	updated, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: updated.made, OvertookUpdate: updated.overtook, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
+	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
+	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
 
 func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (consumernames.Selection, error) {

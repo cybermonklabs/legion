@@ -285,7 +285,6 @@ type SessionConsumerStart struct {
 	CreatedAt      time.Time
 	Created        bool
 	Updated        bool
-	OvertookUpdate bool
 	StartSeq       uint64
 	Gap            bool
 	Clamped        bool
@@ -352,8 +351,8 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	s.setPendingStart(name, 0)
-	updated, err := s.update(ctx, sessionID, name, info, filters)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: updated.made, OvertookUpdate: updated.overtook}.withPrior(info), err
+	changed, err := s.update(ctx, sessionID, name, info, filters)
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
 }
 
 func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
@@ -528,16 +527,16 @@ func (s *SessionConsumers) setFilterUnanswered(name string, sent unansweredFilte
 	s.unansweredFilters[name] = sent
 }
 
-func (s *SessionConsumers) settleFilter(name string, found jetstream.ConsumerConfig) (unanswered, overtook bool) {
+func (s *SessionConsumers) settleFilter(name string, found jetstream.ConsumerConfig) (unanswered bool) {
 	sent := s.filterUnanswered(name)
 	if sent.filters == nil || !sent.shownBy(found) {
-		return sent.filters != nil, false
+		return sent.filters != nil
 	}
 	s.setFilterUnanswered(name, unansweredFilter{})
-	return false, sent.mark != ""
+	return false
 }
 
-func (s *SessionConsumers) sendUpdate(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, bool, error) {
+func (s *SessionConsumers) sendUpdate(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	before := s.filterUnanswered(name)
 	sent := unansweredFilter{filters: config.FilterSubjects, mark: before.mark}
 	if before.filters != nil && !slices.Equal(before.filters, sent.filters) {
@@ -554,7 +553,7 @@ func (s *SessionConsumers) sendUpdate(ctx context.Context, name string, config j
 	case updateNotMade(err):
 		s.setFilterUnanswered(name, before)
 	}
-	return info, sent.mark != "", err
+	return info, err
 }
 
 func updateNotMade(err error) bool {
@@ -583,7 +582,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, foun
 		if fault == nil || !fault() {
 			short.AckWait = requeueAckWait
 		}
-		info, _, err = s.sendUpdate(ctx, name, short)
+		info, err = s.sendUpdate(ctx, name, short)
 	}
 	if err == nil && info.NumWaiting == 0 {
 		if hold == nil {
@@ -594,7 +593,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, foun
 	}
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()
-	restored, _, restoreErr := s.sendUpdate(restore, name, config)
+	restored, restoreErr := s.sendUpdate(restore, name, config)
 	err = namedOn(ctx, s.client.Connection(), err)
 	if failed := errors.Join(err, restoreErr); failed != nil {
 		if answeredOrTimedOut(err) && answeredOrTimedOut(restoreErr) {
@@ -688,7 +687,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	redeliver := info.NumAckPending > 0
 	earlier := s.takeUnansweredRequeue(name)
 	config, changed := s.updated(info.Config, filters)
-	unanswered, _ := s.settleFilter(name, info.Config)
+	unanswered := s.settleFilter(name, info.Config)
 	switch {
 	case !redeliver:
 		if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
@@ -848,7 +847,6 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	if info == nil {
 		read, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			s.setFilterUnanswered(name, unansweredFilter{})
 			floor, err := s.recordDroppedStart(ctx, sessionID, name)
 			return SessionConsumerDelete{Floor: floor}, err
 		}
@@ -1276,35 +1274,29 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 	config.FilterSubjects = filters
 }
 
-type filterUpdate struct {
-	made     bool
-	overtook bool
-}
-
-func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (filterUpdate, error) {
+func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (bool, error) {
 	next, changed := s.updated(info.Config, filters)
-	unanswered, settled := s.settleFilter(name, info.Config)
+	unanswered := s.settleFilter(name, info.Config)
 	if !changed && !unanswered {
-		return filterUpdate{overtook: settled}, nil
+		return false, nil
 	}
 	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
 	if err != nil {
-		return filterUpdate{}, err
+		return false, err
 	}
 	s.pendingMu.Lock()
 	fault := s.updateFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
-			return filterUpdate{}, err
+			return false, err
 		}
 	}
-	_, overtook, err := s.sendUpdate(ctx, name, next)
-	if err != nil {
-		return filterUpdate{}, err
+	if _, err := s.sendUpdate(ctx, name, next); err != nil {
+		return false, err
 	}
 	s.reportNarrowed(sessionID, passedOver)
-	return filterUpdate{made: true, overtook: overtook || settled}, nil
+	return true, nil
 }
 
 func (s *SessionConsumers) SetNarrowed(narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)) {
@@ -1761,6 +1753,8 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 		return info, err
 	}
 	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
+		s.setFilterUnanswered(name, unansweredFilter{})
+		s.takeUnansweredRequeue(name)
 		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
 	}
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)

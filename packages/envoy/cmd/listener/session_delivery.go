@@ -70,7 +70,6 @@ type sessionDeliveryOutcome struct {
 	// tells no resume point's gap.
 	toldResume *session.ToldResumePoint
 	creating   bool
-	overtook   bool
 	warnings   []string
 }
 
@@ -863,7 +862,6 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	m.forgetKept(body.SessionID)
 	if create == nil {
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
-		outcome.overtook = start.OvertookUpdate
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}

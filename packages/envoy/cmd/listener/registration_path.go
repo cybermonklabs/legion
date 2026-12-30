@@ -54,7 +54,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	defer unlock()
 	kept, generation := m.registrations.get(body.SessionID)
-	if kept == nil || !m.bindingHeld() || !admission.Holds(projects, keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
+	if kept == nil || !kept.trusted(m.clk().Now()) || !m.bindingHeld() || !admission.Holds(projects, keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
 		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || kept.brokerToken != brokerToken || m.grantRefused() {
 		return registeredSession{}, nil, nil
 	}
@@ -189,7 +189,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	}
 	d.consumers.registrations.finish(body.SessionID, generation, &keptRegistration{
 		body: body, principal: principal, projects: projects, brokerToken: brokerToken, machineID: machineID,
-		registered: registered, uncaptured: uncaptured,
+		registered: registered, uncaptured: uncaptured, fullAt: d.consumers.clk().Now(),
 	})
 }
 

@@ -375,18 +375,20 @@ func TestAFollowMadeAgainOutlastsTheUnansweredUpdateThatLeftIt(t *testing.T) {
 	if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
 		t.Fatalf("the consumer of %s filters on %v once the update that got no answer has landed, want %v: the registration after it was answered 200 for %s", s.id, got, followed, left)
 	}
-	c.fullThenUnchanged(t, s, "a registration whose update overtook an unanswered one")
+	c.register(t, s, "the heartbeat after that registration", wantUnchangedPath)
 }
 
 func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing.T) {
 	t.Parallel()
 	const left, kept = "notifications.team.handed-left", "notifications.team.handed-kept"
 	for _, row := range []struct {
-		name  string
-		sends bool
+		name    string
+		creates bool
+		sends   bool
 	}{
-		{"TheFirstRegistrationSendsAnUpdate", true},
-		{"TheFirstRegistrationSendsNothing", false},
+		{name: "TheFirstRegistrationSendsAnUpdate", sends: true},
+		{name: "TheFirstRegistrationSendsNothing"},
+		{name: "TheNewListenerCreatedTheConsumer", creates: true, sends: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -395,7 +397,14 @@ func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing
 			updates := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + s.consumer
 			relay := testnats.StartUnansweredRelayOn(t, url, updates)
 			c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: relay.URL()})
-			c.keep(t, s)
+			next := newCauseRig(t, url, false, causeRigConfig{})
+			if row.creates {
+				c.fullOn(t, next, s, "the first registration, on the new listener before it has the durable binding")
+				awaitPulled(t, c.a.consumers, []string{s.id})
+				c.awaitCachedRow(t, s, "the topics of that registration", func(topics []string) bool { return slices.Contains(topics, left) })
+			} else {
+				c.keep(t, s)
+			}
 			followed, land := c.holdUnsubscribe(t, relay, s, left)
 			requireFollowed := func(when string) {
 				t.Helper()
@@ -404,7 +413,6 @@ func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing
 				}
 			}
 
-			next := newCauseRig(t, url, false, causeRigConfig{})
 			if !row.sends {
 				c.fullOn(t, next, s, "the registration on the new listener before it relays the session")
 			}
@@ -421,6 +429,54 @@ func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing
 			c.register(t, s, "the second heartbeat after the late update landed", wantUnchangedPath)
 		})
 	}
+}
+
+func TestAFilterThatALateUpdateMadeWrongIsRightAgainOnceTheRegistrationIsTrustedNoMore(t *testing.T) {
+	t.Parallel()
+	const left, kept = "notifications.team.trusted-left", "notifications.team.trusted-kept"
+	s := newCauseSession(t, "late_trusted", left, kept)
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
+	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: relay.URL()}, heartbeatWireSubject)
+	moment := c.trustClock()
+	c.keep(t, s)
+	followed, land := c.holdUnsubscribe(t, relay, s, left)
+	c.fullThenUnchanged(t, s, "an unsubscribe whose update got no answer, which follows the left topic again")
+
+	land()
+	c.register(t, s, "the heartbeat after the late update landed", wantUnchangedPath)
+	if got := c.a.filters(t, s.id); slices.Equal(got, followed) {
+		t.Fatalf("the plant did not take: the consumer of %s filters on %v after the late update, want it without %s", s.id, got, left)
+	}
+	moment.Advance(registrationTrustedFor(s.id))
+	c.register(t, s, "the first heartbeat after the listener stops trusting the registration", wantFullPath)
+	if got := c.a.filters(t, s.id); !slices.Equal(got, followed) {
+		t.Fatalf("the consumer of %s filters on %v after that heartbeat, want %v: the session was answered 200 for %s", s.id, got, followed, left)
+	}
+	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
+}
+
+func TestTwoSessionsRegisteredAtOneMomentAreTrustedToDifferentHeartbeats(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.spread"
+	c := newCauseCase(t, causeRigConfig{})
+	moment := c.trustClock()
+	sooner, later := newCauseSession(t, "spread", topic), newCauseSession(t, "spread", topic)
+	for tries := 0; registrationTrustedFor(later.id)-registrationTrustedFor(sooner.id) <= contracts.SessionHeartbeat; tries++ {
+		if tries == 1000 {
+			t.Fatalf("no two of %d pairs of sessions are trusted to moments more than a heartbeat (%s) apart", tries, contracts.SessionHeartbeat)
+		}
+		sooner, later = newCauseSession(t, "spread", topic), newCauseSession(t, "spread", topic)
+	}
+	c.keep(t, sooner)
+	c.keep(t, later)
+
+	moment.Advance(registrationTrustedFor(sooner.id))
+	c.register(t, sooner, "the heartbeat of the session trusted for the shorter time", wantFullPath)
+	c.register(t, later, "the other session's heartbeat at that moment", wantUnchangedPath)
+	moment.Advance(registrationTrustedFor(later.id) - registrationTrustedFor(sooner.id))
+	c.register(t, later, "the heartbeat of the session trusted for the longer time", wantFullPath)
+	c.register(t, sooner, "the first session's heartbeat at that moment", wantUnchangedPath)
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {

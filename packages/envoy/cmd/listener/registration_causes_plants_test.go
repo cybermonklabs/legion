@@ -54,6 +54,7 @@ var causeRows = map[registrationCause]causeRow{
 	causeFormerHolderUnnarrowed:    {"FormerHolderUnnarrowed", plantFormerHolderUnnarrowed},
 	causeLeftOutTopic:              {"LeftOutTopic", plantLeftOutTopic},
 	causeInterestRowHeld:           {"InterestRowHeld", plantInterestRowHeld},
+	causeTrustEnded:                {"TrustEnded", plantTrustEnded},
 }
 
 const (
@@ -312,6 +313,23 @@ func plantInterestRowHeld(t *testing.T) {
 	hold(b, "a second listener")
 	c.fullThenUnchanged(t, s, "a rebuild held over a missing interest row on a second listener")
 	requireRowStored("a second listener")
+}
+
+func plantTrustEnded(t *testing.T) {
+	c := newCauseCase(t, causeRigConfig{})
+	moment := c.trustClock()
+	s := newCauseSession(t, "trust", "notifications.team.causes")
+	c.keep(t, s)
+	trusted := registrationTrustedFor(s.id)
+	if trusted <= 10*time.Minute || trusted > 15*time.Minute {
+		t.Errorf("a kept registration of %s is trusted for %s, want more than 10 minutes and at most 15", s.id, trusted)
+	}
+	for _, registration := range []string{"the first kept registration", "the full registration after it"} {
+		moment.Advance(trusted - time.Nanosecond)
+		c.register(t, s, "the last heartbeat that trusts "+registration, wantUnchangedPath)
+		moment.Advance(time.Nanosecond)
+		c.fullThenUnchanged(t, s, "the end of the trust in "+registration)
+	}
 }
 
 func plantKnownRecordNotStored(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -33,6 +34,7 @@ const (
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
 	causeInterestRowHeld
+	causeTrustEnded
 )
 
 type causeReach uint8
@@ -83,7 +85,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the relay in the binding task; the registering listener, whose entry write moves the revision", reaches: reachLocal | reachRevision},
 	{cause: causeConsumerDeletedAndCreated, what: "the consumer deleted and created again by another listener's session reaper, clean stop, consumer sweep or retry by name",
 		arises: "the repairing listener (tryDelete, repairRegistered), whose rewrite of the entry follows the create (rewriteAfterDelete, sessionRewrites)", reaches: reachLocal | reachRevision},
-	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, its read found no record or a row below the one written, or it made none because the consumer's create was still in flight when the registration answered (the create's landing repairs the consumer, and a create that fails keeps its start for the registration after it, keptCreate); or the registration's filter update sent over an earlier one that got no answer, which the server can still make (bus.SessionConsumerStart.OvertookUpdate)",
+	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, its read found no record or a row below the one written, or it made none because the consumer's create was still in flight when the registration answered (the create's landing repairs the consumer, and a create that fails keeps its start for the registration after it, keptCreate)",
 		arises: "the registering listener, in its own full registration (confirmRegistered, or sendCreate for a create still in flight)", reaches: reachLocal | reachRevision},
 	{cause: causeDeleteRepairUnanswered, what: "a repair after a delete whose Ensure did not answer",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (tryDelete), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
@@ -95,6 +97,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
 	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
 		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
+	{cause: causeTrustEnded, what: "a kept registration as old as registrationTrustedFor allows its session: a filter update that got no answer, on this listener or another, can change the consumer's filter late and move no revision",
+		arises: "the listener's clock (keptRegistration.trusted)", reaches: reachDecision},
 }
 
 type subscribeFieldClass int
@@ -150,6 +154,20 @@ type keptRegistration struct {
 	machineID   string
 	registered  registeredSession
 	uncaptured  map[string]struct{}
+	fullAt      time.Time
+}
+
+const (
+	registrationTrust       = 15 * time.Minute
+	registrationTrustSpread = 5 * time.Minute
+)
+
+func registrationTrustedFor(sessionID string) time.Duration {
+	return registrationTrust - sweepPhase(sessionID, registrationTrustSpread)
+}
+
+func (k *keptRegistration) trusted(now time.Time) bool {
+	return now.Sub(k.fullAt) < registrationTrustedFor(k.body.SessionID)
 }
 
 type registrationState struct {
