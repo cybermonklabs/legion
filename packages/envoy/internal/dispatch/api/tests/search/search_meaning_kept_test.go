@@ -989,7 +989,9 @@ func TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime(t *testing.T) {
 // The list of a filter that tests items and their issues starts from the first set that is no
 // larger than the list may hold, the author's items or those of the dates, and otherwise from the
 // issues. At every bound from one to past those sets it holds each item that passes once, and says
-// that it is past its bound from one item or vector more, and each set is the first at some bound.
+// that it is past its bound from one item or vector more. Each set is the first at some bound, and
+// the author's items and those of the dates also where the filter's other test drops some of them.
+// Only a list that starts from the issues finds issues by another test than their key.
 func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -1012,10 +1014,10 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 			filters = append(filters, keptFilter{name: "a status and dates", status: true, since: keptOld, until: keptNewestEnd})
 		}
 		for _, filter := range filters {
-			var writer, status string
-			wanted := slices.Clone(starts)
+			var status string
+			writers, wanted := []string{""}, slices.Clone(starts)
 			if filter.author {
-				writer, wanted = "alice", append(wanted, "author")
+				writers, wanted = []string{"alice", keptAuthor}, append(wanted, "author")
 			}
 			if filter.status {
 				status = keptStatus
@@ -1026,19 +1028,24 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 			} else {
 				spans = append(spans, [2]time.Time{keptOld.Add(5 * time.Minute), keptOld.Add(15 * time.Minute)}, [2]time.Time{keptNewest, keptNewestEnd})
 			}
+			if filter.author && slices.Contains(wanted, "dates") {
+				wanted = append(wanted, "dates, dropping", "author, dropping")
+			}
 			sent := w.sent(t, served, tracer, kind, filter)
-			var started []string
-			for _, span := range spans {
-				what := fmt.Sprintf("%ss of %s, from %s to %s", kind, filter.name, span[0].Format(time.DateTime), span[1].Format(time.DateTime))
-				var written, dated, items int
+			var started, planned []string
+			for at := range len(spans) * len(writers) {
+				span, writer := spans[at/len(writers)], writers[at%len(writers)]
+				what := fmt.Sprintf("%ss of %s (%s), from %s to %s", kind, filter.name, writer, span[0].Format(time.DateTime), span[1].Format(time.DateTime))
+				var written, dated, items, others, outside int
 				var want []string
 				first("read the items that pass", `
-					with own as (select s.id, s.written_at, $3 = '' or s.author ->> 'id' = $3 as mine, ($4 = '' or i.status = $4) and `+changed+` >= $5 and `+changed+` < $6 as passes
+					with own as (select s.id, s.written_at, $3 = '' or s.author ->> 'id' = $3 as mine, $4 = '' or i.status = $4 as listed, `+changed+` >= $5 and `+changed+` < $6 as within
 					               from search_items s join issues i on i.key = s.issue_key where s.project_key = $1 and s.kind = $2)
-					select count(*) filter (where mine), count(*) filter (where written_at >= $5 and written_at < $6), count(*) filter (where mine and passes),
-					       (select coalesce(array_agg(v.owner_id order by v.owner_id), '{}') from meaning_vectors v join own on own.id = v.owner_id where mine and passes and v.project_key = $1 and v.kind = $7)
+					select count(*) filter (where mine), count(*) filter (where written_at >= $5 and written_at < $6), count(*) filter (where mine and listed and within),
+					       count(*) filter (where not mine and listed and within), count(*) filter (where mine and listed and not within),
+					       (select coalesce(array_agg(v.owner_id order by v.owner_id), '{}') from meaning_vectors v join own on own.id = v.owner_id where mine and listed and within and v.project_key = $1 and v.kind = $7)
 					  from own`,
-					[]any{&written, &dated, &items, &want}, keptHome, kind, writer, status, span[0], span[1], graph.VectorKind)
+					[]any{&written, &dated, &items, &others, &outside, &want}, keptHome, kind, writer, status, span[0], span[1], graph.VectorKind)
 				read := sent.with(map[string]string{keptAuthor: writer}, filter.since, span[0], span[1])
 				for bound := 1; bound <= max(written, dated)+2; bound++ {
 					start := "issues"
@@ -1053,14 +1060,26 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 					if !current || past != (max(items, len(want)) > bound) || !past && !slices.Equal(got, want) {
 						t.Errorf("%s, at most %d, from the %s: the list is past its bound %t and holds %v, want %t (%d items) and %v", what, bound, start, past, got, max(items, len(want)) > bound, items, want)
 					}
+					if once := start + " of " + what; !slices.Contains(planned, once) {
+						planned = append(planned, once)
+						plan := read.plan(t, w.database)
+						if fromIssues := slices.ContainsFunc(explaintest.ScanReads(t, plan), func(scan explaintest.ScanRead) bool {
+							return scan.Relation == "issues" && scan.Node.Loops > 0 && !strings.Contains(scan.Node.IndexCond+scan.Node.RecheckCond, "(key = ")
+						}); fromIssues != (start == "issues") {
+							t.Errorf("%s, at most %d: the list starts from the issues: %t, want it to start from the %s\n%s", what, bound, fromIssues, start, explaintest.Outline(t, plan))
+						}
+					}
 					if !past && len(want) > 0 {
 						started = append(started, start)
+					}
+					if start == "dates" && others > 0 || start == "author" && outside > 0 {
+						started = append(started, start+", dropping")
 					}
 				}
 			}
 			for _, start := range wanted {
 				if !slices.Contains(started, start) {
-					t.Errorf("%ss of %s: no bound let the list start from the %s and hold a vector", kind, filter.name, start)
+					t.Errorf("%ss of %s: no list starts from the %s, want one that holds a vector, or that drops an item of the set", kind, filter.name, start)
 				}
 			}
 		}
