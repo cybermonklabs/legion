@@ -3,6 +3,7 @@ package natslayout
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,9 +93,9 @@ var fixtureContextRows = topology.ContextSourceRows{
 }
 
 var fixtureReaders = []Reader{
-	{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
-	{Stream: "KV_envoy_presence", Durable: "fanout-presence-1"},
-	{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"},
+	{Stream: "KV_envoy_fanout", Durable: "fanout-rows-0"},
+	{Stream: "ENVOY_NOTIFICATIONS", Durable: "fanout-log-0"},
+	{Stream: "ENVOY_NOTIFICATIONS", Durable: "fanout-oldlog-0"},
 }
 
 func declared(t *testing.T, step Step, in Inputs) Layout {
@@ -617,32 +618,51 @@ func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
 	require.ErrorContains(t, err, rows.Services[0].Subject)
 }
 
-// Fan-out's readers are exactly the consumers the topology rows declare on the presence and
-// position buckets, each named by its stream and durable; a consumer of any other store is none,
-// and with no consumer rows there is no reader and fan-out's account imports no consumer call.
-// Production's table declares none.
+// Fan-out's readers are exactly those of the joined readers that topology.FanoutReads names, its
+// readers of rows and of the log, each named by its stream and durable, in the list's order; an
+// owner's mail reader is an owner reader and not fan-out's, and a consumer of any other store, the
+// presence bucket's among them, is neither. With no reader there is none. Production's joined list
+// holds the 24: three for each of the 8 slices. Fan-out's account sets back, reads and pulls from
+// each of them, and from no other.
 func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 	t.Parallel()
-	consumer := func(durable string) topology.Consumer {
-		return topology.Consumer{Config: nats.ConsumerConfig{Durable: durable}}
+	fanout := func(r Reader) topology.OwnerReader {
+		reader := topology.FanoutLogReaders()[0]
+		reader.Stream, reader.Consumer.Config.Durable = r.Stream, r.Durable
+		return reader
 	}
-	stores := []topology.Store{
-		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_presence"}, Consumers: []topology.Consumer{consumer("fanout-presence-0"), consumer("fanout-presence-1")}},
-		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_session_positions"}, Consumers: []topology.Consumer{consumer("fanout-positions-0")}},
-		{Stream: &nats.StreamConfig{Name: "ENVOY_CI_EVENTS"}, Consumers: []topology.Consumer{consumer("clickhouse-ci")}},
-		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_interests"}, Consumers: []topology.Consumer{consumer("unrelated")}},
+	other := func(stream, durable string) topology.OwnerReader {
+		return topology.OwnerReader{Stream: stream, Consumer: topology.Consumer{Config: nats.ConsumerConfig{Durable: durable}}}
 	}
-	in, err := topologyInputs(stores, topology.ContextSourceRows{}, nil)
+	mail, err := topology.OwnerReaders("", "alpha")
+	require.NoError(t, err)
+	readers := []topology.OwnerReader{
+		fanout(fixtureReaders[0]), other("KV_envoy_presence", "fanout-presence-0"), fanout(fixtureReaders[1]),
+		mail[0], mail[1], other("ENVOY_CI_EVENTS", "clickhouse-ci"), mail[2], fanout(fixtureReaders[2]),
+	}
+	in, err := topologyInputs(readers, topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, fixtureReaders, in.FanoutReaders)
+	require.Equal(t, []Reader{{Stream: "KV_envoy_fanout", Durable: "marks-alpha"}}, in.OwnerReaders)
 
-	none, err := topologyInputs(stores[2:], topology.ContextSourceRows{}, nil)
+	none, err := topologyInputs(nil, topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Empty(t, none.FanoutReaders)
+	require.Empty(t, none.OwnerReaders)
 
-	production, err := TopologyInputs(nil)
+	var logs []Reader
+	for _, r := range topology.FanoutLogReaders() {
+		logs = append(logs, Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable})
+	}
+	require.Len(t, logs, 16)
+	production, err := TopologyInputs(nil, nil)
 	require.NoError(t, err)
-	require.Empty(t, production.FanoutReaders)
+	require.Len(t, production.FanoutReaders, 24)
+	for slice := range 8 {
+		require.Contains(t, production.FanoutReaders, Reader{Stream: "KV_envoy_fanout", Durable: "fanout-rows-" + strconv.Itoa(slice)})
+	}
+	require.Equal(t, logs, production.FanoutReaders[8:])
+	require.Empty(t, production.OwnerReaders)
 	require.Empty(t, production.ContextSourceServices)
 	require.Empty(t, production.ContextSourceStreams)
 
@@ -656,54 +676,55 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 			}
 			return calls
 		}
-		require.ElementsMatch(t, []string{
-			"$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0",
-			"$JS.API.CONSUMER.INFO.KV_envoy_presence.fanout-presence-0",
-			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.fanout-presence-0",
-			"$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-1",
-			"$JS.API.CONSUMER.INFO.KV_envoy_presence.fanout-presence-1",
-			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.fanout-presence-1",
-			"$JS.API.CONSUMER.RESET.KV_envoy_session_positions.fanout-positions-0",
-			"$JS.API.CONSUMER.INFO.KV_envoy_session_positions.fanout-positions-0",
-			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_positions.fanout-positions-0",
-		}, consumerCalls(declared(t, step, in)), step)
-		require.Empty(t, consumerCalls(declared(t, step, none)), step)
+		var want []string
+		for _, r := range fixtureReaders {
+			for _, verb := range []string{"RESET", "INFO", "MSG.NEXT"} {
+				want = append(want, "$JS.API.CONSUMER."+verb+"."+r.Stream+"."+r.Durable)
+			}
+		}
+		require.ElementsMatch(t, want, consumerCalls(declared(t, step, Inputs{FanoutReaders: fixtureReaders})), step)
+		require.Empty(t, consumerCalls(declared(t, step, Inputs{})), step)
 	}
 }
 
-// A context-source stream row with no subject, and a consumer on the presence or position bucket
-// whose durable is no one subject token, are refused where topologyInputs converts the rows, so
-// a fault of topology's own rows never reaches a declaration. Each row's sound twin, the same
-// table with the subject or durable a fixture names, converts.
+// A context-source stream row with no subject, and a reader of fan-out's or an owner's mail reader
+// whose durable is no one subject token, are refused where topologyInputs converts the rows, so a
+// fault of topology's own rows never reaches a declaration. Each row's sound twin, the same table with
+// the subject or durable a fixture names, converts.
 func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 	t.Parallel()
-	stream := func(subject string) ([]topology.Store, topology.ContextSourceRows) {
+	stream := func(subject string) ([]topology.OwnerReader, topology.ContextSourceRows) {
 		return nil, topology.ContextSourceRows{Services: fixtureContextRows.Services, Streams: []topology.StreamCrossingRow{{Subject: subject}}}
 	}
-	reader := func(bucket string) func(string) ([]topology.Store, topology.ContextSourceRows) {
-		return func(durable string) ([]topology.Store, topology.ContextSourceRows) {
-			consumers := []topology.Consumer{{Config: nats.ConsumerConfig{Durable: durable}}}
-			return []topology.Store{{Bucket: &nats.KeyValueConfig{Bucket: bucket}, Consumers: consumers}}, fixtureContextRows
-		}
+	reader := func(durable string) ([]topology.OwnerReader, topology.ContextSourceRows) {
+		reader := topology.FanoutLogReaders()[0]
+		reader.Stream, reader.Consumer.Config.Durable = "KV_envoy_fanout", durable
+		return []topology.OwnerReader{reader}, fixtureContextRows
+	}
+	mail := func(durable string) ([]topology.OwnerReader, topology.ContextSourceRows) {
+		readers, err := topology.OwnerReaders("", "alpha")
+		require.NoError(t, err)
+		readers[1].Consumer.Config.Durable = durable
+		return readers[1:2], fixtureContextRows
 	}
 	for _, row := range []struct {
 		name         string
-		table        func(value string) ([]topology.Store, topology.ContextSourceRows)
+		table        func(value string) ([]topology.OwnerReader, topology.ContextSourceRows)
 		sound, fault string
 	}{
 		{"stream-no-subject", stream, "envoyctx.deliver.>", ""},
-		{"presence-durable-dotted", reader("envoy_presence"), "fanout-presence-0", "a.b"},
-		{"positions-durable-dotted", reader("envoy_session_positions"), "fanout-positions-0", "fanout.positions"},
-		{"durable-wildcard", reader("envoy_presence"), "fanout-presence-0", "fanout-*"},
-		{"durable-empty", reader("envoy_presence"), "fanout-presence-0", ""},
+		{"rows-durable-dotted", reader, "fanout-rows-0", "a.b"},
+		{"mail-durable-dotted", mail, "marks-alpha", "marks-a.b"},
+		{"durable-wildcard", reader, "fanout-rows-0", "fanout-*"},
+		{"durable-empty", reader, "fanout-rows-0", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			stores, rows := row.table(row.sound)
-			_, err := topologyInputs(stores, rows, nil)
+			readers, rows := row.table(row.sound)
+			_, err := topologyInputs(readers, rows, nil)
 			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
-			stores, rows = row.table(row.fault)
-			in, err := topologyInputs(stores, rows, nil)
+			readers, rows = row.table(row.fault)
+			in, err := topologyInputs(readers, rows, nil)
 			require.Error(t, err)
 			require.Equal(t, Inputs{}, in)
 		})
@@ -752,8 +773,9 @@ func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
 }
 
 // Declared refuses, at each step, a context-source stream row with no subject, a fan-out reader of
-// a stream that is neither the presence nor the position bucket's, and a reader whose durable is no
-// one subject token, when a caller hands them to it directly rather than through topologyInputs.
+// a stream that is neither the log's nor fan-out's bucket's, the presence and position buckets' among
+// them, and a reader whose durable is no one subject token, when a caller hands them to it directly
+// rather than through topologyInputs.
 func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -764,8 +786,14 @@ func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 		{"reader-other-stream", func(in *Inputs) {
 			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_interests", Durable: "fanout-interests-0"})
 		}},
+		{"reader-presence", func(in *Inputs) {
+			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"})
+		}},
+		{"reader-positions", func(in *Inputs) {
+			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"})
+		}},
 		{"reader-durable-dotted", func(in *Inputs) {
-			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_presence", Durable: "a.b"})
+			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "ENVOY_NOTIFICATIONS", Durable: "a.b"})
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1205,9 +1233,10 @@ func fixtureCatchupInputs() Inputs {
 // with catch-up's storage calls it imports exactly each call, same-name from the account that
 // holds the store it targets, a durable's stream for a durable, with $JS.API.INFO from JETSTREAM;
 // each call's export answers a pull with a stream of responses and every other call with one. A
-// call another account imports too, fan-out's info of the position bucket and, at the containment
-// cut, CLIENTS' info of the notification stream, shares that account's export and its zero
-// response. With no calls it imports $JS.API.INFO alone, and every other account imports the same
+// call another account imports too, at the containment cut CLIENTS' info of the notification stream,
+// shares that account's export and its zero response; the info of the position bucket, which fan-out
+// reads no more, crosses into CATCHUP_STORE alone. With no calls it imports $JS.API.INFO alone, and
+// every other account imports the same
 // with the calls as without them. Catch-up's three stores sit in JETSTREAM at the first hold and in
 // STORE at the containment cut, where no account but CATCHUP_STORE and the reader accounts imports
 // a JetStream API call, a key or the flow control of one of them: CLIENTS imports none.
@@ -1249,16 +1278,16 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Empty(t, store.StreamImports)
 			require.Equal(t, []ServiceImport{info}, mustAccount(t, bare, "CATCHUP_STORE").ServiceImports, "CATCHUP_STORE's imports with no calls")
 
-			shared := map[string]string{"$JS.API.STREAM.INFO.KV_envoy_session_positions": "FANOUT"}
+			shared := map[string][]string{"$JS.API.STREAM.INFO.KV_envoy_session_positions": nil}
 			if step == StepContainment {
-				shared["$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"] = "CLIENTS"
+				shared["$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"] = []string{"CLIENTS"}
 			}
-			for subject, other := range shared {
+			for subject, others := range shared {
 				exporter := mustAccount(t, l, holderOf(l, strings.TrimPrefix(subject, "$JS.API.STREAM.INFO.")))
 				k := slices.IndexFunc(exporter.ServiceExports, func(e ServiceExport) bool { return e.Subject == subject })
 				require.GreaterOrEqual(t, k, 0, "%s exports no %s", exporter.Name, subject)
-				require.ElementsMatch(t, []string{other, "CATCHUP_STORE"}, exporter.ServiceExports[k].To, "%s's export of %s", exporter.Name, subject)
-				require.Equal(t, Response{}, exporter.ServiceExports[k].Response, "the response %s and CATCHUP_STORE share on %s", other, subject)
+				require.ElementsMatch(t, append(slices.Clone(others), "CATCHUP_STORE"), exporter.ServiceExports[k].To, "%s's export of %s", exporter.Name, subject)
+				require.Equal(t, Response{}, exporter.ServiceExports[k].Response, "the response %v and CATCHUP_STORE share on %s", others, subject)
 			}
 
 			require.Len(t, l.Accounts, len(bare.Accounts))
@@ -1520,4 +1549,28 @@ func TestImportsReachingFindsAWildcardImport(t *testing.T) {
 		require.Equal(t, want, services, subject)
 		require.Empty(t, streams, subject)
 	}
+}
+
+func TestTopologyInputsJoinOwnerReadersWithoutGivingThemToFanout(t *testing.T) {
+	t.Parallel()
+	in, err := TopologyInputs(nil, []string{"alpha", "beta"})
+	require.NoError(t, err)
+	require.Equal(t, []Reader{
+		{Stream: "KV_envoy_fanout", Durable: "marks-alpha"},
+		{Stream: "KV_envoy_fanout", Durable: "marks-beta"},
+	}, in.OwnerReaders)
+	require.Len(t, in.FanoutReaders, 24)
+	for _, step := range declaredSteps {
+		layout := declared(t, step, in)
+		for _, imp := range mustAccount(t, layout, FanoutAccount).ServiceImports {
+			require.NotContains(t, imp.Subject, ".marks-")
+		}
+		wrong := in
+		wrong.FanoutReaders = append(slices.Clone(in.FanoutReaders), in.OwnerReaders[0])
+		_, err := Declared(step, wrong)
+		require.ErrorContains(t, err, "owner's reader")
+	}
+	empty, err := TopologyInputs(nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, empty.OwnerReaders)
 }

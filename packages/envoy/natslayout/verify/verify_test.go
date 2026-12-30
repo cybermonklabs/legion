@@ -37,8 +37,8 @@ var (
 	}
 	fixtureStreams = []natslayout.ContextStream{{Subject: "envoyctx.deliver.>"}}
 	fixtureReaders = []natslayout.Reader{
-		{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
-		{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"},
+		{Stream: "KV_envoy_fanout", Durable: "fanout-rows-0"},
+		{Stream: "ENVOY_NOTIFICATIONS", Durable: "fanout-log-0"},
 	}
 )
 
@@ -133,7 +133,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 
 func productionInput(t *testing.T, step natslayout.Step) Input {
 	t.Helper()
-	in, err := natslayout.TopologyInputs(nil)
+	in, err := natslayout.TopologyInputs(nil, nil)
 	require.NoError(t, err)
 	l := declared(t, step, in)
 	return InputFor(l, kindGrants(t, l))
@@ -160,7 +160,7 @@ func TestTheDeclaredStepsPass(t *testing.T) {
 			}
 			require.Empty(t, Check(in))
 			t.Run("edge-machines", func(t *testing.T) {
-				edged, err := natslayout.TopologyInputs([]string{testMachine, "host.example"})
+				edged, err := natslayout.TopologyInputs([]string{testMachine, "host.example"}, nil)
 				require.NoError(t, err)
 				l := declared(t, step, edged)
 				require.Empty(t, Check(InputFor(l, kindGrants(t, l))))
@@ -340,7 +340,7 @@ func dropAccount(t *testing.T, l *natslayout.Layout, name string) {
 }
 
 var (
-	fanoutOccupant       = natslayout.Occupant{Kind: natsgrant.KindFanout, User: "service"}
+	fanoutOccupant       = natslayout.Occupant{Kind: natsgrant.KindFanout, User: natsgrant.KindFanout}
 	roleStorage          = natslayout.Occupant{Kind: reviewed.IdentityRoleStorage, User: "service"}
 	roleNonWriter        = natslayout.Occupant{Kind: reviewed.IdentityRoleNonWriter, User: "service"}
 	releasedOperator     = natslayout.Occupant{Kind: natsgrant.KindOperator, User: "service"}
@@ -358,8 +358,8 @@ var (
 	contextFlowFirst     = fixtureServices[2]
 	contextFlowSecond    = fixtureServices[3]
 	mailboxCapture       = []string{"notifications.envoy.mailbox.>"}
-	readerPresenceReset  = "$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0"
-	readerPresenceCreate = "$JS.API.CONSUMER.CREATE.KV_envoy_presence.fanout-presence-0"
+	readerPresenceReset  = "$JS.API.CONSUMER.RESET.KV_envoy_fanout.fanout-rows-0"
+	readerPresenceCreate = "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.fanout-rows-0"
 	dispatchOccupant     = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
 	controlKeyGets       = "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"
 	operatorFanoutLane   = natsgrant.Permissions{Publish: []string{"notifications.envoy.control.fanout.zz"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}}
@@ -715,8 +715,10 @@ func verifierRows() []verifierRow {
 		{"readiness-third-importer", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClickHouseAccount, natslayout.StoreAccount, readinessKeyGet, "")
 		}, RuleFanoutCrossing, readinessKeyGet, false},
+		{"readiness-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, readinessKeyGet, "")
+		}, RuleFanoutCrossing, readinessKeyGet, false},
 		{"readiness-widened", containment, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, readinessKeyGet)
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, fanoutStreamGet+".>", "")
 		}, RuleFanoutCrossing, fanoutStreamGet + ".>", false},
 		{"readiness-widened-stream-level", firstHold, func(t *testing.T, in *Input) {
@@ -735,10 +737,16 @@ func verifierRows() []verifierRow {
 		{"fanout-wildcard-verb-into-role", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.StoreAccount, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", "")
 		}, RuleFanoutCrossing, "$JS.API.DIRECT.*.*.$KV.envoy_fanout.>", false},
-		{"fanout-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, fanoutStreamGet)
-			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, fanoutStreamGet, "")
+		{"fanout-direct-get-returns", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.StoreAccount, fanoutStreamGet, "")
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
+		{"fanout-mailbox-delete-returns", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.MailboxesAccount, mailboxesDelete, "")
+		}, RuleDeleteImport, mailboxesDelete, false},
+		{"fanout-reader-from-another-exporter", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.FanoutAccount, readerPresenceReset)
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.JetStreamAccount, readerPresenceReset, "")
+		}, RuleFanoutCrossing, readerPresenceReset, false},
 		{"readiness-get-from-another-exporter", containment, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, natslayout.RoleAccount, readinessKeyGet)
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, readinessKeyGet, "")

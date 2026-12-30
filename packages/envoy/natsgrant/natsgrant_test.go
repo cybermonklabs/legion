@@ -485,23 +485,12 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
+	publish = append(publish, fixedLogReaderCalls()...)
 	return publish
 }
 
-// The topology service's grant changes only the stores topology.Declared() holds.
-// Its publish list is topologyPublish's, entry for entry and in order, so a
-// store or consumer of the table without each of its entries, or an entry of no store of the
-// table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the CI events stream with ClickHouse's durable. No publish entry collides, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with the info, create or update of the notification stream, of the interest bucket's stream or
-// of a stream the table does not hold, with a stream's delete or purge, with the create of another
-// consumer of the CI events stream or of any consumer of the notification stream, with a
-// consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
-// or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
-// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
-// is a grant of the whole JetStream API, which collides with each of those JetStream calls.
-// If this test fails because it is brittle, delete it.
+// The topology grant changes only declared stores and named fixed readers. It reads the
+// notification stream's configuration but cannot create or update that stream or any other reader.
 func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
@@ -514,11 +503,14 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
 	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
-	for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
-		require.NotContains(t, entry, "ENVOY_NOTIFICATIONS", "Topology() names the notification stream")
+	var notifications []string
+	for _, entry := range grant.Publish {
+		if strings.Contains(entry, "ENVOY_NOTIFICATIONS") {
+			notifications = append(notifications, entry)
+		}
 	}
+	require.Equal(t, fixedLogReaderCalls(), notifications)
 	forbidden := []string{
-		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.INFO.KV_envoy_interests",
@@ -534,7 +526,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
 		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other.>",
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
@@ -582,6 +575,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
+		{"fanout", natsgrant.Fanout(), natsgrant.FanoutInbox, nil},
+		{"fanout-answer", natsgrant.FanoutAnswer(), "", nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
 		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
@@ -983,6 +978,21 @@ func TestNamesSystemSubject(t *testing.T) {
 		require.Equal(t, []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"}, system, name)
 		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
 	}
+	var asked []string
+	for _, entry := range natsgrant.Fanout().Publish {
+		if _, names := natsgrant.NamesSystemSubject(natsgrant.Permissions{Publish: []string{entry}}); names {
+			asked = append(asked, entry)
+		}
+	}
+	require.Equal(t, []string{natsgrant.LoginSubject}, asked, "the fan-out grant's system subjects")
+	widened := natsgrant.Fanout()
+	widened.Publish = append(slices.Clone(widened.Publish), "$SYS.REQ.SERVER.PING.CONNZ")
+	_, found := natsgrant.NamesSystemSubject(widened)
+	require.True(t, found, "the fan-out grant with another system request passes")
+	answer := natsgrant.FanoutAnswer()
+	answer.Publish = append(slices.Clone(answer.Publish), natsgrant.LoginSubject)
+	_, found = natsgrant.NamesSystemSubject(answer)
+	require.True(t, found, "the answering login asks about its login")
 }
 
 var tableProjects = []string{"PRIV"}
@@ -1233,4 +1243,37 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
+}
+
+func TestTopologyCreatesOnlyTheFixedReadersOfTheListedOwners(t *testing.T) {
+	grant, err := natsgrant.TopologyForOwners([]string{"alpha", "beta"})
+	require.NoError(t, err)
+	for _, owner := range []string{"alpha", "beta"} {
+		require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.marks-"+owner)
+		require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.KV_envoy_fanout.marks-"+owner+".>")
+	}
+	for slice := range 8 {
+		for _, prefix := range []string{"fanout-log-", "fanout-oldlog-"} {
+			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+prefix+strconv.Itoa(slice))
+		}
+	}
+	require.Empty(t, collisions(grant, []string{
+		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.somebody-else",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_fanout.marks-gamma",
+		"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.marks-alpha",
+	}))
+	_, err = natsgrant.TopologyForOwners([]string{"alpha.*"})
+	require.Error(t, err)
+}
+
+func fixedLogReaderCalls() []string {
+	calls := []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
+	for slice := range 8 {
+		for _, prefix := range []string{"fanout-log-", "fanout-oldlog-"} {
+			name := "ENVOY_NOTIFICATIONS." + prefix + strconv.Itoa(slice)
+			calls = append(calls, "$JS.API.CONSUMER.INFO."+name, "$JS.API.CONSUMER.CREATE."+name, "$JS.API.CONSUMER.CREATE."+name+".>")
+		}
+	}
+	return calls
 }

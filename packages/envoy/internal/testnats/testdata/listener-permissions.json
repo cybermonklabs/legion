@@ -123,7 +123,8 @@
       "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
       "$KV.envoy_consumer_repairs.>",
       "envoy.private.direct_send.origin.*.*.*",
-      "envoy.private.direct_send.handled.*.*.*.*.*.*"
+      "envoy.private.direct_send.handled.*.*.*.*.*.*",
+      "envoy.fanout.ask"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -137,7 +138,8 @@
     "allow": [
       "_INBOX.>",
       "notifications.role.> envoy-listener-__MACHINE_ID__",
-      "notifications.role.> envoy-roles"
+      "notifications.role.> envoy-roles",
+      "_INBOX_envoy._listener.fanout.>"
     ],
     "deny": [
       "notifications.ci.>"

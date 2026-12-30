@@ -34,6 +34,13 @@ const (
 
 const ClickHouseUser = "clickhouse"
 
+// FanoutUser and FanoutAnswerUser select fan-out's storing and answering entries, so one
+// ServiceAccount holds both of fan-out's logins and neither login holds the other's rights.
+const (
+	FanoutUser       = "fanout"
+	FanoutAnswerUser = "fanout-answer"
+)
+
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
@@ -45,13 +52,14 @@ const OperatorUserPrefix = "operator-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser,
-// AuditDrillControlUser, HoldCensusUser, or OperatorUserPrefix and one account word of lower-case
-// letters, digits and '_'. Every other user is no service's, so the auth service reads no platform
-// token beside it. Which entry a user asks for, and whether a step declares the store account an
-// operator user names, is the auth service's to decide.
+// AuditDrillControlUser, HoldCensusUser, FanoutUser, FanoutAnswerUser, or OperatorUserPrefix and
+// one account word of lower-case letters, digits and '_'. Every other user is no service's, so the
+// auth service reads no platform token beside it. Which entry a user asks for, and whether a step
+// declares the store account an operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser, AuditDrillControlUser, HoldCensusUser:
+	case ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser, AuditDrillControlUser, HoldCensusUser,
+		FanoutUser, FanoutAnswerUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)

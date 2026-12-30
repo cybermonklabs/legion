@@ -1,0 +1,13 @@
+# nats-fanout-direct-get-returns: FANOUT again imports the stream-level direct get of envoy_fanout, so a fan-out client reads any key of fan-out's bucket.
+# package: ./infra/core/
+# must fail: TestFanoutGetsNoKeyOfItsBucketDirectly/first-hold
+# must fail: TestFanoutGetsNoKeyOfItsBucketDirectly/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -371,5 +371,6 @@
+ 	liveness := kvStream + topology.FanoutLivenessBucket
+ 	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
++	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
+ 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
+ 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
+ 

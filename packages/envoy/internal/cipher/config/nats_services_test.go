@@ -422,6 +422,34 @@ func TestParseNATSServicesReadsTheAuditKinds(t *testing.T) {
 	}
 }
 
+// Fan-out signs in with its own ServiceAccount as both of its logins, one entry of each kind, so each
+// kind asks for a CONNECT user of its own: an account named twice for one user is refused. Each kind
+// takes every project and a Kubernetes ServiceAccount alone, and no machine id.
+func TestParseNATSServicesReadsBothFanoutKindsFromOneServiceAccount(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-fanout"
+	raw := "fanout/-/*=" + account + " fanout-answer/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSFanout, Account: inCluster(account), AllProjects: true, Text: "fanout/-/*=" + account},
+		{Kind: NATSFanoutAnswer, Account: inCluster(account), AllProjects: true, Text: "fanout-answer/-/*=" + account},
+	}, services)
+	require.Equal(t, []string{"fanout", "fanout-answer"}, []string{services[0].User(), services[1].User()})
+	require.Subset(t, NATSServiceKinds(), []NATSServiceKind{"fanout", "fanout-answer"})
+	for _, kind := range []string{"fanout", "fanout-answer"} {
+		for entry, why := range map[string]string{
+			"/host-a/*=" + account:                             "names a machine id",
+			"/-/-=" + account:                                  "holds fan-out to its exchange projects",
+			"/-/EXAMPLE=" + account:                            "scope * or - where allowed",
+			"/-/*=google:" + measureAccount:                    "must name a Kubernetes ServiceAccount",
+			"/-/*=" + account + " " + kind + "/-/*=" + account: `both entries are asked for by the user "` + kind + `"`,
+		} {
+			_, err := ParseNATSServices(kind+entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", kind+entry)
+		}
+	}
+}
+
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	const raw = "proof-frontier/-/SECOND,EXAMPLE=" + account

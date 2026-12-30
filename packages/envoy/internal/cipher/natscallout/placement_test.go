@@ -801,7 +801,7 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	known := []string{
-		natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer,
+		natsgrant.KindClickHouse, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer,
 		natsgrant.KindCatchupCensus, natslayout.KindSession, natslayout.KindStatic,
 	}
 	for _, kind := range kinds {

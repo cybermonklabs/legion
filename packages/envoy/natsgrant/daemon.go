@@ -14,11 +14,10 @@ import (
 )
 
 const (
-	daemonConsumerPrefix  = "legion-go-"
-	daemonConsumerAPI     = jsAPI + "CONSUMER."
-	daemonStreamInfo      = jsAPI + "STREAM.INFO." + bus.Stream
-	daemonStreamGet       = jsAPI + "STREAM.MSG.GET." + bus.Stream
-	daemonFanoutReadiness = jsAPI + "DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
+	daemonConsumerPrefix = "legion-go-"
+	daemonConsumerAPI    = jsAPI + "CONSUMER."
+	daemonStreamInfo     = jsAPI + "STREAM.INFO." + bus.Stream
+	daemonStreamGet      = jsAPI + "STREAM.MSG.GET." + bus.Stream
 )
 
 var daemonProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -235,7 +234,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		}
 		out.Subscribe = append(out.Subscribe, role.Subscribe...)
 	}
-	pub(daemonFanoutReadiness)
 	out = built(out)
 	if err := keepsSourceDenies(grant, out); err != nil {
 		return Permissions{}, err

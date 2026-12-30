@@ -187,7 +187,7 @@ func TestCloudConfigWithoutAListenerClearsTailscaleServe(t *testing.T) {
 func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
-	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
+	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs, args.ProtectedConsumers.MarkOwners)
 	require.NoError(t, err)
 	kindGrant := func(kind core.UserKind, machineID string) core.Permissions {
 		grant, ok := core.KindGrant(kind, machineID, false)

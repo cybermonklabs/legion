@@ -45,6 +45,8 @@ const (
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
 	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
+	NATSFanout            NATSServiceKind = natsgrant.KindFanout
+	NATSFanoutAnswer      NATSServiceKind = natsgrant.KindFanoutAnswer
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -55,13 +57,14 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 	NATSBrokerWake: false,
+	NATSFanout: false, NATSFanoutAnswer: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
 func (kind NATSServiceKind) RequiresKubernetes() bool {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl:
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSFanout, NATSFanoutAnswer:
 		return true
 	default:
 		return false
@@ -93,7 +96,7 @@ func (s NATSService) User() string {
 	switch s.Kind {
 	case NATSStepDown:
 		return natscred.StepDownUser
-	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl:
+	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl, NATSFanout, NATSFanoutAnswer:
 		return string(s.Kind)
 	default:
 		return natscred.ServiceUser
@@ -159,7 +162,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, audit-read, audit-drill, audit-drill-control, session-move, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, audit-read, audit-drill, audit-drill-control, session-move, fanout, fanout-answer, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -229,6 +232,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it names one stream that cannot exist and no project's messages, so write *", NATSServicesVariable, text, entry.Kind)
 		case NATSSessionMove:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
+		case NATSFanout, NATSFanoutAnswer:
+			return NATSService{}, fmt.Errorf("%s entry %q holds fan-out to its exchange projects, which its grant cannot be held to: it copies and answers for every project's sessions, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

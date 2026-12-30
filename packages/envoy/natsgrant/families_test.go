@@ -203,7 +203,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)", "DaemonGenerationGrant(legion-go-FIXTURE-wake)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-wake-project)", "DaemonGenerationGrant(legion-go-fixture-answers)",
-		"Dispatch", "Edge",
+		"Dispatch", "Edge", "Fanout", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",

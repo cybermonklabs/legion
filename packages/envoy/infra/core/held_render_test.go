@@ -130,7 +130,7 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	}
 	t.Run("protected-consumers", func(t *testing.T) {
 		t.Parallel()
-		inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"})
+		inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"}, nil)
 		require.NoError(t, err)
 		a := heldRenderInput(t)
 		for i, u := range a.Users {

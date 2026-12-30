@@ -169,7 +169,7 @@ var whys = map[string]string{
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
-	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
+	PresenceAccount:       "The sessions' presence alone, which fan-out reads at its leader and no other store's consumer creator reaches.",
 	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
 	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 }
@@ -269,7 +269,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 				}
 			}
 		}
-		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 		}
@@ -364,9 +363,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
 	}
 
-	for _, stream := range fanoutReaderStreams() {
-		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
-	}
 	for _, reader := range in.FanoutReaders {
 		consumer := reader.Stream + "." + reader.Durable
 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.RESET."+consumer, Response{})
@@ -375,8 +371,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 	liveness := kvStream + topology.FanoutLivenessBucket
 	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
-	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
-	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
 
@@ -430,6 +424,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		ContextSourceServices: slices.Clone(in.ContextSourceServices),
 		ContextSourceStreams:  slices.Clone(in.ContextSourceStreams),
 		FanoutReaders:         slices.Clone(in.FanoutReaders),
+		OwnerReaders:          slices.Clone(in.OwnerReaders),
 		CatchupLiveSubjects:   slices.Clone(in.CatchupLiveSubjects),
 	}, nil
 }
@@ -555,7 +550,8 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindCatchupStore, natscred.ServiceUser, CatchupStoreAccount),
 		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
-		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+		place(natsgrant.KindFanout, natsgrant.KindFanout, FanoutAccount),
+		place(natsgrant.KindFanoutAnswer, natsgrant.KindFanoutAnswer, ClientsAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
@@ -687,8 +683,11 @@ func checkInputs(in Inputs) error {
 	}
 	streams := fanoutReaderStreams()
 	for _, reader := range in.FanoutReaders {
+		if strings.HasPrefix(reader.Durable, "marks-") {
+			return fmt.Errorf("natslayout: fan-out may not read the owner's reader %q", reader.Durable)
+		}
 		if !slices.Contains(streams, reader.Stream) {
-			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", reader.Durable, reader.Stream)
+			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the log's stream nor fan-out's bucket's", reader.Durable, reader.Stream)
 		}
 		if err := checkReader(reader); err != nil {
 			return err
@@ -732,7 +731,7 @@ func checkContextStream(s ContextStream) error {
 }
 
 func fanoutReaderStreams() []string {
-	return []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+	return []string{bus.Stream, kvStream + native.FanoutBucket}
 }
 
 func checkReader(r Reader) error {
@@ -844,14 +843,18 @@ func validate(l Layout) error {
 	return nil
 }
 
-// TopologyInputs are the declaration's inputs from topology's own table and context-source rows,
-// for the edge machines edgeMachines (topologyInputs): the one converter of those rows, which
-// infra/core's Render takes.
-func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+// TopologyInputs are the declaration's inputs from topology's context-source rows and its joined
+// readers (topology.Readers) for the stack's mark owners markOwners, for the edge machines
+// edgeMachines (topologyInputs): the one converter of those rows, which infra/core's Render takes.
+func TopologyInputs(edgeMachines, markOwners []string) (Inputs, error) {
+	readers, err := topology.Readers(markOwners)
+	if err != nil {
+		return Inputs{}, err
+	}
+	return topologyInputs(readers, topology.ContextSourceCrossing(), edgeMachines)
 }
 
-func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+func topologyInputs(readers []topology.OwnerReader, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
 	for _, row := range rows.Services {
 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
@@ -870,16 +873,18 @@ func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, ed
 		}
 		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
 	}
-	streams := fanoutReaderStreams()
-	for _, s := range stores {
-		if !slices.Contains(streams, s.Name()) {
+	for _, r := range readers {
+		reader := Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable}
+		_, mail := topology.MailOwner(r)
+		if !topology.FanoutReads(r) && !mail {
 			continue
 		}
-		for _, consumer := range s.Consumers {
-			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}
-			if err := checkReader(reader); err != nil {
-				return Inputs{}, err
-			}
+		if err := checkReader(reader); err != nil {
+			return Inputs{}, err
+		}
+		if mail {
+			in.OwnerReaders = append(in.OwnerReaders, reader)
+		} else {
 			in.FanoutReaders = append(in.FanoutReaders, reader)
 		}
 	}

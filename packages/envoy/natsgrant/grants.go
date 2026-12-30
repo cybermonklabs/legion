@@ -15,6 +15,10 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 	if err != nil {
 		return nil, err
 	}
+	topology, err := TopologyForOwners(nil)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -27,6 +31,9 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"OSSVFind()":          OSSVFind(),
 		"OSSVFindConsumers()": OSSVFindConsumers(),
 		"Topology()":          Topology(),
+		"TopologyForOwners()": topology,
+		"Fanout()":            Fanout(),
+		"FanoutAnswer()":      FanoutAnswer(),
 		"ClickHouse()":        ClickHouse(),
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),

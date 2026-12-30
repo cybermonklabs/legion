@@ -134,7 +134,7 @@ func websocketArgs(t *testing.T, keys testnats.CalloutKeys, staticKey, fallbackK
 
 func websocketProtectedConsumers(t *testing.T, args *gcp.ClusteredNatsHubArgs) *natsgrant.ProtectedConsumers {
 	t.Helper()
-	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
+	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs, args.ProtectedConsumers.MarkOwners)
 	require.NoError(t, err)
 	return pc
 }

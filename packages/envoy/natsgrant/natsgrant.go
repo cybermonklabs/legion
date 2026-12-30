@@ -113,6 +113,10 @@ func ConsumerRepairs() []string {
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
+//
+// Last come the question who follows a topic (FanoutAsk) and the subscription of its answers
+// (FanoutListenerAnswers), which fan-out's answering login alone publishes. Host, which a host's
+// sessions share, and Edge hold neither.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -122,6 +126,8 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	grant.Publish = append(grant.Publish, FanoutAsk)
+	grant.Subscribe = append(grant.Subscribe, FanoutListenerAnswers+".>")
 	return built(grant)
 }
 
@@ -240,7 +246,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
-// one and lists no consumer.
+// one and lists no consumer. Nor does it hold the question who follows a topic (FanoutAsk), whose
+// answer names sessions of every project, or the subscription of its answers.
 //
 // Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
 // githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
@@ -339,7 +346,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	removed = append(removed, migrationNames)
+	removed = append(removed, migrationNames, FanoutAsk)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -524,10 +531,11 @@ func DispatchOutboxInbox(machineID string) string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
-// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
-// session's agent stream frames, the document-room subjects, and every subject under Dispatch's
-// reply prefix (DispatchReplyPrefix).
+// refusal), the control store's two leader reads (DispatchControlReads), and last the question who
+// follows a topic (FanoutAsk), allows with no deny beside them, so a hub takes them by a reload and no
+// deny digest changes. Subscribe: every session's agent stream frames, the document-room subjects,
+// every subject under Dispatch's reply prefix (DispatchReplyPrefix), and fan-out's answers to its
+// question (FanoutDispatchAnswers), which fan-out's answering login alone publishes.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -623,9 +631,11 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	publish = append(publish, DispatchControlReads()...)
+	publish = append(publish, FanoutAsk)
 	return built(Permissions{
-		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Publish: publish,
+		Subscribe: append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>",
+			FanoutDispatchAnswers+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }
@@ -921,6 +931,16 @@ func auditDrill(inbox string) Permissions {
 const TopologyInbox = ReplyRoot + "._topology"
 
 func Topology() Permissions {
+	grant, _ := TopologyForOwners(nil)
+	return grant
+}
+
+// TopologyForOwners grants creation of the static stores and the fixed readers of the stack's owners.
+func TopologyForOwners(owners []string) (Permissions, error) {
+	readers, err := topology.Readers(owners)
+	if err != nil {
+		return Permissions{}, err
+	}
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
@@ -931,7 +951,16 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
+	publish = append(publish, jsAPI+"STREAM.INFO."+bus.Stream)
+	for _, reader := range readers {
+		durable := reader.Stream + "." + reader.Consumer.Config.Durable
+		for _, call := range []string{jsAPI + "CONSUMER.INFO." + durable, jsAPI + "CONSUMER.CREATE." + durable, jsAPI + "CONSUMER.CREATE." + durable + ".>"} {
+			if !slices.Contains(publish, call) {
+				publish = append(publish, call)
+			}
+		}
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}), nil
 }
 
 func declaredConsumerCalls(store topology.Store) []string {
@@ -1096,7 +1125,13 @@ func HoldProbe() Permissions {
 
 const systemAccountPrefix = "$SYS"
 
+// NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
+// where p has none. It passes over LoginSubject in exactly the grant that holds it, Fanout, with the
+// same lists in the same order, and in no other grant.
 func NamesSystemSubject(p Permissions) (string, bool) {
+	if asksAboutItsLogin(p) {
+		return "", false
+	}
 	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
 		for _, entry := range entries {
 			fields := strings.Fields(entry)

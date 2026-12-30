@@ -31,6 +31,8 @@ const (
 	consumerListener
 	consumerDaemon
 	consumerProofFrontier
+	consumerFanout
+	consumerMarkOwner
 )
 
 type consumerCalls uint8
@@ -67,9 +69,9 @@ type protectedConsumer struct {
 }
 
 type ProtectedConsumers struct {
-	projects, listenerMachineIDs []string
-	names                        []protectedConsumer
-	retentionGeneration          int
+	projects, listenerMachineIDs, markOwners []string
+	names                                    []protectedConsumer
+	retentionGeneration                      int
 }
 
 type consumerOwnerKind uint8
@@ -87,6 +89,8 @@ const (
 	ownerOSSVFind
 	ownerOSSVFindConsumers
 	ownerTopology
+	ownerFanout
+	ownerMark
 )
 
 type ConsumerOwner struct {
@@ -94,6 +98,7 @@ type ConsumerOwner struct {
 	machineID string
 	projects  []string
 	phase     OperatorPhase
+	mark      string
 }
 
 func SessionListenerOwner(machineID string) ConsumerOwner {
@@ -140,6 +145,19 @@ func TopologyOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerTopology}
 }
 
+// FanoutOwner is the owner of fan-out's readers (topology.FanoutLogReaders and the readers of its
+// rows), the login of the kind KindFanout: it alone sets them back, pulls from them and acknowledges
+// what they deliver.
+func FanoutOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerFanout}
+}
+
+// MarkOwner is the owner of owner's reader of its mail in fan-out's bucket (topology.MailOwner), the
+// login of that owner: it alone sets the reader back and pulls from it, and uses no other owner's.
+func MarkOwner(owner string) ConsumerOwner {
+	return ConsumerOwner{kind: ownerMark, mark: owner}
+}
+
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineIDInMode),
@@ -151,8 +169,7 @@ func hubMachineID(id string) bool {
 	})
 }
 
-// ProtectedListError is NewProtectedConsumers' refusal of one of its two lists. List is that list's
-// name in a hub's protectedConsumers input.
+// ProtectedListError identifies an invalid protected-consumer input list.
 type ProtectedListError struct {
 	List string
 	Err  error
@@ -162,7 +179,7 @@ func (e *ProtectedListError) Error() string { return e.List + ": " + e.Err.Error
 
 func (e *ProtectedListError) Unwrap() error { return e.Err }
 
-func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedConsumers, error) {
+func NewProtectedConsumers(projects, listenerMachineIDs, markOwners []string) (*ProtectedConsumers, error) {
 	for _, list := range []struct {
 		name    string
 		entries []string
@@ -207,10 +224,15 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 			return refuse("the entries hold parts of one nkey seed")
 		}
 	}
+	readers, err := topology.Readers(markOwners)
+	if err != nil {
+		return nil, &ProtectedListError{List: "markOwners", Err: err}
+	}
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 48+2*len(listenerMachineIDs)+25*len(projects)),
+		markOwners:         slices.Clone(markOwners),
+		names:              make([]protectedConsumer, 0, 72+2*len(listenerMachineIDs)+25*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
@@ -242,6 +264,13 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	}
 	for _, project := range projects {
 		pc.add(proofFrontierDurablePrefix+project, consumerProofFrontier, project, 0)
+	}
+	for _, reader := range readers {
+		if topology.FanoutReads(reader) {
+			pc.addOn(reader.Stream, reader.Consumer.Config.Durable, consumerFanout, "", 0)
+		} else if owner, ok := topology.MailOwner(reader); ok {
+			pc.addOn(reader.Stream, reader.Consumer.Config.Durable, consumerMarkOwner, owner, 0)
+		}
 	}
 	return pc, nil
 }
@@ -277,6 +306,10 @@ func (pc *ProtectedConsumers) Projects() []string {
 
 func (pc *ProtectedConsumers) ListenerMachineIDs() []string {
 	return slices.Clone(pc.listenerMachineIDs)
+}
+
+func (pc *ProtectedConsumers) MarkOwners() []string {
+	return slices.Clone(pc.markOwners)
 }
 
 func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration int) consumerCalls {
@@ -338,8 +371,16 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 			return consumerCreate
 		}
 	case ownerTopology:
-		if name.family == consumerProvisioned {
+		if name.family == consumerProvisioned || name.family == consumerFanout || name.family == consumerMarkOwner {
 			return consumerCreate
+		}
+	case ownerFanout:
+		if name.family == consumerFanout {
+			return consumerReset | consumerPull | consumerAck
+		}
+	case ownerMark:
+		if name.family == consumerMarkOwner && name.key == owner.mark {
+			return consumerReset | consumerPull | consumerAck
 		}
 	}
 	return 0

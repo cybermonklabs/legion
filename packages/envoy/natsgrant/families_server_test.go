@@ -179,6 +179,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 			} else if name == "kind:"+natsgrant.KindBrokerWake {
 				options = append(options, nats.CustomInboxPrefix(bus.BrokerWakeInbox))
 			}
+			if name == "Fanout" {
+				options = append(options, nats.CustomInboxPrefix(natsgrant.FanoutInbox))
+			}
 			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true

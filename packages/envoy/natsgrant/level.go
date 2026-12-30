@@ -10,7 +10,7 @@ import (
 // LevelExample is the inventory whose project and machine id complete the consumer names that a record
 // holds as examples.
 func LevelExample() *ProtectedConsumers {
-	protected, err := NewProtectedConsumers([]string{"EXAMPLE"}, []string{"example-machine"})
+	protected, err := NewProtectedConsumers([]string{"EXAMPLE"}, []string{"example-machine"}, nil)
 	if err != nil {
 		panic("natsgrant: the example inventory: " + err.Error())
 	}

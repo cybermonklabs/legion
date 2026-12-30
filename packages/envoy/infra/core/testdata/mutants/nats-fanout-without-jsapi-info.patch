@@ -1,6 +1,6 @@
 # nats-fanout-without-jsapi-info: FANOUT imports no $JS.API.INFO, so the server gives the JetStream-disabled account its own $JS.API.> import.
 # package: ./infra/core/
-# must fail: TestAFanoutAccountClientReadsItsBuckets
+# must fail: TestAFanoutAccountClientGetsNoInfoOfPresenceOrPositions
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -224,7 +224,7 @@

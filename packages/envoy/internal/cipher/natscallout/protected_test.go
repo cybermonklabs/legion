@@ -28,7 +28,7 @@ import (
 
 func protectedInventory(t testing.TB, projects, machines []string) *natsgrant.ProtectedConsumers {
 	t.Helper()
-	inventory, err := natsgrant.NewProtectedConsumers(projects, machines)
+	inventory, err := natsgrant.NewProtectedConsumers(projects, machines, nil)
 	require.NoError(t, err)
 	return inventory
 }
@@ -136,6 +136,8 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
 				}
+			case config.NATSFanout, config.NATSFanoutAnswer:
+				owner = natsgrant.FanoutOwner()
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
 				require.NotContains(t, serviceGrant(entry).Publish, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")

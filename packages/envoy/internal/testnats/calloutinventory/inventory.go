@@ -28,7 +28,7 @@ func Of(services []config.NATSService, daemonProjects func(account, issuer strin
 			machines = append(machines, entry.MachineID)
 		}
 	}
-	return natsgrant.NewProtectedConsumers(distinctOr(projects, "FIXTURE"), distinctOr(machines, "fixture-listener"))
+	return natsgrant.NewProtectedConsumers(distinctOr(projects, "FIXTURE"), distinctOr(machines, "fixture-listener"), nil)
 }
 
 func distinctOr(entries []string, fixture string) []string {

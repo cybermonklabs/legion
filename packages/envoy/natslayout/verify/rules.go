@@ -416,7 +416,7 @@ func clickHouseAccount(j *judge) {
 func deleteImport(j *judge) {
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
-			if a.Name == natslayout.FanoutAccount || a.Name == natslayout.RoleAccount {
+			if a.Name == natslayout.RoleAccount {
 				if i.Subject == notificationMsgDelete {
 					j.refuse(RuleDeleteImport, a.Name, i.Subject, "no account takes %s", notificationMsgDelete)
 				}
@@ -1121,8 +1121,8 @@ func fanoutCrossing(j *judge) {
 			}
 			sameName := i.Alias == ""
 			switch {
-			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
-			case i.Subject == readinessGet && sameName && i.From == holder && (a.Name == natslayout.RoleAccount || (a.Name == natslayout.ClientsAccount && j.l.Step == natslayout.StepContainment)):
+			case a.Name == natslayout.FanoutAccount && sameName && i.From == holder && slices.Contains(j.fanoutReaderCalls(), i.Subject):
+			case i.Subject == readinessGet && sameName && i.From == holder && a.Name == natslayout.RoleAccount:
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
@@ -1138,6 +1138,15 @@ func fanoutCrossing(j *judge) {
 	}
 }
 
+func (j *judge) fanoutReaderCalls() []string {
+	var calls []string
+	for _, r := range j.l.FanoutReaders {
+		consumer := r.Stream + "." + r.Durable
+		calls = append(calls, jsAPI+"CONSUMER.RESET."+consumer, jsAPI+"CONSUMER.INFO."+consumer, jsAPI+"CONSUMER.MSG.NEXT."+consumer)
+	}
+	return calls
+}
+
 func readerReset(j *judge) {
 	for _, r := range j.l.FanoutReaders {
 		reset := jsAPI + "CONSUMER.RESET." + r.Stream + "." + r.Durable
@@ -1148,7 +1157,7 @@ func readerReset(j *judge) {
 		}
 		for _, a := range j.l.Accounts {
 			for _, i := range a.ServiceImports {
-				if j.firstHoldAPI(a.Name, i) {
+				if j.firstHoldAPI(a.Name, i) || r.Stream == bus.Stream && a.Name == natslayout.ClientsAccount && i.From == j.holder(bus.Stream) {
 					continue
 				}
 				if a.Name != natslayout.FanoutAccount && natsgrant.SubjectsOverlap(i.Subject, reset) {

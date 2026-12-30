@@ -9,7 +9,8 @@
 @@ -556,8 +556,8 @@
  		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
  		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
- 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+ 		place(natsgrant.KindFanout, natsgrant.KindFanout, FanoutAccount),
+ 		place(natsgrant.KindFanoutAnswer, natsgrant.KindFanoutAnswer, ClientsAccount),
 -		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 +		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, ClientsAccount),
  		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),

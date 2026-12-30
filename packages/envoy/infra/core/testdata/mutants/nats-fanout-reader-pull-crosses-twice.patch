@@ -1,7 +1,7 @@
 # nats-fanout-reader-pull-crosses-twice: FANOUT imports each reader's pull by a wildcard too, so one pull reaches the consumer twice.
 # package: ./infra/core/
-# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-presence-0
-# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-positions-0
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-rows-0
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-log-0
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -350,6 +350,7 @@

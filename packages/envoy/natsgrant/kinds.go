@@ -6,10 +6,9 @@ import "github.com/sjawhar/envoy/natscred"
 // ClickHouse's reader, admitted by its own credential. They are named here, beside the grants,
 // because the layout declaration places identities by kind, and internal/cipher/config, which the
 // declaration may not import, takes each kind's string from this list, so a kind has one spelling.
-// The auth service admits no client of KindFanout, KindCatchupStore, KindCatchupAnswer or
-// KindCatchupCensus; the declaration places each all the same. KindSessionMove has no grant: its
-// entry admits a caller of the auth service's session path routes, the hub refuses its client, and
-// the declaration places none.
+// The auth service admits no client of KindCatchupStore, KindCatchupAnswer or KindCatchupCensus; the
+// declaration places each all the same. KindSessionMove has no grant: its entry admits a caller of the
+// auth service's session path routes, the hub refuses its client, and the declaration places none.
 const (
 	KindDispatch          = "dispatch"
 	KindListener          = "listener"
@@ -35,7 +34,8 @@ const (
 	KindAuditDrillControl = natscred.AuditDrillControlUser
 	KindSessionMove       = "session-move"
 	KindClickHouse        = natscred.ClickHouseUser
-	KindFanout            = "fanout"
+	KindFanout            = natscred.FanoutUser
+	KindFanoutAnswer      = natscred.FanoutAnswerUser
 	KindCatchupStore      = "catchup-store"
 	KindCatchupAnswer     = "catchup-answer"
 	KindCatchupCensus     = "catchup-census"

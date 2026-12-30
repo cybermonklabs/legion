@@ -11,7 +11,7 @@ import (
 
 func TestWithProtectedConsumerDeniesKeepsTheOwnersCallsAndOtherRules(t *testing.T) {
 	t.Parallel()
-	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke", "edge-a"})
+	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke", "edge-a"}, nil)
 	require.NoError(t, err)
 	before := core.ListenerPermissions("gke")
 	got := core.WithProtectedConsumerDenies(before, pc, natsgrant.SessionListenerOwner("gke"))

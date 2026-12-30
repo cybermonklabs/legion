@@ -119,7 +119,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	}
 	services, err := config.ParseNATSServices("daemon/-/*="+daemonAccount, boot.Settings{})
 	require.NoError(t, err)
-	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"})
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"}, nil)
 	require.NoError(t, err)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),

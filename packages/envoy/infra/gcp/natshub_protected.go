@@ -14,6 +14,7 @@ import (
 type ProtectedConsumersArgs struct {
 	Projects           []string `pulumi:"projects"`
 	ListenerMachineIDs []string `pulumi:"listenerMachineIds"`
+	MarkOwners         []string `pulumi:"markOwners,optional"`
 }
 
 func (p *ProtectedConsumersArgs) Annotate(a infer.Annotator) {
@@ -61,7 +62,7 @@ func protectedConsumers(args *ProtectedConsumersArgs) (*natsgrant.ProtectedConsu
 	if args == nil {
 		return nil, nil
 	}
-	pc, err := natsgrant.NewProtectedConsumers(args.Projects, args.ListenerMachineIDs)
+	pc, err := natsgrant.NewProtectedConsumers(args.Projects, args.ListenerMachineIDs, args.MarkOwners)
 	if err != nil {
 		input := "protectedConsumers"
 		if refused, ok := errors.AsType[*natsgrant.ProtectedListError](err); ok {
@@ -103,12 +104,15 @@ func protectedConsumersSeedFields(p *ProtectedConsumersArgs) []struct{ path, val
 	if p == nil {
 		return nil
 	}
-	fields := make([]struct{ path, value string }, 0, len(p.Projects)+len(p.ListenerMachineIDs))
+	fields := make([]struct{ path, value string }, 0, len(p.Projects)+len(p.ListenerMachineIDs)+len(p.MarkOwners))
 	for i, project := range p.Projects {
 		fields = append(fields, struct{ path, value string }{fmt.Sprintf("protectedConsumers.projects[%d]", i), project})
 	}
 	for i, machine := range p.ListenerMachineIDs {
 		fields = append(fields, struct{ path, value string }{fmt.Sprintf("protectedConsumers.listenerMachineIds[%d]", i), machine})
+	}
+	for i, owner := range p.MarkOwners {
+		fields = append(fields, struct{ path, value string }{fmt.Sprintf("protectedConsumers.markOwners[%d]", i), owner})
 	}
 	return fields
 }

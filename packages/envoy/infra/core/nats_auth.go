@@ -121,6 +121,7 @@ type Authorization struct {
 	PrivateProjects    bool            `json:"privateProjects"`
 	Layout             natslayout.Step `json:"-"`
 	EdgeMachines       []string        `json:"-"`
+	MarkOwners         []string        `json:"-"`
 	Held               bool            `json:"-"`
 	StaticPublishDeny  []string        `json:"-"`
 	LoginLevel         *int            `json:"-"`
@@ -347,11 +348,11 @@ func (a Authorization) Render(header []string) (string, error) {
 	return a.renderFrom(header, natslayout.TopologyInputs)
 }
 
-func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
+func (a Authorization) renderFrom(header []string, inputs func(edgeMachines, markOwners []string) (natslayout.Inputs, error)) (string, error) {
 	return a.renderUsing(header, inputs, Authorization.render, renderStep)
 }
 
-func (a Authorization) renderUsing(header []string, inputs func([]string) (natslayout.Inputs, error), flat func(Authorization, []string) string, layout func(Authorization, natslayout.Inputs) (string, error)) (string, error) {
+func (a Authorization) renderUsing(header []string, inputs func([]string, []string) (natslayout.Inputs, error), flat func(Authorization, []string) string, layout func(Authorization, natslayout.Inputs) (string, error)) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
 		return "", err
@@ -379,7 +380,7 @@ func (a Authorization) renderUsing(header []string, inputs func([]string) (natsl
 		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
 		return "", InputErrorf(input, "%s: %w", input, refused)
 	}
-	in, err := inputs(granted.EdgeMachines)
+	in, err := inputs(granted.EdgeMachines, granted.MarkOwners)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
 	}

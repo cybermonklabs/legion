@@ -1,6 +1,6 @@
-# nats-fanout-reviewed-reads-without-jsapi-info: FANOUT imports no $JS.API.INFO, so the server gives the JetStream-disabled account its own $JS.API.> import and the reviewed fan-out grant's bucket info draws 10039.
+# nats-fanout-reviewed-reads-without-jsapi-info: FANOUT imports no $JS.API.INFO, so the server gives the JetStream-disabled account its own $JS.API.> import and a fan-out client's get of its liveness draws a second answer, 10039.
 # package: ./infra/core/
-# must fail: TestTheReviewedFanoutGrantReadsItsBuckets/reviewed-grant
+# must fail: TestTheFanoutGrantReadsItsLiveness/fanout-grant
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -233,7 +233,7 @@

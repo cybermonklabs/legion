@@ -173,7 +173,7 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 		kind := userKind{input: "future", grant: func(string) core.Permissions { return core.ListenerPermissions("gke") }}
 		_, err := protectedUserPermissions(kind, "gke", nil)
 		requireProtectedHubInput(t, err, "protectedConsumers")
-		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"})
+		pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"}, nil)
 		require.NoError(t, err)
 		got, err := protectedUserPermissions(kind, "gke", pc)
 		require.NoError(t, err)
@@ -257,14 +257,17 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 			})
 		}
 	}
-	for _, path := range []string{"projects", "listenerMachineIds"} {
+	for _, path := range []string{"projects", "listenerMachineIds", "markOwners"} {
 		t.Run("seed in "+path, func(t *testing.T) {
 			seed, _ := testnats.User(t)
 			args := protectedHubArgs()
-			if path == "projects" {
+			switch path {
+			case "projects":
 				args.Projects[0] = seed
-			} else {
+			case "listenerMachineIds":
 				args.ListenerMachineIDs[0] = strings.ToLower(seed)
+			default:
+				args.MarkOwners = []string{seed}
 			}
 			want := "protectedConsumers." + path + "[0]"
 			got, ok := seededInput(&NatsHubArgs{ProtectedConsumers: args})
@@ -275,6 +278,27 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 			require.Equal(t, want, got)
 		})
 	}
+}
+
+// protectedConsumers.markOwners, the stack's ENVOY_MARK_OWNERS, reaches the hub's authorization
+// (core.Authorization.MarkOwners, which its render hands to the account layout's inputs): two owners
+// stand there in their order, and with the input left out none does. An owner that is no owner token
+// is refused as that input.
+func TestProtectedConsumerHubPassesTheMarkOwnersToTheRender(t *testing.T) {
+	t.Parallel()
+	daemon := protectedHubUser(t, "daemon")
+	daemon.Daemon = true
+	for _, owners := range [][]string{{"alpha", "beta"}, nil} {
+		args := protectedHubArgs()
+		args.MarkOwners = owners
+		auth, err := authorization([]NATSUserArgs{daemon}, nil, nil, nil, false, nil, args)
+		require.NoError(t, err)
+		require.Equal(t, owners, auth.MarkOwners)
+	}
+	args := protectedHubArgs()
+	args.MarkOwners = []string{"alpha.*"}
+	_, err := authorization([]NATSUserArgs{daemon}, nil, nil, nil, false, nil, args)
+	requireProtectedHubInput(t, err, "protectedConsumers.markOwners")
 }
 
 func requireProtectedHubInput(t *testing.T, err error, input string) {

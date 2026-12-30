@@ -6,11 +6,11 @@
 # must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/clickhouse/no-import
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -335,6 +335,7 @@
+@@ -361,6 +361,7 @@
  		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
  		b.service(holder(durable.stream), ClickHouseAccount, jsAck+consumer+".>", Response{})
  	}
 +	b.service(holder(fanoutStream), ClickHouseAccount, readiness, singleResponse)
  
- 	for _, stream := range fanoutReaderStreams() {
- 		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
+ 	for _, reader := range in.FanoutReaders {
+ 		consumer := reader.Stream + "." + reader.Durable

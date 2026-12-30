@@ -9,6 +9,7 @@ go_library(
         "context_source.go",
         "control_names.go",
         "fanout_names.go",
+        "fanout_stores.go",
         "fixed_infra-9512.go",
         "intake.go",
         "lacking_servers.go",
@@ -30,12 +31,15 @@ go_test(
     size = "small",
     srcs = [
         "fanout_slice_test.go",
+        "fanout_owner_readers_test.go",
+        "fanout_stores_test.go",
         "fixed_infra-9512_test.go",
         "lacking_servers_test.go",
         "topology_test.go",
     ],
     deps = [
         ":topology",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",

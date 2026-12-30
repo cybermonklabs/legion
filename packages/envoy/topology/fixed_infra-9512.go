@@ -59,7 +59,7 @@ func SessionMarks(identity string, owners ...string) (Store, error) {
 	return store, nil
 }
 
-// OwnerReader is the fixed reader of one owner in one stream.
+// OwnerReader is a fixed reader in one stream that one owner alone reads.
 type OwnerReader struct {
 	Stream   string
 	Consumer Consumer

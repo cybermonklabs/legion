@@ -252,15 +252,15 @@ func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	})
 }
 
-// A fan-out client under its reviewed grant reads its buckets' info: on the first hold's render,
-// with the presence and positions buckets in their holders, a client of FANOUT under the fan-out
-// fixture grant of reviewed.WriterGrants has each bucket's STREAM.INFO answered once, about that
-// bucket, with no JetStream API error (reviewed-grant); with FANOUT's $JS.API.INFO import dropped
-// from the declaration, the server gives the JetStream-disabled account its own $JS.API.> import,
-// and the same request draws JetStream's 10039 among its answers (without-info).
-func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
+// A fan-out client under fan-out's grant (natsgrant.Fanout) reads its liveness: on the first hold's
+// render, with the liveness bucket in its holder, a client of FANOUT has its stored-message get of a
+// liveness key answered once, with that key and no JetStream API error (fanout-grant); with FANOUT's
+// $JS.API.INFO import dropped from the declaration, the server gives the JetStream-disabled account
+// its own $JS.API.> import, and the same request draws JetStream's 10039 among its answers
+// (without-info).
+func TestTheFanoutGrantReadsItsLiveness(t *testing.T) {
 	t.Parallel()
-	buckets := []string{"KV_envoy_presence", "KV_envoy_session_positions"}
+	buckets := []string{"KV_envoy_fanout_liveness"}
 	reader := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
 		h := newRigHub(t, natslayout.StepFirstHold)
@@ -269,20 +269,22 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 			mutate(&l)
 		}
 		sides, added := storeSides(t, l, buckets...)
-		fanout := fixture(reviewed.IdentityFanout, natslayout.FanoutAccount)
+		fanout := &rigStatic{name: "fixture-fanout-current", account: natslayout.FanoutAccount, grant: natsgrant.Fanout()}
 		s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), append(added, fanout)...))
 		for _, b := range buckets {
-			createIn(t, static(t, s.url, sides[b].name, sides[b].seed).Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
+			side := static(t, s.url, sides[b].name, sides[b].seed)
+			createIn(t, side.Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
+			storeOn(t, side.Conn, "$KV.envoy_fanout_liveness.node", "live")
 		}
 		return connectStatic(t, s.url, fanout)
 	}
-	t.Run("reviewed-grant", func(t *testing.T) {
+	t.Run("fanout-grant", func(t *testing.T) {
 		c := reader(t, nil)
 		for _, b := range buckets {
-			got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
-			require.Len(t, got, 1, "%s's info", b)
-			require.Nil(t, apiErrorOf(got[0]), "%s's info: %s", b, got[0].Data)
-			require.Equal(t, b, streamInfoName(t, got[0].Data))
+			got := answered(t, c.Conn, "$JS.API.STREAM.MSG.GET."+b, []byte(`{"last_by_subj":"$KV.envoy_fanout_liveness.node"}`))
+			require.Len(t, got, 1, "%s's stored-message get", b)
+			require.Nil(t, apiErrorOf(got[0]), "%s's stored-message get: %s", b, got[0].Data)
+			require.Contains(t, string(got[0].Data), `"subject":"$KV.envoy_fanout_liveness.node"`)
 		}
 	})
 	t.Run("without-info", func(t *testing.T) {
@@ -292,7 +294,7 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 			a.ServiceImports = slices.DeleteFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == "$JS.API.INFO" })
 			require.Less(t, len(a.ServiceImports), before, "FANOUT imports no $JS.API.INFO")
 		})
-		got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+buckets[0], nil)
+		got := answered(t, c.Conn, "$JS.API.STREAM.MSG.GET."+buckets[0], []byte(`{"last_by_subj":"$KV.envoy_fanout_liveness.node"}`))
 		require.True(t, slices.ContainsFunc(got, func(msg *natsgo.Msg) bool {
 			apiErr := apiErrorOf(msg)
 			return apiErr != nil && apiErr.ErrorCode == apiErrorCode(natsserver.JSNotEnabledForAccountErr)

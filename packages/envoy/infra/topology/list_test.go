@@ -87,14 +87,18 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
 		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
 	}, after)
-	copies := listed.Stores[len(listed.Stores)-2]
+	byName := map[string]int{}
+	for i, store := range listed.Stores {
+		byName[store.Name] = i
+	}
+	copies := listed.Stores[byName["ENVOY_CI_COPIES"]]
 	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
 	require.Equal(t, "stream", copies.Kind)
 	require.Equal(t, "12h0m0s", copies.MaxAge)
 	require.Equal(t, 3, copies.Replicas)
 	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
-	receipts := listed.Stores[len(listed.Stores)-1]
+	receipts := listed.Stores[byName["ENVOY_CI_RECEIPTS"]]
 	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
 	require.Equal(t, "72h0m0s", receipts.MaxAge)
 	require.Equal(t, 3, receipts.Replicas)
