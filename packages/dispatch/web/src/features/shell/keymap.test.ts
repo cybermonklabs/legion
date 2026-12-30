@@ -373,6 +373,57 @@ test("actionsOfPress reads presses that complete a key as that key's, not their 
   expect(keymap.actionsOfPress(new KeyboardEvent("keydown", { key: "j" }))).toEqual([]);
 });
 
+test("holding the last key of presses that complete a key whose binding does not apply repeats what that press did: nothing", () => {
+  const { keymap, press } = harness();
+  const approve = binding("approve", "m e", { when: () => false });
+  const dismiss = binding("dismiss", "e", { suppressRepeat: true });
+  keymap.register("global", [approve.definition, dismiss.definition]);
+
+  expect(press("m", { code: "KeyM" })).toBe(true);
+  expect(press("e", { code: "KeyE" })).toBe(false);
+  expect(press("e", { code: "KeyE", repeat: true })).toBe(false);
+  expect(press("e", { code: "KeyE", repeat: true })).toBe(false);
+  expect(approve.fired()).toBe(0);
+  expect(dismiss.fired()).toBe(0);
+
+  expect(press("e", { code: "KeyE" })).toBe(true);
+  expect(dismiss.fired()).toBe(1);
+});
+
+test("actionsOfPress reads a held key whose press completed a key that does not apply as no action's", () => {
+  const { keymap, press } = harness();
+  const approve = binding("approve", "m e", {
+    catalogueAction: "inbox.approve",
+    when: () => false,
+  });
+  const dismiss = binding("dismiss", "e", { catalogueAction: "inbox.dismiss" });
+  keymap.register("global", [approve.definition, dismiss.definition]);
+  const held = new KeyboardEvent("keydown", { code: "KeyE", key: "e", repeat: true });
+
+  press("m", { code: "KeyM" });
+  press("e", { code: "KeyE" });
+  expect(keymap.actionsOfPress(held)).toEqual([]);
+  expect(keymap.actionsOfPress(new KeyboardEvent("keydown", { code: "KeyE", key: "e" }))).toEqual([
+    "inbox.dismiss",
+  ]);
+});
+
+test("effectOf reads a repeat of a held key whose press the registry read as no binding's: the page's where the page had the press, else moving nothing", () => {
+  const { keymap, press } = harness();
+  const approve = binding("approve", "m e", { effect: "moves the reader", when: () => false });
+  const dismiss = binding("dismiss", "e", { effect: "moves the reader", suppressRepeat: true });
+  keymap.register("global", [approve.definition, dismiss.definition]);
+  const held = new KeyboardEvent("keydown", { code: "KeyE", key: "e", repeat: true });
+
+  press("m", { code: "KeyM" });
+  press("e", { code: "KeyE" });
+  expect(keymap.effectOf(held)).toBeUndefined();
+
+  press("e", { code: "KeyE" });
+  expect(dismiss.fired()).toBe(1);
+  expect(keymap.effectOf(held)).toBe("moves nothing");
+});
+
 test("in a text field a key's first press waits for the rest only while its binding applies, so a letter typed there stays", () => {
   const { keymap, press } = harness();
   let applies = false;
