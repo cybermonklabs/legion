@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -464,61 +466,147 @@ func TestMixOnlyRunsAtItsOwnEntrysPeak(t *testing.T) {
 	}
 }
 
-// TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay: a copy of a dump moves every
-// timestamp forward by its time shift, so the uploads and the creates of the mix's day sit in that
-// day moved by the shift. The upload sizes and the share of forced creates are read over the moved
-// day: a file version and a near-copy check at its first instant, in its middle and just before its
-// end are read, and one just before its start and one at its end, the controls at each end, are not.
-func TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay(t *testing.T) {
-	t.Parallel()
-	database, _, keys := copyWithIssues(t, 1)
+type datedUpload struct {
+	at    time.Time
+	size  int
+	force bool
+}
+
+// writeDatedUploads gives the issue one file with a version, and the project one near-copy check of
+// a create, at each time, and leaves the copy no other near-copy check.
+func writeDatedUploads(t *testing.T, database *store.Store, key string, rows []datedUpload) {
+	t.Helper()
 	ctx := context.Background()
-	day := mixSource{From: time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)}
-	const shift = 2 * time.Hour
-	from, to := day.From.Add(shift), day.To.Add(shift)
 	var file string
 	if err := database.Pool.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'ACME', 'diagram', 'diagram.bin', 'file', '{"kind":"user","id":"alice"}'::jsonb) returning id::text`, keys[0]).Scan(&file); err != nil {
+		values ($1, 'ACME', 'diagram', 'diagram.bin', 'file', '{"kind":"user","id":"alice"}'::jsonb) returning id::text`, key).Scan(&file); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from near_copy_checks`); err != nil {
 		t.Fatal(err)
 	}
-	for i, row := range []struct {
-		at    time.Time
-		size  int
-		force bool
-	}{
-		{from.Add(-time.Second), 1001, false},
-		{from, 1002, true},
-		{from.Add(12 * time.Hour), 1003, false},
-		{to.Add(-time.Second), 1004, true},
-		{to, 1005, true},
-	} {
+	for i, row := range rows {
 		if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, mime, size, sha256, created_at)
 			values ($1::uuid, $2, 'application/octet-stream', $3, $4, $5)`, file, i+1, row.size, fmt.Sprintf("day-sum-%d", i), row.at); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := database.Pool.Exec(ctx, `insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256,
 			issue_key, refuse_score, nudge_score, created_at) values ('ACME', 'session', 'ses-writer', 'passed', $1, 'A create', '', $2, 0.8, 0.6, $3)`,
-			row.force, keys[0], row.at); err != nil {
+			row.force, key, row.at); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+func uploadsAndCreatesOf(day mixSource, keys []string) mixDocument {
 	upload := readRoute(http.MethodPost, "/api/v1/issues/{key}/artifacts", 2*mixRefuseAbove, spreadOf("key", keys))
 	upload.Kind = kindWrite
 	create := readRoute(http.MethodPost, "/api/v1/issues", 2*mixRefuseAbove)
 	create.Kind = kindWrite
-	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: day, Routes: []mixRoute{upload, create}}
-	rec := copyRecord{Multiple: 1, TimeShiftSeconds: shift.Seconds(), Source: copySource{Kind: copySourceDump},
-		ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}},
+	return mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: day, Routes: []mixRoute{upload, create}}
+}
+
+func dumpCopyRecord(recovery time.Time, shift time.Duration, issues int) copyRecord {
+	return copyRecord{Multiple: 1, TimeShiftSeconds: shift.Seconds(), Source: copySource{Kind: copySourceDump}, Clone: copyClone{RecoveryPoint: recovery},
+		ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: issues}},
 		WriteTargets: copyWriteTargets{Targets: []copyWriteTarget{{EventType: evIssueCreated, Project: "ACME", Count: 1}}}}
-	s := planAsTheRunDoes(t, database, doc, rec)
+}
+
+// TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay: a copy of a dump moves every
+// timestamp forward by its time shift, so the uploads and the creates of the mix's day sit in that
+// day moved by the shift. The upload sizes and the share of forced creates are read over the moved
+// day: a file version and a near-copy check at its first instant, in its middle and just before its
+// end are read, and one just before its start and one at its end, the controls at each end, are not.
+// The day ends at the copy's recovery point, so the copy holds the whole of it.
+func TestADumpsUploadsAndForcedCreatesAreReadOverItsShiftedDay(t *testing.T) {
+	t.Parallel()
+	database, _, keys := copyWithIssues(t, 1)
+	day := mixSource{From: time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)}
+	const shift = 2 * time.Hour
+	from, to := day.From.Add(shift), day.To.Add(shift)
+	writeDatedUploads(t, database, keys[0], []datedUpload{
+		{from.Add(-time.Second), 1001, false},
+		{from, 1002, true},
+		{from.Add(12 * time.Hour), 1003, false},
+		{to.Add(-time.Second), 1004, true},
+		{to, 1005, true},
+	})
+	s := planAsTheRunDoes(t, database, uploadsAndCreatesOf(day, keys), dumpCopyRecord(day.To, shift, len(keys)))
 	if sizes, want := slices.Sorted(slices.Values(s.pools.uploadSizes)), []int{1002, 1003, 1004}; !slices.Equal(sizes, want) {
 		t.Errorf("the dump's copy read the upload sizes %v, want %v, those of its day moved by the copy's shift of %s", sizes, want, shift)
 	}
 	if want := 2.0 / 3; !within(s.pools.forcedCreates, want, 1e-9) {
 		t.Errorf("the dump's copy read a forced-create share of %.3f, want %.3f, two of the three creates of its day moved by %s", s.pools.forcedCreates, want, shift)
+	}
+	uploads := newMixRun(s, newLogger("test", io.Discard)).record(nil, nil, nil, mixSocketCounts{}).Uploads
+	if uploads.Of != mixUploadsOfDay || !uploads.DayFrom.Equal(from) || !uploads.DayTo.Equal(to) {
+		t.Errorf("the run's record says its upload sizes are of %q from %s to %s, want %q from %s to %s", uploads.Of, uploads.DayFrom, uploads.DayTo, mixUploadsOfDay, from, to)
+	}
+}
+
+// TestAMixTheCopyDoesNotHoldWholeTakesTheCopysLastFullDay: a mix whose day lies after the copy's
+// recovery point, or starts before it and ends after it, takes the upload sizes and the share of
+// forced creates of the last full UTC day before the recovery point. The day is found in the
+// source's time and then moved by the copy's shift with the rows: the shift here carries the
+// recovery point into another UTC day, so a day found after the shift reads the file made just
+// before the window and leaves out the last one in it. The straddling mix's own day holds a file on
+// the copy, which it must not draw. The run's record names the day, the mix's day and the recovery
+// point. A copy whose last full day holds no file is refused, naming the route and that day.
+func TestAMixTheCopyDoesNotHoldWholeTakesTheCopysLastFullDay(t *testing.T) {
+	t.Parallel()
+	const shift = 30 * time.Hour
+	const route, wantDay = "POST /api/v1/issues/{key}/artifacts", "2026-11-30"
+	recovery := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+	from := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC).Add(shift)
+	to := from.Add(24 * time.Hour)
+	later := mixSource{From: time.Date(2026, 12, 5, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC)}
+	straddling := mixSource{From: time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)}
+	outside := []datedUpload{
+		{from.Add(-time.Second), 2001, false},
+		{to, 2005, false},
+		{straddling.From.Add(shift + 2*time.Hour), 2006, false},
+	}
+	database, _, keys := copyWithIssues(t, 1)
+	writeDatedUploads(t, database, keys[0], append(slices.Clone(outside),
+		datedUpload{from, 2002, true}, datedUpload{from.Add(12 * time.Hour), 2003, false}, datedUpload{to.Add(-time.Second), 2004, true}))
+	want := []int{2002, 2003, 2004}
+	for name, day := range map[string]mixSource{"after the recovery point": later, "across the recovery point": straddling} {
+		s := planAsTheRunDoes(t, database, uploadsAndCreatesOf(day, keys), dumpCopyRecord(recovery, shift, len(keys)))
+		if made := planMix(s, time.Minute, requestStream).MadeUp; len(made) != 0 {
+			t.Errorf("a mix %s, planned over the copy's own pools, reports the values %+v made up", name, made)
+		}
+		var marker int64
+		d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { marker++; return marker })
+		r := rand.New(rand.NewPCG(7159, 266))
+		drawn := map[int]bool{}
+		for range 400 {
+			if req, held := d.draw(r); held && req.entry.Name == route {
+				drawn[req.body.(mixUpload).Size] = true
+			}
+		}
+		if sizes := slices.Sorted(maps.Keys(drawn)); !slices.Equal(sizes, want) {
+			t.Errorf("a mix %s drew files of %v bytes, want %v, those of the copy's last full day", name, sizes, want)
+		}
+		if share := 2.0 / 3; !within(s.pools.forcedCreates, share, 1e-9) {
+			t.Errorf("a mix %s read a forced-create share of %.3f, want %.3f, that of the copy's last full day", name, s.pools.forcedCreates, share)
+		}
+		uploads := newMixRun(s, newLogger("test", io.Discard)).record(nil, nil, nil, mixSocketCounts{}).Uploads
+		if uploads.Of != mixUploadsOfLastFullDay || !uploads.DayFrom.Equal(from) || !uploads.DayTo.Equal(to) || uploads.DayFiles != len(want) {
+			t.Errorf("the record of a mix %s says its %d uploads are of %q from %s to %s, want %d of %q from %s to %s", name,
+				uploads.DayFiles, uploads.Of, uploads.DayFrom, uploads.DayTo, len(want), mixUploadsOfLastFullDay, from, to)
+		}
+		for _, fact := range []string{wantDay, day.From.Format(time.RFC3339), day.To.Format(time.RFC3339), recovery.Format(time.RFC3339)} {
+			if !strings.Contains(uploads.Why, fact) {
+				t.Errorf("the record of a mix %s gives the reason %q, want it to name %s", name, uploads.Why, fact)
+			}
+		}
+	}
+
+	empty, _, keys := copyWithIssues(t, 1)
+	writeDatedUploads(t, empty, keys[0], outside)
+	_, err := prepareAsTheRunDoes(t, empty, uploadsAndCreatesOf(later, keys), dumpCopyRecord(recovery, shift, len(keys)))
+	if err == nil || !strings.Contains(err.Error(), route) || !strings.Contains(err.Error(), wantDay) {
+		t.Errorf("a copy with no file of its last full day planned its uploads with %v, want a refusal naming %s and %s", err, route, wantDay)
 	}
 }
 
@@ -949,18 +1037,23 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 		d.wait()
 	}()
 	recs := newCollector[reqRec](64)
+	st.mix.docOpen.Store(6)
 	testwait.Receive(t, "the opens' schedule to end with the window", st.startLiveOpens(ctx, d, recs))
 	testwait.Until(t, "every socket started or closed, the standing count open at both ends", func() (string, bool) {
 		lives := d.sockets.lives()
 		settled := !slices.ContainsFunc(lives, func(l liveLife) bool { return l.subscribed == 0 && l.closed == 0 })
 		open, held := d.sockets.open.Load(), served.Load()
-		return fmt.Sprintf("%d sockets, settled %t, %d open, %d served", len(lives), settled, open, held), settled && open == standing && held == standing
+		return fmt.Sprintf("%d sockets, settled %t, %d open, %d served", len(lives), settled, open, held), settled && open == standing && held == standing && st.mix.heldReads.Load() == 10
 	})
+	st.mix.docs.Open = 2
 	rec := st.mix.record(recs.snapshot(), nil, nil, mixSocketCounts{Registered: standing, Open: d.sockets.open.Load()})
 	cancel()
 
 	if l := rec.LiveSockets; l.WindowOpened != int64(scheduled) || l.WindowClosed != int64(scheduled) || l.Open != standing {
 		t.Errorf("live_sockets %+v, want the %d scheduled opens opened and closed and the %d standing open at the end", l, scheduled, standing)
+	}
+	if l, docs := rec.LiveSockets, rec.DocSockets; l.MeanOpen < standing || l.MeanOpen > standing+1 || docs.MeanOpen != 6 || docs.Open != 2 {
+		t.Errorf("live_sockets %+v and doc_sockets %+v, want the window's mean open of about %d and of 6, and the 2 open at the end", l, docs, standing)
 	}
 	i := slices.IndexFunc(rec.Entries, func(e mixEntryRecord) bool { return e.Route == accesslog.LiveSocketRoute })
 	if i < 0 {
@@ -1589,7 +1682,7 @@ func TestEveryMixWriteRouteHasAnEventTypeEntry(t *testing.T) {
 	}
 }
 
-func TestTheTenfoldMultipleOffersTheFloorAtAnySessionMultiple(t *testing.T) {
+func TestTheTenfoldNamesTheBusiestHourAtAnySessionMultiple(t *testing.T) {
 	t.Parallel()
 	hourly := func(perSecond, atPeak float64) mixHours {
 		var h mixHours
@@ -1609,23 +1702,54 @@ func TestTheTenfoldMultipleOffersTheFloorAtAnySessionMultiple(t *testing.T) {
 		doc.Sessions.Hours[h] = mixSessionStat{Peak: 2289, AnswersPollsPerSecond: polls.RequestsPerHour[h] / 3600}
 	}
 	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "FIXT", Issues: 10}}}
-	offers := func(rate, sessions float64) *mixSetup {
-		s, err := planMixSetup(mixReplayOptions{rate: rate, sessions: sessions, hour: mixHourPeak, rngSeed: 1}, doc, "", rec, "", dryMixPools(16))
+	for _, sessions := range []float64{1, 10, 11.7} {
+		s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: sessions, hour: mixHourPeak, rngSeed: 1}, doc, "", rec, "", dryMixPools(16))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s
+		if named := s.tenfold; named.Hour != 22 || !within(named.PerSecond, 240.7+46, 1e-9) {
+			t.Errorf("at %g times the sessions the plan names %+v, want its busiest hour, 22, at 286.7 requests a second", sessions, named)
+		}
 	}
-	for _, sessions := range []float64{1, 10, 11.7} {
-		named := offers(1, sessions).tenfold
-		if named.Hour != 22 {
-			t.Fatalf("at %g times the sessions the plan names hour %d, want its busiest, 22", sessions, named.Hour)
-		}
-		if got := offers(named.RateMultiple, sessions).totalPerSecond(); got < tenfoldPeakOfferedRPS {
-			t.Errorf("at %g times the sessions the plan names the multiple %g, at which the hour offers %.1f requests a second, under %d", sessions, named.RateMultiple, got, tenfoldPeakOfferedRPS)
-		}
-		if got := offers(named.RateMultiple-0.1, sessions).totalPerSecond(); got >= tenfoldPeakOfferedRPS {
-			t.Errorf("at %g times the sessions the plan names the multiple %g, and a tenth less still offers %.1f requests a second", sessions, named.RateMultiple, got)
-		}
+}
+
+// TestTheReplaysDocumentSocketCarriesTheBrowsersDeleteFence: on a server built at the head, the
+// replay opens a document socket with the query a page of today's web app sends, in its order:
+// schema_creatable, schema_version, delete_count and web_capabilities=document-delete, delete_count
+// being the document's count of deletes, which the replay read with its document pools before the
+// window: 2 for a document deleted twice and restored. The control is the socket as the replay
+// opened it before, with neither delete_count nor web_capabilities, which the server takes for an
+// earlier page's.
+func TestTheReplaysDocumentSocketCarriesTheBrowsersDeleteFence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	handler := newAgentTestServer(t, database)
+	editTestOK(t, handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "TD", "name": "Document sockets"})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "TD", "title": "Open the document", "spec": "# Spec\n\nThe page opens the document.\n"})
+	var spec string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'TD-1' and is_primary`).Scan(&spec); err != nil {
+		t.Fatalf("read TD-1's spec: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_deletions (artifact_id, delete_count) values ($1::uuid, 2)`, spec); err != nil {
+		t.Fatalf("record two deletes of TD-1's spec: %v", err)
+	}
+	wire := &treesWire{handler: handler, path: "/ws/doc/"}
+	server := httptest.NewServer(wire)
+	t.Cleanup(server.Close)
+	doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{readRoute(http.MethodGet, "/api/v1/artifacts/{id}/text", 2*mixRefuseAbove)},
+		Sockets: []mixSocket{{Route: mixDocSocketRoute, MeanConcurrent: 1}}}
+	mr, _ := changedDrawer(t, isolatedTestDatabaseURL(t, ctx, database), doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "TD", Issues: 1}}})
+	st := &step{lg: newLogger("test", io.Discard), mix: mr}
+	st.cfg.ep.dispatch = server.URL
+	running, cancel := context.WithCancel(ctx)
+	sockets := st.startDocSockets(running)
+	read := wire.first(t, "the replay's document socket to reach the server")
+	cancel()
+	sockets.Wait()
+	want := "schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable()) + "&schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) +
+		"&delete_count=2&web_capabilities=document-delete"
+	if read.path != "/ws/doc/"+spec || read.query != want {
+		t.Errorf("the replay opened %s?%s at the server, want /ws/doc/%s?%s", read.path, read.query, spec, want)
 	}
 }
