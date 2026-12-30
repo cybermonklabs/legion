@@ -9,9 +9,16 @@
 // first triggers exact leader reads of those numbers; only leader-confirmed misses
 // constitute a Hole.
 //
-// A failed lane-header read leaves its message pending: Next returns the error and the
-// next call retries that same leader read before returning any later message. The raw
-// stored block is needed because a delivered header map omits bytes after an empty line.
-// Consumer loss resumes at the next unreturned message; delivered headers and bodies
-// remain owned by the NATS client buffers and stored time comes from server metadata.
+// No request waits longer than the client's own limit, whatever deadline Next's caller has.
+// Next ends with its caller, with Close, and with the few errors that no further request
+// mends: the stream is gone, a right is missing, the connection is closed, or the log's own
+// content ends the reading, by a Hole or a stored header that nobody can read. After every
+// other error it reads on at the next unreturned message, after a pause that grows from 10
+// to 250 ms, and an error that it does not know gives a note. The reader does not check the
+// log's identity again after Open.
+//
+// A lane header is read at the leader before its message is returned, since a delivered header
+// map omits bytes after an empty line. A new consumer replaces one that a pull lost; the old
+// one's deletion is sent and not waited for. Delivered headers and bodies remain owned by the
+// NATS client buffers and stored time comes from server metadata.
 package logread

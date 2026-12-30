@@ -10,6 +10,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -21,9 +22,11 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "behind_live_test.go",
         "reads_live_test.go",
         "size_live_test.go",
         "state_live_test.go",
+        "unanswered_live_test.go",
     ],
     deadline = 60,  # keep
     embed = [":state"],
@@ -41,6 +44,7 @@ go_test(
 _CONTROLS = [
     ("began-from-current-place", "TestLaterPlaceKeepsTheFirstBegan", "later place changed began:"),
     ("began-reset-after-unknown", "TestAPlaceWithoutAReadableBeganStartsAtNumberZero", "began after an unknown one:"),
+    ("request-without-limit", "TestARequestWithoutAnAnswerEndsAtTheClientsLimit", "still waits after 10s, with a client's limit of 300ms"),
 ]
 
 # keep

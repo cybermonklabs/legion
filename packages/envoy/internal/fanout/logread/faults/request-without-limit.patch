@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -312,7 +312,7 @@
+ // ask sends one request of the reader on subject, or on one that starts with it.
+ func ask[T any](ctx context.Context, r *Reader, subject string, request func(context.Context) (T, error)) (T, error) {
+ 	before := r.js.Conn().LastError()
+-	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
++	answer, err := request(ctx)
+ 	if unanswered.Is(err) {
+ 		if refused := r.missingRight(before, subject); refused != nil {
+ 			err = refused

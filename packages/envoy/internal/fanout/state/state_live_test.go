@@ -235,6 +235,11 @@ func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
 	if err != nil || read.Revision() != stored.Revision() {
 		t.Fatalf("unknown own write repeated: %+v, %v", read, err)
 	}
+	next := copyRow()
+	next.Copy, next.LogSeq = 2, 2
+	if answer, err = s.WriteRow(ctx, 0, "session", next, answer.Seq); err != nil || answer.Outcome != Stored || answer.Seq <= stored.Revision() {
+		t.Fatalf("a different row after the settled one: %+v, %v", answer, err)
+	}
 }
 
 func TestInvalidOwnerDoesNotWritePlace(t *testing.T) {
