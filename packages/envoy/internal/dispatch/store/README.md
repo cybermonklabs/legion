@@ -648,7 +648,8 @@ The triggers that copy a change of `embeddings` take that key in shared mode bef
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
 Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
 
-Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockedInKeyOrder` in [`embedqueue/claim.go`](../embedqueue/claim.go) does.
+Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`embedqueue/store.go`](../embedqueue/store.go) does.
+A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
 Two transactions that lock the same rows in different orders can each hold a row that the other waits for, and PostgreSQL ends one of them.
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.

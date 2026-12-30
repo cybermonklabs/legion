@@ -12762,7 +12762,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestWriteRecipientObjectSchemasKeepTheirNames"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestWriteRecipientsCanonicalArrayNegotiation"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestWriteRouteIndexCarriesEveryRouteTheTableHas"]	300	-
-//packages/envoy/internal/dispatch/api:api_norace_test	go	["TestAnEditPastTheDecodeCapAnswersOverHTTP"]	300	-
 //packages/envoy/internal/dispatch/api:api_pg_stat_test	go	["TestThePrioritiesReadAnswersAsTheWalkOnTheCorpus"]	300	["//packages/envoy/internal/dispatch/api:api_pg_stat_test","go",["TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns"]]
 //packages/envoy/internal/dispatch/api:api_pg_stat_test	go	["TestThePrioritiesReadKeepsItsPlansWithAProjectNamed"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestABacklogWaitsWhileAProcessOfAnotherBuildLives"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_38","go",["TestABacklogWaitsWhileAProcessOfAnotherBuildLives"]]
@@ -16771,7 +16770,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_24","go",["TestTheIssuesOwnPriorityDecidesTheP0Check"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_9","go",["TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_40","go",["TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheKeywordFillPausesWhileTheAnswersReadIsSlow"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestTheKeywordFillPausesWhileTheAnswersReadIsSlow"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheKeywordFillWritesWhileTheServerAnswers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_41","go",["TestTheKeywordFillWritesWhileTheServerAnswers"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheKeywordTableHoldsEachVersionOfEachItem"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_40","go",["TestTheKeywordTableHoldsEachVersionOfEachItem"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheKindsReadTheConditionOnce"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestTheKindsReadTheConditionOnce"]]
@@ -17781,9 +17779,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/deliveryrank:deliveryrank_test	go	["TestLoadLongDependencyPathsAndCycles"]	300	-
 //packages/envoy/internal/dispatch/deliveryrank:deliveryrank_test	go	["TestReadableByUsesTheExactVisibleProjects"]	300	-
 //packages/envoy/internal/dispatch/deliveryrank:deliveryrank_test	go	["TestTheAnswerKeepsItsSequencesBesideTheRevisions"]	300	-
-//packages/envoy/internal/dispatch/docs:docs_edit_rebuild_test	go	["TestAnEditPastTheDecodeCapRebuildsTheDocument"]	120	-
-//packages/envoy/internal/dispatch/docs:docs_norace_placement_test	go	["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]	120	-
-//packages/envoy/internal/dispatch/docs:docs_norace_rebuild_test	go	["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]	120	-
 //packages/envoy/internal/dispatch/docs:docs_norace_render_test	go	["TestRenderReuseARandomisedEditStorm"]	120	-
 //packages/envoy/internal/dispatch/docs:docs_norace_render_test	go	["TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly"]	120	-
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_7","go",["TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood"]]
@@ -19469,7 +19464,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestRateLimitedEmbedderStaysAtTheCeilingUnderASustainedThrottle"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestRateLimitedEmbedderStopsWaitingWhenContextEnds"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestTimedOutIsADeadlineOrATimeoutWhileTheCallerWaits"]	300	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	go	["TestAClaimLeftByAnotherProcessIsTakenWhenItLapses"]	600	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	go	["TestAWriteIsEmbeddedOnItsNotification"]	600	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	go	["TestReserveTokensSharesItsBudgetAcrossConnections"]	600	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test	go	["TestScanPassReturnsWhenThePendingRowsFallDue"]	600	-
@@ -19477,11 +19471,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABatchWithAnEmptyRowEmbedsTheRealRowsInOneCall"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABedrockCallPastTheBoundEndsWithTheDeadline"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABedrockGroupAtItsByteBudgetIsSplitNotCutOff"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestACallThatCouldOutliveItsClaimRenewsItFirst"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestACallThePaceHeldRenewsItsClaimAsItGoesOut"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAClaimIsDatedBeforeTheScanThatMadeIt"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAClaimIsRenewedThroughThePacesWaitAtItsSlowest"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAClaimOfAnIssuesRowRefreshesNothing"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAFailedFoldLogsAndTheNextOneCatchesUp"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAFailedRecountBacksOffExponentiallyWithFullJitter"]	900	["//packages/envoy/internal/dispatch/embedqueue:embedqueue_test","go",["TestAFailedRecountBacksOffAsTheFillDoes"]]
@@ -19499,7 +19488,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAThrottledGroupsWarningComesOnceItsRetryIsWritten"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAThrottledScanWaitsAtLeastRetryIntervalBeforeItsNextBatch"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAVersionOfAnotherDocumentLeavesTheIssuesTextAlone"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAWaitWhoseRenewalsAreSlowStillEnds"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAWrappedEmbedderIsStillPaced"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAnAzureThrottleRetriesTheWholeBatchAndNeverDeadLetters"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAnAzureWideOutageCountsAgainstNoRow"]	900	-
@@ -19507,9 +19495,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestBatchSizeAndTokenCeilingFollowTheEmbeddersLimits"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestChunkForBudgetKeepsEachCallWithinTheByteBudget"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyOnce"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestClaimRenewalExtendsNextAttemptAtPastClaimWindow"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestClaimRenewalResolveStopsRenewingACommittedRow"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCommitEmbeddingsWritesAtMostAChunkPerStatement"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverAddsNoRowForAnItemWithNothingToEmbed"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverChangesNothingTheTriggersAlreadyEnqueued"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverDropsAnotherIdentitysVectors"]	900	-
@@ -19549,7 +19534,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchALonePoisonedRowWithNoBatchSiblingsStillDeadLetters"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchANewOutageAfterAnEarlierSuccessNeverConfirmsAnything"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchActuallyCallsRenewalAndReservesTokens"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchBisectionAbortsOnAThrottleMidway"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms"]	900	-
@@ -19569,7 +19553,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestRunReturnsWithinItsBoundWhenItsContextEndsDuringAnEmbed"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestRunWithNoEmbedderDoesNothing"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestSettlingSkipsARowAWriteIsChanging"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheCountsLoopRecountsAtLeastEveryElevenMinutes"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows"]	900	-
@@ -19584,9 +19567,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheRecordStepWritesNoEmbeddingsRow"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTwoCeilingsTogetherNeverPassTheLargerOne"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTwoConcurrentPassesLeaveTheStateOnePassLeaves"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestWaitOutDebtRenewsTheClaimMidWaitSoNoSecondWorkerClaimsIt"]	900	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestA503WhoseBodyReadFailsAsksForNoRetryAndKeepsTheError"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestACallDeadlineEndsAHeldSendAtItsOwnMoment"]	300	-
 //packages/envoy/internal/dispatch/envoy:envoy_test	go	["TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter"]	300	-
@@ -24265,7 +24246,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheFillWritesNothingUntilTheServerListens"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheFillsFailureAndRereadWaitsKeepTheirSchedules"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheFillsReleaseBoundIsTheRenewalUnlessShorter"]	300	-
-//packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestThePauseFollowsTheAnswersReadsThisProcessServes"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheReReadsLogReadUsesItsIndex"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheReachHoldsForATransactionWhoseStartItCannotRead"]	300	-

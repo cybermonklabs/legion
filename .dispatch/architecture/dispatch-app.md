@@ -29,6 +29,7 @@ depends_on:
   dispatch-search: build
   dispatch-store: build
   dispatch-telemetry: build
+  dispatch-upkeep: build
   dispatch-usecases: build
   dispatch-versions: build
   dispatch-web: runtime

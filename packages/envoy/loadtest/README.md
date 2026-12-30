@@ -3523,18 +3523,31 @@ not pass.
 A template recorded complete for the same seed dump is reused.
 The seed or cached template's actual `schema_migrations` ledger must also hold every retired fill creator that the build under test holds.
 A build holding none of them can replay on its own old seed.
-When no cached template can be reused, it creates
-`dispatch_replay_<key>` from `dispatch_replay_seed`, restarts NATS on a fresh store and the
-listener, then uses the
+When no cached template can be reused, it creates `dispatch_replay_<key>`
+from `dispatch_replay_seed` and repairs two things an older seed holds: a project whose creation
+names no person gets `person-seed` as its creator, a person who has signed in, since a build at or
+after migration `20261111210103` refuses a project with no default assignee; and an id map and
+anchors kept in a `loadtest` schema (`loadtest.replay_ids`, `loadtest.replay_anchors`) take the
+names loadgen reads, `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`. It then
+restarts NATS on a fresh store and the listener, and uses the
 stack's startup sequence on the copy, directly against Postgres. With a build that supports
 `migrate`, it runs that command first and waits for `/readyz`; otherwise Dispatch migrates at
 boot. Both paths wait for `/healthz` to report `ok` and `nats` (within 1,800 s), then wait for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
-empty, when they exist; at most 3,600 s, logged every 30 s), then `wait_quiet` (no owed work, then
+empty, when they exist; at most 3,600 s, logged every 30 s). For the seed whose dump's sha256 is
+`9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0`, this wait and `wait_quiet`
+leave out four documents the block index owes for good (`common.sh` `replay_block_index_skip`:
+`6d24d231-20c9-41b1-9d43-8ac68d79b843`, `8d394b39-3288-41c8-b7c9-b3ddd3374ae6`,
+`ab484197-58f4-4279-bcbb-ec453dbb47ac` and `ec571e3c-d70e-4ea1-abdb-997dc40d3321`): each has a
+stored state, no stored content and no renderer stamp, and its rendering fails readback with a
+schema error under block schema 15, so Dispatch's integrity guard keeps it owed. Every other owed
+document row, and every `block_grammar_owed` row, still counts, and another seed gets no exclusion.
+Dispatch still retries the four during the measured steps. Then it runs `wait_quiet` (no owed work, then
 below 0.05 cores over 30 s), stops Dispatch and runs `vacuum analyze`. It installs no commit-time
 trigger. `replay/prepared/<key>.json` records `key`, `dispatch_commit`, `dispatch_binary_sha256`,
 `seed_dump_sha256`, `migration_before`, `migration_after`, `prepare_seconds`,
-`backfill_wait_seconds`, `quiet_wait_seconds`, `created_at` and `last_used_at`. The three most
+`backfill_wait_seconds`, `quiet_wait_seconds`, `block_index_excluded` (`{seed_dump_sha256,
+artifact_ids}` where the waits left the four out, else `null`), `created_at` and `last_used_at`. The three most
 recently used templates are kept; older ones are dropped with their records. On the pilot seed
 (20 seeded issues), the checkout's build (migration 114 to 129) took 152 s, 117 s of it the
 backfill and 31 s the quiet wait; 35efd326 (114 to 114) took 34 s.
@@ -3564,8 +3577,8 @@ On the local stack, an already restored `dispatch_replay_seed` can be upgraded i
 `run-step.sh --replay` always runs `replay-get` first, so it still needs the new dump and manifest described below; finishing the restored database does not change the default manifest.
 For a dump not yet restored, restore it into a separate database and finish the fills there.
 
-Before running `stack.sh replay-prepare` on a database upgraded in place, or checking or dumping a separate copy, move an old replay ID map to the names the current `loadgen` reads.
-`replay-prepare` reuses a finished template, so a move made after it does not reach that template.
+Before checking or dumping a separate copy, move an old replay ID map to the names the current `loadgen` reads.
+`stack.sh replay-prepare` makes this move itself in the template it creates.
 The following does nothing when the tables already have their public names:
 
 ```sql
@@ -6083,9 +6096,16 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
   can name, so every answer is a refusal and nothing is written. A listener that reads role marks
   (from #4387 on) answers 400 naming the role only after it takes the mark from Dispatch's verified
   principal. A build from before role marks answers 400 naming the missing target: it admitted the
-  token, and the replay's role-routed sends reach their targets unmarked. A 503 is a listener still
-  starting (its readiness passes on `/healthz`'s `starting`, before `/v1` serves) or one that cannot
-  read its issuer, so `up` sends again every 3 s for 120 s, and a 503 that lasts the 120 s stops it.
+  token, and the replay's role-routed sends reach their targets unmarked. The send goes through the
+  listener's Service, which sends nothing to a pod whose readiness fails, and a listener with the
+  delivery lease fails it while it starts: its `/healthz` answers `503 starting` until NATS is
+  connected, its webhook and `/v1` routes are open, its receive loop has started, its interest and
+  session copies have each read their bucket, which may come after `/v1` opens, and it has held the
+  lease once or seen another holder's record advance. With fresh consumer names it also waits for an
+  admitted selection. So a 503 is a listener that cannot
+  read its issuer, or a listener build without the delivery lease still starting: its `/healthz`
+  answers 200 `starting` before its `/v1` opens, so it is Ready while `/v1` answers `503 service
+  starting`. `up` sends again every 3 s for 120 s, and a 503 that lasts the 120 s stops it.
   A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28) is made
   again the same way. Any other answer stops `up` and names it: 401 is a token the listener did not
   verify, 403 is another principal. A listener whose Deployment names no
@@ -6262,7 +6282,9 @@ on which the replay stops at once (a seed with the `public` names is left as it 
 purged, the listener, then Dispatch at
 `--dispatch-commit`, which migrates the seed forward (`/healthz` within 1,800 s, its
 `schema_version` kept); the block-index backfill tables, those that exist, empty
-(`document_block_versions` with a null version, `block_grammar_owed`; at most 3,600 s); the quiet
+(`document_block_versions` with a null version, `block_grammar_owed`; at most 3,600 s; the same
+four documents left out for the same pinned seed, as `stack.sh replay-prepare` above says, and
+`replay-prepared.json` records them as `block_index_excluded`); the quiet
 check from the sampler's reads of Dispatch's container (below 0.05 cores over 30 s, at most
 900 s); Dispatch and the listener to 0; `vacuum analyze`; `loadgen replay-checksum` from the
 runner; the rename to the template `dispatch_replay`. A template of the same seed dump is reused

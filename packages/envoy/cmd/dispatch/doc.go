@@ -558,15 +558,18 @@
 //   - 140 s, versionEventStatementTimeout: the version's event read (docs/block_index.go,
 //     versionEventID).
 //   - 140 s, ownersStatementTimeout: the whole-text owners read (docs/block_index.go, ownersRead).
-//   - 140 s, scanStatementTimeout: the embedding queue's scan (embedqueue/queue.go, scanPending).
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
-//   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,
-//     commitEmbeddings).
 //   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go),
 //     priorityReadQuery.
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //
+//   - 30 min, upkeep.WholeInputTimeout: each statement of the activation's counts fill (upkeep's
+//     fillCounts), and the deadline of embedqueue's upkeep recount with its repairs
+//     (recountUpkeep), which each process of the worker role runs about once a day. Both read search
+//     upkeep's whole input tables. No process embeds until an activation has ended, and a fill that
+//     is cut starts the activation over, so the bound is far above the time that the fill is expected
+//     to take.
 //   - 10 min, textTreeDropStatementTimeout: the guarded drop of a detached partition of text_trees
 //     (store/text_tree_partitions.go, guardedDropTextTreePartition), whose time is the unlink of
 //     its files.
@@ -579,6 +582,8 @@
 //     (store/search_index_compaction.go, CompactSearchIndex), its lock waits included. It is no
 //     measured bound: a concurrent index build of any table waits for a running step, and gives up
 //     after pgmigrate.IndexBuildLockTimeout, five minutes.
+//   - 80 s, coverageRecountTimeout: the deadline of embedqueue's coverage counts recount. The
+//     coverage scale test holds four times the longest whole recount at its scale within it.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -696,16 +701,23 @@
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
-//   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
-//     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
+//   - In refs: an item's block state row (ItemIndexing.queueStateLock), a document's mention rows
+//     that an owe of its excerpts takes (ClearExcerpts), and the window input tables a write of an
+//     item's windows takes (queueWindowsBounded). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
 //     retarget moves (planRetarget), the lenses whose kind a write states (lockLenses) and a lens
 //     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
 //     asks (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
-//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
-//     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
+//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock and the
+//     upkeep recount's input tables, under the counts transaction's own bound (lockCounts,
+//     lockRecountInputs); the queue's tables, its items' vector and queue rows, which a store, a
+//     retry and a repair take (lockItems, lockVectorRows, lockQueuedRows, lockQueueItemRows). In
+//     upkeep: the input tables a batch takes (lockInputs), the tables and vector
+//     rows a reconcile takes (lockReconcileIssues, lockReconcileEmbeddings, lockReconcileVectors),
+//     and the state row an activation and a gate's turn-off take (lockState). In legion: the
+//     observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
@@ -726,10 +738,13 @@
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition), a search index compaction step its own 40 s lock_timeout
-// (store.SearchIndexStepLockTimeout) and the write counts' triggers install its own 500 ms
-// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
-// pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
-// default like every lock-only statement, and returns at once where the read phase holds it.
+// (store.SearchIndexStepLockTimeout), the write counts' triggers install its own 500 ms
+// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers) and the search upkeep counts fill a
+// lock_timeout of 80 s (upkeep's inputsLockTimeout): only settings, which take no snapshot, precede
+// its input tables' lock, so the lock comes before its repeatable-read snapshot (upkeep's
+// fillCounts), and a migration's lock waits run under pgmigrate.LockTimeout. The write phase's owner
+// lock (store.QueueLockOwner) waits past the default like every lock-only statement, and returns at
+// once where the read phase holds it.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
@@ -744,7 +759,10 @@
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
 // projects, revocation and expiry, in a materialized with) under the role's default, as the row
-// locks above that do other work do.
+// locks above that do other work do. Three more append their row lock's clause with +=:
+// duty.CheckHolder's hold row and upkeep's requireActivation's state row, each for share when its
+// caller asks for the lock, and upkeep's ReadIssueTextStates' vector rows. Each reads its answer
+// under the role's default too.
 //
 // # Caller share of database time
 //

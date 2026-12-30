@@ -144,6 +144,7 @@ type Process struct {
 	KeywordSpecVectors     int
 	ExcerptsOwedByDocument bool
 	VersionForms           int
+	SearchUpkeep           bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -163,7 +164,8 @@ const selectLive = `
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
 		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
-		coalesce((select f.version_forms from server_process_version_forms f where f.instance = server_processes.instance), 0)
+		coalesce((select f.version_forms from server_process_version_forms f where f.instance = server_processes.instance), 0),
+		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -310,7 +312,7 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument, &p.VersionForms); err != nil {
+			&p.ExcerptsOwedByDocument, &p.VersionForms, &p.SearchUpkeep); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -620,6 +622,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
 			on conflict (instance) do nothing
+		), upkeep as (
+			insert into server_process_search_upkeep (instance)
+			select instance from registered
+			on conflict (instance) do nothing
 		), forms as (
 			insert into server_process_version_forms (instance, version_forms)
 			select instance, $12::integer from registered
@@ -826,6 +832,8 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), upkeep as (
+		delete from server_process_search_upkeep s using removed where s.instance = removed.instance
 	), forms as (
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	), barriers as (
@@ -864,6 +872,8 @@ const pruneStatement = `
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), upkeep as (
+		delete from server_process_search_upkeep s using pruned where s.instance = pruned.instance
 	), forms as (
 		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (
