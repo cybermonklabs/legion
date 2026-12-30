@@ -288,8 +288,8 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 			team = take.Team
 			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
 		case req.Method == http.MethodPut && req.URL.Path == path+"/runs/"+run+"/launches/1" && team != "":
-			answer = map[string]any{"placement": map[string]any{
-				"workspace": "issue", "place_key": issue, "repository": liveRepo, "revision": head,
+			answer = report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+				Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: head,
 			}}
 		default:
 			return false
