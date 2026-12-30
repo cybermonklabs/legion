@@ -1,0 +1,15 @@
+-- pull_request_heads.facts_at is the read time of the head write that last carried the pull
+-- request's facts (head, state, title): every head write sets it to the checked_at it writes
+-- (delivery.UpsertPullRequestHead). A stamp of checked_at alone, which the reconcile makes when a
+-- read brought no facts (the repository unreadable, the pull request gone), and a write that leaves
+-- the row unread, move checked_at and leave facts_at. So the row's facts are the ones its read time
+-- vouches for exactly where facts_at equals checked_at, and the GitHub proxy answers a pull request
+-- from its row only there (githubfacts.Store).
+--
+-- No stored row is backfilled: nothing tells a row's last facts-bearing write from a later stamp,
+-- so each row stays unanswered by the proxy until its next head write. The previous release names
+-- its insert columns and never names facts_at, so it keeps working beside this one; its head writes
+-- move checked_at past facts_at, which leaves such a row unanswered too.
+-- The nullable column has no default, so the add rewrites no stored row and holds ACCESS EXCLUSIVE
+-- on pull_request_heads for the catalog write alone.
+alter table pull_request_heads add column facts_at timestamptz;

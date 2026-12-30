@@ -1,0 +1,253 @@
+package natsgrant
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+const envoyLane = bus.NotificationTopicPrefix + "envoy."
+
+const (
+	writerBrokerWake    = "kind:broker-wake"
+	writerCatchupStore  = "kind:" + KindCatchupStore
+	writerFanout        = "kind:" + KindFanout
+	writerOwner         = "kind:owner"
+	writerRoleService   = "kind:role-service"
+	writerHeldOperator  = "Operator(" + string(OperatorPhaseHeld) + ")"
+	writerStoreOperator = "OperatorHeldIn"
+)
+
+// ProtectedFamily is a set of subjects that only its Writers publish. Capture is the pattern a store
+// captures it by, or the family's own pattern where no store does. A writer is a Builders entry's
+// name, a hub's static user as static:<user>, or a service whose grant this module does not build,
+// or builds without the family, as kind:<kind>.
+type ProtectedFamily struct {
+	Capture string
+	Writers []string
+}
+
+// A family's deny covers its capture and can be wider. A hostOnly family is one that listeners and
+// the listener beside Dispatch write, so only the user a host's sessions share is refused it.
+type protectedFamily struct {
+	ProtectedFamily
+	deny     string
+	hostOnly bool
+}
+
+func protectedFamilies() []protectedFamily {
+	family := func(pattern string, writers ...string) protectedFamily {
+		return protectedFamily{ProtectedFamily: ProtectedFamily{Capture: pattern, Writers: writers}, deny: pattern}
+	}
+	captured := func(capture, deny string, writers ...string) protectedFamily {
+		return protectedFamily{ProtectedFamily: ProtectedFamily{Capture: capture, Writers: writers}, deny: deny}
+	}
+	listenerWritten := func(pattern string, before, after []string) protectedFamily {
+		return protectedFamily{hostOnly: true, deny: pattern, ProtectedFamily: ProtectedFamily{Capture: pattern, Writers: slices.Concat(before,
+			listenerFamilyBuilders(), after, []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"})}}
+	}
+	return []protectedFamily{
+		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleService, writerFanout, writerHeldOperator, writerStoreOperator),
+		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
+		family(native.ContextPrefix + ">"),
+		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
+		captured(native.CopyFencePrefix+">", bus.FanoutTopicPrefix+">", writerFanout),
+		family(bus.AuthorityTopicPrefix+">", writerFanout),
+		family(native.DeadLetterPrefix+"*.*", writerCatchupStore),
+		family(bus.RoleDeadLetterSubjects, writerRoleService),
+		family(native.CatchupVisibilitySubject, writerCatchupStore),
+		family(envoyLane+"catchup.witness", writerCatchupStore),
+		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
+		family(envoyLane+"brokerwake.>", writerBrokerWake),
+		family(envoyLane+"mark.owner.>", writerOwner),
+		family(envoyLane + "mark.*.*"),
+		family(envoyLane+"ownerwake.>", writerFanout, writerRoleService),
+		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
+		family(bus.KeptSessionPrefix+">", writerRoleService),
+		family(bus.KeptDaemonPrefix+">", writerRoleService),
+		listenerWritten(bus.KeptTopicPrefix+"fence.>", []string{writerRoleService}, nil),
+		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore}, nil),
+		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout}),
+		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout}),
+	}
+}
+
+func ProtectedFamilies() []ProtectedFamily {
+	rows := protectedFamilies()
+	families := make([]ProtectedFamily, len(rows))
+	for index, row := range rows {
+		families[index] = row.ProtectedFamily
+	}
+	return families
+}
+
+type FamilyGrant uint8
+
+const (
+	FamilyGrantNone FamilyGrant = iota
+	FamilyGrantListener
+	FamilyGrantHost
+)
+
+func listenerFamilyBuilders() []string {
+	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+}
+
+// FamilyDeny is apart from ProtectedConsumers.Deny because it needs no inventory: a hub given none
+// still renders these denies.
+func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
+	if grant != FamilyGrantListener && grant != FamilyGrantHost {
+		return p
+	}
+	p.PublishDeny = slices.Clone(p.PublishDeny)
+	for _, family := range protectedFamilies() {
+		if family.hostOnly && grant != FamilyGrantHost || slices.Contains(p.PublishDeny, family.deny) {
+			continue
+		}
+		p.PublishDeny = append(p.PublishDeny, family.deny)
+	}
+	return p
+}
+
+// Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
+// Envoy, by its builder's name without arguments. It lacks the protected-consumer denies
+// (ProtectedConsumers.Deny), which come from a deployment's own lists. Each phase of Operator is an
+// entry of its own, and so are each consumer of DaemonGenerationGrant and each grant that a builder
+// makes of another builder's grant, such as HeldAPI(Measure).
+type Builder struct {
+	Name  string
+	Grant Permissions
+}
+
+func Builders() []Builder {
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"},
+		"system:serviceaccount:fixture:daemon", strings.Repeat("0", consumernames.FreshSuffixLength))
+	if err != nil {
+		panic("natsgrant: Builders' own input is refused: " + err.Error())
+	}
+	builders := make([]Builder, 0, len(grants))
+	for label, grant := range grants {
+		name, arguments, _ := strings.Cut(label, "(")
+		if built, _, wraps := strings.Cut(arguments, "()"); wraps {
+			name += "(" + built + ")"
+		} else if name == "Operator" {
+			name += "(" + arguments
+		} else if name == "DaemonGenerationGrant" {
+			consumer, _, _ := strings.Cut(arguments[strings.LastIndex(arguments, " ")+1:], "/")
+			name += "(" + consumer + ")"
+		}
+		family := FamilyGrantNone
+		switch {
+		case name == "Host":
+			family = FamilyGrantHost
+		case slices.Contains(listenerFamilyBuilders(), name):
+			family = FamilyGrantListener
+		}
+		builders = append(builders, Builder{Name: name, Grant: FamilyDeny(grant, family)})
+	}
+	slices.SortFunc(builders, func(a, b Builder) int { return strings.Compare(a.Name, b.Name) })
+	return builders
+}
+
+// PassesFamily reports whether p publishes no subject of capture: none lies in p's publish allow and
+// outside its publish deny. An empty allow admits every subject.
+func PassesFamily(p Permissions, capture string) bool {
+	allows := p.Publish
+	if len(allows) == 0 {
+		allows = []string{">"}
+	}
+	var denies []subjectPattern
+	for _, deny := range p.PublishDeny {
+		if SubjectsOverlap(deny, capture) {
+			denies = append(denies, patternOf(deny))
+		}
+	}
+	for _, allow := range allows {
+		if SubjectsOverlap(allow, capture) && admitsSubject(patternOf(capture), patternOf(allow), denies) {
+			return false
+		}
+	}
+	return true
+}
+
+// subjectPattern is what is left of a NATS wildcard pattern once a subject's first tokens matched it.
+// tail is a pattern whose > took a token, which matches whatever follows.
+type subjectPattern struct {
+	rest []string
+	tail bool
+}
+
+func patternOf(subject string) subjectPattern {
+	return subjectPattern{rest: strings.Split(subject, ".")}
+}
+
+func (s subjectPattern) ends() bool { return s.tail || len(s.rest) == 0 }
+
+func (s subjectPattern) next(token string) (subjectPattern, bool) {
+	switch {
+	case s.tail:
+		return s, true
+	case len(s.rest) == 0:
+		return subjectPattern{}, false
+	case s.rest[0] == ">":
+		return subjectPattern{tail: true}, true
+	case s.rest[0] == "*" || s.rest[0] == token:
+		return subjectPattern{rest: s.rest[1:]}, true
+	}
+	return subjectPattern{}, false
+}
+
+// admitsSubject searches for a subject that capture and allow match and no deny does, one token at a
+// time. Several denies can cover a capture that none covers alone, so no pairwise comparison decides
+// it. Every literal that decides a match at a position is tried there, and one token that is none of
+// them stands for all others.
+func admitsSubject(capture, allow subjectPattern, denies []subjectPattern) bool {
+	if slices.ContainsFunc(denies, func(deny subjectPattern) bool { return deny.tail }) {
+		return false
+	}
+	if capture.ends() && allow.ends() && !slices.ContainsFunc(denies, subjectPattern.ends) {
+		return true
+	}
+	const other = " "
+	tokens := []string{other}
+	for _, pattern := range append([]subjectPattern{capture, allow}, denies...) {
+		if len(pattern.rest) != 0 && pattern.rest[0] != "*" && pattern.rest[0] != ">" && !slices.Contains(tokens, pattern.rest[0]) {
+			tokens = append(tokens, pattern.rest[0])
+		}
+	}
+	for _, token := range tokens {
+		captured, inCapture := capture.next(token)
+		allowed, inAllow := allow.next(token)
+		if !inCapture || !inAllow {
+			continue
+		}
+		var left []subjectPattern
+		for _, deny := range denies {
+			if deny, matches := deny.next(token); matches {
+				left = append(left, deny)
+			}
+		}
+		if admitsSubject(captured, allowed, left) {
+			return true
+		}
+	}
+	return false
+}
+
+func DeniedFamilies(families []ProtectedFamily, builders []Builder) []string {
+	denied := []string{}
+	for _, family := range families {
+		reached := slices.ContainsFunc(builders, func(builder Builder) bool {
+			return !slices.Contains(family.Writers, builder.Name) && !PassesFamily(builder.Grant, family.Capture)
+		})
+		if !reached {
+			denied = append(denied, family.Capture)
+		}
+	}
+	return denied
+}

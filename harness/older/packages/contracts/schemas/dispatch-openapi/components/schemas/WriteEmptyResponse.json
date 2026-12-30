@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "value": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "value"
+  ],
+  "type": "object"
+}

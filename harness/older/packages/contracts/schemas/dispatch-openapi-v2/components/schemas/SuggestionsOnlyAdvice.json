@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "suggestions": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Suggestions"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "suggestions"
+  ],
+  "type": "object"
+}

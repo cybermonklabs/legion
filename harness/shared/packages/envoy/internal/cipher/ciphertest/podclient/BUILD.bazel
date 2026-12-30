@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "podclient",
+    srcs = ["podclient.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/oidc/oidctest",
+    ],
+)

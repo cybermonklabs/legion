@@ -1,0 +1,187 @@
+package enroll
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+const mainHoldsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()))
+				or exists (select 1 from requests r where r.enrollment_id=e.id and r.state='pending')`
+
+func holdsProbe(rule string) string {
+	return `select ` + rule + ` from enrollments e where e.id=$1`
+}
+
+func insertProbeEnrollment(t *testing.T, svc *Service, credential uuid.UUID, runtimeID string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	if _, err := svc.Store.Pool.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
+		values ($1, 'session', $2, 'ada@example.com', $3, $4, now() + interval '1 hour')`, id, runtimeID, "tp-"+runtimeID, credential); err != nil {
+		t.Fatalf("insert enrollment %s: %v", runtimeID, err)
+	}
+	return id
+}
+
+func insertProbeGrants(t *testing.T, svc *Service, enrollment uuid.UUID, count int, kind string) {
+	t.Helper()
+	if _, err := svc.Store.Pool.Exec(context.Background(), `with req as (
+			insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds)
+			select gen_random_uuid(), $1, 'holds-for-its-session', 'granted', 'v1', 3600 from generate_series(1, $2::int)
+			returning id
+		)
+		insert into grants (id, request_id, enrollment_id, expires_at, revoked_at, revoked_by)
+		select gen_random_uuid(), id, $1,
+			case $3 when 'live' then now() + interval '1 hour' when 'expired' then now() - interval '1 minute'
+				when 'revoked' then now() + interval '1 hour' end,
+			case when $3 = 'revoked' then now() end,
+			case when $3 = 'revoked' then 'broker' end
+		from req`, enrollment, count, kind); err != nil {
+		t.Fatalf("insert %d %s grants under %s: %v", count, kind, enrollment, err)
+	}
+}
+
+func probeHolds(t *testing.T, svc *Service, probe string, enrollment uuid.UUID) bool {
+	t.Helper()
+	var holds bool
+	if err := svc.Store.Pool.QueryRow(context.Background(), probe, enrollment).Scan(&holds); err != nil {
+		t.Fatalf("probe %s: %v\n%s", enrollment, err, probe)
+	}
+	return holds
+}
+
+func TestHoldsForItsSessionAnswersAsMainDoes(t *testing.T) {
+	t.Parallel()
+	svc := newService(t)
+	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
+	const expiredOnly = "only expired grants"
+	shapes := []struct {
+		name  string
+		seed  func(uuid.UUID)
+		holds bool
+	}{
+		{"a live timed grant", func(id uuid.UUID) {
+			insertProbeGrants(t, svc, id, 2, "expired")
+			insertProbeGrants(t, svc, id, 1, "live")
+		}, true},
+		{"a grant until its session ends", func(id uuid.UUID) {
+			insertProbeGrants(t, svc, id, 2, "revoked")
+			insertProbeGrants(t, svc, id, 1, "session")
+		}, true},
+		{expiredOnly, func(id uuid.UUID) { insertProbeGrants(t, svc, id, 3, "expired") }, false},
+		{"only revoked grants", func(id uuid.UUID) { insertProbeGrants(t, svc, id, 3, "revoked") }, false},
+		{"a pending request only", func(id uuid.UUID) { insertPendingRequest(t, svc, id) }, true},
+		{"nothing", func(uuid.UUID) {}, false},
+	}
+	probe := holdsProbe(holdsForItsSession)
+	for i, s := range shapes {
+		id := insertProbeEnrollment(t, svc, cred.ID, fmt.Sprintf("holds-%d", i))
+		s.seed(id)
+		if got := probeHolds(t, svc, probe, id); got != s.holds {
+			t.Errorf("an enrollment holding %s: holdsForItsSession = %v, want %v", s.name, got, s.holds)
+		}
+		if s.name == expiredOnly {
+			control := holdsProbe(`exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null)`)
+			if !probeHolds(t, svc, control, id) {
+				t.Error("without checking expiry, the expired-only enrollment should look like it holds a grant")
+			}
+		}
+	}
+}
+
+func requireProbeReadsAtMost(tb testing.TB, subject string, plan json.RawMessage, reads []explaintest.ScanRead, limit float64) {
+	tb.Helper()
+	scanned := false
+	for _, read := range reads {
+		if read.Relation != "grants" {
+			continue
+		}
+		scanned = true
+		if read.RowsRead > limit {
+			tb.Errorf("%s: %s read %.0f rows of grants, want at most %.0f:\n%s", subject, read.Node, read.RowsRead, limit, plan)
+		}
+	}
+	if !scanned {
+		tb.Errorf("%s: plan scanned no grants:\n%s", subject, plan)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestHoldsForItsSessionReadsNoExpiredGrant(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := newService(t)
+	pool := svc.Store.Pool
+	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
+	const (
+		others         = 20
+		otherExpired   = 500
+		otherLive      = 20
+		callerExpired  = 3000
+		callerLiveRows = 1
+	)
+	seedOthers := func(from, to int) {
+		for i := from; i < to; i++ {
+			other := insertProbeEnrollment(t, svc, cred.ID, fmt.Sprintf("plan-other-%d", i))
+			insertProbeGrants(t, svc, other, otherExpired, "expired")
+			insertProbeGrants(t, svc, other, otherExpired, "revoked")
+			insertProbeGrants(t, svc, other, otherLive, "live")
+		}
+	}
+	seedOthers(0, others/2)
+	caller := insertProbeEnrollment(t, svc, cred.ID, "plan-caller")
+	insertProbeGrants(t, svc, caller, callerExpired, "expired")
+	insertProbeGrants(t, svc, caller, callerLiveRows, "live")
+	seedOthers(others/2, others)
+	if _, err := pool.Exec(ctx, `analyze grants, requests, enrollments`); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	if !probeHolds(t, svc, holdsProbe(holdsForItsSession), caller) {
+		t.Fatalf("the caller holds a live grant, but holdsForItsSession answers false")
+	}
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection for generic plans: %v", err)
+	}
+	defer conn.Release()
+	seqScanOff := "set local enable_seqscan = off"
+	params, literals := []string{"uuid"}, []string{"'" + caller.String() + "'"}
+
+	generic := explaintest.GenericPlan(t, ctx, conn, "holds_generic", holdsProbe(holdsForItsSession), params, literals, seqScanOff)
+	if unkeyed := explaintest.ScansWithoutIndexCondOf(t, generic, "grants"); len(unkeyed) > 0 {
+		t.Errorf("holdsForItsSession's generic plan reads grants with no index condition %v:\n%s", unkeyed, explaintest.Outline(t, generic))
+	}
+
+	type namedPlan struct {
+		name string
+		plan json.RawMessage
+	}
+	analyzedPlans := func(label, preparedName, probe string) []namedPlan {
+		custom, _ := explaintest.AnalyzedPlan(t, ctx, pool, probe, caller)
+		genericRun := explaintest.AnalyzedGenericPlan(t, ctx, conn, preparedName, probe, params, literals, seqScanOff)
+		planner := explaintest.AnalyzedPlanUnder(t, ctx, pool, probe, nil, caller)
+		return []namedPlan{
+			{label + " (AnalyzedPlan, seqscan off)", custom},
+			{label + " (AnalyzedGenericPlan, seqscan off)", genericRun},
+			{label + " (AnalyzedPlanUnder, planner defaults)", planner},
+		}
+	}
+	for _, p := range analyzedPlans("holdsForItsSession", "holds_new", holdsProbe(holdsForItsSession)) {
+		reads := explaintest.ScanReads(t, p.plan)
+		t.Logf("%s reads: %v", p.name, reads)
+		requireProbeReadsAtMost(t, p.name, p.plan, reads, callerLiveRows)
+	}
+	for _, p := range analyzedPlans("main's holdsForItsSession", "holds_main", holdsProbe(mainHoldsForItsSession)) {
+		reads := explaintest.ScanReads(t, p.plan)
+		t.Logf("%s reads: %v", p.name, reads)
+		explaintest.RequireControlFails(t, p.name, "main's text",
+			"a probe that reads the enrollment's live grants from one that reads every expired grant before them", p.plan,
+			func(tb testing.TB) { requireProbeReadsAtMost(tb, p.name, p.plan, reads, callerLiveRows) })
+	}
+}

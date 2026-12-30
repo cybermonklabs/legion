@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "lost_ops": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "participants": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "suggestion": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "participants"
+  ],
+  "type": "object"
+}

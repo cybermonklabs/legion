@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "digest": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "digest"
+  ],
+  "type": "object"
+}

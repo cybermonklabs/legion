@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    Each connection the daemon holds outside a pooled transaction now opens in its Postgres layer
+    and counts in a connection class. The project hold and the claim index build dial a connection
+    of their own, which counts in hold, outside the pool. The migrator and the merge-read slot hold
+    a pooled connection as a session, which counts in the class its caller names (boot for the
+    migrator), and the migrator still resets that session before it gives the connection back. The
+    session store's connection, which `legion sessions` and the launcher open, now opens in the same
+    layer, and counts in no class, since neither of them holds a daemon pool. The session store's
+    transactions now run again through the layer's one retry loop, with the same rule: a connection
+    the client cannot repair is closed and the transaction runs again on a new one, at most four
+    times, and nothing runs again once COMMIT was sent.
+time: 2026-12-19T00:19:05Z
+custom:
+    Issue: INFRA-8984

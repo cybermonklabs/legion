@@ -1,0 +1,159 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "broadened": {
+      "type": "boolean"
+    },
+    "caller_id": {
+      "type": "string"
+    },
+    "caller_kind": {
+      "type": "string"
+    },
+    "client": {
+      "type": "string"
+    },
+    "embed_us": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "embedder": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "fallback_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "filters": {
+      "$ref": "#/components/schemas/SearchRecordFilters"
+    },
+    "http_status": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "keywords_only": {
+      "type": "boolean"
+    },
+    "less_embed_us": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "opened_hits": {
+      "items": {
+        "$ref": "#/components/schemas/SearchRecordOpening"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "page_limit": {
+      "type": "integer"
+    },
+    "page_offset": {
+      "type": "integer"
+    },
+    "pipeline_version": {
+      "type": "string"
+    },
+    "real_caller": {
+      "type": "boolean"
+    },
+    "results": {
+      "items": {
+        "$ref": "#/components/schemas/SearchRecordResult"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "searched_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "shape": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/SearchStep"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "text_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "total": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "total_us": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "words": {
+      "type": "string"
+    },
+    "words_cut": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "searched_at",
+    "source",
+    "caller_kind",
+    "caller_id",
+    "client",
+    "words",
+    "words_cut",
+    "filters",
+    "keywords_only",
+    "page_limit",
+    "page_offset",
+    "total",
+    "broadened",
+    "shape",
+    "fallback_reason",
+    "embedder",
+    "text_version",
+    "steps",
+    "total_us",
+    "embed_us",
+    "less_embed_us",
+    "status",
+    "http_status",
+    "pipeline_version",
+    "real_caller",
+    "results",
+    "opened_hits"
+  ],
+  "type": "object"
+}

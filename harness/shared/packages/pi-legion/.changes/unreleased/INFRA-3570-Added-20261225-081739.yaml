@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  The Legion tool can take an open task from another issue and report the work to its original issue.
+time: 2026-12-25T08:17:39Z
+custom:
+  Issue: INFRA-3570

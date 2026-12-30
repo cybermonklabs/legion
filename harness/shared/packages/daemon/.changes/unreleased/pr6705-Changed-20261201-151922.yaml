@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The notice that a handed-off issue has no open pull request names the topic of the claim
+  that works the implementer's step (`notifications.role.<claim>`), where it said "its role
+  topic". With no plan that names a key, that claim is the implementer's own, so the topic is
+  the same one.
+time: 2026-12-01T15:19:22Z
+custom:
+    Issue: pr6705

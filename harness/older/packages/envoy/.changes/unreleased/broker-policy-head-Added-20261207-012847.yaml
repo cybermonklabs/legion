@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-broker policy-head` reads the committed policy head and its revision in one read-only transaction and prints the head's identity on one RFC 8785 line, the nine-member object of the `broker: policy revision` line's `identity` field. It reads no setting but `BROKER_DATABASE_URL` and signs in as `revoke-dispatch-signins` does; a `BROKER_DATABASE_URL` the broker refuses exits 2, and a database error or a database with no head exits 3. `envoy-broker policy-head --against <identity file>` holds the file to exactly the nine members with their types before it reads the database, exiting 2 naming the fault, and compares the content members `snapshot_digest`, `profile_generation`, `profile_file_digest`, `configuration_digest` and `descriptor_version`: exit 0 when they are equal, and exit 1 naming each one that differs. For exits 0 and 1 it prints one RFC 8785 receipt, `comparison`, `result`, `differs`, `reference` (the file's text, byte for byte) and `head`; `revision` and the validation pair are printed there and never compared.
+time: 2026-12-07T01:28:47Z
+custom:
+  Issue: INFRA-6454

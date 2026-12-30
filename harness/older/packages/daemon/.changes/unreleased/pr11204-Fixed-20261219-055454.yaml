@@ -1,0 +1,20 @@
+kind: Fixed
+body: >-
+  A late close or merge of a task's own pull request while the task stands at its merge no longer
+  leaves the task at its merge for ever. Before, where GitHub's close or merge was dated before the
+  issue's run began (an event the daemon missed, kept open by a new generation's clear and delivered
+  late), the daemon deleted the pull request's row as a change of an earlier run and told nobody: no
+  merger was owed a turn and nothing moved the task again. Now that row is never cleared while its
+  task stands at its merge, whatever the change's date: a close keeps it closed and tells the
+  architect, `pr-closed-others-open` or `pr-closed-unmerged`, as a timely close does, and a merge
+  keeps it merged and takes the task's merge, as a timely merge does. The same holds where a read
+  of the issue's link finds that change. A late change of any other pull request still clears its
+  row as before. A root set back to todo no longer strands a member at its merge either: the clear
+  of the tree's generation keeps the member's own pull request, closed or merged, while the member
+  stands at its merge, and it empties each phase row's completion with its handoff, so the merger
+  the root's return restarts is owed its turn rather than read as having completed it. The merge of
+  a task's own pull request now opens its own production check whatever its date, beside a linked
+  pull request merged in the run, also for a merge a release before recorded.
+time: 2026-12-19T05:54:54Z
+custom:
+    Issue: pr11204
