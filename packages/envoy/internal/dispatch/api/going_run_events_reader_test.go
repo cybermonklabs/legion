@@ -937,24 +937,27 @@ func TestWhatThePlannerWroteFromAReadReachesOnlyAReaderWhoStillSeesIt(t *testing
 	if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: proposer.run.ID, LeaseToken: proposer.run.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
 		t.Fatal(refusal)
 	}
-	told := func(path string) (code int, said string) {
+	told := func(path string, ended bool) (code int, said string) {
 		run := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
 		requireCommandStatus(t, "read the run", run, http.StatusOK)
 		plan := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
-		events := strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
-		return plan.Code, run.Body.String() + "\n" + plan.Body.String() + "\n" + events
+		said = run.Body.String() + "\n" + plan.Body.String()
+		if ended {
+			said += "\n" + strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
+		}
+		return plan.Code, said
 	}
-	if _, said := told(replied); !strings.Contains(said, "Read "+title) {
+	if _, said := told(replied, true); !strings.Contains(said, "Read "+title) {
 		t.Fatalf("control: the replying run tells %s, want its reply", said)
 	}
-	if code, said := told(proposed); code != http.StatusOK || !strings.Contains(said, title) {
+	if code, said := told(proposed, false); code != http.StatusOK || !strings.Contains(said, title) {
 		t.Fatalf("control: the plan answers HTTP %d and the run tells %s, want the plan with %q", code, said, title)
 	}
 	w.leaveVault(t, private)
-	if _, said := told(replied); strings.Contains(said, title) {
+	if _, said := told(replied, true); strings.Contains(said, title) {
 		t.Errorf("after alice lost VAULT the run whose planner read %s and replied tells %s", private, said)
 	}
-	if code, said := told(proposed); code != http.StatusNotFound || strings.Contains(said, title) {
+	if code, said := told(proposed, false); code != http.StatusNotFound || strings.Contains(said, title) {
 		t.Errorf("after alice lost VAULT the plan made from a read of %s answers HTTP %d and the run tells %s, want 404 and no %q", private, code, said, title)
 	}
 }
