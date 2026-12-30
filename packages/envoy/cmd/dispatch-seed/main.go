@@ -246,7 +246,7 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		return fmt.Errorf("take a connection for the seed's own objects: %w", err)
 	}
 	defer turn.Release()
-	if err := store.ExecSessionLockWait(ctx, turn, `select pg_advisory_lock(hashtext($1))`, "dispatch-seed-later-objects"); err != nil {
+	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("wait for another seed's own objects: %w", err)
 	}
 	defer func() {
