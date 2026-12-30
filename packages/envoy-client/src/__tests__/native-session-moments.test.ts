@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { SessionMailCopy, SessionMailPage } from "@legion/contracts/envoy-native";
 import {
   ack,
+  answerTo,
+  comes,
   copy,
   currentReceipt,
   gap,
@@ -128,6 +130,76 @@ describe("rule 12: no other answer than a page with mail ends a standstill of th
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
     rig.answer("list", { status: "no_list" });
     expect(notices(rig)).toEqual([silent]);
+  });
+});
+
+describe("rule 4: the service has confirmed 7, its records go back to 0, and the hidden 6 comes live", () => {
+  const places = (rig: Rig) =>
+    rig.calls("receipt").map(({ request }) => {
+      if (request.verb !== "receipt") throw new Error("not a receipt");
+      return request.request.places.get(session)?.seq;
+    });
+  const confirmed = () => {
+    const rig = new Rig().start();
+    rig.answer("mail", page([copy(5), copy(7, { before: 5n })]));
+    ack(rig.word("m5", "handled"));
+    ack(rig.word("m7", "handled"));
+    expect(places(rig)).toEqual([5n, 7n]);
+    return rig;
+  };
+  const shown = () => page([copy(5, { before: 0n }), copy(6), copy(7)]);
+
+  test("a gap that a heartbeat tells of then confirms no place above 5 before 6 is handled", () => {
+    const rig = comes(confirmed(), copy(6));
+    beat(rig, { ...known(7n), gaps: true });
+    const { request } = rig.last("mail");
+    expect(request.verb === "mail" ? request.request.after : undefined).toEqual(new Map());
+    rig.answer("mail", page([copy(5, { before: 0n }), copy(6), copy(7)], 7n, { gaps: [gap()] }));
+    expect(messages(rig)).toEqual(["m5", "m7", "m5", "m6", "m7"]);
+    expect(giveGap(rig, "handled").calls("receipt").length).toBeGreaterThanOrEqual(2);
+    ack(rig.word("m5", "handled").word("m7", "handled"));
+    rig.advance(rig.now + 60_000);
+    expect(
+      places(rig)
+        .slice(2)
+        .filter((place) => (place ?? 0n) > 5n)
+    ).toEqual([]);
+    ack(rig.word("m6", "handled")).advance(rig.now + 60_000);
+    expect(places(rig).at(-1)).toBe(7n);
+  });
+
+  test("a newer message that is handled first is confirmed only with it", () => {
+    const rig = comes(comes(confirmed(), copy(6)), copy(8)).word("m8", "handled");
+    expect(places(rig).filter((place) => (place ?? 0n) > 7n)).toEqual([]);
+    rig.answer("mail", page([...shown().copies, copy(8)]));
+    for (const id of ["m5", "m6", "m7"]) rig.word(id, "handled");
+    ack(rig).advance(rig.now + 60_000);
+    expect(messages(rig).filter((id) => id === "m6")).toHaveLength(1);
+    expect(places(rig).at(-1)).toBe(8n);
+  });
+
+  test("RD14: a late page from the start that shows the 0 lets the receipt for 5 go, and none for more before 6 is handled", () => {
+    const rig = confirmed();
+    reconnect(rig).advance(rig.now + 5_000);
+    const [older, newer] = rig.calls("mail").slice(-2);
+    if (older === undefined || newer === undefined) throw new Error("no second try");
+    answerTo(rig, newer, { result: page([], 7n) });
+    comes(ack(rig), copy(6));
+    const sent = places(rig).length;
+    const since = () =>
+      places(rig)
+        .slice(sent)
+        .filter((place) => place !== undefined);
+    answerTo(rig, older, { result: shown() });
+    rig.advance(rig.now + 4_000);
+    expect(since()).toEqual([]);
+    expect(messages(rig)).toEqual(["m5", "m7"]);
+    rig.answer("mail", shown());
+    rig.word("m5", "handled").word("m7", "handled");
+    rig.advance(rig.now + 60_000);
+    expect(new Set(since())).toEqual(new Set([5n]));
+    ack(rig.word("m6", "handled")).advance(rig.now + 60_000);
+    expect(places(rig).at(-1)).toBe(7n);
   });
 });
 

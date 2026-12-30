@@ -13,7 +13,9 @@ import {
   isPlaceNew,
   isReadHeard,
   isSafe,
+  pageWait,
   place,
+  type ReadCall,
   readSent,
   readWanted,
   reread,
@@ -22,10 +24,11 @@ import {
 } from "./mailbox";
 import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
+import { elsewhereUntil } from "./session-elsewhere";
 import { paced } from "./session-refusals";
 import { askSignIn, needsSignIn } from "./session-rights";
-import { elsewhereUntil } from "./session-elsewhere";
 import {
+  type Attempt,
   isHeldElsewhere,
   lane,
   later,
@@ -36,13 +39,13 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, idle, opened, type Pace, sent } from "./session-waits";
+import { canGo, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
 
 const END_AGAIN_MS = 250;
 
 function can(turn: Turn, pace: Pace): boolean {
   if (canGo(pace, turn.now)) return true;
-  if (pace.blockedAt === undefined) later(turn, pace.wait?.until);
+  if (pace.hold !== "blocked") later(turn, pace.wait?.until);
   return false;
 }
 
@@ -51,6 +54,7 @@ export function callList(turn: Turn): void {
   if (end !== undefined && (end.forever || !isMailHeld(turn.state.follows) || !owed(turn.state)))
     return;
   if (!can(turn, turn.state.lanes.list)) return;
+  if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace ?? {})) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
   if (next === undefined) {
@@ -65,11 +69,17 @@ export function callList(turn: Turn): void {
     }
     return;
   }
-  const { call, version, sentAt, over, savedNews, signIn, debts, changes, notices, ...request } =
-    next.call;
+  const { call, version, sentAt, over, savedNews, debts, changes, notices, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);
+}
+
+/** While a read that names the mailbox has to wait, the first one of a connection goes without the name. */
+function readNow(turn: Turn, read: ReadCall): ReadCall | undefined {
+  const { mailbox_id: store, reach, ...unnamed } = read;
+  if (store === undefined || !isHeldElsewhere(turn, { kind: "mail", store })) return read;
+  return turn.state.mailbox.reading === "none" ? unnamed : undefined;
 }
 
 export function callRead(turn: Turn): void {
@@ -81,39 +91,23 @@ export function callRead(turn: Turn): void {
     isFree: free(turn.state),
     hasWaiting: hasWaiting(turn.state),
     listDue: isMailHeld(turn.state.follows),
-    until: turn.state.mailbox.otherStores === undefined ? turn.state.hostPause : undefined,
+    until: turn.state.hostPause,
     gaps: turn.state.gapDemand !== undefined,
   });
   if (demand === undefined) {
     later(turn, turn.state.hostPause);
-    later(turn, turn.state.mailbox.wait?.until);
+    later(turn, pageWait(turn.state.mailbox));
     return;
   }
-  const { moment, isFirst, ...request } = demand;
-  const { mailbox_id: store } = request;
-  if (store !== undefined && isHeldElsewhere(turn, { kind: "mail", store })) return;
-  update(turn, { mailbox: readSent(turn.state.mailbox, demand, turn.now) });
-  const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
+  const read = readNow(turn, demand);
+  if (read === undefined) return;
+  const { moment, isFirst, why, ...request } = read;
+  update(turn, { mailbox: readSent(turn.state.mailbox, read, turn.now) });
+  const call = send(turn, { verb: "mail", request }, { kind: "mail", read });
   waiting(turn, "mail", call);
-  const reason =
-    turn.state.mailbox.reading !== "stands"
-      ? "from-place"
-      : turn.state.gapDemand !== undefined
-        ? "gaps"
-        : turn.state.mailbox.isReadOwed
-          ? "recovery"
-          : turn.state.mailbox.hasMore
-            ? "page"
-            : "reach";
-  update(turn, {
-    counters: {
-      ...turn.state.counters,
-      reads: {
-        ...turn.state.counters.reads,
-        [reason]: (turn.state.counters.reads[reason] ?? 0) + 1,
-      },
-    },
-  });
+  const { counters } = turn.state;
+  const reads = { ...counters.reads, [why]: (counters.reads[why] ?? 0) + 1 };
+  update(turn, { counters: { ...counters, reads } });
 }
 
 function receiptOf(state: Session) {
@@ -146,23 +140,43 @@ function hasReceipt(state: Session): boolean {
   );
 }
 
-/** Whether a session that ends waits for a receipt or a refusal: one is out, or it can go before the bound. */
+/**
+ * Whether a session that ends waits for a receipt or a refusal: one is out, or it can go before the end of the presence.
+ * A call that the service refuses counts as one that can go, since a heartbeat can still come.
+ */
 function owed(state: Session): boolean {
-  const { attempts, elsewhere, end, lanes, mailbox, refusals } = state;
-  const { last = Infinity } = end ?? {};
+  const { attempts, elsewhere, end, follows, lanes, mailbox, name, refusals } = state;
+  const { sendAt = Infinity } = end ?? {};
   const isHeld = (kind: "receipt" | "refuse", store = ""): boolean =>
-    elsewhereUntil(elsewhere, { kind, store }) >= last;
-  const goes = ({ wait }: Pace): boolean => wait === undefined || wait.until < last;
+    elsewhereUntil(elsewhere, { kind, store }) > sendAt;
+  const opensAt = (pace: Pace): number => regular(pace, -Infinity).wait?.until ?? -Infinity;
+  const goes = (pace: Pace): boolean => opensAt(pace) <= sendAt;
+  const isOut = (which: Attempt["kind"]): boolean => attempts.some(({ kind }) => kind === which);
+  const { closedUntil = -Infinity } = lanes.mail;
+  const isReadOut = attempts.some(
+    (open) => open.kind === "mail" && (open.read.moment > mailbox.readsFrom || closedUntil < sendAt)
+  );
+  const isReadable =
+    mailbox.reading !== "none" ||
+    ((!isMailHeld(follows) || opensAt(lanes.list) < sendAt || isOut("list")) &&
+      (Math.max(opensAt(lanes.mail), pageWait(mailbox) ?? 0) < sendAt || isReadOut));
+  if (!isReadable) return false;
+  const isPlaceOut = attempts.some(
+    (open) =>
+      open.kind === "receipt" &&
+      (open.request.places.get(name)?.seq ?? -1n) > (mailbox.answered?.seq ?? -1n)
+  );
   return (
     [...refusals.pending].some(
       ([id, pace]) =>
         (goes(pace) && !isHeld("refuse", pace.store)) ||
         attempts.some((open) => open.kind === "refuse" && open.messageId === id)
     ) ||
+    isPlaceOut ||
     (hasReceipt(state) &&
       ((!isHeld("receipt", mailbox.store) &&
-        (goes(lanes.receipt) || (lanes.receipt.isRepair === true && hasNews(state)))) ||
-        attempts.some(({ kind }) => kind === "receipt")))
+        (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||
+        isOut("receipt")))
   );
 }
 
@@ -176,15 +190,18 @@ export function restLanes(turn: Turn): void {
     receipt: hasReceipt(turn.state),
   };
   for (const kind of ["list", "mail", "receipt"] as const) {
-    if (wants[kind]) continue;
-    const pace = idle(lanes[kind], turn.now);
+    const pace = (wants[kind] ? wanted : idle)(lanes[kind], turn.now);
     if (pace !== lanes[kind]) lane(turn, kind, pace);
-    later(turn, pace.wait?.until);
+    if (!wants[kind]) later(turn, pace.wait?.until);
   }
-  if (!wants.list && !isListHeldBack(follows) && turn.state.changedTries > 0) {
+  if (
+    !wants.list &&
+    !isListHeldBack(follows) &&
+    turn.state.changedTries + turn.state.lost.tries > 0
+  ) {
     if (!turn.state.attempts.some(({ kind }) => kind === "list"))
       lane(turn, "list", opened(turn.state.lanes.list, turn.now));
-    update(turn, { changedTries: 0 });
+    update(turn, { changedTries: 0, lost: { tries: 0 } });
   }
   update(turn, {
     attempts: turn.state.attempts.filter(
@@ -198,10 +215,13 @@ export function callReceipt(turn: Turn): void {
   if (reading === "none" || store === undefined) return;
   const receipt = receiptOf(turn.state);
   if (receipt === undefined || isHeldElsewhere(turn, { kind: "receipt", store })) return;
-  if (turn.state.lanes.receipt.isRepair && isPlaceNew(turn.state.mailbox))
+  if (turn.state.lanes.receipt.hold === "repair" && isPlaceNew(turn.state.mailbox))
     lane(turn, "receipt", {});
   const isNews = receipt.handled !== null || receipt.gaps.length > 0;
-  if (!(turn.state.lanes.receipt.isRepair && isNews) && !can(turn, turn.state.lanes.receipt))
+  if (
+    !(turn.state.lanes.receipt.hold === "repair" && isNews) &&
+    !can(turn, turn.state.lanes.receipt)
+  )
     return;
   const row = turn.state.row.entries.flatMap(({ item }) =>
     "mail" in item ? [{ store: item.store, spot: item.mail }] : []
@@ -282,7 +302,7 @@ export function callEnds(turn: Turn): void {
     update(turn, {
       end,
       follows: endSent(turn.state.follows),
-      attempts: turn.state.attempts.filter(({ kind }) => kind === "end"),
+      attempts: turn.state.attempts.filter(({ kind }) => kind !== "list" && kind !== "mail"),
     });
     turn.acts.push({ kind: "end-presence" });
   }

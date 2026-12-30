@@ -3,6 +3,9 @@ import type { SessionMailPage } from "@legion/contracts/envoy-native";
 const DAY_MS = 24 * 60 * 60_000;
 
 interface Wait {
+  readonly store: string;
+  readonly read: number;
+  readonly heardAt: number;
   readonly from: number;
   readonly to: number;
 }
@@ -10,31 +13,43 @@ interface Wait {
 export type Hold = "yes" | "perhaps" | "no";
 
 export class PageRest {
-  readonly #waits = new Map<string, Wait>();
   isMore = false;
+  #waits: readonly Wait[] = [];
+  #newest = 0;
 
-  takes(page: SessionMailPage, now: number): void {
+  takes(page: SessionMailPage): void {
     this.isMore = page.more || page.retry_after_ms !== undefined;
-    this.waits(page, now);
   }
 
-  waits({ mailbox_id: store, retry_after_ms: ms }: SessionMailPage, now: number): void {
+  hears(page: SessionMailPage, own: string | undefined, read: number, now: number): void {
+    const { mailbox_id: store, retry_after_ms: ms } = page;
+    const isOwn = own === undefined || store === own;
+    if (!isOwn && read <= this.#newest) return;
+    if (this.#waits.some((one) => one.store !== store && one.read > read)) return;
+    if (store === own) this.#newest = Math.max(this.#newest, read);
+    this.#waits = this.#waits.filter((one) => one.store === store);
     if (ms === undefined) return;
-    const { from = 0, to = 0 } = this.#waits.get(store) ?? {};
-    this.#waits.set(store, {
-      from: Math.max(from, now + Math.min(ms, DAY_MS)),
-      to: Math.max(to, now + Math.min(ms * 1.25, DAY_MS)),
-    });
+    const [from, to] = [ms, ms * 1.25].map((wait) => now + Math.min(wait, DAY_MS));
+    if (from === undefined || to === undefined) return;
+    this.#waits = [...this.#waits, { store, read, heardAt: now, from, to }];
   }
 
-  follows(store: string | undefined): void {
+  names(store: string, sentAt: number): void {
+    this.#waits = this.#waits.filter((one) => one.store === store || sentAt <= one.heardAt);
+  }
+
+  follows(store: string | undefined, read: number): void {
     this.isMore = false;
-    for (const named of this.#waits.keys()) if (named !== store) this.#waits.delete(named);
+    this.#newest = read;
+    this.#waits = this.#waits.filter((one) => one.store === store);
   }
 
-  holds(store: string | undefined, now: number): Hold {
-    const waits = [...this.#waits].filter(([named]) => store === undefined || named === store);
-    if (waits.some(([, { from }]) => now < from)) return "yes";
-    return waits.some(([, { to }]) => now < to) ? "perhaps" : "no";
+  holds(now: number): Hold {
+    if (this.#waits.some(({ from }) => now < from)) return "yes";
+    return this.#waits.some(({ to }) => now < to) ? "perhaps" : "no";
+  }
+
+  isOfOther(own: string | undefined): boolean {
+    return this.#waits.some(({ store }) => store !== own);
   }
 }

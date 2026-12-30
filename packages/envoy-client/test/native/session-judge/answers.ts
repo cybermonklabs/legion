@@ -1,0 +1,249 @@
+import { isListResult, takesListAnswer } from "./answered-list";
+import { confirmedFacts } from "./confirmed";
+import { SESSION } from "./context";
+import { shownIn } from "./dropped";
+import { heardOf } from "./ending";
+import { type Asked, type Facts, GIVEN_UP_MS, UNREAD } from "./facts";
+import type { Seen } from "./judge";
+import { leadsElsewhere } from "./mailbox";
+import { NO_REFUSED_READS } from "./nothing";
+import { heardAs, isOfNoUse } from "./page-place";
+import { lateFacts, namedWait, pageFacts, wordsOf } from "./pages";
+import { refusedAlone } from "./refusals";
+import { needsStart, startOwed } from "./restoration";
+import { loneFollow, refusedIn } from "./too-large";
+import { callKey, type SessionAnswer, type SessionRequest } from "./types";
+import { longestOf, olderOf } from "./waits";
+
+const receiptsOut = ({ open }: Facts): number =>
+  [...open.values()].filter(({ request }) => request.verb === "receipt").length;
+
+/** @internal One more read of this connection in a row has found no list. */
+function countedAgain({
+  link,
+  refusedReads,
+}: Facts): Pick<Facts["refusedReads"], "least" | "tries"> {
+  const { least, tries } = refusedReads.link === link ? refusedReads : NO_REFUSED_READS;
+  return { least: least + 1, tries: tries + 1 };
+}
+
+/** @internal A recovery takes the place of a read, and a sign-in that has become due since it went out that of a list. That the service
+ * calls it malformed counts like no answer. */
+function isReplaced(facts: Facts, call: number, { request, verb }: SessionRequest): boolean {
+  if (verb === "mail") return call <= facts.invalidatedThrough;
+  if (verb !== "list" || "end" in request) return false;
+  return needsStart(facts) && (!request.start || (facts.startNeededAfter ?? 0) >= call);
+}
+
+/** @internal Only the first matching answer on the call's own connection may change its observations. After the host's word that
+ * ends the session, a `no_list` on a connection that has had its page leaves open whether the next one gets a page. `takesOlder` lets
+ * `no_list` to a read from before a sign-in begin another one, an older try of a refusal settle it, and `bad_request` to a receipt for
+ * a mailbox that was left stop the receipts. */
+export function answerFacts(
+  facts: Facts,
+  call: number,
+  given: SessionAnswer,
+  reads: readonly number[],
+  seen: Seen,
+  takesOlder = false
+): Facts {
+  const asked = facts.ending?.isOut ? undefined : facts.open.get(call);
+  if (asked === undefined || asked.id !== given.request_id || asked.link !== facts.link)
+    return facts;
+  const request = asked.request;
+  const key = callKey(request);
+  const answer = heardAs(given, request);
+  const unread = { ...facts, open: new Map(facts.open).set(call, { ...asked, id: UNREAD }) };
+  if (request.verb === "mail" && seen.now - asked.at >= GIVEN_UP_MS) return unread;
+  const isMalformed = "refusal" in answer && answer.refusal.code === "bad_request";
+  if (isOfNoUse(answer, request) || (isMalformed && asked.isRepeated)) return unread;
+  const isList = request.verb === "list" && !("end" in request.request);
+  const saysList =
+    isList &&
+    ("refusal" in answer ? answer.refusal.code === "list_too_large" : isListResult(answer.result));
+  const isDefinite = saysList && call > facts.listResetThrough;
+  const lastAnswered = facts.answeredCalls.get(key) ?? 0;
+  const ended = [...facts.open].filter(
+    ([id, one]) =>
+      id === call ||
+      (isDefinite &&
+        one.link === facts.link &&
+        one.request.verb === "list" &&
+        !("end" in one.request.request))
+  );
+  const endedCalls = new Set(ended.map(([id]) => id));
+  let next: Facts = {
+    ...facts,
+    open: new Map([...facts.open].filter(([id]) => !endedCalls.has(id))),
+  };
+  const otherStore =
+    "refusal" in answer && answer.refusal.code === "other_mailbox"
+      ? answer.refusal.mailbox_id
+      : undefined;
+  const isOlder = lastAnswered > call && !(takesOlder && request.verb === "refuse");
+  if (!isDefinite && (saysList || isOlder)) {
+    if (saysList) next = { ...next, ending: heardOf(next, call) };
+    if (otherStore !== undefined) return leadsElsewhere(next, otherStore, asked);
+    if ("refusal" in answer && answer.refusal.retry_after_ms !== undefined) {
+      const ms = answer.refusal.retry_after_ms;
+      const wait = { call, at: seen.now, ms };
+      return { ...next, waits: longestOf(next.waits, olderOf(key), wait) };
+    }
+    const isNewestStored =
+      isList &&
+      "result" in answer &&
+      "status" in answer.result &&
+      answer.result.status === "stored" &&
+      call > (next.storedList?.call ?? 0);
+    if (isList && (lastAnswered < call || isNewestStored)) {
+      const list = "result" in answer && "list" in answer.result ? answer.result.list : undefined;
+      const answeredCalls = new Map(next.answeredCalls).set(key, Math.max(lastAnswered, call));
+      return { ...next, answeredCalls, newestListId: list?.list_id ?? next.newestListId };
+    }
+    return request.verb === "mail" && "result" in answer && "copies" in answer.result
+      ? lateFacts(next, call, answer.result, request.request, seen.now)
+      : next;
+  }
+  if (isDefinite) next = { ...next, listAnswers: next.listAnswers + 1, trying: new Set() };
+  const answeredCalls = new Map(next.answeredCalls).set(key, Math.max(lastAnswered, ...endedCalls));
+  const isLast = ![...next.open.values()].some((one) => callKey(one.request) === key);
+  if (request.verb === "refuse" && isLast) answeredCalls.delete(key);
+  const isObsolete = !["list", "receipt"].includes(request.verb) && call <= next.movedAt;
+  const isSettled =
+    "result" in answer ||
+    (request.verb !== "receipt" && !["unavailable", "bad_request"].includes(answer.refusal.code));
+  if (isSettled || (request.verb === "receipt" && otherStore !== undefined)) {
+    const isPage = "result" in answer && call > next.invalidatedThrough;
+    const isNewer = (id: number) => request.verb === "mail" && !isPage && id > call;
+    const isOver = ([id, one]: readonly [number, Asked]) =>
+      one.id === UNREAD && !isObsolete && !isNewer(id) && callKey(one.request) === key;
+    next = { ...next, open: new Map([...next.open].filter((one) => !isOver(one))) };
+    if (isSettled && request.verb !== "mail") next = { ...next, answeredCalls };
+    if (request.verb === "mail" && "result" in answer && !isPage && !reads.some((id) => id > call))
+      next = { ...next, refusedReads: NO_REFUSED_READS };
+  }
+  if ("refusal" in answer) {
+    const { code, retry_after_ms } = answer.refusal;
+    const isPaged = request.verb === "mail" && call <= next.pagedAt;
+    if (code === "unavailable")
+      return {
+        ...next,
+        sent: new Map(
+          [...next.sent].filter(([other, one]) => other !== key || one.at !== asked.at)
+        ),
+        waits: longestOf(next.waits, key, {
+          call,
+          at: seen.now,
+          ms: retry_after_ms ?? 1_000,
+          target: asked.target,
+        }),
+      };
+    next = { ...next, progress: next.progress + 1 };
+    if (code === "list_too_large" && request.verb === "list" && !("end" in request.request)) {
+      const topic = loneFollow(request.request);
+      const open = seen.host.changes.filter(({ id }) => asked.wishes.has(id));
+      return {
+        ...next,
+        tooLarge: refusedIn(next.tooLarge, request.request, open),
+        refusals: topic === undefined ? next.refusals : refusedAlone(next.refusals, topic, open),
+        deferred: new Map([...next.deferred].filter(([one]) => one !== topic)),
+      };
+    }
+    if (otherStore !== undefined) {
+      const row = next.refusedReads;
+      const isOlderRead = call <= next.invalidatedThrough;
+      const ended = isOlderRead ? { ...row, least: 0 } : NO_REFUSED_READS;
+      const refusedReads = request.verb === "mail" ? ended : row;
+      return leadsElsewhere({ ...next, refusedReads }, otherStore, asked);
+    }
+    if (code === "no_list" && request.verb === "mail") {
+      const isRepeated = [...next.open].some(
+        ([id, { request: one }]) =>
+          (one.verb === "mail" && id > call && call <= next.invalidatedThrough) ||
+          (one.verb === "list" &&
+            !("end" in one.request) &&
+            one.request.start &&
+            (id > call || call <= next.invalidatedThrough))
+      );
+      const isBeforeSignIn = call <= next.invalidatedThrough && call < (next.storedList?.call ?? 0);
+      if ((isRepeated || isBeforeSignIn || isPaged) && !takesOlder) return next;
+      const hasPageAtEnd = next.ending !== undefined && next.pageThrough !== undefined;
+      return {
+        ...next,
+        startNeededAfter: hasPageAtEnd && !takesOlder ? next.startNeededAfter : next.newest,
+        invalidatedThrough: next.newest,
+        refusedReads:
+          call > Math.max(next.invalidatedThrough, next.movedAt)
+            ? { ...countedAgain(next), at: seen.now, link: next.link }
+            : next.refusedReads,
+      };
+    }
+    if (code === "no_list") return next;
+    const mayCount = takesOlder && request.verb === "receipt";
+    if ((isObsolete && !mayCount) || isPaged) return next;
+    return isReplaced(next, call, request)
+      ? { ...unread, progress: next.progress }
+      : { ...next, bad: new Map(next.bad).set(key, Math.max(call, next.bad.get(key) ?? 0)) };
+  }
+  next = {
+    ...next,
+    progress: next.progress + 1,
+    bad:
+      lastAnswered > call || call < (next.bad.get(key) ?? 0)
+        ? next.bad
+        : new Map([...next.bad].filter(([other]) => other !== key)),
+  };
+  if (request.verb === "refuse") {
+    if (
+      asked.store !== next.store ||
+      request.request.mailbox_id !== next.store ||
+      asked.target === undefined
+    )
+      return next;
+    return {
+      ...next,
+      settled: new Set([...next.settled, asked.target]),
+      refusing: new Map([...next.refusing].filter(([other]) => other !== key)),
+    };
+  }
+  if (request.verb === "list" && !("end" in request.request) && isListResult(answer.result))
+    return takesListAnswer(next, call, request.request, answer.result, {
+      asked,
+      needsStart: startOwed(facts) && request.request.start,
+      seen,
+    });
+  if (request.verb === "mail" && "copies" in answer.result) {
+    if (
+      request.request.mailbox_id === undefined &&
+      (asked.store === "" || call <= facts.pagedAt) &&
+      request.request.after.size === 0 &&
+      facts.store !== "" &&
+      answer.result.mailbox_id !== facts.store
+    )
+      return {
+        ...next,
+        ...namedWait(next, call, answer.result, seen.now),
+        dropped: shownIn(next, wordsOf(answer.result)),
+        resolveAfter:
+          call <= next.movedAt && next.left.has(answer.result.mailbox_id)
+            ? next.resolveAfter
+            : call,
+        openAt: next.newest,
+      };
+    return pageFacts({ ...next, answeredCalls }, call, answer.result, {
+      ...seen,
+      read: request.request,
+    });
+  }
+  if (request.verb === "receipt" && "places" in answer.result)
+    return confirmedFacts(
+      next,
+      answer.result.mailbox_id,
+      answer.result.places.get(SESSION)?.seq ?? 0n,
+      request.request,
+      reads,
+      { since: asked.at, at: seen.now, most: receiptsOut(facts) - 1 },
+      asked
+    );
+  return next;
+}
