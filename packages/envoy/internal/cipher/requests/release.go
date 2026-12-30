@@ -786,22 +786,23 @@ func releasedNames(read []releasedName) []string {
 // last, once everything that release hands over is minted and recorded.
 //
 // checkRelease found the grant live before the reads, which can take seconds and may not hold a
-// database transaction, so the grant can end while they run. The row is written in a short READ
-// COMMITTED transaction that first takes the grant's row for share, which every writer that ends
-// or moves the grant waits on before it commits: a revoke and an adoption update the row, and
-// every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
-// statement of its own read that the grant is unrevoked, unexpired and still held by the
-// enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
-// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
-// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
-// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
-// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
-// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
-// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
-// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
-// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
-// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
-// The line follows the commit, so a release whose row or commit failed logs nothing.
+// database transaction, so the grant can end while they run. Its caller (auditRelease) first waits
+// for every writer of the grant's row and then checks the release's recipient once more, so this
+// runs after that check. The row is written in a short READ COMMITTED transaction that takes the
+// grant's row for share without waiting: every writer that ends or moves the grant holds that row
+// until it commits (a revoke and an adoption update the row, and every end of the enrollment
+// holding it takes the row, enroll's endEnrollment), so a writer that holds it now answers
+// errGrantRowBusy, and the caller waits for that writer and checks the recipient again before it
+// comes back here. With the row held, a statement of its own reads that the grant is unrevoked,
+// unexpired and still held by the enrollment checkRelease read, and that the enrollment is
+// unrevoked and its lease live (enrollment_lease_live, grantReleaseLive). So a revoke, an end of
+// the enrollment or an adoption that committed during the reads or the recipient check, and a lease
+// that lapsed by then, answers ErrGrantNotLive and writes no row, and the caller gives back what it
+// minted; a writer that comes after the lock waits for this commit. The grant's expiry is compared
+// with clock_timestamp(), the statement's own moment. It locks no enrollment row: an end of a
+// claim's pod hands what it held to a live pod of the claim that no other transaction holds
+// (enroll's handOver), and a pod in the middle of a release must stay one it can hand to. The line
+// follows the commit, so a release whose row or commit failed logs nothing.
 //
 // The transaction's first read takes the policy head for share and compares it with the set the
 // release captured, needing its shared full validation too (fence): a head that moved while the
@@ -839,7 +840,10 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+	var held int
+	if err := tx.QueryRow(ctx, `select 1 from grants where id=$1 for share skip locked`, grantID).Scan(&held); errors.Is(err, pgx.ErrNoRows) {
+		return errGrantRowBusy
+	} else if err != nil {
 		return err
 	}
 	if err := grantReleaseLive(ctx, tx, grantID, checked.enrollmentID); err != nil {
@@ -858,6 +862,20 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
+}
+
+var errGrantRowBusy = errors.New("a writer holds the grant's row")
+
+func (m *Machine) awaitGrantWriters(ctx context.Context, grantID, enrollmentID string) error {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	return grantReleaseLive(ctx, tx, grantID, enrollmentID)
 }
 
 func grantReleaseLive(ctx context.Context, q rowQuerier, grantID, enrollmentID string) error {
