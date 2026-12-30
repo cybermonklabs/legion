@@ -683,6 +683,14 @@ worker-image digest. A tag does not say
 which build published it, and a branch's dispatched build publishes a `sha-` tag too. Every build
 that pushes, except a release build on `main` that links a plugin version which did not reach npm,
 carries a GitHub artifact attestation.
+To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
+
+```bash
+gh attestation verify oci://ghcr.io/cybermonklabs/legion-worker@sha256:… --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/worker-image.yaml@refs/heads/main \
+  --source-ref refs/heads/main --source-digest <C, all 40 hex digits> \
+  --deny-self-hosted-runners
+```
 
 If your repositories need more than the image carries, build your own image `FROM` it by digest,
 put the extra commands in `/usr/local/bin` or `/usr/bin`, and pin `runtime.kubernetes.image` to your
@@ -2493,6 +2501,25 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 `--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
+
+## A pod `legion project release` left
+
+A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
+
+Move nothing while such a pod stands, and recover it in this order:
+
+1. Restart the daemon on the configuration of the cluster that holds the pod.
+   The boot ends the release and starts each claim it stopped again in that cluster, except the claims the boot leaves stopped, as this section says above, and the left pod's claims stay queued, which no boot starts.
+   If the daemon already runs on another cluster's configuration, release the project there first, so that the restart leaves no pod behind in that cluster.
+
+2. For each claim of that pod (its line ends `queued (the next boot does not start it)`), run `legion claims retry --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk and on the session it kept, so it can push.
+   Leave a claim queued to give its unpushed work up: the next release reads a pod where no role process runs through its launcher, asks nobody, and deletes it (`deleted_lost` where that read finds work).
+
+3. Run the release again.
+   It asks the pod's roles and deletes the pod, and it exits 0 once no pod is left.
+   Only then restart the daemon on the configuration of the cluster the project moves to.
+
+A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
 
 ## Replay or discard a message the intake gave up
 

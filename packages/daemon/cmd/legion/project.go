@@ -352,7 +352,7 @@ func printProjectRelease(c *operatorCall, release api.ProjectReleaseResponse, an
 		}
 	}
 	if len(left) > 0 {
-		fmt.Fprintf(c.stderr, "%s: release %d left %d Sandbox(es) of the project: %s; move nothing while one stands\n",
+		fmt.Fprintf(c.stderr, "%s: release %d left %d Sandbox(es) of the project: %s; move nothing while one stands (docs/site/src/content/docs/legion/running-legion.md, \"A pod `legion project release` left\")\n",
 			c.name(), release.ID, len(left), strings.Join(left, ", "))
 		code = 1
 	}
