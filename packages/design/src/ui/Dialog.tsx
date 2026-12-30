@@ -131,13 +131,13 @@ export function AlertDialogTrigger<Payload = unknown>({
 export type DialogPlacement = "center" | "top" | "top-card" | "left" | "right" | "bottom";
 const PLACEMENTS: Record<DialogPlacement, string> = {
   center:
-    "max-h-dvh left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
-  top: "max-h-dvh inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
+    "max-h-dvh border left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 -translate-y-1/2 rounded-lg shadow-lg",
+  top: "max-h-dvh border inset-x-0 top-0 w-full shadow-2xl xl:right-auto xl:left-1/2 xl:top-20 xl:max-h-[calc(100dvh_-_var(--spacing)*24)] xl:w-[calc(100%_-_var(--spacing)*8)] xl:-translate-x-1/2 xl:rounded-lg",
   "top-card":
-    "max-h-[calc(100dvh_-_var(--spacing)*24)] left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
-  left: "max-h-dvh inset-y-0 left-0 w-full shadow-lg",
-  right: "max-h-dvh inset-y-0 right-0 w-full shadow-lg",
-  bottom: "max-h-dvh inset-x-0 bottom-0 rounded-t-lg shadow-lg",
+    "max-h-[calc(100dvh_-_var(--spacing)*24)] border left-1/2 top-20 w-[calc(100%_-_var(--spacing)*8)] -translate-x-1/2 rounded-lg shadow-xl",
+  left: "max-h-dvh border-r inset-y-0 left-0 w-full shadow-2xl",
+  right: "max-h-dvh border-l inset-y-0 right-0 w-full shadow-2xl",
+  bottom: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg",
 };
 
 export type DialogWidth = "sm" | "md" | "lg" | "2xl";
@@ -153,9 +153,16 @@ const WIDE_WIDTHS: Record<DialogWidth, string> = {
   lg: "xl:max-w-lg",
   "2xl": "xl:max-w-2xl",
 };
+const SIDE_WIDTHS: Record<DialogWidth, string> = {
+  sm: "md:max-w-sm",
+  md: "md:max-w-md",
+  lg: "md:max-w-lg",
+  "2xl": "md:max-w-2xl",
+};
 
 function widthOf(placement: DialogPlacement, width: DialogWidth) {
   if (placement === "bottom") return "";
+  if (placement === "left" || placement === "right") return SIDE_WIDTHS[width];
   return (placement === "top" ? WIDE_WIDTHS : WIDTHS)[width];
 }
 
@@ -201,6 +208,7 @@ export function DialogPopup({
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && (
         <BaseDialog.Backdrop
+          forceRender
           className={`fixed inset-0 ${MODAL_LAYER} ${BACKDROPS[backdrop ?? "default"]}`}
         />
       )}
@@ -214,7 +222,7 @@ export function DialogPopup({
           if (!modal) stopPopupKey(event);
         }}
         ref={popupRef}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border border-border bg-surface p-4 text-text ${className ?? ""}`}
+        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border-border bg-surface p-4 text-text ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>

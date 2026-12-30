@@ -9,6 +9,7 @@ import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-st
 import { AppDialog } from "./AppDialog";
 import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
+import { DIALOG_SCOPE, useKeymap } from "./keymap";
 import { dialogOpen, useDialog } from "./useDialog";
 
 let code = Promise.withResolvers<loader.PanelParts>();
@@ -358,4 +359,33 @@ test("a dialog whose code comes while its panel is hidden waits for the panel", 
 
   moveInHistory();
   await waitFor(() => expect(dialog()).toBeVisible());
+});
+
+function ArrowKey({ onMove }: { onMove: (key: string) => void }) {
+  useKeymap(DIALOG_SCOPE, [
+    {
+      effect: "moves the reader",
+      id: "test.move",
+      keys: ["ArrowDown", "Home"],
+      label: "Move",
+      run: (event) => onMove(event.key),
+    },
+  ]);
+  return <button type="button">Row</button>;
+}
+
+test("the app's keys hear the arrow keys and Home from inside a dialog", async () => {
+  const user = userEvent.setup();
+  const moves: string[] = [];
+  render(
+    <KeymapProvider>
+      <AppDialog label="Rows" onClose={() => undefined}>
+        <ArrowKey onMove={(key) => moves.push(key)} />
+      </AppDialog>
+    </KeymapProvider>
+  );
+  await arrives();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Row" })).toHaveFocus());
+  await user.keyboard("{ArrowDown}{Home}");
+  expect(moves).toEqual(["ArrowDown", "Home"]);
 });
