@@ -42,12 +42,13 @@ const (
 
 type admittedParkRig struct {
 	*idleWakeRig
-	board *scratchDispatch
-	pids  string
-	trees []admittedParkTree
-	other *idleWakeRig
-	holds map[string][]admittedParkHold
-	teams map[string]admittedParkTeam
+	board  *scratchDispatch
+	pids   string
+	trees  []admittedParkTree
+	other  *idleWakeRig
+	holds  map[string][]admittedParkHold
+	teams  map[string]admittedParkTeam
+	active []string
 }
 
 type admittedParkTree struct {
@@ -95,7 +96,7 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 	t.Parallel()
 	began := time.Now()
 	parked := []string{"compatibility", "proven", "reverse", "person"}
-	p := newAdmittedParkRigWith(t, admittedParkOptions{grandchildren: parked, outsiders: parked},
+	p := newAdmittedParkRigWith(t, admittedParkOptions{grandchildren: parked, outsiders: parked, active: parked},
 		"compatibility", "proven", "reverse", "person", "title", "protected", "withheld")
 	compatibility, proven, reverse, person, title, protected, withheld := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4], p.trees[5], p.trees[6]
 	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
@@ -326,6 +327,7 @@ type admittedParkOptions struct {
 	tokenBroker   bool
 	grandchildren []string
 	outsiders     []string
+	active        []string
 }
 
 func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
@@ -335,7 +337,7 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 
 func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...string) *admittedParkRig {
 	t.Helper()
-	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}}
+	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}, active: options.active}
 	launchTools, wrap := p.wrapped(t, "legion")
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
@@ -434,6 +436,9 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			"project": p.cfg.Project, "title": "Open child " + tree.name, "parent": tree.root, "labels": []string{"legion"},
 		}, asPerson); key != tree.child {
 			t.Fatalf("Dispatch made %s, want the child %s", key, tree.child)
+		}
+		if slices.Contains(options.active, tree.name) {
+			p.agents.setPlan(tree.child, string(claim.RoleArchitect), idleRigPlan{StayInTurn: true})
 		}
 	}
 	for _, tree := range p.trees {
@@ -830,6 +835,17 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 	starts, prompts := p.starts(tree.child), p.prompts(tree.child)
 	if seen := p.stopsSeen(t, tree.child); len(seen) != 0 {
 		t.Fatalf("premise: %s holds stop receipts %v before the move", tree.child, seen)
+	}
+	if slices.Contains(p.active, tree.name) {
+		var active, waiting api.OperatorClaim
+		if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+			active, waiting = p.architectClaim(tree.child), p.architectClaim(tree.root)
+			return active.InTurn && waiting.Token != "" && !waiting.InTurn
+		}) {
+			t.Fatalf("premise: %s's architect claim %+v is not in a turn, or %s's architect claim %+v is not waiting", tree.child, active, tree.root, waiting)
+		}
+		t.Logf("local workers before the move: %s's architect claim %s is active, in a turn since %v; %s's architect claim %s waits, its last turn ended %v",
+			tree.child, active.Token, active.LastTurnStart, tree.root, waiting.Token, waiting.LastTurnEnd)
 	}
 	t.Logf("before the move: %s's %s worker is pid %d; %s has %d live worker processes %+v; grandchild workers %+v",
 		tree.child, child.role, child.pid, tree.root, len(roots), roots, grand)
@@ -1649,4 +1665,13 @@ func (p *admittedParkRig) row(t *testing.T, key string) admittedParkRow {
 		t.Fatalf("read the stop mark of %s: %v", key, err)
 	}
 	return row
+}
+
+func (p *admittedParkRig) architectClaim(key string) api.OperatorClaim {
+	for _, c := range p.rigOf(key).api.claims() {
+		if c.Issue == key && c.Role == claim.RoleArchitect && idleRigWorking(c) {
+			return c
+		}
+	}
+	return api.OperatorClaim{}
 }
