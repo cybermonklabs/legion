@@ -602,30 +602,29 @@ func TestAnAgentWhoseConnectionBreaksDoesNotEndAsAWholeOne(t *testing.T) {
 	require.NotErrorIs(t, err, io.EOF)
 }
 
-// Dispatch's connection stands still while each agent answers its viewer, and then goes on. NATS keeps
-// it. NATS counts the most while it writes and the readers give new room, so each answer is much longer
-// than the room, and the link has 1 Gbit/s.
+// Dispatch's connection stands still while a hundred agents answer their viewers, and then goes on. NATS
+// keeps it. NATS counts the most while it writes and the readers give new room. So each answer is much
+// longer than the room, and the link has 1 Gbit/s. NATS slows down who sends too much, so each agent has a
+// connection of its own, as in a pod.
 func TestAHundredViewersFitOnOneConnection(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url, testnats.ProxyRate(125_000_000))
+	dispatch := testnats.Connect(t, proxy.URL())
 	answer := strings.Repeat("0123456789abcdef", 6*roomEach/16)
 	answering := make(chan struct{})
-	for i := range 4 {
-		nc := testnats.Connect(t, url)
+	var viewers []io.ReadWriteCloser
+	for i := range 100 {
+		nc, name := testnats.Connect(t, url), fmt.Sprint(session, "-", i)
 		before := nc.NumSubscriptions()
 		go func() {
-			_ = Serve(t.Context(), nc, fmt.Sprint(session, "-", i), func(context.Context) (io.ReadWriteCloser, error) {
+			_ = Serve(t.Context(), nc, name, func(context.Context) (io.ReadWriteCloser, error) {
 				return gone{waiting{answering, strings.NewReader(answer)}}, nil
 			}, slog.New(slog.DiscardHandler))
 		}()
 		require.Eventually(t, func() bool { return nc.NumSubscriptions() > before }, 5*time.Second, time.Millisecond)
 		require.NoError(t, nc.Flush())
-	}
-	dispatch := testnats.Connect(t, proxy.URL())
-	var viewers []io.ReadWriteCloser
-	for i := range 100 {
-		viewer, err := Dial(t.Context(), dispatch, fmt.Sprint(session, "-", i%4))
+		viewer, err := Dial(t.Context(), dispatch, name)
 		require.NoError(t, err)
 		viewers = append(viewers, viewer)
 	}
