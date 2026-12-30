@@ -47,12 +47,14 @@ third_party_builds_test = unittest.make(
 _COMMAND = "//bazel/controltest/fixture/cmd/answer:answer_lib"
 
 # Each control's library and patch, and the packages of _COMMAND that it builds again. No archive is
-# built here, so a patch need not apply to its library.
+# built here, so a library need not exist and a patch need not apply to it.
 _CONTROLS = {
     "command": (_COMMAND, "change-answer.patch", ["answer_lib"]),
     "same_command": (_COMMAND, "noop.patch", ["answer_lib"]),
     "imported_library": ("//bazel/controltest/fixture:fixture", "change-answer.patch", ["answer_lib", "fixture"]),
     "test_source": ("//bazel/controltest/fixture:fixture_test", "change-test.patch", []),
+    "below_command": ("//bazel/controltest/fixture/cmd/answer/part:part", "change-answer.patch", ["answer_lib", "fixture"]),
+    "command_named_as_library": ("//bazel/controltest/cmd/fixture:fixture_lib", "change-answer.patch", []),
 }
 
 def _controls_transition_impl(_settings, _attr):
@@ -68,6 +70,16 @@ _controls_transition = transition(
     implementation = _controls_transition_impl,
     inputs = [],
     outputs = ["//bazel/control:library", "//bazel/control:patch"],
+)
+
+def _library_archives_impl(ctx):
+    return [ctx.attr.library[GoArchive]]
+
+# Bazel keeps one entry of a split for all controls under which a target ends in one configuration, as
+# a go_library that takes the default settings does. This target keeps the control's own settings.
+library_archives = rule(
+    implementation = _library_archives_impl,
+    attrs = {"library": attr.label(mandatory = True, providers = [GoArchive])},
 )
 
 def _archives(target):
@@ -95,7 +107,7 @@ control_builds_test = unittest.make(
     _control_builds_impl,
     attrs = {
         "without_control": attr.label(default = _COMMAND, providers = [GoArchive]),
-        "controls": attr.label(default = _COMMAND, providers = [GoArchive], cfg = _controls_transition),
+        "controls": attr.label(mandatory = True, providers = [GoArchive], cfg = _controls_transition),
         "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
     },
 )

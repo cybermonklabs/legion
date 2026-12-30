@@ -1,7 +1,7 @@
 load("//bazel:controls.bzl", "control_must_fail_test", "go_control_run_test")
 load("//bazel/go:defs.bzl", "all_files", "go_library", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load(":analysis.bzl", "archive_mode_test", "control_builds_test", "metadata_mismatch_test", "shadowed_override_test", "third_party_builds_test")
+load(":analysis.bzl", "archive_mode_test", "control_builds_test", "library_archives", "metadata_mismatch_test", "shadowed_override_test", "third_party_builds_test")
 
 harness_test(
     name = "control_run_test",
@@ -178,9 +178,15 @@ third_party_builds_test(
     untagged = ":dependency_untagged_test_inner",
 )
 
+library_archives(
+    name = "answer_archives",
+    library = "//bazel/controltest/fixture/cmd/answer:answer_lib",
+)
+
 control_builds_test(
     name = "control_builds_test",
     size = "small",
+    controls = ":answer_archives",
 )
 
 archive_mode_test(
