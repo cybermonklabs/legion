@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -25,7 +24,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"JSON body.",
 		core.MaxJSONRequestBytes>>20, contracts.IssueTitleMax, core.RouteDescriptionNumbers.Sprintf("%d", contracts.IssueTitleMax),
 	),
-	OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).postRelated(arg0, arg1)
 	},

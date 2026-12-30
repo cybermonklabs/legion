@@ -4,7 +4,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
@@ -24,9 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for " +
 			"a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND.",
-		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
-		Handler:    (&server{Server: s}).openIssueAskV2,
-		Resource:   "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Handler:  (&server{Server: s}).openIssueAskV2,
+		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: askroutes.CreateAskInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: displaymodel.AskWriteV2{}, Advice: displaymodel.WriteAdvice{},

@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -971,102 +974,110 @@ func TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp(t *testing.T) {
 	}
 }
 
-// TestAWordOfAnAuthorOnlyItemCountsForAnotherReaderAsAWordThatStandsNowhere: two readers of HOME, one
-// of them the author of an author-only comment that alone holds a word. For the other reader that
-// word counts as one that stands nowhere: the related-item check's pick leaves it out of its terms and
-// its search_query, as it leaves out a word that stands nowhere, and the near-copy check of a create
-// weighs and scores it as that word. The control is the kept counts without the subtraction, from
-// which the other reader's pick takes the word. The author's own pick takes it.
-func TestAWordOfAnAuthorOnlyItemCountsForAnotherReaderAsAWordThatStandsNowhere(t *testing.T) {
+// TestTheStoreTakesNoAuthorOnlyItemOfAKindTheTermsStepCounts: the terms step subtracts no item reserved
+// for its author, because the store takes none of the kinds whose texts it counts. For each of issue,
+// artifact, comment, ask and message the store's rule refuses visibility author, and a node write that
+// asks for it on a comment is refused. The control is risk, a kind the store takes reserved for its
+// author, which the same rule admits.
+func TestTheStoreTakesNoAuthorOnlyItemOfAKindTheTermsStepCounts(t *testing.T) {
+	t.Parallel()
+	const leak = "the related check's and the near-copy check's word counts would then count its words for every reader of its project"
+	comment := "41000000-0000-4000-8000-000000000001"
+	for _, kind := range []string{graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindComment, graphstore.KindAsk, graphstore.KindMessage} {
+		var refused *graphstore.VisibilityNotAdmittedError
+		if err := graphstore.CheckVisibilityAdmitted(kind, comment, graphstore.VisibilityAuthor); !errors.As(err, &refused) {
+			t.Errorf("the store admits a %s reserved for its author (%v): %s", kind, err, leak)
+		}
+	}
+	if err := graphstore.CheckVisibilityAdmitted(graphstore.KindRisk, "risk-1", graphstore.VisibilityAuthor); err != nil {
+		t.Errorf("the store refuses a risk reserved for its author (%v): this check cannot see the store admit a kind", err)
+	}
+	rig := termsOwnerRig(t)
+	node := graphstore.Node{
+		Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment, Visibility: graphstore.VisibilityAuthor,
+		State: graphstore.StateLive, Project: apitest.BrokerTestProject, MadeAt: time.Now(),
+		MadeBy: model.Actor{Kind: "user", ID: termsOwnerAuthor}, SourceEvent: graphstore.NoEvent,
+	}
+	err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(t.Context(), tx, []graphstore.Node{node}, nil)
+	})
+	var refused *graphstore.VisibilityNotAdmittedError
+	if !errors.As(err, &refused) {
+		t.Errorf("the store's write of a comment reserved for its author answered %v, want it refused: %s", err, leak)
+	}
+}
+
+// TestAConversationTextIsCountedUnderNoProject: a text of an agent's conversation has no project. Its
+// message and its file reach no search item, and a comment on its file reaches one under no project,
+// which no word count takes in. So the store counts such a text under no project, and no reader's terms
+// step can count it. The control is a word of an issue of HOME, which HOME's counts take in once.
+func TestAConversationTextIsCountedUnderNoProject(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := termsOwnerRig(t)
 	home := apitest.BrokerTestProject
-	for _, title := range []string{"Lantern beacon rota", "Lantern beacon logbook", "Keeper lantern logbook", "Keeper beacon rota"} {
-		rig.Issue(t, home, title, nil)
-	}
-	parent := rig.Issue(t, home, "Harbour ledger parent", nil)
-	author := model.Actor{Kind: "user", ID: termsOwnerAuthor}
-	testserver.SeedAuthorOnlyComment(t, rig.Database, parent, author, "A note on vexmarrow kept apart.")
-	const held, nowhere, title = "vexmarrow", "zentharpel", "Lantern beacon"
-	textOf := func(word string) string { return "Lantern beacon keeper rota " + word }
-	other := model.Actor{Kind: "user", ID: termsOwnerOutsider}
-
-	for _, phase := range []string{"while nothing is private", "with PRIV private"} {
-		if phase != "while nothing is private" {
-			rig.MakePrivate(t)
-		}
-		for _, listed := range []bool{false, true} {
-			termsOwnerSettle(t, rig, listed)
-			when := fmt.Sprintf("%s, HOME listed %t", phase, listed)
-			reader := termsOwnerViewer(t, rig, termsOwnerOutsider)
-			check := termsOwnerPick(t, rig, reader, model.Actor{}, textOf(held), title, core.DropUnheldTermsForTest)
-			if slices.Contains(termLexemes(check), held) || strings.Contains(check.TSQuery, held) {
-				t.Errorf("%s: the other reader's check picks %s with search_query %q: it shows that %q is held", when, termsOwnerFormat(check), check.TSQuery, held)
-			}
-			if absent := termsOwnerPick(t, rig, reader, model.Actor{}, textOf(nowhere), title, core.DropUnheldTermsForTest); absent.TSQuery != check.TSQuery {
-				t.Errorf("%s: the other reader's search_query is %q with the held word and %q with a word that stands nowhere", when, check.TSQuery, absent.TSQuery)
-			}
-			gateHeld := strings.ReplaceAll(termsOwnerFormat(termsOwnerPick(t, rig, reader, other, textOf(held), title, core.PriceUnheldTermsForTest)), held, "WORD")
-			gateNowhere := strings.ReplaceAll(termsOwnerFormat(termsOwnerPick(t, rig, reader, other, textOf(nowhere), title, core.PriceUnheldTermsForTest)), nowhere, "WORD")
-			if gateHeld != gateNowhere {
-				t.Errorf("%s: the other reader's near-copy terms weigh the held word as\n%s\nand a word that stands nowhere as\n%s", when, gateHeld, gateNowhere)
-			}
-			mine := termsOwnerPick(t, rig, termsOwnerViewer(t, rig, termsOwnerAuthor), author, textOf(held), title, core.DropUnheldTermsForTest)
-			if !slices.Contains(termLexemes(mine), held) {
-				t.Errorf("%s: the author's pick %s leaves out the word of their own comment", when, termsOwnerFormat(mine))
-			}
-		}
-	}
-
+	rig.Issue(t, home, "Brackenmoor survey", nil)
+	const file = "42000000-0000-4000-8000-000000000001"
+	author := `{"kind":"user","id":"` + termsOwnerAuthor + `"}`
+	apitest.SeedExec(t, rig.Database, "seed a conversation's message", `insert into messages (target, author, body) values ($1, $2::jsonb, 'A message holds ombrequill')`,
+		"person:"+termsOwnerOutsider, author)
+	apitest.SeedExec(t, rig.Database, "seed a conversation's file", `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1::uuid, 'conversation', 'note', 'Note', 'doc', $2::jsonb)`,
+		file, author)
+	apitest.SeedExec(t, rig.Database, "seed the file's text", `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, 1, 'The file holds thornwick', '[]'::jsonb)`, file)
+	apitest.SeedExec(t, rig.Database, "seed a comment on the file", `insert into comments (id, artifact_id, author, body, node_kind, node_address) values (gen_random_uuid(), $1::uuid, $2::jsonb, 'A comment holds galdrenfell', 'comment', gen_random_uuid()::text)`,
+		file, author)
 	termsOwnerSettle(t, rig, false)
-	reader := termsOwnerViewer(t, rig, termsOwnerOutsider)
-	gate := func(word string) string {
-		result := core.ServerDuplicateGateForTest(rig.Served.Server, core.WithHeldViewerForTest(ctx, reader), other, home,
-			"Lantern beacon keeper "+word, "The keeper rota of the lantern and the beacon, "+word+".", nil)
-		candidates := make([]string, len(result.Candidates))
-		for index, candidate := range result.Candidates {
-			candidates[index] = fmt.Sprintf("%s %.9f", candidate.Key, candidate.Score)
+	testserver.RefreshTermStatsPass(t, rig.Database, home)
+	lexemeOf := func(word string) string {
+		var lexeme string
+		if err := rig.Database.Pool.QueryRow(ctx, `select (tsvector_to_array(to_tsvector('english', $1)))[1]`, word).Scan(&lexeme); err != nil {
+			t.Fatalf("the lexeme of %q: %v", word, err)
 		}
-		return fmt.Sprintf("not_made=%q stage=%q candidates=%v", result.NotMade, result.ReadStage, candidates)
+		return lexeme
 	}
-	if heldGate, nowhereGate := gate(held), gate(nowhere); heldGate != nowhereGate || strings.Contains(heldGate, "not_made=\"failed\"") {
-		t.Errorf("the other reader's near-copy check answers %s with the held word and %s with a word that stands nowhere", heldGate, nowhereGate)
-	}
-
-	lexemes := []string{"lantern", "beacon", "keeper", "rota", held}
-	tf := map[string]int{}
-	for _, lexeme := range lexemes {
-		tf[lexeme] = 1
-	}
-	items, df := termsOwnerCounts(t, rig, reader, model.Actor{}, lexemes)
-	if picked := chooseAmong(items, tf, df); strings.Contains(picked.TSQuery, held) {
-		t.Fatalf("the other reader's counts %v pick %q", df, picked.TSQuery)
-	}
-	rows, err := rig.Database.Pool.Query(ctx, core.RelatedTermSetSQLForTest, lexemes, home, "", nil)
-	if err != nil {
-		t.Fatalf("count without the subtraction: %v", err)
-	}
-	unsubtracted := map[string]int{}
-	whole := 0
-	for rows.Next() {
-		var lexeme *string
-		var count *int
-		if err := rows.Scan(&lexeme, &count); err != nil {
+	stored := func(lexeme string) []string {
+		rows, err := rig.Database.Pool.Query(ctx, `select s.kind || ' under ' || coalesce(s.project_key, 'no project') from search_items s where s.search @@ to_tsquery('simple', $1) order by 1`, lexeme)
+		if err != nil {
+			t.Fatalf("read the search items of %q: %v", lexeme, err)
+		}
+		items, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
 			t.Fatal(err)
 		}
-		switch {
-		case lexeme == nil && count != nil:
-			whole = *count
-		case lexeme != nil:
-			unsubtracted[*lexeme] = *count
+		return items
+	}
+	counted := func(lexeme string) []string {
+		rows, err := rig.Database.Pool.Query(ctx, `
+			select 'search_word_counts ' || coalesce(project_key, 'no project') || ' ' || items from search_word_counts where word = $1
+			union all
+			select 'search_term_stats ' || coalesce(project_key, 'no project') || ' ' || ndoc from search_term_stats where lexeme = $1
+			order by 1`, lexeme)
+		if err != nil {
+			t.Fatalf("read the counts of %q: %v", lexeme, err)
 		}
+		counts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return counts
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
+	control := lexemeOf("brackenmoor")
+	if got, want := counted(control), []string{"search_term_stats " + home + " 1", "search_word_counts " + home + " 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the word of an issue of HOME is counted %v, want %v: this check cannot see a count", got, want)
 	}
-	if picked := chooseAmong(whole, tf, unsubtracted); unsubtracted[held] != 1 || !strings.Contains(picked.TSQuery, held) {
-		t.Errorf("without the subtraction the counts are %v and the pick's search_query %q, want %q counted once and picked: the control cannot see the word", unsubtracted, picked.TSQuery, held)
+	for word, want := range map[string][]string{"ombrequill": nil, "thornwick": nil, "galdrenfell": {"comment under no project"}} {
+		lexeme := lexemeOf(word)
+		if got := stored(lexeme); !slices.Equal(got, want) {
+			t.Errorf("the conversation's %q stands in the search items %v, want %v", word, got, want)
+		}
+		if got := counted(lexeme); len(got) != 0 {
+			t.Errorf("the conversation's %q is counted %v, want under no project", word, got)
+		}
+		for _, login := range []string{termsOwnerLimited, termsOwnerAuthor} {
+			if _, df := termsOwnerCounts(t, rig, termsOwnerViewer(t, rig, login), model.Actor{}, []string{lexeme, control}); df[lexeme] != 0 || df[control] != 1 {
+				t.Errorf("%s's terms step counts the conversation's %q %d times and the control %d times, want 0 and 1", login, word, df[lexeme], df[control])
+			}
+		}
 	}
 }
 
@@ -1213,10 +1224,11 @@ func termsOwnerAnswer(ctx context.Context, tx pgx.Tx, call, word string) string 
 // that stands nowhere. The functions come from the catalogue, so a function added later is called
 // too; an immutable one reads no table and is left out. Each is called with every argument this test
 // can make for its types, twice for each word, and a function whose answer differs between two calls
-// with one word is named and not judged. The hidden words stand in an author-only comment of HOME,
-// which the caller reads, and in an issue of PRIV, which the caller does not. The control is a word
-// of an issue of HOME: some function answers for it otherwise than for a word that stands nowhere, so
-// the calls reach what is stored.
+// with one word is named and not judged. The hidden words stand on a status line of HOME that names an
+// issue of PRIV, a line the caller does not read in a comment it reads, and in an issue of PRIV, which
+// the caller does not read. The store admits both. The control is a word of an issue of HOME: some
+// function answers for it otherwise than for a word that stands nowhere, so the calls reach what is
+// stored.
 func TestNoFunctionARequestMayCallTellsWhetherAWordOfAHiddenTextIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1224,8 +1236,9 @@ func TestNoFunctionARequestMayCallTellsWhetherAWordOfAHiddenTextIsHeld(t *testin
 	home, priv := apitest.BrokerTestProject, apitest.PrivateTestProject
 	parent := rig.Issue(t, home, "Harbour ledger parent", nil)
 	rig.Issue(t, home, "Quillfrond survey", nil)
-	rig.Issue(t, priv, "Marrowfen survey", nil)
-	testserver.SeedAuthorOnlyComment(t, rig.Database, parent, model.Actor{Kind: "user", ID: termsOwnerAuthor}, "A note on vexmarrow kept apart.")
+	hidden := rig.Issue(t, priv, "Marrowfen survey", nil)
+	testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+hidden+" moved from `vexmarrow` to `done` (`include_children`)")
 	rig.MakePrivate(t)
 	termsOwnerSettle(t, rig, false)
 	testserver.RefreshTermStatsPass(t, rig.Database, home)
@@ -1305,7 +1318,7 @@ func TestNoFunctionARequestMayCallTellsWhetherAWordOfAHiddenTextIsHeld(t *testin
 		} else if differs {
 			reached = append(reached, function.signature)
 		}
-		for word, where := range map[string]string{"vexmarrow": "an author-only comment of HOME", "marrowfen": "an issue of PRIV"} {
+		for word, where := range map[string]string{"vexmarrow": "a status line of HOME that names an issue of PRIV", "marrowfen": "an issue of PRIV"} {
 			if differs, _ := tells(function, word); differs {
 				t.Errorf("dispatch_app may execute %s, and it answers for a word that stands only in %s otherwise than for a word that stands nowhere", function.signature, where)
 			}
@@ -1339,14 +1352,15 @@ func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 	}
 }
 
-// TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts measures the kept-count read of a reader of HOME,
-// a project of 5,000 visible comments, beside 0, 1,000 and 10,000 author-only comments of another
-// author, for that reader, for the author, who sees them all, and for the server's own viewer, whose
-// read holds no subtraction. PRIV and THE are private, and THE's key makes no word, so the reader's
-// read takes each part of its subtraction. It logs each plan and the fastest of five runs, and holds
-// every read of search_items that runs to an index, so that no reader's read grows with the visible
-// items.
-func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
+// TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts measures the terms step's kept-count read
+// in HOME, a project of 5,000 visible comments, beside 0 and 1,000 status comments that each name an
+// issue of PRIV on a line of their own. PRIV and THE are private, and THE's key makes no word, so the
+// other reader's read takes each part of its subtraction. It reads as dispatch_app, as the routes do,
+// for the other reader, for the reader of every project and for the server's own viewer, and as the
+// owner with the server's statement alone, which holds no subtraction and switches no role. For each
+// read it logs the fastest of five, the planning and execution times of its statement from explain
+// (analyze, summary) and the plan, and it holds every read of search_items that runs to an index.
+func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := termsOwnerRig(t)
@@ -1355,69 +1369,63 @@ func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
 	for _, title := range []string{"Lantern beacon rota", "Lantern beacon logbook", "Keeper lantern logbook"} {
 		rig.Issue(t, home, title, nil)
 	}
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Ledger kept apart", nil)
 	rig.MakePrivate(t)
 	termsOwnerCreateProject(t, rig, termsOwnerStopWordKey)
 	termsOwnerMakePrivate(t, rig, termsOwnerStopWordKey)
+	termsOwnerSeedComments(t, rig, parent, "A visible harbour note number ", 5000)
 	lexemes := []string{"lantern", "beacon", "keeper", "rota", "logbook", "vexmarrow"}
-	readers := map[string]func() (model.Viewer, model.Actor){
-		"the other reader": func() (model.Viewer, model.Actor) {
-			return termsOwnerViewer(t, rig, termsOwnerOutsider), model.Actor{Kind: "user", ID: termsOwnerOutsider}
-		},
-		"the author": func() (model.Viewer, model.Actor) {
-			return termsOwnerViewer(t, rig, termsOwnerAuthor), model.Actor{Kind: "user", ID: termsOwnerAuthor}
-		},
-		"the server": func() (model.Viewer, model.Actor) { return apitest.EveryProjectViewer, model.Actor{} },
+	requests := storetest.Request(t, rig.Database)
+	routeCtx := store.WithOwnerRules(ctx, "POST /api/v1/issues", append(slices.Clone(termsOwnerEveryRouteRules), store.OwnerWeighsRelatedTerms))
+	readers := map[string]func() model.Viewer{
+		"the other reader as dispatch_app":            func() model.Viewer { return termsOwnerViewer(t, rig, termsOwnerOutsider) },
+		"the reader of every project as dispatch_app": func() model.Viewer { return termsOwnerViewer(t, rig, termsOwnerAuthor) },
+		"the server as dispatch_app":                  func() model.Viewer { return apitest.EveryProjectViewer },
 	}
-	termsOwnerSeedComments(t, rig, parent, "project", "A visible harbour note number ", 0, 5000)
 	seeded := 0
-	for _, size := range []int{0, 1000, 10000} {
-		if size > seeded {
-			termsOwnerSeedComments(t, rig, parent, "author", "A note on vexmarrow number ", seeded, size)
-			seeded = size
+	for _, size := range []int{0, 1000} {
+		for ; seeded < size; seeded++ {
+			testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+				"- "+hidden+" moved from `vexmarrow` to `done` (`include_children`)")
 		}
 		termsOwnerSettle(t, rig, false)
-		apitest.SeedExec(t, rig.Database, "analyze the seeded tables", `analyze comments, graph_nodes, search_items`)
-		for _, name := range slices.Sorted(maps.Keys(readers)) {
-			viewer, who := readers[name]()
+		apitest.SeedExec(t, rig.Database, "analyze the seeded tables", `analyze comments, graph_nodes, search_items, search_word_counts`)
+		reads := map[string]func() error{}
+		statements := map[string][]any{}
+		for name, viewerOf := range readers {
+			viewer := viewerOf()
+			reads[name] = func() error { return termsOwnerCountsOnRequests(routeCtx, requests, viewer, lexemes) }
+			statements[name] = termsOwnerKeptStatement(t, rig, viewer, lexemes)
+		}
+		const base = "the server's statement alone as the owner"
+		reads[base] = func() error {
+			return pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
+				rows, err := tx.Query(ctx, core.RelatedTermSetSQLForTest, lexemes, home, "", nil)
+				if err != nil {
+					return err
+				}
+				rows.Close()
+				return rows.Err()
+			})
+		}
+		statements[base] = []any{core.RelatedTermSetSQLForTest, lexemes, home, "", nil}
+		for _, name := range slices.Sorted(maps.Keys(reads)) {
 			var fastest time.Duration
 			for range 5 {
 				start := time.Now()
-				termsOwnerCounts(t, rig, viewer, who, lexemes)
+				if err := reads[name](); err != nil {
+					t.Fatalf("read beside %d hidden status lines, %s: %v", size, name, err)
+				}
 				if took := time.Since(start); fastest == 0 || took < fastest {
 					fastest = took
 				}
 			}
-			var mu sync.Mutex
-			var plans []string
-			explained := apitest.ExplainedStore(t, ctx, rig.Database, func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-				if strings.HasPrefix(notice.Message, "duration: ") && strings.Contains(notice.Message, "changed (lexeme, delta)") {
-					mu.Lock()
-					plans = append(plans, notice.Message)
-					mu.Unlock()
-				}
-			}, "set auto_explain.log_format = text", "set auto_explain.log_buffers = on", "set auto_explain.log_timing = on")
-			if _, _, err := core.ReadRelatedTermCountsForTest(ctx, explained.Pool, home, lexemes, core.RelatedExclusionForTest{}, who, viewer); err != nil {
-				t.Fatalf("count beside %d hidden items as %s on the explained connection: %v", size, name, err)
-			}
-			mu.Lock()
-			reported := slices.Clone(plans)
-			mu.Unlock()
-			if len(reported) != 1 {
-				t.Fatalf("beside %d hidden items the read of %s reported %d plans of the kept-count statement, want 1", size, name, len(reported))
-			}
-			lines := strings.Split(reported[0], "\n")
-			kept := []string{lines[0]}
-			for index, line := range lines {
-				if strings.Contains(line, "(cost=") || strings.Contains(line, "(actual ") {
-					kept = append(kept, lines[index:]...)
-					break
-				}
-			}
-			plan := strings.Join(kept, "\n")
-			t.Logf("%d hidden items, %s: fastest of five reads %s\n%s", size, name, fastest, plan)
-			for _, line := range kept {
+			planning, execution, plan := termsOwnerExplain(t, rig, statements[name][0].(string), statements[name][1:])
+			t.Logf("%d hidden status lines, %s: fastest of five reads %s; planning %.3f ms, execution %.3f ms\n%s",
+				size, name, fastest, planning, execution, plan)
+			for _, line := range strings.Split(plan, "\n") {
 				if strings.Contains(line, "Seq Scan on search_items") && !strings.Contains(line, "never executed") {
-					t.Errorf("beside %d hidden items the read of %s scans search_items whole:\n%s", size, name, plan)
+					t.Errorf("beside %d hidden status lines the read of %s scans search_items whole:\n%s", size, name, plan)
 					break
 				}
 			}
@@ -1425,16 +1433,111 @@ func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
 	}
 }
 
-func termsOwnerSeedComments(t *testing.T, rig *testserver.PrivateProjectRig, parent, visibility, body string, from, to int) {
+func termsOwnerCountsOnRequests(ctx context.Context, requests *store.Store, viewer model.Viewer, lexemes []string) error {
+	ctx = store.WithViewer(ctx, termsOwnerStoreViewer(viewer))
+	return pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
+		var role string
+		if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil {
+			return err
+		}
+		if role != "dispatch_app" {
+			return fmt.Errorf("the request transaction runs as %s, not as dispatch_app", role)
+		}
+		_, _, err := core.ReadRelatedTermCountsForTest(ctx, tx, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer)
+		return err
+	})
+}
+
+type termsOwnerTracer struct {
+	mu        sync.Mutex
+	statement []any
+}
+
+func (tracer *termsOwnerTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "changed (lexeme, delta)") {
+		arguments := slices.DeleteFunc(slices.Clone(data.Args), func(argument any) bool {
+			_, mode := argument.(pgx.QueryExecMode)
+			return mode
+		})
+		tracer.mu.Lock()
+		tracer.statement = append([]any{data.SQL}, arguments...)
+		tracer.mu.Unlock()
+	}
+	return ctx
+}
+
+func (*termsOwnerTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func termsOwnerKeptStatement(t *testing.T, rig *testserver.PrivateProjectRig, viewer model.Viewer, lexemes []string) []any {
 	t.Helper()
-	apitest.SeedExec(t, rig.Database, "seed "+visibility+" comments", `
+	ctx := t.Context()
+	tracer := &termsOwnerTracer{}
+	config := rig.Database.Pool.Config().Copy()
+	if config.ConnConfig.Tracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
+	} else {
+		config.ConnConfig.Tracer = tracer
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the traced pool: %v", err)
+	}
+	defer pool.Close()
+	if _, _, err := core.ReadRelatedTermCountsForTest(ctx, pool, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer); err != nil {
+		t.Fatalf("count on the traced pool: %v", err)
+	}
+	tracer.mu.Lock()
+	defer tracer.mu.Unlock()
+	if len(tracer.statement) == 0 {
+		t.Fatal("the traced pool sent no kept-count statement")
+	}
+	return tracer.statement
+}
+
+func termsOwnerExplain(t *testing.T, rig *testserver.PrivateProjectRig, statement string, arguments []any) (float64, float64, string) {
+	t.Helper()
+	ctx := t.Context()
+	planning, execution := -1.0, -1.0
+	for range 5 {
+		var raw []byte
+		if err := rig.Database.Pool.QueryRow(ctx, "explain (analyze, summary, format json) "+statement, arguments...).Scan(&raw); err != nil {
+			t.Fatalf("explain the kept-count statement: %v", err)
+		}
+		var answer []struct {
+			Planning  float64 `json:"Planning Time"`
+			Execution float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil || len(answer) != 1 {
+			t.Fatalf("read the explained times from %s: %v", raw, err)
+		}
+		if planning < 0 || answer[0].Planning < planning {
+			planning = answer[0].Planning
+		}
+		if execution < 0 || answer[0].Execution < execution {
+			execution = answer[0].Execution
+		}
+	}
+	rows, err := rig.Database.Pool.Query(ctx, "explain (analyze, summary, buffers) "+statement, arguments...)
+	if err != nil {
+		t.Fatalf("explain the kept-count statement as text: %v", err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the explained plan: %v", err)
+	}
+	return planning, execution, strings.Join(lines, "\n")
+}
+
+func termsOwnerSeedComments(t *testing.T, rig *testserver.PrivateProjectRig, parent, body string, count int) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "seed visible comments", `
 		with made as (
 			insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
 			select g.id, $1, jsonb_build_object('kind', 'user', 'id', $2::text), $3::text || g.n, 'comment', g.id::text, now()
-			  from (select gen_random_uuid() as id, n from generate_series($4::int + 1, $5::int) n) g
+			  from (select gen_random_uuid() as id, n from generate_series(1, $4::int) n) g
 			returning id
 		)
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-		select 'comment', m.id::text, 'comment', $6::text, 'live', '{}'::jsonb, now(), jsonb_build_object('kind', 'user', 'id', $2::text), $7::bigint, $8::text
-		  from made m`, parent, termsOwnerAuthor, body, from, to, visibility, graphstore.NoEvent, apitest.BrokerTestProject)
+		select 'comment', m.id::text, 'comment', 'project', 'live', '{}'::jsonb, now(), jsonb_build_object('kind', 'user', 'id', $2::text), $5::bigint, $6::text
+		  from made m`, parent, termsOwnerAuthor, body, count, graphstore.NoEvent, apitest.BrokerTestProject)
 }

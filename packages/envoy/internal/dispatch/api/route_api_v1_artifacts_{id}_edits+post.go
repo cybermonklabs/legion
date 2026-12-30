@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
@@ -31,7 +30,6 @@ var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		core.RouteDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
 		"These Markdown size refusals return 413 CAP_EXCEEDED, put the reason in error and write nothing. " +
 		editDecodeCapDescription + " Other decode-cap refusals return 413 CAP_EXCEEDED and write nothing.",
-	OwnerRules:    []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Handler:       (*core.Server).EditArtifact,
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    core.ScopeProjectForAPI,
