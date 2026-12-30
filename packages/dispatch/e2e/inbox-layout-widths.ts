@@ -141,7 +141,9 @@ export async function seedQuestions(
   for (const [index, [title]] of QUESTIONS.slice(0, count).entries()) {
     const issue = await createIssue({ project: "CORE", title });
     if (index === 0) firstIssue = issue.key;
-    asks.push((await seedAskWithQuestion(issue.key, { question: question(index) }, asSession())).id);
+    asks.push(
+      (await seedAskWithQuestion(issue.key, { question: question(index) }, asSession())).id
+    );
   }
   return { asks, firstIssue };
 }
