@@ -1,0 +1,15 @@
+# service-end-enrollment-at-the-databases-level: an enrollment runs at the level that the database gives it, so it does not see the end that it waited for.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/an_enrollment_of_the_runtime_by_another_pods_launcher
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_session_of_a_machines_launcher
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -536,7 +536,7 @@
+ }
+ 
+ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollment) (result Enrollment, retry bool, err error) {
+-	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	tx, err := s.Store.Pool.Begin(ctx)
+ 	if err != nil {
+ 		return Enrollment{}, false, err
+ 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 var (
@@ -72,6 +73,10 @@ type ExchangeSession struct {
 	SubjectSignature string `json:"-"`
 
 	SubjectExpiresAt time.Time `json:"-"`
+
+	// Origin is the authority that the token comes from. The store keeps it beside the session's
+	// JSON, and a read answers what the row says of it.
+	Origin Origin `json:"-"`
 
 	// Decided holds the typed claims the exchange builds across its decision and issuance steps,
 	// avoiding repeated decoding of Extra between steps. It is written to Extra once before
@@ -195,6 +200,7 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		AccessDeadline:      s.AccessDeadline,
 		SubjectSignature:    s.SubjectSignature,
 		SubjectExpiresAt:    s.SubjectExpiresAt,
+		Origin:              s.Origin,
 		Decided:             s.Decided,
 		actorErr:            s.actorErr,
 	}
@@ -260,7 +266,7 @@ type PodEvidence struct {
 	Account, Issuer string
 }
 
-func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+func (s *Store) RegisterPodSession(ctx context.Context, registrar string, from serviceends.Origin, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
@@ -273,8 +279,11 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	txCtx := WithTx(ctx, tx)
-	err = s.bindPodSessionName(txCtx, registrar, session)
 	var stored PodSessionRegistration
+	err = serviceends.Admit(ctx, tx, from, serviceends.Origin{Pod: podUID})
+	if err == nil {
+		err = s.bindPodSessionName(txCtx, registrar, session)
+	}
 	if err == nil {
 		stored, err = s.writePodSession(txCtx, registrar, podUID, session, jkt, generation)
 	}
