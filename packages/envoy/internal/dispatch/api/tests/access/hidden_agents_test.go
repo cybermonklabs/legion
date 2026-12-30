@@ -46,6 +46,8 @@ type agentAuthorRig struct {
 	issue     string
 }
 
+const limitedMember, otherLimitedMember = "carol@example.com", "dan@example.com"
+
 func newAgentAuthorRig(t *testing.T) *agentAuthorRig {
 	t.Helper()
 	return newAgentAuthorRigOn(t, testserver.TestServerOptions{})
@@ -56,7 +58,7 @@ func newAgentAuthorRigOn(t *testing.T, serving testserver.TestServerOptions) *ag
 	questions := &agentQuestions{}
 	serving.Tracer = questions
 	rig := &agentAuthorRig{PrivateProjectRig: testserver.NewPrivateProjectRig(t, serving), questions: questions}
-	for login, kind := range map[string]string{"bob": "full", "carol": "restricted", "dan": "restricted"} {
+	for login, kind := range map[string]string{"bob": "full", limitedMember: "restricted", otherLimitedMember: "restricted"} {
 		project := apitest.BrokerTestProject
 		if kind == "full" {
 			project = ""
@@ -114,12 +116,12 @@ func TestAnAgentIsHiddenByItsStoredProjectOrTheOneOnTheActor(t *testing.T) {
 		{"by an agent of no project", rig.comment(t, agentOfNoProject, owner), agentOfNoProject, fullMembers},
 		{"by an agent without a stored row", rig.comment(t, agentWithoutARow, owner), agentWithoutARow, fullMembers},
 		{"by an agent whose credential names a project that nobody made", rig.commentBy(t, `{"kind":"session","id":"`+agentOfNoSuchName+`","owner":"`+owner+`","project":"NOPE"}`), agentOfNoSuchName, fullMembers},
-		{"by an agent of a limited member", rig.comment(t, agentOfLimited, "carol"), agentOfLimited, []string{inside, full, limited, agentOfTheLimited, itself, namesIt}},
+		{"by an agent of a limited member", rig.comment(t, agentOfLimited, limitedMember), agentOfLimited, []string{inside, full, limited, agentOfTheLimited, itself, namesIt}},
 		{"by the daemon of the hidden project", rig.commentBy(t, `{"kind":"session","id":"`+core.LegionDaemonSessionPrefix+apitest.PrivateTestProject+`"}`),
 			core.LegionDaemonSessionPrefix + apitest.PrivateTestProject, []string{inside}},
 		{"by a person through the hidden agent", rig.commentBy(t, `{"kind":"user","id":"`+owner+`","origin":{"session_title":"The hidden agent","cwd":"/hidden"},
 			"act":{"session":"`+agentOfHidden+`","session_proven":true,"token_name":"architect"}}`), agentOfHidden, []string{inside, itself}},
-		{"by a limited member through an agent of no known project", rig.commentBy(t, `{"kind":"user","id":"carol","act":{"session":"`+agentOfNoProject+`","token_name":"architect"}}`),
+		{"by a limited member through an agent of no known project", rig.commentBy(t, `{"kind":"user","id":"`+limitedMember+`","act":{"session":"`+agentOfNoProject+`","token_name":"architect"}}`),
 			agentOfNoProject, []string{inside, full, limited, agentOfTheLimited, itself, namesIt}},
 	}
 	apitest.SeedExec(t, rig.Database, "take the row of an agent", `delete from agent_sessions where id = $1`, agentWithoutARow)
@@ -136,8 +138,8 @@ func TestAnAgentIsHiddenByItsStoredProjectOrTheOneOnTheActor(t *testing.T) {
 		}
 	}
 	readers := map[string]func(path string) *httptest.ResponseRecorder{
-		inside: asLogin(owner), full: asLogin("bob"), limited: asLogin("carol"), otherLimited: asLogin("dan"),
-		agentOfTheLimited: asToken(rig.token(agentOfLimited, "carol"), ""),
+		inside: asLogin(owner), full: asLogin("bob"), limited: asLogin(limitedMember), otherLimited: asLogin(otherLimitedMember),
+		agentOfTheLimited: asToken(rig.token(agentOfLimited, limitedMember), ""),
 		itself:            asToken(rig.token(agentOfHidden, "bob"), ""),
 		namesIt: func(path string) *httptest.ResponseRecorder {
 			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, path+"?session="+agentOfHidden, nil, personal)
