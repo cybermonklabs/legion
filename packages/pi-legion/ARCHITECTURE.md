@@ -36,6 +36,12 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
 
+- A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
+  Only its root's authenticated roster can supply an arm.
+  After the bound the child keeps its ordinary prompt, but a late positive answer records unverified ancestry without an issue or arm, once, at its first provider request or immediately if that request has gone out.
+  No answer or a no-trial answer records nothing.
+  The listener does not keep the worker alive, and shutdown, a session change or replacement of a run that sent no request closes it.
+
 - A claimed role in the memory arm looks up Oh My Pi's enabled `reflect` tool before the first task reaches the model.
   The daemon carries the arm in the launch attributes, and the tool uses the session's configured memory bank.
   Oh My Pi records the attempt's outcome with the task.
@@ -61,6 +67,8 @@ The daemon's profile and the operator's controller machine install both plugins,
 
 The scenario parsers build against each selected checkout's Go metadata, not the module layout of the checkout that supplies their templates.
 The shared Go import materializer under `scripts/e2e/lib` changes only parsed import literals in scratch copies, so old served builds keep their dependency pins and API-specific glue while canonical templates stay unchanged.
+Ask-route overlays are selected from the checkout's declarations in the legacy API, shared core or extracted asks packages.
+Each form owns its anchor adapter; a partial or mixed declaration set is refused rather than built against another form.
 
 ## Where to start
 

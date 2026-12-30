@@ -24,7 +24,7 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	sharedSeed, sharedKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
 	shared, host := natsgrant.SessionPattern(), natsgrant.Host("example-host-a")
-	url := testnats.StartWithCallout(t, keys,
+	url := startPatientCallout(t, keys,
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 	)

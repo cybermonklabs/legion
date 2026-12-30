@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -27,18 +28,18 @@ type dashboardBuilds struct {
 func (s *server) getDashboardBuilds(w http.ResponseWriter, r *http.Request) {
 	entries, err := s.liveDashboardEntries(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, dashboardBuilds{Serving: s.deps.DashboardEntry, Live: entries})
+	core.WriteJSON(w, http.StatusOK, dashboardBuilds{Serving: s.Deps.DashboardEntry, Live: entries})
 }
 
 func (s *server) liveDashboardEntries(ctx context.Context) ([]string, error) {
-	builds, err := processes.LiveDashboardBuilds(ctx, s.deps.Store.Pool)
+	builds, err := processes.LiveDashboardBuilds(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select entry from dashboard_builds
 		where build = any($1::text[]) and entry <> ''
 		group by entry
@@ -53,11 +54,11 @@ func (s *server) retiredBuild(ctx context.Context, build string) (live string, r
 	if len(build) > pageBuildMaxBytes || !dashboardEntryChunk.MatchString(build) {
 		return "", false, nil
 	}
-	builds, err := processes.LiveDashboardBuilds(ctx, s.deps.Store.Pool)
+	builds, err := processes.LiveDashboardBuilds(ctx, s.Deps.Store.Pool)
 	if err != nil || len(builds) != 1 {
 		return "", false, err
 	}
-	err = s.deps.Store.Pool.QueryRow(ctx, `
+	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		select b.entry,
 			b.entry <> '' and b.entry <> $2
 			and b.first_started_at < now() - make_interval(secs => $3)

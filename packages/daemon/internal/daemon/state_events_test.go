@@ -440,6 +440,7 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	}
 
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	r.showClaimsAsOf(t, time.Now())
 	var served struct {
 		Daemon struct {
 			StateSeq *int64 `json:"stateSeq"`
@@ -653,6 +654,7 @@ func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	r.admission = admit.New(r.records, engine, 1, "LEGION", log)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	r.showClaimsAsOf(t, time.Now())
 	return r
 }
 

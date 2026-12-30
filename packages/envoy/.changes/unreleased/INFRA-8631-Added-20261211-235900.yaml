@@ -58,9 +58,10 @@ body: |-
   as neither a receipt nor a refusal. A transfer record (`EncodeTransfer`, `DecodeTransfer`) is
   JSON in the context records' rules, `v` first: a session's last move between the two paths, `open`,
   `closed` or `unknown`. It names the sign-in's change of path with its place and link and, once the
-  old consumer may be deleted, where the native path starts, where that place was read
-  (`StartSource`), the `FloorUnknownReason` where no read gives it, and the followed subjects, of at
-  most `ListedTopicsMaxBytes`, 64,000 bytes as `ListedTopicsSize` counts them. A state that a build
+  old consumer may be deleted, the last number of the log that the old path settled, after which the
+  native path starts, where that number was read (`StartSource`), the `FloorUnknownReason` where no
+  read gives it, and the followed subjects, of at most `ListedTopicsMaxBytes`, 64,000 bytes as
+  `ListedTopicsSize` counts them. A state that a build
   does not know reads as `unknown`. `FollowRefusal` says whether the native path takes a topic, and
   why not. The encoded maxima `PresenceMaxBytes`, `PositionMaxBytes` and `TransferMaxBytes` (98,304)
   and the `envoy_presence` sizing formula

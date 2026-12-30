@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Verify that a reasoned Dispatch issue close and its supplemental snapshot produce one daemon status move, including when an event page contains only the supplement.
+time: 2026-12-26T05:40:00Z
+custom:
+  Issue: INFRA-7352

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The Dispatch OpenAPI document no longer lists `403 DEPLOYS_ONLY_TOKEN` for caller-introspection
+  operations such as `GET /api/v2/openapi`, because Dispatch now admits deploys-only tokens there.
+  `POST /api/v2/deploys` still lists that code: it refuses a deploy token that is not granted the
+  repository and program it tries to record. Those operations now list `403 READ_ONLY_TOKEN`, which
+  they answer to Legion's staging publisher token when it is not read-only.
+time: 2026-12-26T07:10:00Z
+custom:
+    Issue: INFRA-7640

@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
+import { LISTENER_CALL_TIMEOUT_MS, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
 import type {
@@ -128,6 +128,7 @@ test("reasserts a role claimed after channel startup on the next heartbeat", asy
       clientInstanceID: INSTANCE,
       pluginName: "@sjawhar/claude-envoy",
       pluginVersion: "source",
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     })
 
     await session.rememberRole("reviewer")
@@ -171,6 +172,7 @@ test("the record a remembered role writes names this process, so another one tel
     clientInstanceID: INSTANCE,
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
 
   try {

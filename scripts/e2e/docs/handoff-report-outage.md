@@ -1,6 +1,6 @@
 # handoff-report-outage.sh
 
-Run the real Oh My Pi `legion handoff_complete` tool with the Legion daemon, Dispatch, PostgreSQL and NATS on the [single-node live rig](../../../packages/daemon/internal/daemon/RIG.md).
+Run the real Oh My Pi `legion handoff_complete` tool with the Legion daemon, Dispatch, PostgreSQL and NATS on the single-node live rig.
 The default run uses a scripted model; `--gateway` uses a real model in Oh My Pi.
 GitHub is a stand-in in both runs.
 

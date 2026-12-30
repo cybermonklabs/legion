@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 import { BarAction } from "./BarAction";
 
-const ICON = <svg aria-hidden="true" />;
+const ICON = "funnel";
 
 test("an action is a button named by its label, and a press calls the page's handler", async () => {
   const user = userEvent.setup();
