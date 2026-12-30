@@ -247,10 +247,11 @@ test("tree-quote-link: a quote of a link to a requirement is stored with the wor
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const replyTo = async (post: string) =>
     (await readNodes(key)).find((node) => node.parent?.id === post)?.text;
-  for (const [post, words] of [
+  const quoted = [
     [worded, "the lease rule"],
     [bare, "Each reader reads its own lease."],
-  ] as const) {
+  ] as const;
+  for (const [post, words] of quoted) {
     const postRow = rowOf(page, `comment/${post}`);
     await expect(postRow.locator(`[data-dispatch-ref="${rule.address}"]`)).toHaveText(words);
     await selectWords(postRow, words);
@@ -266,10 +267,11 @@ test("tree-quote-link: a quote of a link to a requirement is stored with the wor
   }
 
   await page.goto(`/issues/${key}/conversation?conversation=today`);
-  await expect(page.locator("blockquote", { hasText: "the lease rule" })).toBeVisible();
-  await expect(
-    page.locator("blockquote", { hasText: "Each reader reads its own lease." })
-  ).toBeVisible();
+  for (const [post, words] of quoted) {
+    const turn = page.locator(`[data-turn="comment:${post}"]`);
+    await turn.getByRole("button", { name: "Expand thread" }).click();
+    await expect(turn.locator("blockquote")).toHaveText(words);
+  }
 });
 
 // SLOW(>=2s): one page load; two moves through the server and a read that holds where they landed.
