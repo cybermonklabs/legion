@@ -16,10 +16,10 @@ import (
 // that the schema does not hold. The copy pauses by these names, and a pause by a name that a
 // migration dropped or renamed pauses nothing and reports nothing: the trigger that took its place
 // would write over the replicas' rows. A trigger that is there but disabled is no failure, since a
-// resumed copy finds its own pauses. Three names may be absent, each on the schema of an older
+// resumed copy finds its own pauses. Four names may be absent, each on the schema of an older
 // server: what keeps a table (KeptBy) that the schema lacks, the trigger of a table that has no order
-// boundary (copyBoundaryTriggers), and the triggers of a step order that it does not keep
-// (copyStepOrderTriggers).
+// boundary (copyBoundaryTriggers), and the triggers of a step order (copyStepOrderTriggers) and of a
+// readiness (copyReadinessTriggers) that it does not keep.
 func copyTriggerNameFailures(ctx context.Context, pool *store.Pool) ([]string, error) {
 	meta, err := loadCopyTableMeta(ctx, pool)
 	if err != nil {
@@ -44,6 +44,9 @@ func copyTriggerNameFailures(ctx context.Context, pool *store.Pool) ([]string, e
 		if name, ok := copyBoundaryTriggers[table]; ok {
 			lists["copyBoundaryTriggers"] = append(lists["copyBoundaryTriggers"], name)
 		}
+	}
+	if meta["workflow_task_github_readiness_owed"] != nil {
+		lists["copyReadinessTriggers"] = copyReadinessTriggers
 	}
 	if meta["workflow_step_order"] != nil {
 		lists["copyStepOrderTriggers"] = copyStepOrderTriggers
