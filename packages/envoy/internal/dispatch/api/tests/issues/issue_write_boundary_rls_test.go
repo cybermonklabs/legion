@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -232,7 +233,7 @@ func TestHiddenNeedsRemovalsMatchMissingTargets(t *testing.T) {
 					apitest.RequireTaken(t, "ignore an unseen or missing removal", response, http.StatusOK)
 					answer := apitest.DecodeBody[blockerChangeAnswer](t, response)
 					requireBlockerChange(t, target, answer, wantLinks, nil, wantRemoved)
-					normalized := testserver.CompatibilityAnswer(t, api.ApiRouteForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/{key}"}, response)
+					normalized := testserver.CompatibilityAnswer(t, core.ApiRouteForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/{key}"}, response)
 					if target == "PRIV-10" {
 						twinBody = normalized
 					} else if normalized != twinBody {
@@ -381,7 +382,7 @@ func TestAFullBlockerListKeepsAHiddenBlockerWithoutASign(t *testing.T) {
 					if strings.Contains(response.Body.String(), "PRIV-10") {
 						t.Fatalf("%s %s names the hidden blocker: %s", method, pattern, response.Body)
 					}
-					transcript = append(transcript, testserver.CompatibilityAnswer(t, api.ApiRouteForTest{Method: method, Pattern: "/api/" + version + pattern}, response))
+					transcript = append(transcript, testserver.CompatibilityAnswer(t, core.ApiRouteForTest{Method: method, Pattern: "/api/" + version + pattern}, response))
 				}
 				for _, step := range steps {
 					before := issueBoundaryRevisionOf(t, database, "PUB-1")
@@ -531,7 +532,7 @@ func TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer(t *testing.T) {
 				t.Fatal(err)
 			}
 			repo := "o/" + strings.Repeat("r", 36)
-			own := api.RepoLabelPrefixForTest + repo
+			own := core.RepoLabelPrefixForTest + repo
 			apitest.SeedExec(t, rig.Database, "retain the import's own long repository label", `update issues set labels = $2 where key = $1`, key, []string{own, "before"})
 			apitest.SeedExec(t, rig.Database, "retain the matching imported issue link", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, key, "https://github.com/"+repo+"/issues/1")
 			rig.MakePrivate(t)
@@ -625,8 +626,8 @@ func TestListedAskCreateChecksItsAdmittedProject(t *testing.T) {
 					Suggestions displaymodel.Suggestions `json:"suggestions"`
 				} `json:"advice"`
 			}](t, response).Advice.Suggestions
-			if got.Outcome != api.RelatedNoneForTest {
-				t.Fatalf("the admitted ask's related check = %+v, want %s", got, api.RelatedNoneForTest)
+			if got.Outcome != core.RelatedNoneForTest {
+				t.Fatalf("the admitted ask's related check = %+v, want %s", got, core.RelatedNoneForTest)
 			}
 			apitest.RequireTaken(t, "ask admission does not widen ordinary reads", rig.Send(t, token, http.MethodGet, "/api/v1/issues/"+key, nil), http.StatusNotFound)
 		})

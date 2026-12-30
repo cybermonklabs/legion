@@ -11,17 +11,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func ClaimTokenOf(issueKey, role string) string {
-	return "legion-" + strings.ToLower(api.LegionProjectOfForTest(issueKey)) + "-" + strings.ToLower(issueKey) + "-" + role
+	return "legion-" + strings.ToLower(core.LegionProjectOfForTest(issueKey)) + "-" + strings.ToLower(issueKey) + "-" + role
 }
 
 func PublishRoleHolders(t *testing.T, handler http.Handler, issueKey string, holders []api.IssueRoleHolderForTest) api.IssueRoleHoldersForTest {
 	t.Helper()
-	response := apitest.PutRoleHoldersAs(t, handler, issueKey, map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(api.LegionProjectOfForTest(issueKey))})
+	response := apitest.PutRoleHoldersAs(t, handler, issueKey, map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issueKey))})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", holders, issueKey, response.Code, response.Body.String())
 	}
@@ -39,12 +40,12 @@ func ReadRoleHolders(t *testing.T, handler http.Handler, issueKey string) api.Is
 
 func RequireHeldRole(t *testing.T, database *store.Store, issueKey, session, want string) {
 	t.Helper()
-	got, err := api.ReadIssueActorRoleForTest(context.Background(), database.Pool, issueKey, model.Actor{Kind: "session", ID: session, Proven: true})
+	got, err := core.ReadIssueActorRoleForTest(context.Background(), database.Pool, issueKey, model.Actor{Kind: "session", ID: session, Proven: true})
 	if err != nil {
 		t.Fatalf("read the role %s holds on %s: %v", session, issueKey, err)
 	}
-	if api.IssueActorRoleRoleForTest(&got) != want {
-		t.Fatalf("session %q holds %q on %s, want %q", session, api.IssueActorRoleRoleForTest(&got), issueKey, want)
+	if core.IssueActorRoleRoleForTest(&got) != want {
+		t.Fatalf("session %q holds %q on %s, want %q", session, core.IssueActorRoleRoleForTest(&got), issueKey, want)
 	}
 }
 

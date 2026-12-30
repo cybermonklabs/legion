@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func init() { addTourSteps("run-reports", runReportTourSteps) }
@@ -39,7 +40,7 @@ func runReportTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "run", Value: uuid.NewString(), Code: apicode.RunReportMissing}},
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
-				project := api.LegionProjectOfForTest(issue.Key)
+				project := core.LegionProjectOfForTest(issue.Key)
 				runID := uuid.NewString()
 				tour.WriteStep(t, issue, runID, apitest.ImplementerStart(apitest.DaemonSessionOf(project)))
 				daemon := OutageByItsDaemon(t, tour, project, nil).As

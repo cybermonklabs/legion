@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -296,7 +297,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 	const uploadPattern = "/api/v1/issues/{key}/artifacts"
-	repeated := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+open.Key+"/artifacts", apitest.EndlessBody(api.KeyedBodyMaxForTest))
+	repeated := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+open.Key+"/artifacts", apitest.EndlessBody(core.KeyedBodyMaxForTest))
 	repeated.Header.Set("Content-Type", "multipart/form-data; boundary=x")
 	repeated.SetPathValue("key", open.Key)
 	apitest.HoldKeyInFlight(t, database, "alice", "held", repeated.URL.Path, testserver.RequestDigestOf(t, repeated, uploadPattern))
@@ -326,23 +327,23 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	}{
 		{
 			name: "a repeat while its first upload runs, past the upload limit", target: toOpen, header: keyed("held", multipartBody),
-			size: api.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: api.KeyedBodyMaxForTest + 1,
+			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: core.KeyedBodyMaxForTest + 1,
 		},
 		{
 			name: "a repeat while its first upload runs, inside the upload limit", target: toOpen, header: keyed("held", multipartBody),
-			size: api.KeyedBodyMaxForTest, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight, wantRead: api.KeyedBodyMaxForTest,
+			size: core.KeyedBodyMaxForTest, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight, wantRead: core.KeyedBodyMaxForTest,
 		},
 		{
 			name: "an upload to a closed issue past the upload limit", target: toClosed, header: multipartBody,
-			size: api.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: api.KeyedBodyMaxForTest + 1,
+			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: core.KeyedBodyMaxForTest + 1,
 		},
 		{
 			name: "an upload to a closed issue inside the upload limit", target: toClosed, header: multipartBody,
-			size: api.KeyedBodyMaxForTest, status: http.StatusConflict, code: "ISSUE_CLOSED", wantRead: api.KeyedBodyMaxForTest,
+			size: core.KeyedBodyMaxForTest, status: http.StatusConflict, code: "ISSUE_CLOSED", wantRead: core.KeyedBodyMaxForTest,
 		},
 		{
 			name: "a message pressed by another login, past the JSON limit", target: message, header: otherLogin,
-			size: 2 << 20, status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: api.MaxJSONRequestBytesForTest + 1,
+			size: 2 << 20, status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: core.MaxJSONRequestBytesForTest + 1,
 		},
 		{
 			name: "a message pressed by another login, inside the JSON limit", target: message, header: otherLogin,
@@ -350,7 +351,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		},
 		{
 			name: "an issue from a caller that resolves to nobody, past the JSON limit", target: "/api/v1/issues", header: jsonBody, anonymous: true,
-			size: 8 << 20, status: http.StatusUnauthorized, wantRead: api.MaxJSONRequestBytesForTest + 1,
+			size: 8 << 20, status: http.StatusUnauthorized, wantRead: core.MaxJSONRequestBytesForTest + 1,
 		},
 		{
 			name: "an issue from a caller that resolves to nobody, inside the JSON limit", target: "/api/v1/issues", header: jsonBody, anonymous: true,
@@ -452,7 +453,7 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			close(first.running)
 			<-first.release
 			if first.fails {
-				api.WriteJSON(w, http.StatusServiceUnavailable, api.ErrorBodyForTest{Code: "BROKEN", Error: "the first run failed"})
+				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: "BROKEN", Error: "the first run failed"})
 				return
 			}
 		}
@@ -572,7 +573,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
 	apitest.HoldKeyInFlight(t, database, "alice", "held-message", message, "digest")
 	const multipart, jsonBody = "multipart/form-data; boundary=x", "application/json"
-	const jsonLimit = int(api.MaxJSONRequestBytesForTest)
+	const jsonLimit = int(core.MaxJSONRequestBytesForTest)
 	opening := []byte("--x\r\n")
 	pastTheLimit := bytes.Repeat([]byte("a"), jsonLimit+1)
 	for _, stalled := range []struct {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -115,8 +116,8 @@ func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 	}
 }
 
-func unresponsiveHolder(holder *model.IssueClaim, state string, lastSeen time.Time) api.JudgementForTest {
-	return *api.NewJudgementForTest(api.JudgementFieldsForTest{Holder: holder, Live: *api.NewHolderLivenessForTest(api.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
+func unresponsiveHolder(holder *model.IssueClaim, state string, lastSeen time.Time) core.JudgementForTest {
+	return *core.NewJudgementForTest(core.JudgementFieldsForTest{Holder: holder, Live: *core.NewHolderLivenessForTest(core.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
 		SessionID: holder.Actor.ID, Title: "worker " + holder.Actor.ID,
 		State: state, LastSeen: lastSeen.UnixMilli(),
 	}})})
@@ -133,10 +134,10 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	grace := contracts.IssueClaimUnresponsiveGrace
 	for _, rule := range []struct {
 		name string
-		api.PersonRuleForTest
+		core.PersonRuleForTest
 	}{
-		{name: "a claim", PersonRuleForTest: *api.NewPersonRuleForTest(api.PersonRuleFieldsForTest{Forcible: true})},
-		{name: "an agent's release", PersonRuleForTest: api.PersonRuleForTest{}},
+		{name: "a claim", PersonRuleForTest: *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true})},
+		{name: "an agent's release", PersonRuleForTest: core.PersonRuleForTest{}},
 	} {
 		for _, tc := range []struct {
 			name    string
@@ -151,7 +152,7 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 			{name: "once the holder is gone", state: envoy.StateGone, now: lastSeen.Add(2 * time.Hour)},
 		} {
 			judged := unresponsiveHolder(holder, tc.state, lastSeen)
-			blocked := api.ClaimBlockedByForTest(holder, contender, rule.PersonRuleForTest, judged, tc.now)
+			blocked := core.ClaimBlockedByForTest(holder, contender, rule.PersonRuleForTest, judged, tc.now)
 			if (blocked != nil) != tc.blocked {
 				t.Fatalf("%s %s: %v, want blocked=%v", rule.name, tc.name, blocked, tc.blocked)
 			}
@@ -176,8 +177,8 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	}
 	human := model.Actor{Kind: "user", ID: "alice@example.com"}
 	judged := unresponsiveHolder(holder, envoy.StateUnresponsive, lastSeen)
-	for _, rule := range []api.PersonRuleForTest{*api.NewPersonRuleForTest(api.PersonRuleFieldsForTest{Override: true, Forcible: true}), *api.NewPersonRuleForTest(api.PersonRuleFieldsForTest{Override: true})} {
-		if blocked := api.ClaimBlockedByForTest(holder, human, rule, judged, lastSeen.Add(time.Minute)); blocked != nil {
+	for _, rule := range []core.PersonRuleForTest{*core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Override: true, Forcible: true}), *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Override: true})} {
+		if blocked := core.ClaimBlockedByForTest(holder, human, rule, judged, lastSeen.Add(time.Minute)); blocked != nil {
 			t.Fatalf("a person over an unresponsive holder: %v, want it allowed", blocked)
 		}
 	}
@@ -186,10 +187,10 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 func TestAnUndatedSilenceKeepsTheClaim(t *testing.T) {
 	t.Parallel()
 	holder := &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "ses-stalled"}, At: time.Now().UTC()}
-	judged := *api.NewJudgementForTest(api.JudgementFieldsForTest{Holder: holder, Live: *api.NewHolderLivenessForTest(api.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
+	judged := *core.NewJudgementForTest(core.JudgementFieldsForTest{Holder: holder, Live: *core.NewHolderLivenessForTest(core.HolderLivenessFieldsForTest{Fetched: true, Holder: &envoy.Session{
 		SessionID: "ses-stalled", State: envoy.StateUnresponsive,
 	}})})
-	blocked := api.ClaimBlockedByForTest(holder, model.Actor{Kind: "session", ID: "ses-two"}, *api.NewPersonRuleForTest(api.PersonRuleFieldsForTest{Forcible: true}), judged, time.Now())
+	blocked := core.ClaimBlockedByForTest(holder, model.Actor{Kind: "session", ID: "ses-two"}, *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true}), judged, time.Now())
 	if blocked == nil {
 		t.Fatal("an unresponsive holder with no last_seen lost its claim; nothing established when it was last seen")
 	}
@@ -210,7 +211,7 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 	}
 	contender := model.Actor{Kind: "session", ID: "ses-two"}
 	takeableAt := lastSeen.Add(contracts.IssueClaimUnresponsiveGrace)
-	roster := api.BuildRouteRosterForTest([]envoy.Session{{
+	roster := core.BuildRouteRosterForTest([]envoy.Session{{
 		SessionID: holder.Actor.ID, Title: "worker " + holder.Actor.ID,
 		State: envoy.StateUnresponsive, LastSeen: lastSeen.UnixMilli(),
 	}})
@@ -224,11 +225,11 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 		{name: "a millisecond past it", now: takeableAt.Add(time.Millisecond)},
 	} {
 		judged := unresponsiveHolder(holder, envoy.StateUnresponsive, lastSeen)
-		blocked := api.ClaimBlockedByForTest(holder, contender, *api.NewPersonRuleForTest(api.PersonRuleFieldsForTest{Forcible: true}), judged, tc.now)
+		blocked := core.ClaimBlockedByForTest(holder, contender, *core.NewPersonRuleForTest(core.PersonRuleFieldsForTest{Forcible: true}), judged, tc.now)
 		if (blocked != nil) != tc.blocked {
 			t.Fatalf("%s: a take is refused with %v, want blocked=%v", tc.name, blocked, tc.blocked)
 		}
-		read := api.RouteRosterClaimLivenessForTest(roster, holder, tc.now)
+		read := core.RouteRosterClaimLivenessForTest(roster, holder, tc.now)
 		if read.HolderState == nil || *read.HolderState != envoy.StateUnresponsive {
 			t.Fatalf("%s: holder_state = %v, want unresponsive", tc.name, read.HolderState)
 		}
@@ -293,7 +294,7 @@ func serveStalledSession(t *testing.T, lastSeen time.Time) (http.Handler, *stall
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	return handler, stalled
 }
 
@@ -430,7 +431,7 @@ func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T)
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody("session-one", "Implementer"),

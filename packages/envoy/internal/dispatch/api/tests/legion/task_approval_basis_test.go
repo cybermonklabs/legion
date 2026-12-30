@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,11 +19,11 @@ func TestTaskDraftKeepsStandingSourceApproval(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "take", "role": "implementer"}, map[string]any{"id": "confirm", "role": "implementer"})
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 	approved := apitest.ApproveAdviceDocument(t, rig.Handler, rig.Issue.Document)
 	publish := func(open bool) {
 		t.Helper()
-		route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v1/issues/" + rig.Issue.Key + "/design-gates"}})
+		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v1/issues/" + rig.Issue.Key + "/design-gates"}})
 		request := rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: map[string]any{
 			"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 			"open":  open,
@@ -59,7 +60,7 @@ func TestTaskScopeRequestInvalidatesReadiness(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "take", "role": "implementer"}, map[string]any{"id": "confirm", "role": "implementer"},
 		map[string]any{"id": "review", "role": "reviewer"})
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{})
 	apitest.WantStatus(t, "publish the original source gate", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 	}), http.StatusOK)
@@ -103,7 +104,7 @@ func TestTaskApprovalIgnoresShadowedSourceDocument(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 	source := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "work-scope.md", "# Scope\n\nOriginal cited work.\n").Artifact.ID
 	apitest.WantStatus(t, "name the separate document governing this issue's work", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source, "holds": true}},

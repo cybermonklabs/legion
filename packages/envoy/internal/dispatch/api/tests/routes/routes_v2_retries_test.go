@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // TestV2Retries is c-retry of dispatch://INFRA-4071: every /api/v2 write the rules of /api/v2 bind
@@ -136,7 +136,7 @@ func TestV2Retries(t *testing.T) {
 	t.Run("a keyed upload above the JSON limit", func(t *testing.T) {
 		route := tour.RequireMounted(t, http.MethodPost, "/issues/{key}/artifacts")
 		issue := tour.Issue(t)
-		content := bytes.Repeat([]byte("a file the tour uploads\n"), int(api.MaxJSONRequestBytesForTest)/24+1)
+		content := bytes.Repeat([]byte("a file the tour uploads\n"), int(core.MaxJSONRequestBytesForTest)/24+1)
 		upload := tour.Send(t, route, testserver.TourRequest{
 			Path: map[string]string{"key": issue.Key},
 			Body: apitest.TourUpload{Fields: map[string]string{"name": "big.txt"}, Filename: "big.txt", ContentType: "text/plain", Content: content},

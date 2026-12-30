@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,8 +31,8 @@ func TestAParkIsPlannedAsAStopOnlyFromAStatusThatIsNotParked(t *testing.T) {
 	t.Parallel()
 	for _, prior := range model.IssueStatuses {
 		for _, status := range model.IssueStatuses {
-			_, stops := api.StopCauseOfForTest(model.Issue{Status: prior}, model.Issue{Status: status}, false)
-			if got := api.ParkPlansStopForTest(prior, status); got != stops {
+			_, stops := core.StopCauseOfForTest(model.Issue{Status: prior}, model.Issue{Status: status}, false)
+			if got := core.ParkPlansStopForTest(prior, status); got != stops {
 				t.Errorf("a status write from %s to %s plans a stop, and so takes the dependency locks: %t; stopCauseOf stops it: %t",
 					prior, status, got, stops)
 			}
@@ -51,7 +51,7 @@ func TestAParkIsPlannedAsAStopOnlyFromAStatusThatIsNotParked(t *testing.T) {
 		{"", "backlog", true},
 		{"", "todo", false},
 	} {
-		if got := api.ParkPlansStopForTest(row.prior, row.status); got != row.want {
+		if got := core.ParkPlansStopForTest(row.prior, row.status); got != row.want {
 			t.Errorf("a status write from %q to %s plans a stop: %t, want %t", row.prior, row.status, got, row.want)
 		}
 	}

@@ -6,9 +6,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (tour *RouteTour) MountedRoute(t *testing.T, name string) api.ApiRouteForTest {
+func (tour *RouteTour) MountedRoute(t *testing.T, name string) core.ApiRouteForTest {
 	t.Helper()
 	for _, route := range api.ServerRoutesForTest(tour.Served) {
 		if route.Method+" "+route.Pattern == name {
@@ -16,5 +17,5 @@ func (tour *RouteTour) MountedRoute(t *testing.T, name string) api.ApiRouteForTe
 		}
 	}
 	t.Fatalf("the server mounts no %s", name)
-	return api.ApiRouteForTest{}
+	return core.ApiRouteForTest{}
 }

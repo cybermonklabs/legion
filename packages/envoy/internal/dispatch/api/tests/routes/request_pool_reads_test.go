@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,7 +43,7 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 	rig.MakePrivate(t)
 	past := apitest.DatabaseCut(t, rig.Database)
 
-	who := model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: api.PersonCredentialForTest, Proven: true}
+	who := model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: core.PersonCredentialForTest, Proven: true}
 	viewer, err := access.Resolve(t.Context(), rig.Database.Pool, who)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +60,7 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 			asked := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
 			asked.SetPathValue("id", id)
 			response := httptest.NewRecorder()
-			handler(served)(response, api.AdmitCallerForTest(asked, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: who, Human: true})))
+			handler(served)(response, core.AdmitCallerForTest(asked, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: who, Human: true})))
 			if response.Code != http.StatusOK {
 				t.Errorf("GET %s: %d %s", path, response.Code, response.Body)
 			}
@@ -98,7 +99,7 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 				continue
 			}
 			t.Run(read.name+" "+when, func(t *testing.T) {
-				held := api.WithReadViewerForTest(t.Context(), api.NewLazyViewerForTest(api.LazyViewerFieldsForTest{Caller: who, Viewer: viewer, Held: true}))
+				held := core.WithReadViewerForTest(t.Context(), core.NewLazyViewerForTest(core.LazyViewerFieldsForTest{Caller: who, Viewer: viewer, Held: true}))
 				ctx := store.WithViewer(held, store.Viewer{Person: viewer.Person, Sees: viewer.Sees})
 				if cut {
 					ctx = asof.WithCut(ctx, past)

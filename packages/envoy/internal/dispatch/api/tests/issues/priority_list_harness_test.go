@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,8 +40,8 @@ var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps
 
 func plainV2KeysTexts() []string {
 	var texts []string
-	for key, text := range api.V2IssueListBuiltByKeyForTest {
-		if !api.V2IssueFilterSetHasFilterForTest(*api.V2IssueListTextKeyFiltersForTest(&key)) && !api.V2IssueListTextKeyCountForTest(&key) && !api.V2IssueListTextKeyRoutesForTest(&key) {
+	for key, text := range core.V2IssueListBuiltByKeyForTest {
+		if !core.V2IssueFilterSetHasFilterForTest(*core.V2IssueListTextKeyFiltersForTest(&key)) && !core.V2IssueListTextKeyCountForTest(&key) && !core.V2IssueListTextKeyRoutesForTest(&key) {
 			texts = append(texts, text)
 		}
 	}
@@ -49,8 +50,8 @@ func plainV2KeysTexts() []string {
 
 func plainV2CountTexts() []string {
 	var texts []string
-	for key, text := range api.V2IssueListBuiltByKeyForTest {
-		if !api.V2IssueFilterSetHasFilterForTest(*api.V2IssueListTextKeyFiltersForTest(&key)) && api.V2IssueListTextKeyCountForTest(&key) {
+	for key, text := range core.V2IssueListBuiltByKeyForTest {
+		if !core.V2IssueFilterSetHasFilterForTest(*core.V2IssueListTextKeyFiltersForTest(&key)) && core.V2IssueListTextKeyCountForTest(&key) {
 			texts = append(texts, text)
 		}
 	}

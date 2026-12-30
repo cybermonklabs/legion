@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -29,7 +30,7 @@ func AmbiguousCandidates(t *testing.T, handler http.Handler, target string, bear
 	if response.Code != http.StatusConflict {
 		t.Fatalf("GET %s (trees=%v): status=%d body=%s, want 409", target, trees, response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, response)
+	answer := apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, response)
 	if answer.Code != contracts.IDAmbiguous || len(answer.Candidates) != 2 {
 		t.Fatalf("GET %s (trees=%v) = %+v, want %s with the two items the prefix names", target, trees, answer, contracts.IDAmbiguous)
 	}

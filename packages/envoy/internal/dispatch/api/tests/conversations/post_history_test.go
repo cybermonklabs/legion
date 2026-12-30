@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -262,7 +263,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
 				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-					return api.ScanCommentDeliveryForTest(row)
+					return core.ScanCommentDeliveryForTest(row)
 				})
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
@@ -283,13 +284,13 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 			read: func(t *testing.T, id string) api.PendingAttemptsReadForTest {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
-					select `+api.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
+					select `+core.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and state = 'pending'
 				`, id)
 				if err != nil {
 					t.Fatalf("read the pending attempts of message %s: %v", id, err)
 				}
 				pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.MessageDelivery, error) {
-					return api.ScanMessageDeliveryForTest(row)
+					return core.ScanMessageDeliveryForTest(row)
 				})
 				if err != nil {
 					t.Fatalf("read the pending attempts of message %s: %v", id, err)

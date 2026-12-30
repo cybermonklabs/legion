@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -52,8 +53,8 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 	stored := func(t *testing.T, login, words, ref string) string {
 		t.Helper()
 		run := uuid.NewString()
-		caller := api.GoingBarCallerForTest(model.Actor{Kind: "user", ID: login, Credential: api.PersonCredentialForTest, Proven: true}, true, run)
-		viewer, err := api.ServerViewerOfForTest(rig.Served, t.Context(), api.GoingVisibilityActorForTest((*api.ResolvedCallerActorForTest(&caller))))
+		caller := core.GoingBarCallerForTest(model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true}, true, run)
+		viewer, err := api.ServerViewerOfForTest(rig.Served, t.Context(), core.GoingVisibilityActorForTest((*core.ResolvedCallerActorForTest(&caller))))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,8 +62,8 @@ func TestAReplysLinkSaysNothingOfAnItemItsReaderMayNotSee(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		frames := []goingrun.Frame{{Name: api.GoingReplyFrameForTest, Data: data}}
-		if err := api.GoingKeepLinkWordsForTest(t.Context(), rig.Database.Pool, run, (*api.ResolvedCallerActorForTest(&caller)), viewer, frames); err != nil {
+		frames := []goingrun.Frame{{Name: core.GoingReplyFrameForTest, Data: data}}
+		if err := core.GoingKeepLinkWordsForTest(t.Context(), rig.Database.Pool, run, (*core.ResolvedCallerActorForTest(&caller)), viewer, frames); err != nil {
 			t.Fatal(err)
 		}
 		var reply struct{ Text string }
@@ -112,13 +113,13 @@ func TestAStepStoresItsReplyAsThePersonWhoAskedReadsTheLink(t *testing.T) {
 		}
 		if _, err := client.Step(t.Context(), agentwire.StepRequest{
 			Run: run, LeaseToken: claim.Run.LeaseToken, Step: 1, Kind: agentwire.StepModel, Body: json.RawMessage(`{}`),
-			Frames: []agentwire.Frame{{Name: api.GoingReplyFrameForTest, Data: reply}},
+			Frames: []agentwire.Frame{{Name: core.GoingReplyFrameForTest, Data: reply}},
 		}); err != nil {
 			t.Fatalf("store the reply of %s's run: %v", login, err)
 		}
 		var stored string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `
-			select data->>'text' from going_run_events where run_id = $1 and name = $2`, run, api.GoingReplyFrameForTest).Scan(&stored); err != nil {
+			select data->>'text' from going_run_events where run_id = $1 and name = $2`, run, core.GoingReplyFrameForTest).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
 		if stored != want {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,10 +103,10 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	hub.PassQuiet(t)
 	for {
 		frame := client.Next(t, "the timeline delta after the access notice")
-		if _, ok := frame.(api.DeliveryLiveFreshness); ok {
+		if _, ok := frame.(core.DeliveryLiveFreshness); ok {
 			continue
 		}
-		delta, ok := frame.(api.DeliveryLiveDelta)
+		delta, ok := frame.(core.DeliveryLiveDelta)
 		if !ok || delta.Sub != sub {
 			t.Fatalf("frame = %+v; want a delta of %s", frame, sub)
 		}

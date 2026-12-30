@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -146,7 +147,7 @@ func TestDeleteCommentKeepsEachReplysTextAndPlace(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the deleted thread: status=%d body=%s", response.Code, response.Body.String())
 	}
-	read := apitest.DecodeBody[api.CommentReadForTest](t, response)
+	read := apitest.DecodeBody[core.CommentReadForTest](t, response)
 	if read.Comment.Body != "" || read.Comment.DeletedAt == nil {
 		t.Fatalf("the deleted root reads as %#v, want an empty body with the mark", read.Comment)
 	}

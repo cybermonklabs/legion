@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -71,7 +72,7 @@ func TestAContinuedListIsSavedUnderTheGrantsOfItsOwnSnapshot(t *testing.T) {
 					}
 					_, token := apitest.NextTargetOf(t, response)
 					list := apitest.ReadStoredContinuation(t, rig.Database, token.ID)
-					viewer, err := api.ServerRequestViewerForTest(rig.Served, api.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), model.BrowserActor(apitest.SnapshotReader)))
+					viewer, err := api.ServerRequestViewerForTest(rig.Served, core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), model.BrowserActor(apitest.SnapshotReader)))
 					if err != nil {
 						t.Fatalf("resolve %s after the loss: %v", apitest.SnapshotReader, err)
 					}
@@ -111,7 +112,7 @@ func TestAContinuedListsTransactionWritesAsTheRequestRole(t *testing.T) {
 	apitest.SeedSnapshotReader(t, rig.Database)
 	visible := rig.Issue(t, apitest.BrokerTestProject, "still public", nil)
 	revoked := rig.Issue(t, apitest.PrivateTestProject, "revoked", nil)
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), model.BrowserActor(apitest.SnapshotReader))
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), model.BrowserActor(apitest.SnapshotReader))
 	gate, err := api.ServerRequestViewerForTest(rig.Served, ctx)
 	if err != nil || !slices.Contains(gate.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("the gate's read of %s = %+v, %v, want one that sees %s", apitest.SnapshotReader, gate, err, apitest.PrivateTestProject)

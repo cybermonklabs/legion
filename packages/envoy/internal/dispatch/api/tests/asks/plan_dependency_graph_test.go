@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -37,7 +38,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, first, seco
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(ctx)
-	if err := api.LockDeploymentIssueDependenciesForTest(ctx, barrier); err != nil {
+	if err := core.LockDeploymentIssueDependenciesForTest(ctx, barrier); err != nil {
 		t.Fatal(err)
 	}
 	queue := func(request *http.Request) <-chan *httptest.ResponseRecorder {
@@ -193,7 +194,7 @@ func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	project := api.LegionProjectOfForTest(target.Issue.Key)
+	project := core.LegionProjectOfForTest(target.Issue.Key)
 	if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
 		t.Fatal(err)
 	}
@@ -287,14 +288,14 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 			producer := testserver.NewDependencyPlanIssue(t, tour, "target", "remaining")
 			waiter := testserver.NewDependencyPlanIssue(t, tour, "one", "two")
 			taker, team := testserver.ActiveTaskTeam(t, tour)
-			privateProject := api.LegionProjectOfForTest(taker.Issue.Key)
+			privateProject := core.LegionProjectOfForTest(taker.Issue.Key)
 			testserver.MakeDependencyNoticeProjectPrivate(t, tour, privateProject)
 
 			ref := producer.Need("target")
 			waitPlan := uuid.NewString()
 			apitest.WantStatus(t, "select two waits for the same original task", tour.Serve(waiter.Selection(t, waitPlan, 2,
 				apitest.GraphTask("one", ref), apitest.GraphTask("two", ref))), http.StatusOK)
-			testserver.SetDefaultRepository(t, handler, api.LegionProjectOfForTest(waiter.Issue.Key), "acme/source")
+			testserver.SetDefaultRepository(t, handler, core.LegionProjectOfForTest(waiter.Issue.Key), "acme/source")
 			apitest.SetIssueStatus(t, handler, waiter.Issue.Key, "backlog")
 			before := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiting issue’s plan task",
 				waiter.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
@@ -314,12 +315,12 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 			listener.Claim(role, architect, true)
 			current := taker.Worker(t, architect)
 			if test.privateDependency {
-				testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(producer.Issue.Key))
+				testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(producer.Issue.Key))
 				apitest.WantStatus(t, "the taking architect cannot read the private dependency",
 					producer.Call(t, http.MethodGet, "", current, nil), http.StatusNotFound)
 			}
 			if test.privateWaiter {
-				testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(waiter.Issue.Key))
+				testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
 				apitest.WantStatus(t, "the taking architect cannot read the now-private waiting issue",
 					waiter.Call(t, http.MethodGet, "", current, nil), http.StatusNotFound)
 			}
@@ -365,7 +366,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 				}
 			}
 
-			private := apitest.DecodeBody[api.PageForTest[model.Comment]](t, apitest.WantStatus(t, "read the taking team's issue as its proven architect",
+			private := apitest.DecodeBody[core.PageForTest[model.Comment]](t, apitest.WantStatus(t, "read the taking team's issue as its proven architect",
 				taker.Call(t, http.MethodGet, "/comments", current, nil), http.StatusOK))
 			notices := slices.DeleteFunc(private.Items, func(comment model.Comment) bool {
 				return comment.Author.ID != "task-dependencies"
@@ -416,7 +417,7 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 			apitest.WantStatus(t, "verify the producer is initially visible to the reader",
 				producer.Call(t, http.MethodGet, "", reader, nil), http.StatusOK)
 			if example.makePrivate {
-				testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(producer.Issue.Key))
+				testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(producer.Issue.Key))
 			}
 			apitest.WantStatus(t, "check whether the reader can still open the producer",
 				producer.Call(t, http.MethodGet, "", reader, nil), example.producerStatus)
@@ -431,7 +432,7 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 					tour.Serve(producer.Selection(t, removeID, 2, apitest.GraphTask("remaining"))), http.StatusOK)
 			}
 			waiter.AssertSelected(t, waitPlan)
-			comments := apitest.DecodeBody[api.PageForTest[model.Comment]](t, apitest.WantStatus(t, "read the waiting issue as the public reader",
+			comments := apitest.DecodeBody[core.PageForTest[model.Comment]](t, apitest.WantStatus(t, "read the waiting issue as the public reader",
 				waiter.Call(t, http.MethodGet, "/comments", reader, nil), http.StatusOK))
 			notices := slices.DeleteFunc(comments.Items, func(comment model.Comment) bool {
 				return comment.Author.ID != "task-dependencies"
@@ -466,7 +467,7 @@ func TestPlanEventKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
 	apitest.WantStatus(t, "record the plan with both dependencies public", tour.Serve(waiter.Selection(t, plan, 2,
 		apitest.GraphTask("mixed", private.Need("secret"), visible.Need("shared")),
 		apitest.GraphTask("untouched", visible.Need("shared")))), http.StatusOK)
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(private.Issue.Key))
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(private.Issue.Key))
 	reader := testserver.TourPerson("bob")
 	apitest.WantStatus(t, "the public reader can still read the visible dependency", visible.Call(t, http.MethodGet, "", reader, nil), http.StatusOK)
 	apitest.WantStatus(t, "the public reader cannot read the private dependency", private.Call(t, http.MethodGet, "", reader, nil), http.StatusNotFound)
@@ -512,7 +513,7 @@ func TestAPlanWriteTellsAWaitingIssueItsWriterCannotSee(t *testing.T) {
 				`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting.Key, blocker.Issue.Key)
 			sees := http.StatusOK
 			if step.hidden {
-				testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(waiting.Key))
+				testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiting.Key))
 				sees = http.StatusNotFound
 			}
 			apitest.WantStatus(t, "read the waiting issue as the writer of the plan",
@@ -628,7 +629,7 @@ func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(t.Context())
-	if err := api.LockDeploymentIssueDependenciesForTest(t.Context(), barrier); err != nil {
+	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), barrier); err != nil {
 		t.Fatal(err)
 	}
 	withoutDependencyLock := func(request *http.Request) *httptest.ResponseRecorder {
@@ -682,7 +683,7 @@ func TestDelegatedPlanTaskUsesExistingChild(t *testing.T) {
 		"\"}\nDelegate to the existing child.\n:::\n\n:::plan_task{#work}\nIndependent work.\n:::\n\n"+
 		":::plan_task{#wait}\nNeeds the child result.\n:::\n")
 	rig := testserver.DependencyPlanIssue{TaskWorkflowRig: testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: parent.Key, Document: doc.ID},
-		Daemon: testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(parent.Key), nil).As}, Plan: uuid.NewString()}
+		Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parent.Key), nil).As}, Plan: uuid.NewString()}
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
 	tasks := []map[string]any{delegate, apitest.GraphTask("work"), apitest.GraphTask("wait", "delegate")}
@@ -713,7 +714,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	child := testserver.NewDependencyPlanIssue(t, tour, "work")
 	blocked := testserver.NewDependencyPlanIssue(t, tour, "work")
 	parentIssue := tour.Issue(t)
-	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(parentIssue.Key), nil).As}
+	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parentIssue.Key), nil).As}
 	apitest.WantStatus(t, "attach the existing child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
 	apitest.WantStatus(t, "save an actual issue-level blocker", blocked.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
@@ -790,7 +791,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, api.OwnerEventForTest(api.IssueOwnerForTest(child.Issue.Key),
+		if _, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child.Issue.Key),
 			"issue.closed", model.Actor{Kind: "system", ID: "verified-close"}, payload)); err != nil {
 			t.Fatal(err)
 		}
@@ -857,7 +858,7 @@ func newMergeWaiters(t *testing.T, tour *testserver.RouteTour, windowBranch stri
 	w.qualified = testserver.NewDependencyPlanIssue(t, tour, "work")
 	w.producer.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, 70)
 	w.producer.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, 71)
-	testserver.SetDefaultRepository(t, tour.Handler, api.LegionProjectOfForTest(w.producer.Issue.Key), apitest.ProtectedDeliveryRepo)
+	testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(w.producer.Issue.Key), apitest.ProtectedDeliveryRepo)
 	if windowBranch != "" {
 		if _, err := tour.Database.Pool.Exec(t.Context(), `
 			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -940,7 +941,7 @@ func (w protectedMergeWaiters) finalize(t *testing.T, issue string, number int, 
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	event, err := api.ServerDepsForTest(w.tour.Served).Events.Append(t.Context(), tx, api.OwnerEventForTest(api.IssueOwnerForTest(issue),
+	event, err := api.ServerDepsForTest(w.tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue),
 		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
 			"repository": apitest.ProtectedDeliveryRepo, "number": number, "head": head, "base": base,
 			"merge": merge, "state": "merged", "protected": protected,
@@ -1223,7 +1224,7 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 		if !hasEvidence(storedInputs(readWorkflow(reader))) {
 			t.Fatal("the stored attempt did not identify the containing event before the privacy change")
 		}
-		testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(containing))
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(containing))
 		readContaining(http.StatusNotFound)
 		apitest.WantStatus(t, "the producer remains readable", w.producer.Call(t, http.MethodGet, "", reader, nil), http.StatusOK)
 		limited := readWorkflow(reader)
@@ -1406,7 +1407,7 @@ func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 	apitest.WantStatus(t, "select a plan without the earlier prerequisite", tour.Serve(old.Selection(t, uuid.NewString(), 3,
 		apitest.GraphTask("wait"))), http.StatusOK)
 	parentIssue := tour.Issue(t)
-	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(parentIssue.Key), nil).As}
+	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parentIssue.Key), nil).As}
 	apitest.WantStatus(t, "attach the existing child", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
 	delegate := apitest.GraphTask("delegate")
@@ -1452,7 +1453,7 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 	doc := testserver.CreateIssueDocument(t, tour.Handler, parent.Key, "plan.md", ":::plan_task{#delegate issue=\"dispatch://"+child.Issue.Key+
 		"\"}\nDelegate to the existing child.\n:::\n\n:::plan_task{#left}\nLeft work.\n:::\n\n:::plan_task{#right}\nRight work.\n:::\n")
 	rig := testserver.DependencyPlanIssue{TaskWorkflowRig: testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: parent.Key, Document: doc.ID},
-		Daemon: testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(parent.Key), nil).As}, Plan: uuid.NewString()}
+		Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parent.Key), nil).As}, Plan: uuid.NewString()}
 	apitest.WantStatus(t, "attach the child before selecting the original plan", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]string{"parent": parent.Key}), http.StatusOK)
 	delegate := apitest.GraphTask("delegate")
@@ -1516,7 +1517,7 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	tour := closed.RouteTour
 	child := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: closed.Issue}, Daemon: closed.Daemon}
 	parentIssue := tour.Issue(t)
-	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(parentIssue.Key), nil).As}
+	parent := testserver.TaskWorkflowRig{RouteTour: tour, Issue: parentIssue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(parentIssue.Key), nil).As}
 	apitest.WantStatus(t, "attach the child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]string{"parent": parentIssue.Key}), http.StatusOK)
 	delegate := apitest.GraphTask("delegate")
@@ -1560,7 +1561,7 @@ func TestChildRunWithoutMergeReleasesParentOnVerifiedClose(t *testing.T) {
 	assertWaiting()
 
 	request := uuid.NewString()
-	testserver.WantClosed(t, closed.Close(t, closed.Daemon, request, closed.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, closed.Close(t, closed.Daemon, request, closed.Revision(t)), core.CloseOutcomeClosedForTest)
 	mark := closed.ClosedMark(t)
 	if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
 		t.Fatalf("child close mark = %+v, want verified close for request %s", mark, request)

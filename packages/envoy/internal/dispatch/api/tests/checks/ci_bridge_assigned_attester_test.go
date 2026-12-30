@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -120,7 +121,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 				if err != nil {
 					t.Fatal(err)
 				}
-				settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+				settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 				testserver.SettleOwedBy(t, database, settler)
 				if held, ok := apitest.PublishedRow(t, database, issue.Key, repo, apitest.HeadCommit, "fixture"); !ok || held.State != row.want {
 					t.Fatalf("published before the checker starts: %+v (held=%t), want %s", held, ok, row.want)
@@ -204,7 +205,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			if run.Type != row.stepType || active && run.Session != "" || !active && run.Session != session {
 				t.Fatalf("wrong identity for %s step to test: %+v", row.name, run)
 			}
-			testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []api.IssueRoleHolderSetEntryForTest{
+			testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []core.IssueRoleHolderSetEntryForTest{
 				{Role: role, Session: session, Claim: agent, WorksStep: true},
 			})
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -232,7 +233,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 				apitest.PutStepOK(t, handler, issue.Key, id, apitest.WithFields(step, map[string]any{
 					"session": session, "result": "passed", "ended_at": apitest.StepEnd,
 				}))
-				testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []api.IssueRoleHolderSetEntryForTest{})
+				testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []core.IssueRoleHolderSetEntryForTest{})
 				if after := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture"); after.PassStands.Answer != model.PassStandsYes {
 					t.Errorf("the testing step's pass was lost after its live role assignment ended: %+v", after.PassStands)
 				}

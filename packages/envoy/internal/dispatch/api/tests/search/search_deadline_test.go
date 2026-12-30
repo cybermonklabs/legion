@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,7 +45,7 @@ import (
 func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	t.Parallel()
 	const bound, fallback, left = 3 * time.Second, time.Second, 200 * time.Millisecond
-	const span, passed = bound + fallback, api.SearchAfterPageBoundForTest - left
+	const span, passed = bound + fallback, core.SearchAfterPageBoundForTest - left
 	if passed <= span {
 		t.Fatalf("the clock moves %s, want past the search's %s deadline", passed, span)
 	}
@@ -140,7 +141,7 @@ func (p *pageEndsPastTheDeadline) Now() time.Time {
 }
 
 func (p *pageEndsPastTheDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, api.SearchHeadlineSelectSQLForTest))
+	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, core.SearchHeadlineSelectSQLForTest))
 }
 
 func (p *pageEndsPastTheDeadline) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -159,7 +160,7 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 	if past {
 		cut := w.Cut(t)
 		w.Fill(t, cut)
-		query.Set(api.AsOfParameterForTest, cut.String())
+		query.Set(core.AsOfParameterForTest, cut.String())
 	}
 	(*api.ServerSearchFallbackBudgetForTest(w.served)) = 5 * time.Second
 	(*api.ServerMeaningStatementBoundForTest(w.served)) = 50 * time.Millisecond
@@ -190,7 +191,7 @@ type planReadBounds struct {
 
 var planHitReads = map[string]string{
 	"which needs the reader sees": `from unnest($1::text[]) with ordinality k(key, ordinality)`,
-	"the redrawn headline":        api.ProjectedSearchSnippetSQLForTest,
+	"the redrawn headline":        core.ProjectedSearchSnippetSQLForTest,
 }
 
 func (p *planReadBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
@@ -262,8 +263,8 @@ func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
 				t.Errorf("the search answered %s, want the plan %s with its prose and without the need of %s", response.Body, plan.ID, producer)
 			}
 			for name := range planHitReads {
-				if bound := reads.sent[name]; bound <= 0 || bound > api.SearchAfterPageBoundForTest {
-					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, bound, api.SearchAfterPageBoundForTest)
+				if bound := reads.sent[name]; bound <= 0 || bound > core.SearchAfterPageBoundForTest {
+					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, bound, core.SearchAfterPageBoundForTest)
 				}
 			}
 		})

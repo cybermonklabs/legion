@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -246,7 +247,7 @@ var ownerlessReaders = []struct {
 func readTreesAs(handler http.Handler, path string, reader func(*http.Request)) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	reader(request)
-	request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+	request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -277,8 +278,8 @@ func requireControlRead(t *testing.T, step string, answer *httptest.ResponseReco
 	}
 }
 
-func answerOn(route api.ApiRouteForTest, code apicode.Code) (int, string) {
-	if route.Version == api.ApiV2ForTest {
+func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
+	if route.Version == core.ApiV2ForTest {
 		return code.Status(), code.Name()
 	}
 	return code.V1Status(), code.V1Name()
@@ -509,7 +510,7 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
 	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
 	apitest.SeedExec(t, rig.Database, "the comment with no owner", `update comments set issue_key = null, artifact_id = null where id = $1`, ownerless)
-	send := func(route api.ApiRouteForTest, id string) *httptest.ResponseRecorder {
+	send := func(route core.ApiRouteForTest, id string) *httptest.ResponseRecorder {
 		request := rig.Caller.Presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", id, 1), rig.Token, nil)
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader("{")), 1
 		request.Header.Set("Content-Type", "application/json")
@@ -655,7 +656,7 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
 			if strings.HasPrefix(path, "/api/v1/") {
 				targets = apitest.DecodeBody[displaymodel.ReferenceTargets](t, answer).Targets
 			} else {
-				targets = apitest.DecodeBody[api.PageForTest[displaymodel.ReferenceTarget]](t, answer).Items
+				targets = apitest.DecodeBody[core.PageForTest[displaymodel.ReferenceTarget]](t, answer).Items
 			}
 			if answer.Code != http.StatusOK || len(targets) != len(named) {
 				t.Errorf("%s as %s: status=%d body=%s, want one member per reference", path, reader.name, answer.Code, answer.Body.String())
@@ -685,7 +686,7 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T) {
 			step := "the read of several records on /api/" + version + " as " + reader.name
 			several := readTreesAs(thread.handler, apitest.ReferenceReadsOf(version, reads...), reader.request)
 			requireNoOwnerlessText(t, step, several)
-			members := apitest.DecodeBody[api.PageForTest[api.ReferenceReadForTest]](t, several).Items
+			members := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, several).Items
 			statuses := make([]int, len(members))
 			for index, member := range members {
 				statuses[index] = member.Status
@@ -760,7 +761,7 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 		} {
 			ambiguous := readTreesAs(handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, ambiguous)
-			answer := apitest.DecodeBody[api.AmbiguousIDErrorForTest](t, ambiguous)
+			answer := apitest.DecodeBody[core.AmbiguousIDErrorForTest](t, ambiguous)
 			ids := make([]string, len(answer.Candidates))
 			for index, candidate := range answer.Candidates {
 				ids[index] = candidate.ID

@@ -13,7 +13,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -140,7 +141,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
 				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, apitest.SettlementRepo)
 			repoPath := "/repos/" + apitest.SettlementRepo
@@ -157,13 +158,13 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				case tc.renamed && !tc.githubOther:
 					http.Redirect(w, r, githubtest.URL(r, "/repos/"+renamedRepo), http.StatusMovedPermanently)
 				case tc.githubOther:
-					api.WriteJSON(w, http.StatusOK, map[string]any{"id": otherRepositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
+					core.WriteJSON(w, http.StatusOK, map[string]any{"id": otherRepositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
 				default:
-					api.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
+					core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
 				}
 			})
 			f.Github.Answer(http.MethodGet, "/repos/"+renamedRepo, func(w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamedRepo, "default_branch": "main"})
+				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamedRepo, "default_branch": "main"})
 			})
 			var concurrentWrites atomic.Int32
 			var concurrentFor atomic.Value
@@ -192,11 +193,11 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				if tc.githubOther {
 					repository, pull = otherRepositoryID, otherPullID
 				}
-				api.WriteJSON(w, http.StatusOK, map[string]any{"id": pull, "number": apitest.SettlementPull,
+				core.WriteJSON(w, http.StatusOK, map[string]any{"id": pull, "number": apitest.SettlementPull,
 					"base": map[string]any{"repo": map[string]any{"id": repository, "full_name": apitest.SettlementRepo}}})
 			})
 			f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", renamedRepo, apitest.SettlementPull), func(w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
+				core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
 					"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
 			})
 			f.Github.Answer(http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath, otherPullNumber), func(w http.ResponseWriter, _ *http.Request) {
@@ -204,7 +205,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				if tc.githubOther {
 					repository = otherRepositoryID
 				}
-				api.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(repository, otherPullNumber), "number": otherPullNumber,
+				core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(repository, otherPullNumber), "number": otherPullNumber,
 					"base": map[string]any{"repo": map[string]any{"id": repository, "full_name": apitest.SettlementRepo}}})
 			})
 

@@ -5,14 +5,14 @@ package routes_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func composed(t *testing.T, options ...apptest.Option) []api.Route {
+func composed(t *testing.T, options ...apptest.Option) []core.Route {
 	t.Helper()
 	server := apptest.New(t, options...)
-	routes := make([]api.Route, len(server.Composed))
+	routes := make([]core.Route, len(server.Composed))
 	for index, route := range server.Composed {
 		routes[index] = route.Route
 	}

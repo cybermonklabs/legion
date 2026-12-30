@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -77,15 +78,15 @@ func TestConcurrentSnapshotBoundariesKeepTheirContextsAndAccessTiming(t *testing
 	apitest.SeedSnapshotReader(t, rig.Database)
 	visible := rig.Issue(t, apitest.BrokerTestProject, "concurrent public", nil)
 	revoked := rig.Issue(t, apitest.PrivateTestProject, "concurrent revoked", nil)
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: rig.Deps})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: rig.Deps})
 	api.ServerDepsForTest(served).Store = apitest.SnapshotRequestStore(t, rig.Database)
 	api.ServerDepsForTest(served).System = rig.Database
 	logged, logger := apitest.ServerLog()
 	var parent context.Context
 	var first pgx.Tx
-	var firstViewer *api.LazyViewerForTest
+	var firstViewer *core.LazyViewerForTest
 	handler := accesslog.HandlerFuncOn("/snapshot-boundary", func(w http.ResponseWriter, r *http.Request) {
-		ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, r.Context()), model.BrowserActor(apitest.SnapshotReader))
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, r.Context()), model.BrowserActor(apitest.SnapshotReader))
 		if _, err := api.ServerRequestViewerForTest(served, ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -126,15 +127,15 @@ func TestConcurrentSnapshotBoundariesKeepTheirContextsAndAccessTiming(t *testing
 		first = snapshots[0]
 		t.Cleanup(func() { _ = first.Rollback(context.WithoutCancel(ctx)) })
 		defer snapshots[1].Rollback(context.WithoutCancel(ctx))
-		var prior *api.LazyViewerForTest
+		var prior *core.LazyViewerForTest
 		for _, tx := range snapshots {
 			later := context.WithValue(ctx, snapshotBoundaryValue{}, "later")
-			readCtx, viewer, err := api.SnapshotViewerOfForTest(later, tx)
+			readCtx, viewer, err := core.SnapshotViewerOfForTest(later, tx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			lazy, _ := readCtx.Value(api.RequestViewerKeyForTest{}).(*api.LazyViewerForTest)
-			if lazy == nil || lazy == prior || lazy == parent.Value(api.RequestViewerKeyForTest{}) || !slices.Contains(viewer.Sees, apitest.PrivateTestProject) {
+			lazy, _ := readCtx.Value(core.RequestViewerKeyForTest{}).(*core.LazyViewerForTest)
+			if lazy == nil || lazy == prior || lazy == parent.Value(core.RequestViewerKeyForTest{}) || !slices.Contains(viewer.Sees, apitest.PrivateTestProject) {
 				t.Fatalf("independent snapshot viewer was not fresh: %+v", viewer)
 			}
 			if readCtx.Value(snapshotBoundaryValue{}) != "later" || readCtx.Done() != later.Done() {
@@ -166,15 +167,15 @@ func TestConcurrentSnapshotBoundariesKeepTheirContextsAndAccessTiming(t *testing
 		t.Fatal(err)
 	}
 	defer next.Rollback(context.WithoutCancel(ctx))
-	readCtx, viewer, err := api.SnapshotViewerOfForTest(ctx, next)
+	readCtx, viewer, err := core.SnapshotViewerOfForTest(ctx, next)
 	if err != nil || slices.Contains(viewer.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("new independent snapshot = %+v, %v", viewer, err)
 	}
 	if got := apitest.SnapshotIssueKeys(t, readCtx, next, visible, revoked); !slices.Equal(got, []string{visible}) {
 		t.Fatalf("new snapshot read %v", got)
 	}
-	if got := apitest.SnapshotIssueKeys(t, parent, first, visible, revoked); len(got) != 2 || !slices.Contains(api.LazyViewerViewerForTest(firstViewer).Sees, apitest.PrivateTestProject) {
-		t.Fatalf("later boundary replaced an earlier snapshot: %v, %+v", got, api.LazyViewerViewerForTest(firstViewer))
+	if got := apitest.SnapshotIssueKeys(t, parent, first, visible, revoked); len(got) != 2 || !slices.Contains(core.LazyViewerViewerForTest(firstViewer).Sees, apitest.PrivateTestProject) {
+		t.Fatalf("later boundary replaced an earlier snapshot: %v, %+v", got, core.LazyViewerViewerForTest(firstViewer))
 	}
 }
 
@@ -182,13 +183,13 @@ func TestRequestSnapshotBoundaryAbortsOnGrantAndSettingsFailures(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	requests := apitest.SnapshotRequestStore(t, rig.Database)
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: rig.Deps})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: rig.Deps})
 	api.ServerDepsForTest(served).Store, api.ServerDepsForTest(served).System = requests, rig.Database
 	for _, failure := range []string{"grants", "settings", "canceled"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			ctx = api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor(apitest.BrokerTestPerson))
+			ctx = core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor(apitest.BrokerTestPerson))
 			if _, err := api.ServerRequestViewerForTest(served, ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -234,7 +235,7 @@ func TestSnapshotFallbackOverwritesAllSettingsAndKeepsCancellation(t *testing.T)
 	apitest.SeedSnapshotReader(t, rig.Database)
 	apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
 	ctx, cancel := context.WithCancel(t.Context())
-	ctx = context.WithValue(api.WithRequestViewerForTest(ctx, model.BrowserActor(apitest.SnapshotReader)), snapshotBoundaryValue{}, "fallback")
+	ctx = context.WithValue(core.WithRequestViewerForTest(ctx, model.BrowserActor(apitest.SnapshotReader)), snapshotBoundaryValue{}, "fallback")
 	tx, err := rig.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
@@ -244,7 +245,7 @@ func TestSnapshotFallbackOverwritesAllSettingsAndKeepsCancellation(t *testing.T)
 	if err := store.SetViewer(ctx, tx, store.Viewer{Sees: []string{apitest.PrivateTestProject}, Person: "stale", Session: "stale", HeldTo: "stale"}); err != nil {
 		t.Fatal(err)
 	}
-	readCtx, viewer, err := api.SnapshotViewerOfForTest(ctx, tx)
+	readCtx, viewer, err := core.SnapshotViewerOfForTest(ctx, tx)
 	if err != nil || slices.Contains(viewer.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("fallback viewer = %+v, %v", viewer, err)
 	}
@@ -262,7 +263,7 @@ func TestSnapshotFallbackOverwritesAllSettingsAndKeepsCancellation(t *testing.T)
 	if !errors.Is(readCtx.Err(), context.Canceled) {
 		t.Fatalf("fallback lost cancellation: %v", readCtx.Err())
 	}
-	if _, _, err := api.SnapshotViewerOfForTest(context.Background(), tx); err == nil || !strings.Contains(err.Error(), "caller") {
+	if _, _, err := core.SnapshotViewerOfForTest(context.Background(), tx); err == nil || !strings.Contains(err.Error(), "caller") {
 		t.Fatalf("viewerless fallback did not fail closed: %v", err)
 	}
 }

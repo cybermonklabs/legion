@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -75,7 +76,7 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				SeedUnsubscribeEvent(t, tour.Database, api.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
+				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
 					"session_id": answer.Session, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"},
 				}, time.Time{})
 				return TourRequest{
@@ -95,7 +96,7 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				req := SeedUnsubscribeEvent(t, tour.Database, api.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
+				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
 					"session_id": answer.Session, "by": user, "topics": []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"},
 				}, time.Time{})
 				return TourRequest{

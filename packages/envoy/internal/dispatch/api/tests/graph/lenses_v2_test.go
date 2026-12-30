@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,7 +110,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if read.On == nil || *read.On != row.on {
 				t.Errorf("the lens read of %s answers its lens standing on %v", row.on, read.On)
 			}
-			kind, id, ok := api.DecodeNodeAddressForTest(row.on)
+			kind, id, ok := core.DecodeNodeAddressForTest(row.on)
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
@@ -122,7 +123,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		})
 	}
 
-	_, resultID, _ := api.DecodeNodeAddressForTest(result.on)
+	_, resultID, _ := core.DecodeNodeAddressForTest(result.on)
 	added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 		"/api/v1/issues/"+result.owner+apitest.NodePath(resultLens.Address, "findings"),
 		map[string]any{"text": "The check passed on the expected commit."}, "alice")

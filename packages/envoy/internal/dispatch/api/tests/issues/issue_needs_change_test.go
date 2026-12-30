@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -281,7 +281,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := api.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
+	if err := core.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
 		t.Fatal(err)
 	}
 	writes := []map[string]any{
@@ -366,7 +366,7 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := api.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
+	if err := core.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
 		t.Fatal(err)
 	}
 	answers := make([]<-chan *httptest.ResponseRecorder, len(adds))
@@ -426,7 +426,7 @@ func TestAFullBlockerListCountsTheLinksReadUnderTheDependencyLock(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := api.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
+	if err := core.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
 		t.Fatal(err)
 	}
 	writeHandler, pid := testserver.OneConnectionHandler(t, deps)

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -184,7 +185,7 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue, attempt, binding := rig.Issue.Key, uuid.NewString(), uuid.NewString()
 	worker := rig.Worker(t, "session-0123456789abcdef")
-	rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue))))
+	rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))))
 	apitest.WantStatus(t, "bind the original step launch", rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind,
 		rig.Daemon, report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
 	facts := report.Facts{Summary: "Worked during the upgrade", Commit: apitest.TaskWorkflowHead, Body: "{}"}
@@ -221,7 +222,7 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue, attempt, binding := rig.Issue.Key, uuid.NewString(), uuid.NewString()
 	worker := rig.Worker(t, "session-0123456789abcdef")
-	rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue))))
+	rig.WriteStep(t, rig.Issue, attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))))
 	path := "/runs/" + attempt
 	apitest.WantStatus(t, "bind the launch for durable reports",
 		rig.Call(t, http.MethodPut, path+"/launches/1"+apitest.DurableReportBind, rig.Daemon,
@@ -664,7 +665,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	if !reflect.DeepEqual(again, first) {
 		t.Fatalf("same holder got %+v from the keyed retry, want %+v", again, first)
 	}
-	before, err := api.CurrentTaskArchitectForTest(t.Context(), rig.Database.Pool, issue)
+	before, err := core.CurrentTaskArchitectForTest(t.Context(), rig.Database.Pool, issue)
 	if err != nil || before != oldSession {
 		t.Fatalf("the original proven holder was %q (%v), want %q", before, err, oldSession)
 	}
@@ -672,7 +673,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 		rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, map[string]any{
 			"holders": []map[string]any{{"role": "architect", "session": newSession}},
 		}), http.StatusOK)
-	after, err := api.CurrentTaskArchitectForTest(t.Context(), rig.Database.Pool, issue)
+	after, err := core.CurrentTaskArchitectForTest(t.Context(), rig.Database.Pool, issue)
 	if got := readCustody(); err != nil || after != newSession || after == before || got == nil || got.Attempt != custody.Attempt {
 		t.Fatalf("failed to replace the proven holder while keeping its attempt: before %q, after %q (%v), slot %+v", before, after, err, got)
 	}
@@ -728,7 +729,7 @@ func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
 			const agent = "legion-leg-leg-1-tester"
 			namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
 			run := uuid.NewSHA1(namespace, []byte(issue+"/1/default/step/2/1"))
-			rig.WriteStep(t, rig.Issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue))),
+			rig.WriteStep(t, rig.Issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))),
 				map[string]any{"role": "tester", "type": "testing", "agent": agent}))
 			binding := uuid.NewSHA1(run, []byte("launch/1")).String()
 			launch := map[string]any{"number": 1, "session": worker.Token, "binding_id": binding, "agent_key": agent,
@@ -800,7 +801,7 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 			id := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue+"/1/default/step/2/1"))
 			binding := uuid.NewSHA1(id, []byte("launch/1")).String()
 			agent := "legion-leg-leg-1-tester"
-			step := apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue))), map[string]any{
+			step := apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))), map[string]any{
 				"role": "tester", "type": "testing", "agent": agent})
 			place := map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": apitest.TaskWorkflowHead}
 			launch := map[string]any{"number": 1, "binding_id": binding, "agent_key": agent, "session": actor.Token, "placement": place}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -16,7 +17,7 @@ type GraphTestOptions struct {
 	ReferencesBound     time.Duration
 	QuestionMapETagKeys [][]byte
 	QuestionBlocksCache *refs.QuestionBlocksCache
-	QuestionMapHooks    *api.QuestionMapReadHooksForTest
+	QuestionMapHooks    *core.QuestionMapReadHooksForTest
 	GraphExcerptLogs    *slog.Logger
 }
 

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -177,7 +177,7 @@ func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 		t.Fatalf("query the headline row: %v", err)
 	}
 	defer rows.Close()
-	response, err := api.ScanSearchRowsForTest(rows, "zqai", 20, 0, true)
+	response, err := core.ScanSearchRowsForTest(rows, "zqai", 20, 0, true)
 	if err != nil {
 		t.Fatalf("scan the headline row: %v", err)
 	}

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -63,7 +63,7 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 					}
 					continue
 				}
-				var text api.ArtifactTextForTest
+				var text core.ArtifactTextForTest
 				if err := json.Unmarshal(response.Body.Bytes(), &text); response.Code != http.StatusOK || err != nil {
 					t.Errorf("%s answers %d %s (%v), want 200 with the stored markdown", what, response.Code, apitest.AbbreviateAnswer(response.Body.Bytes()), err)
 					continue

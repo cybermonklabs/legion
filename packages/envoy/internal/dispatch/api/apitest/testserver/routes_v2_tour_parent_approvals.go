@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
 func ParentApprovalCreateRequest(t *testing.T, handler http.Handler, parent string, brokerSays func(string, ciphertoken.Introspection)) (TourRequest, string) {
 	t.Helper()
-	project := api.LegionProjectOfForTest(parent)
+	project := core.LegionProjectOfForTest(parent)
 	child := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "parent": parent, "title": "Describe the child's context",
 		"spec": "# Context\n\nNo requirement here.\n",

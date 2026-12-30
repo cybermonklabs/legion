@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -123,7 +124,7 @@ func TestTheRequestReadsAnAddressAgainstThePageOfItsDocument(t *testing.T) {
 				return
 			}
 			var got []string
-			for _, finding := range apitest.DecodeBody[api.SpecFormErrorForTest](t, response).Findings {
+			for _, finding := range apitest.DecodeBody[core.SpecFormErrorForTest](t, response).Findings {
 				got = append(got, fmt.Sprintf("%s %s %s %s", finding.Document, finding.Kind, finding.Node, finding.Rule))
 			}
 			if want := []string{"verification.md statement verified dispatch-link"}; response.Code != http.StatusConflict || strings.Join(got, "|") != strings.Join(want, "|") {
@@ -406,7 +407,7 @@ func TestAnApprovedVersionThatDispatchCannotReadStopsNoOtherJudgment(t *testing.
 	if body := apitest.DecodeBody[map[string]any](t, read); read.Code != http.StatusOK || !containsLine(unreadOf(t, body), line) || body["refuses_approval"] != false {
 		t.Errorf("the read route: status=%d body=%s, want 200 naming %q and refusing nothing", read.Code, read.Body.String(), line)
 	}
-	gate := api.SpecFormCarryBreaksFormFuncForTest(tree.Deps.SpecForm)
+	gate := core.SpecFormCarryBreaksFormFuncForTest(tree.Deps.SpecForm)
 	tx, err := tree.Database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -457,7 +458,7 @@ func TestAVersionThatTheJudgmentNamesAndDispatchCannotReadIsRefused(t *testing.T
 	if body := apitest.DecodeBody[map[string]any](t, read); read.Code != http.StatusOK || body["refuses_approval"] != true || !strings.Contains(read.Body.String(), `"rule":"unreadable"`) {
 		t.Errorf("the read route: status=%d body=%s, want 200, refuses_approval and the rule unreadable", read.Code, read.Body.String())
 	}
-	gate := api.SpecFormCarryBreaksFormFuncForTest(tree.Deps.SpecForm)
+	gate := core.SpecFormCarryBreaksFormFuncForTest(tree.Deps.SpecForm)
 	tx, err := tree.Database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)

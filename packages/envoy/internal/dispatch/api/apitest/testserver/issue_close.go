@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -55,7 +56,7 @@ func NewCloseRigOn(t *testing.T, project string, repos, held map[string]bool, ro
 
 func (rig CloseRig) Close(t *testing.T, caller TourCaller, request string, revision int) *httptest.ResponseRecorder {
 	t.Helper()
-	route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: map[string]any{"request_id": request, "expected_revision": revision}}, ""))
 }
 
@@ -108,12 +109,12 @@ func (rig CloseRig) CloseRecords(t *testing.T) int {
 	return count
 }
 
-func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome string) api.IssueCloseRecordForTest {
+func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome string) core.IssueCloseRecordForTest {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the close answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	record := apitest.DecodeBody[api.IssueCloseRecordForTest](t, response)
+	record := apitest.DecodeBody[core.IssueCloseRecordForTest](t, response)
 	if record.Outcome != outcome || record.Code != nil || record.RequestID == "" || record.AnsweredAt.IsZero() {
 		t.Fatalf("the close answered %+v, want outcome %s, no code, its request_id and when it answered", record, outcome)
 	}
@@ -123,7 +124,7 @@ func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome strin
 func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) api.IssueCloseRefusalBodyForTest {
 	t.Helper()
 	body := apitest.DecodeBody[api.IssueCloseRefusalBodyForTest](t, response)
-	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != api.CloseOutcomeRefusedForTest ||
+	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
 		body.Reason == "" || body.Error != body.Reason {
 		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
 	}
@@ -137,7 +138,7 @@ func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code ap
 
 func WantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
 	t.Helper()
-	body := apitest.DecodeBody[api.ErrorBodyForTest](t, response)
+	body := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 	if response.Code != code.Status() || body.Code != code.Name() {
 		t.Fatalf("the close answered %d %s, want %d %s", response.Code, response.Body.String(), code.Status(), code.Name())
 	}
@@ -150,7 +151,7 @@ func (rig CloseRig) Status(t *testing.T) string {
 
 func (rig CloseRig) CloseState(t *testing.T, caller TourCaller) api.IssueCloseStateForTest {
 	t.Helper()
-	route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 	return apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state", rig.Serve(rig.Request(t, route, TourRequest{As: caller}, "")), http.StatusOK))
 }
 
@@ -188,7 +189,7 @@ func (rig CloseRig) RecordPositionalPass(t *testing.T, task, role string, place,
 func (rig CloseRig) PutPlan(t *testing.T, id string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body["source"], body["generation"] = "default", 1
-	route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/plans/" + id}})
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/plans/" + id}})
 	return rig.Serve(rig.Request(t, route, TourRequest{As: rig.Daemon, Body: body}, ""))
 }
 

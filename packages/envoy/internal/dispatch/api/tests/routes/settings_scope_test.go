@@ -17,12 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var settingsScopeChallenge = api.InsufficientScopeChallengeForTest(model.ScopeSettings)
+var settingsScopeChallenge = core.InsufficientScopeChallengeForTest(model.ScopeSettings)
 
 type settingsWrite struct {
 	name, method, path string
@@ -161,15 +162,15 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	}
 }
 
-func controllerRuleRoutes(routes []api.ApiRouteForTest) []string {
+func controllerRuleRoutes(routes []core.ApiRouteForTest) []string {
 	var named []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if api.CallerRuleAlternativeForTest(route.Caller) == api.ControllerRuleForTest {
+		if api.CallerRuleAlternativeForTest(route.Caller) == core.ControllerRuleForTest {
 			named = append(named, name)
 		}
 		for _, rule := range route.Authorities {
-			if rule.Alternative == api.ControllerRuleForTest {
+			if rule.Alternative == core.ControllerRuleForTest {
 				named = append(named, name+" "+rule.Where.Name)
 			}
 		}
@@ -177,7 +178,7 @@ func controllerRuleRoutes(routes []api.ApiRouteForTest) []string {
 	return named
 }
 
-func uncoveredControllerRoutes(routes []api.ApiRouteForTest, writes []controllerSettingsWrite) []string {
+func uncoveredControllerRoutes(routes []core.ApiRouteForTest, writes []controllerSettingsWrite) []string {
 	named := controllerRuleRoutes(routes)
 	var faults []string
 	for _, name := range named {
@@ -283,11 +284,11 @@ func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
 func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	t.Parallel()
 	writes := controllerSettingsWrites(apitest.BrokerTestProject)
-	routes := api.ServerRoutesForTest((&api.ServerForTest{}))
+	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
 	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
 		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
 	}
-	invented := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", Caller: api.CallerRuleForTest{Kind: api.CallerSettingsOrControllerForTest}}})
+	invented := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", Caller: core.CallerRuleForTest{Kind: core.CallerSettingsOrControllerForTest}}})
 	stray := controllerSettingsWrite{settingsWrite: settingsWrite{name: "a stray case"}, route: "PUT /api/v2/projects/{key}/stray"}
 	if faults, want := uncoveredControllerRoutes(append(slices.Clone(routes), invented), append(slices.Clone(writes), stray)), []string{
 		"PUT /api/v2/projects/{key}/invented: names the controller rule and has no case",

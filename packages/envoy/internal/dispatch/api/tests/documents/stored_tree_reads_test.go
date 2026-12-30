@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -167,9 +168,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("open the read-only transaction: %v", err)
 	}
 	reader := api.ServerReadDisplayTreesForTest(served, held, true)
-	read := api.ShapedCommentForTest{Comment: model.Comment{Body: body}}
-	api.ShapedCommentShapeForTest(&read, reader)
-	api.DisplayTreeReaderResolveForTest(reader)
+	read := core.ShapedCommentForTest{Comment: model.Comment{Body: body}}
+	core.ShapedCommentShapeForTest(&read, reader)
+	core.DisplayTreeReaderResolveForTest(reader)
 	if read.BodyTree == nil {
 		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
 	}

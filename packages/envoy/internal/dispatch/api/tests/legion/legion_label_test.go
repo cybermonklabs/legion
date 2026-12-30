@@ -7,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestLegionAndALookAlikeLabelAreTwoLabels(t *testing.T) {
@@ -33,7 +33,7 @@ func TestLegionAndALookAlikeLabelAreTwoLabels(t *testing.T) {
 			t.Fatalf("begin the read of %s: %v", issue, err)
 		}
 		defer tx.Rollback(t.Context())
-		if managed, err := api.LegionManagedStatusForTest(t.Context(), tx, issue); err != nil || !managed {
+		if managed, err := core.LegionManagedStatusForTest(t.Context(), tx, issue); err != nil || !managed {
 			t.Errorf("%s carries legion: legionManagedStatus = %t, %v, want a Legion issue", issue, managed, err)
 		}
 	})

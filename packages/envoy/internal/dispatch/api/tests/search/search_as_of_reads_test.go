@@ -24,7 +24,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -55,7 +56,7 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	at := cut.Literal()
 	statuses, err := asof.Bind(`
 		with issue_status as (
-		  select `+api.SearchAsOfIssueStatusForTest("present_issue", at)+` as status
+		  select `+core.SearchAsOfIssueStatusForTest("present_issue", at)+` as status
 		    from public.issues present_issue
 		   where present_issue.project_key = $1
 		), most as (
@@ -77,19 +78,19 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	}
 	written, err := asof.Bind(`
 		with written as (
-		  select 'comment' as kind, coalesce(`+api.SearchAsOfEditedAtForTest("comments", "c.id")+`, c.created_at) as at
+		  select 'comment' as kind, coalesce(`+core.SearchAsOfEditedAtForTest("comments", "c.id")+`, c.created_at) as at
 		    from public.comments c
 		    left join public.issues i on i.key = c.issue_key
 		    left join public.artifacts a on a.id = c.artifact_id
 		   where c.deleted_at is null and c.created_at <= `+at+` and coalesce(i.project_key, a.project_key) = $1
 		  union all
-		  select 'ask', coalesce(`+api.SearchAsOfEditedAtForTest("asks", "k.id")+`, k.created_at)
+		  select 'ask', coalesce(`+core.SearchAsOfEditedAtForTest("asks", "k.id")+`, k.created_at)
 		    from public.asks k
 		    left join public.issues i on i.key = k.issue_key
 		    left join public.artifacts a on a.id = k.artifact_id
 		   where k.created_at <= `+at+` and coalesce(i.project_key, a.project_key) = $1
 		  union all
-		  select 'message', coalesce(`+api.SearchAsOfEditedAtForTest("messages", "m.id")+`, m.created_at)
+		  select 'message', coalesce(`+core.SearchAsOfEditedAtForTest("messages", "m.id")+`, m.created_at)
 		    from public.messages m join public.issues i on i.key = m.issue_key
 		   where m.deleted_at is null and m.created_at <= `+at+` and i.project_key = $1
 		), median as (
@@ -252,7 +253,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity(), options.compact)
 	if options.ties {
-		for _, kind := range searchKindsAsked(api.SearchMeaningUnindexedKindsForTest) {
+		for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
 				where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
 					order by id limit 40)`,
@@ -381,7 +382,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		}
 	}()
 	fenced := explainCountsBuffers(options)
-	settings := append(api.SearchScanSettingsForTest(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
+	settings := append(core.SearchScanSettingsForTest(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
 	if fenced {
 		settings = append(settings, explainOneBlockReads)
 	}
@@ -624,7 +625,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	t.Helper()
 	const warmups, countedRuns = 1, 2
 	database := sampler.database
-	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, (*api.SearchMeaningScanForTest), "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
+	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, (*core.SearchMeaningScanForTest), "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)

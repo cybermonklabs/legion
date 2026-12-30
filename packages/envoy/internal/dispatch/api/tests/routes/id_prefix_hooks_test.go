@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
@@ -30,7 +30,7 @@ import (
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
 // is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
-func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []api.ApiRouteForTest) {
+func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.ApiRouteForTest) {
 	handler, database := testserver.NewTestHandlerWithTestHooks(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := apitest.ChosenID("e0000009", 7)
@@ -44,7 +44,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []api.Ap
 	}
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if route.Version != api.ApiV1ForTest || route.IDs == nil || !api.ResolvesForTest(*route.IDs) {
+		if route.Version != core.ApiV1ForTest || route.IDs == nil || !core.ResolvesForTest(*route.IDs) {
 			continue
 		}
 		entry := *route.IDs
@@ -110,7 +110,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []api.Ap
 		driven := 0
 		for _, name := range slices.Sorted(maps.Keys(tour.Routes)) {
 			route := tour.Routes[name]
-			if route.IDs == nil || !api.ResolvesForTest(*route.IDs) {
+			if route.IDs == nil || !core.ResolvesForTest(*route.IDs) {
 				continue
 			}
 			driven++
@@ -159,7 +159,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []api.Ap
 
 type unknownIDRouteProbe struct {
 	body   any
-	at     func(t *testing.T, database api.QueryerForTest) any
+	at     func(t *testing.T, database core.QueryerForTest) any
 	bearer bool
 }
 
@@ -168,7 +168,7 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"PUT /api/v1/asks/{id}/asked-of":  {body: map[string]any{"asked_of": "alice"}},
 	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
 	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
-	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database api.QueryerForTest) any {
+	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database core.QueryerForTest) any {
 		return map[string]any{"snoozed_until": testserver.DatabaseNow(t, database).Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}
 	}},
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},

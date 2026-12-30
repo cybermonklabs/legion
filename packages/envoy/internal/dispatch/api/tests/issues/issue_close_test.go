@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -59,7 +60,7 @@ func TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce(t *
 	first := testwait.Receive(t, "the first close response", replies)
 	second := testwait.Receive(t, "the second close response", replies)
 	(*api.ServerResultsPrefetchedForTest(rig.Served)) = nil
-	answer := testserver.WantClosed(t, first, api.CloseOutcomeClosedForTest)
+	answer := testserver.WantClosed(t, first, core.CloseOutcomeClosedForTest)
 	if !sameCloseRecord(second, first) || rig.CloseRecords(t) != 1 {
 		t.Fatalf("concurrent closes answered %d %s and %d %s, want the same response and one record", first.Code, first.Body, second.Code, second.Body)
 	}
@@ -67,7 +68,7 @@ func TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce(t *
 		t.Fatalf("after the close %s is %s, want done", rig.Issue, status)
 	}
 	if revision := rig.Revision(t); answer.Revision != int64(revision) || answer.ExpectedRevision != int64(expected) || answer.Issue != rig.Issue ||
-		answer.RequestID != request || answer.Actor.ID != api.LegionDaemonSessionPrefixForTest+rig.Project {
+		answer.RequestID != request || answer.Actor.ID != core.LegionDaemonSessionPrefixForTest+rig.Project {
 		t.Fatalf("the close answered %+v, want the issue, the request, the revision %d after it and the daemon as actor", answer, revision)
 	}
 	if closed := rig.Events(t, "issue.closed"); closed != 1 {
@@ -108,7 +109,7 @@ func TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce(t *
 
 	t.Run("a new request_id on the closed issue is answered already_closed and recorded", func(t *testing.T) {
 		before, records := rig.EventsBesideReceipts(t), rig.CloseRecords(t)
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeAlreadyClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeAlreadyClosedForTest)
 		if after := rig.EventsBesideReceipts(t); after != before || rig.CloseRecords(t) != records+1 {
 			t.Fatalf("closing a closed issue moved the event log from %d to %d and the records from %d to %d", before, after, records, rig.CloseRecords(t))
 		}
@@ -117,7 +118,7 @@ func TestAVerifiedCloseByTheDaemonClosesAProtectedMergeWithPassingChecksOnce(t *
 	t.Run("the close state names the verified close and its newest request", func(t *testing.T) {
 		state := rig.CloseState(t, testserver.TourPerson("alice"))
 		if state.State != "closed" || state.Disposition == nil || *state.Disposition != model.IssueCloseVerified || len(state.Blockers) != 0 ||
-			state.Request == nil || state.Request.Outcome != api.CloseOutcomeAlreadyClosedForTest {
+			state.Request == nil || state.Request.Outcome != core.CloseOutcomeAlreadyClosedForTest {
 			t.Fatalf("the close state is %+v, want closed, verified, no blocker and the already_closed request", state)
 		}
 	})
@@ -136,7 +137,7 @@ func TestAVerifiedCloseRefusesACallerThatIsNeitherTheDaemonNorAPerson(t *testing
 	if rig.Status(t) == "done" || rig.EventsBesideReceipts(t) != before || rig.CloseRecords(t) != 0 {
 		t.Fatalf("the refused close wrote: status %s, records %d", rig.Status(t), rig.CloseRecords(t))
 	}
-	testserver.WantClosed(t, rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T) {
@@ -164,7 +165,7 @@ func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T)
 	if records := rig.CloseRecords(t); records != 1 || rig.Status(t) == "done" {
 		t.Fatalf("the changed repeats left %d records and status %s, want one record and the issue open", records, rig.Status(t))
 	}
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), current), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), current), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal(t *testing.T) {
@@ -225,7 +226,7 @@ func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t
 			}
 			closed := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if tc.status == "done" {
-				testserver.WantClosed(t, closed, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
 				return
 			}
 			testserver.WantCloseRefused(t, closed, apicode.CloseChildOpen, child.Key)
@@ -264,7 +265,7 @@ func TestAVerifiedCloseAboveAClosedChildSucceedsWithItsGrandchildOpenAndNotifies
 			if status := apitest.ReadMarkedIssueState(t, rig.Database, child.Key).Status; status != "done" {
 				t.Fatalf("premise: %s after a person's done stands %s, want done with %s open beneath it", child.Key, status, grandchild.Key)
 			}
-			testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 			if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
 				t.Fatalf("the close of %s with %s open beneath its done child recorded %+v, want verified", rig.Issue, grandchild.Key, mark)
 			}
@@ -300,7 +301,7 @@ func TestAReasonedCancellationAboveAClosedChildSucceedsAndNotifiesItsOpenGrandch
 			for _, key := range []string{f.grandchild, closedChild} {
 				f.rig.MoveAsPerson(t, key, "done")
 			}
-			testserver.WantClosed(t, f.reasonedClose(t), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, f.reasonedClose(t), core.CloseOutcomeClosedForTest)
 			payload := apitest.NewestEventPayload[map[string]any](t, f.rig.Database, "issue.closed", f.child)
 			if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != model.IssueCloseCancelled {
 				t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])
@@ -465,7 +466,7 @@ func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
 
 	rig.ProtectedMerge(t, 71)
 	state = rig.CloseState(t, actor)
-	var openPulls []api.IssueCloseBlockerForTest
+	var openPulls []core.IssueCloseBlockerForTest
 	for _, blocker := range state.Blockers {
 		if blocker.Rule == apicode.ClosePullRequestOpen.Name() {
 			openPulls = append(openPulls, blocker)
@@ -526,7 +527,7 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	write("merged", apitest.MergeCommit)
 	wantPublished("merged", 2)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
@@ -579,7 +580,7 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 			apitest.CloseRepo+"#70", "no default branch is recorded for "+apitest.CloseRepo)
 		apitest.SeedExec(t, rig.Database, "record the default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 			values ($1, 'main', 'base', '{}', now())`, apitest.CloseRepo)
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("every planned merge must deliver", func(t *testing.T) {
 		t.Parallel()
@@ -611,7 +612,7 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 71, apitest.HeadCommit, rig.Issue, "integration/x", apitest.IntegrationCommit)
 		assertSecondMissing(t)
 		rig.ProtectedMerge(t, 71)
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("only the joined pull request delivers its task", func(t *testing.T) {
 		t.Parallel()
@@ -636,7 +637,7 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 
 				response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 				if tc.reported == 1360 {
-					testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+					testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 				} else {
 					testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, tc.task)
 				}
@@ -680,7 +681,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer tx.Rollback(t.Context())
-					if _, err := api.ServerDepsForTest(rig.Served).Events.Append(t.Context(), tx, api.OwnerEventForTest(api.IssueOwnerForTest(rig.Issue),
+					if _, err := api.ServerDepsForTest(rig.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(rig.Issue),
 						"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
 							"repository": apitest.CloseRepo, "number": 1360, "head": apitest.IntegrationCommit, "base": "main",
 							"merge": apitest.MergeCommit, "state": "merged", "protected": true,
@@ -704,7 +705,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 				}
 			}
 			t.Run("delivered", func(t *testing.T) {
-				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 			})
 		})
 	}
@@ -740,7 +741,7 @@ func TestAVerifiedCloseJudgesTheProductionCheckAtTheJoinersMerge(t *testing.T) {
 	})
 	rig.SeedProductionCheck(t, key, input, "pass", apitest.MergeCommit)
 	t.Run("pass at the joiner's merge", func(t *testing.T) {
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 }
 
@@ -794,7 +795,7 @@ func TestAVerifiedCloseFollowsTheProtectedMergeThroughJoiners(t *testing.T) {
 				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, "input", "waiting for the protected merge")
 				return
 			}
-			testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 		})
 	}
 }
@@ -808,7 +809,7 @@ func TestAVerifiedCloseCountsAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) 
 	rig.ProtectedMerge(t, 70)
 	apitest.WriteHeadOnBase(t, rig.Database, apitest.CloseRepo, 71, apitest.MergeCommit, "open", "", "release/1")
 
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseCountsAMergeWithAMatchingHead(t *testing.T) {
@@ -822,7 +823,7 @@ func TestAVerifiedCloseCountsAMergeWithAMatchingHead(t *testing.T) {
 			rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
 			tc.Seed(t, rig.Database, apitest.CloseRepo, rig.Issue, 70)
 
-			testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 		})
 	}
 }
@@ -865,7 +866,7 @@ func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
 
 			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if test.closes {
-				testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 				if status := rig.Status(t); status != "done" {
 					t.Fatalf("the verified close left %s in %s, want done", rig.Issue, status)
 				}
@@ -920,7 +921,7 @@ func TestAVerifiedCloseRequiresAProvenFinalHeadForAPositionalPlan(t *testing.T) 
 
 			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if test.closes {
-				testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 				if status := rig.Status(t); status != "done" {
 					t.Fatalf("the verified close left %s in %s, want done", rig.Issue, status)
 				}
@@ -959,7 +960,7 @@ func TestAVerifiedCloseUsesTheAcceptanceAfterJoinedPositionalSteps(t *testing.T)
 
 			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if test.closes {
-				testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			} else {
 				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, "work")
 			}
@@ -1010,7 +1011,7 @@ func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *
 
 			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if test.closes {
-				testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			} else {
 				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, "work")
 			}
@@ -1055,7 +1056,7 @@ func TestANoTaskCloseCreditsOnlyItsOwnAttributedProtectedMerge(t *testing.T) {
 			if test.foreign || test.none {
 				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing)
 			} else {
-				testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			}
 		})
 	}
@@ -1124,7 +1125,7 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 		t.Fatalf("verified close blockers = %+v; want only whole at its own pull-request head", state.Blockers)
 	}
 	rig.Record(t, "whole", "pass", apitest.NearHeadCommit)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
@@ -1149,7 +1150,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 		if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 0 {
 			t.Fatalf("GET close blockers = %+v, want none after a passing approved check", state.Blockers)
 		}
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("a newer draft cannot drop an approved check with no result", func(t *testing.T) {
 		t.Parallel()
@@ -1174,7 +1175,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 		if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 0 {
 			t.Errorf("GET close blockers = %+v, want none", state.Blockers)
 		}
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("an unapproved standing pass does not deliver", func(t *testing.T) {
 		t.Parallel()
@@ -1188,7 +1189,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 		}
 		testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "no Verification check")
 		apitest.ApproveVersion(t, rig.Handler, document, "alice", 1)
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("unapproved failed and pending checks do not block a protected merge", func(t *testing.T) {
 		t.Parallel()
@@ -1203,7 +1204,7 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 		if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 0 {
 			t.Errorf("the close state has blockers %+v, want no blockers from unapproved checks", state.Blockers)
 		}
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 		if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
 			t.Fatalf("issue.closed mark = %+v, want verified delivery from the protected merge", mark)
 		}
@@ -1244,7 +1245,7 @@ func TestAVerifiedCloseRefusesAnOpenAsk(t *testing.T) {
 	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "That way."}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("answer ask %s: %d %s", ask, response.Code, response.Body.String())
 	}
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesARecordedDefect(t *testing.T) {
@@ -1261,7 +1262,7 @@ func TestAPlanTaskFixesOnlyADefectRecordedOnItsIssue(t *testing.T) {
 	rig.SeedDefect(t)
 	response := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil),
 		apitest.CloseTask("fix", map[string]any{"fixes_defect": uuid.NewString()})}})
-	if body := apitest.DecodeBody[api.ErrorBodyForTest](t, response); response.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() ||
+	if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() ||
 		!strings.Contains(body.Error, "no defect report recorded") {
 		t.Fatalf("a plan task fixing an unknown defect answered %d %s, want 400 %s", response.Code, response.Body.String(), apicode.PlanInput.Name())
 	}
@@ -1285,7 +1286,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredByItsDeliveredTask(t *testing.T) {
 		t.Helper()
 		testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, undelivered)
 		state := rig.CloseState(t, rig.Daemon)
-		if !slices.ContainsFunc(state.Blockers, func(blocker api.IssueCloseBlockerForTest) bool {
+		if !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{receipt})
 		}) {
 			t.Fatalf("the close state has blockers %+v, want the defect %s open", state.Blockers, receipt)
@@ -1297,7 +1298,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredByItsDeliveredTask(t *testing.T) {
 	rig.SeedAttempt(t, "fix-more", uuid.NewString(), uuid.NewString(), `{"repository":"`+apitest.CloseRepo+`","number":71}`)
 	defectOpen(t, "fix-more")
 	rig.ProtectedMerge(t, 71)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 type closeSnapshotTasks struct {
@@ -1322,7 +1323,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 				apitest.CloseTask("fix", map[string]any{"fixes_defect": receipt})}}), http.StatusOK)
 			refused := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil), apitest.CloseTask("fix", map[string]any{"fixes_defect": receipt})},
 				"cancellations": []any{map[string]any{"task": "work", "reason": "Not removed."}}})
-			if body := apitest.DecodeBody[api.ErrorBodyForTest](t, refused); refused.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() {
+			if body := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusBadRequest || body.Code != apicode.PlanInput.Name() {
 				t.Fatalf("a cancellation of a kept task answered %d %s, want 400 %s", refused.Code, refused.Body.String(), apicode.PlanInput.Name())
 			}
 			removal := map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}
@@ -1330,7 +1331,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 				removal["cancellations"] = []any{map[string]any{"task": "fix", "reason": test.reason}}
 			}
 			apitest.WantStatus(t, "cancel the fix", rig.PutPlan(t, uuid.NewString(), removal), http.StatusOK)
-			route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/workflow"}})
+			route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/workflow"}})
 			snapshot := apitest.DecodeBody[closeSnapshotTasks](t, apitest.WantStatus(t, "read the workflow", rig.Serve(rig.Request(t, route, testserver.TourRequest{As: testserver.TourPerson("alice")}, "")), http.StatusOK))
 			var stored *string
 			for _, task := range snapshot.Tasks {
@@ -1346,7 +1347,7 @@ func TestAVerifiedCloseTakesADefectAsAnsweredOnlyByAReasonedCancellation(t *test
 				testserver.WantCloseRefused(t, response, apicode.CloseDefectOpen, receipt)
 				return
 			}
-			testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 		})
 	}
 }
@@ -1414,7 +1415,7 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 		rig.ProtectedMerge(t, 71)
 		wantBlocked(t, rig, blocked{apicode.CloseCheckPending, []string{rig.extra}})
 		rig.SeedProductionCheck(t, rig.extra, rig.extraMerge, "pass", apitest.MergeCommit)
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("a cancelled production check holds nothing", func(t *testing.T) {
 		t.Parallel()
@@ -1422,7 +1423,7 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 		rig.ProtectedMerge(t, 71)
 		apitest.SeedExec(t, rig.Database, "cancel the production checks",
 			`update workflow_task_slots set cancelled = true where issue_key = $1 and task_key = any($2)`, rig.Issue, []string{rig.work, rig.extra})
-		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 }
 
@@ -1487,7 +1488,7 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
 	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
 	request := uuid.NewString()
-	testserver.WantClosed(t, child.Close(t, child.Daemon, request, child.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, child.Close(t, child.Daemon, request, child.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := child.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
 		t.Fatalf("the child's close mark = %+v, want verified for request %s", mark, request)
 	}
@@ -1533,7 +1534,7 @@ func TestARequiredProductionCheckHoldsVerifiedChildClose(t *testing.T) {
 			request := uuid.NewString()
 			revision := rig.Revision(t)
 			closed := rig.Close(t, rig.Daemon, request, revision)
-			testserver.WantClosed(t, closed, api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
 			replay := rig.Close(t, rig.Daemon, request, revision)
 			if !sameCloseRecord(closed, replay) || rig.Events(t, "issue.closed") != before+1 {
 				t.Fatalf("replaying verified child close changed the record or emitted another close")

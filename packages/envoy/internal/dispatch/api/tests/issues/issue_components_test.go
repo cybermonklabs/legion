@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -259,7 +260,7 @@ func TestIssueComponentsFromEverySource(t *testing.T) {
 	tree := readTree(t, handler)
 	sources := []string{}
 	for _, source := range tree.Sources {
-		sources = append(sources, source.Repo+"@"+source.Branch+" "+api.DerefForTest(source.LastCommit))
+		sources = append(sources, source.Repo+"@"+source.Branch+" "+core.DerefForTest(source.LastCommit))
 	}
 	if want := []string{"legion/arch@main " + apitest.ShaOne, "acme/infra@main " + apitest.ShaInfra}; !reflect.DeepEqual(sources, want) {
 		t.Fatalf("tree sources = %q, want %q", sources, want)
@@ -373,7 +374,7 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 	replaced := apitest.CreateComponentIssue(t, handler, "Written by a delete and an insert", nil, nil).Key
 
 	ctx := context.Background()
-	deleteAndInsert := func(tx pgx.Tx, input api.ComponentsInputForTest) error {
+	deleteAndInsert := func(tx pgx.Tx, input core.ComponentsInputForTest) error {
 		if _, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, replaced); err != nil {
 			return err
 		}
@@ -406,18 +407,18 @@ func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
 	}
 	for _, edit := range []struct {
 		name  string
-		input api.ComponentsInputForTest
+		input core.ComponentsInputForTest
 	}{
-		{"inherit to explicit", api.ComponentsInputForTest{Mode: "explicit", IDs: []string{"daemon", "envoy"}}},
-		{"explicit to explicit with other ids", api.ComponentsInputForTest{Mode: "explicit", IDs: []string{"listener", "workspace", "server"}}},
-		{"explicit to none", api.ComponentsInputForTest{Mode: "none", Reason: "Not architectural"}},
-		{"none to inherit", api.ComponentsInputForTest{Mode: "inherit"}},
+		{"inherit to explicit", core.ComponentsInputForTest{Mode: "explicit", IDs: []string{"daemon", "envoy"}}},
+		{"explicit to explicit with other ids", core.ComponentsInputForTest{Mode: "explicit", IDs: []string{"listener", "workspace", "server"}}},
+		{"explicit to none", core.ComponentsInputForTest{Mode: "none", Reason: "Not architectural"}},
+		{"none to inherit", core.ComponentsInputForTest{Mode: "inherit"}},
 	} {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("%s: begin: %v", edit.name, err)
 		}
-		if err := api.WriteIssueComponentsForTest(ctx, tx, upserted, "CORE", edit.input); err != nil {
+		if err := core.WriteIssueComponentsForTest(ctx, tx, upserted, "CORE", edit.input); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
 		}
@@ -464,15 +465,15 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 	}
 	for _, edit := range []struct {
 		name  string
-		input api.ComponentsInputForTest
+		input core.ComponentsInputForTest
 		calls int64
 		owner string
 	}{
-		{"inherit to explicit", api.ComponentsInputForTest{Mode: "explicit", IDs: []string{"daemon"}}, 1, edited},
-		{"explicit to explicit with other ids", api.ComponentsInputForTest{Mode: "explicit", IDs: []string{"listener", "server"}}, 0, edited},
-		{"explicit to none", api.ComponentsInputForTest{Mode: "none", Reason: "Not architectural"}, 0, edited},
-		{"none to explicit", api.ComponentsInputForTest{Mode: "explicit", IDs: []string{"envoy"}}, 0, edited},
-		{"explicit to inherit", api.ComponentsInputForTest{Mode: "inherit"}, 1, ""},
+		{"inherit to explicit", core.ComponentsInputForTest{Mode: "explicit", IDs: []string{"daemon"}}, 1, edited},
+		{"explicit to explicit with other ids", core.ComponentsInputForTest{Mode: "explicit", IDs: []string{"listener", "server"}}, 0, edited},
+		{"explicit to none", core.ComponentsInputForTest{Mode: "none", Reason: "Not architectural"}, 0, edited},
+		{"none to explicit", core.ComponentsInputForTest{Mode: "explicit", IDs: []string{"envoy"}}, 0, edited},
+		{"explicit to inherit", core.ComponentsInputForTest{Mode: "inherit"}, 1, ""},
 	} {
 		tx, err := conn.Begin(ctx)
 		if err != nil {
@@ -490,7 +491,7 @@ func TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree(t *testing.T) {
 			return calls
 		}
 		before := recomputes("before the edit")
-		if err := api.WriteIssueComponentsForTest(ctx, tx, edited, "CORE", edit.input); err != nil {
+		if err := core.WriteIssueComponentsForTest(ctx, tx, edited, "CORE", edit.input); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
 		}

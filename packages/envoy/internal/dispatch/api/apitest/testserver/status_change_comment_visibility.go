@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,10 +19,10 @@ func StoreLegacyStatusComment(t *testing.T, rig *PrivateProjectRig, parent, body
 	defer tx.Rollback(t.Context())
 	_, ledger := rig.Deps.Docs.Join(t.Context(), tx)
 	defer ledger.Discard()
-	if err := api.LockPatchOwnersForTest(t.Context(), tx, parent); err != nil {
+	if err := core.LockPatchOwnersForTest(t.Context(), tx, parent); err != nil {
 		t.Fatal(err)
 	}
-	event, _, err := api.ServerQueueIssueCommentForTest(rig.Served, t.Context(), tx, ledger, api.IssueOwnerForTest(parent), api.ParentStatusRuleActorForTest, body)
+	event, _, err := api.ServerQueueIssueCommentForTest(rig.Served, t.Context(), tx, ledger, core.IssueOwnerForTest(parent), core.ParentStatusRuleActorForTest, body)
 	if err != nil {
 		t.Fatal(err)
 	}

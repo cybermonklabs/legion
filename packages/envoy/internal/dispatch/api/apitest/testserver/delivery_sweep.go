@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -131,7 +131,7 @@ func (rig SweepRig) StrandStoppedDefine(document string) string {
 		insert into definitions (id, person, artifact_id, words, attempts, started_at, heartbeat_at, created_at)
 		values (gen_random_uuid(), 'alice', $1::uuid, array['word'], 1, now() - $2::interval, now() - $2::interval, now() - $2::interval)
 		returning id::text
-	`, document, api.IntervalOfForTest(api.RunHeartbeatLapseForTest+5*time.Second)).Scan(&id); err != nil {
+	`, document, core.IntervalOfForTest(core.RunHeartbeatLapseForTest+5*time.Second)).Scan(&id); err != nil {
 		rig.T.Fatalf("strand a stopped Define: %v", err)
 	}
 	return id

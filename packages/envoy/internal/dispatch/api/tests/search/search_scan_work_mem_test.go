@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,7 +29,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	apitest.CreateInteractionIssue(t, handler, "ASTROLABE", "Astrolabe beside the orrery", "The astrolabe sits by the orrery.")
 	ctx := context.Background()
 	apitest.DrainSearchItems(t, ctx, database)
-	showWorkMem := func(t *testing.T, q api.QueryerForTest, where string) string {
+	showWorkMem := func(t *testing.T, q core.QueryerForTest, where string) string {
 		t.Helper()
 		var memory string
 		if err := q.QueryRow(ctx, `show work_mem`).Scan(&memory); err != nil {
@@ -37,19 +38,19 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		return memory
 	}
 	pooled := showWorkMem(t, database.Pool, "before any search")
-	if pooled == api.SearchCountWorkMemSizeForTest {
+	if pooled == core.SearchCountWorkMemSizeForTest {
 		t.Fatalf("work_mem = %q on the pool, want a default other than a scoped count's, or this test reads nothing", pooled)
 	}
 	served := testserver.DirectServer(deps)
-	search := func(project string, projects ...string) api.SearchParametersForTest {
-		return *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "orrery", Project: project, Projects: projects, Limit: api.SearchDefaultLimitForTest,
+	search := func(project string, projects ...string) core.SearchParametersForTest {
+		return *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: project, Projects: projects, Limit: core.SearchDefaultLimitForTest,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	}
 	oneProject, severalProjects, everyProject := search("ORRERY"), search("", "ORRERY", "ASTROLABE"), search("")
 
 	for _, row := range []struct {
 		name       string
-		parameters api.SearchParametersForTest
+		parameters core.SearchParametersForTest
 		meaning    bool
 	}{
 		{"keyword search of the present of one project", oneProject, false},
@@ -64,7 +65,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			if row.meaning {
 				begin = api.ServerBeginMeaningReadFuncForTest(served)
 			}
-			tx, err := begin(ctx, row.parameters, api.SearchStatementBoundForTest)
+			tx, err := begin(ctx, row.parameters, core.SearchStatementBoundForTest)
 			if err != nil {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
@@ -72,17 +73,17 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			if memory := showWorkMem(t, tx, "after the begin"); memory != pooled {
 				t.Errorf("work_mem = %q after the transaction's begin, want the default %s", memory, pooled)
 			}
-			read, err := api.ReadBM25ForTest(ctx, tx, row.parameters, api.SearchStatementBoundForTest)
+			read, err := core.ReadBM25ForTest(ctx, tx, row.parameters, core.SearchStatementBoundForTest)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
 			if memory := showWorkMem(t, tx, "after the bm25 read"); memory != pooled {
 				t.Errorf("work_mem = %q after the bm25 read, want the default %s", memory, pooled)
 			}
-			if read, err = api.CountBM25ForTest(ctx, tx, row.parameters, read); err != nil {
+			if read, err = core.CountBM25ForTest(ctx, tx, row.parameters, read); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
-			if (*api.SearchBM25ReadMatchedForTest(&read)) == nil {
+			if (*core.SearchBM25ReadMatchedForTest(&read)) == nil {
 				t.Errorf("countBM25 ran no count statement for a search of the present with every index built")
 			}
 			if memory := showWorkMem(t, tx, "after the capped count"); memory != pooled {
@@ -103,13 +104,13 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	})
 
 	t.Run("control: 16 MB for the whole transaction", func(t *testing.T) {
-		tx, err := api.ServerBeginSearchScanForTest(served, ctx, append(api.SearchParametersReadScanForTest(oneProject, (*api.SearchKeywordScanForTest)), api.SearchCountWorkMemForTest), api.SearchStatementBoundForTest)
+		tx, err := api.ServerBeginSearchScanForTest(served, ctx, append(core.SearchParametersReadScanForTest(oneProject, (*core.SearchKeywordScanForTest)), core.SearchCountWorkMemForTest), core.SearchStatementBoundForTest)
 		if err != nil {
 			t.Fatalf("begin the transaction: %v", err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if memory := showWorkMem(t, tx, "after the planted begin"); memory != api.SearchCountWorkMemSizeForTest {
-			t.Fatalf("work_mem = %q after the planted begin, want %s: the reading cannot see the old scope", memory, api.SearchCountWorkMemSizeForTest)
+		if memory := showWorkMem(t, tx, "after the planted begin"); memory != core.SearchCountWorkMemSizeForTest {
+			t.Fatalf("work_mem = %q after the planted begin, want %s: the reading cannot see the old scope", memory, core.SearchCountWorkMemSizeForTest)
 		}
 	})
 }

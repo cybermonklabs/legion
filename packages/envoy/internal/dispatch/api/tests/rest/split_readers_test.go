@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -24,7 +25,7 @@ const splitReadersRegisterEnv = "DISPATCH_TEST_SPLIT_READERS_REGISTER"
 func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	splitting := func(admitted func(nodeKind, visibility string) bool) []string {
-		return api.IndexesSplittingReadersForTest(api.SearchRowNodeKindsForTest, graphstore.Visibilities(), admitted)
+		return api.IndexesSplittingReadersForTest(core.SearchRowNodeKindsForTest, graphstore.Visibilities(), admitted)
 	}
 	if got := splitting(api.RowVisibilityAdmittedForTest); len(got) != 0 {
 		t.Errorf("with what the store admits today the refusal names %q, want nothing", got)
@@ -71,5 +72,5 @@ func TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor(t *testing.
 			t.Errorf("Register refused with %q, want a refusal that names %q", refusal, index)
 		}
 	}()
-	api.Register(http.NewServeMux(), t.Context(), api.Deps{})
+	api.Register(http.NewServeMux(), t.Context(), core.Deps{})
 }

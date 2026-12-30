@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -539,7 +539,7 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 			if body.Code != apicode.OAuthScopeRequired.V1Name() || !strings.Contains(body.Error, model.ScopeApprove) {
 				t.Fatalf("the refusal = %+v, want %s naming the approve scope", body, apicode.OAuthScopeRequired.V1Name())
 			}
-			if got, want := refused.Header().Get("WWW-Authenticate"), api.InsufficientScopeChallengeForTest(model.ScopeApprove); got != want {
+			if got, want := refused.Header().Get("WWW-Authenticate"), core.InsufficientScopeChallengeForTest(model.ScopeApprove); got != want {
 				t.Fatalf("the refusal's challenge = %q, want %q", got, want)
 			}
 			var state string

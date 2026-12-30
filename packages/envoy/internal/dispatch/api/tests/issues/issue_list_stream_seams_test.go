@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -53,7 +54,7 @@ func readIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) 
 
 func hideIssueKeys(t *testing.T, ctx context.Context, served *api.ServerForTest, issues []displaymodel.IssueSummary) {
 	t.Helper()
-	if !api.ViewerHidesRowsForTest(ctx) {
+	if !core.ViewerHidesRowsForTest(ctx) {
 		return
 	}
 	ctx, read, err := api.ServerOpenIssueListReadForTest(served, ctx, func(*pgx.Batch) {})

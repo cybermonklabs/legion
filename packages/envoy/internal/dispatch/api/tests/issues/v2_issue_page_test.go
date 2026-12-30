@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -103,7 +104,7 @@ type v2PageForm struct {
 	values         url.Values
 	pinned         bool
 	chains         bool
-	filtered       api.V2IssueFilterSetForTest
+	filtered       core.V2IssueFilterSetForTest
 	across         bool
 	count          string
 	countArguments []any
@@ -240,12 +241,12 @@ func v2PageQForm(name, q string) v2PageForm {
 
 func v2PageFilteredForms(corpus issuelistseed.Corpus) []v2PageForm {
 	return []v2PageForm{
-		{name: "ancestor", values: url.Values{"ancestor": {cmp.Or(corpus.LargestSubtree, corpus.Root)}}, filtered: api.V2IssueFilterSetForTest{Ancestor: true}},
-		{name: "key", values: url.Values{"key": corpus.Keys}, filtered: api.V2IssueFilterSetForTest{Key: true}},
-		{name: "ref", values: url.Values{"ref": {corpus.Leaf}}, filtered: api.V2IssueFilterSetForTest{Key: true}, across: true},
+		{name: "ancestor", values: url.Values{"ancestor": {cmp.Or(corpus.LargestSubtree, corpus.Root)}}, filtered: core.V2IssueFilterSetForTest{Ancestor: true}},
+		{name: "key", values: url.Values{"key": corpus.Keys}, filtered: core.V2IssueFilterSetForTest{Key: true}},
+		{name: "ref", values: url.Values{"ref": {corpus.Leaf}}, filtered: core.V2IssueFilterSetForTest{Key: true}, across: true},
 		{
 			name: "changed_after", values: url.Values{"changed_after": {strconv.FormatInt(corpus.ChangedAfter, 10)}},
-			filtered: api.V2IssueFilterSetForTest{ChangedAfter: true},
+			filtered: core.V2IssueFilterSetForTest{ChangedAfter: true},
 		},
 	}
 }
@@ -971,7 +972,7 @@ func (run v2PageStatementRun) holdCutRoots(t *testing.T, target string, statemen
 		t.Fatalf("%s: a statement that reads v2_cut_roots binds %d arguments, want the reader's visibility at $19", target, len(statement.Arguments))
 	}
 	var cuts bool
-	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(api.V2ReaderCutsForTest, "$19", "$1"), statement.Arguments[18]).Scan(&cuts); err != nil {
+	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(core.V2ReaderCutsForTest, "$19", "$1"), statement.Arguments[18]).Scan(&cuts); err != nil {
 		t.Fatalf("%s: read whether the reader of a statement that reads v2_cut_roots may read every project: %v", target, err)
 	}
 	if !cuts {
@@ -1190,11 +1191,11 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	ctx := t.Context()
 	c := newV2PageCorpus(t, profile)
 	roster := api.ServerRouteRosterOrUnknownForTest(c.served, testserver.AsRequest(c.served))
-	if !api.RouteRosterAnsweredForTest(&roster) {
-		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", api.RouteRosterReasonForTest(&roster))
+	if !core.RouteRosterAnsweredForTest(&roster) {
+		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", core.RouteRosterReasonForTest(&roster))
 	}
 	reader := issuelistseed.Login(0)
-	viewer, err := access.Resolve(ctx, c.database.Pool, model.Actor{Kind: "user", ID: reader, Credential: api.PersonCredentialForTest, Proven: true})
+	viewer, err := access.Resolve(ctx, c.database.Pool, model.Actor{Kind: "user", ID: reader, Credential: core.PersonCredentialForTest, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve %s: %v", reader, err)
 	}
@@ -1222,7 +1223,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 
 type v2GatheringComparison struct {
 	corpus    v2PageCorpus
-	roster    api.RouteRosterForTest
+	roster    core.RouteRosterForTest
 	reader    string
 	route     v2PageRoute
 	form      v2PageForm
@@ -1231,16 +1232,16 @@ type v2GatheringComparison struct {
 	arguments []any
 }
 
-func (cmpr v2GatheringComparison) Read(t *testing.T, target string) api.IssueListPageV2ForTest {
+func (cmpr v2GatheringComparison) Read(t *testing.T, target string) core.IssueListPageV2ForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, cmpr.corpus.handler, http.MethodGet, target, nil, cmpr.reader)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as %s: status=%d body=%.300s", target, cmpr.reader, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.IssueListPageV2ForTest](t, response)
+	return apitest.DecodeBody[core.IssueListPageV2ForTest](t, response)
 }
 
-func (cmpr v2GatheringComparison) same(t *testing.T, target string, got, want []api.IssueListItemV2ForTest) {
+func (cmpr v2GatheringComparison) same(t *testing.T, target string, got, want []core.IssueListItemV2ForTest) {
 	t.Helper()
 	gotItems, err := json.Marshal(got)
 	if err != nil {
@@ -1268,21 +1269,21 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 		arguments = append(arguments, []string{cmpr.form.values.Get("ref")})
 	case cmpr.form.filtered.Key:
 		paged = v2GatheringKeyPaged
-		arguments = append(arguments, api.DedupeTrimmedKeysForTest(cmpr.form.values["key"]))
+		arguments = append(arguments, core.DedupeTrimmedKeysForTest(cmpr.form.values["key"]))
 	case cmpr.form.pinned:
 		paged, unpaged = v2GatheringPinnedPaged, v2GatheringPinnedUnpaged
 		arguments = append(arguments, cmpr.reader)
 	}
 	status := cmpr.form.routeStatus()
-	var routed []api.IssueListItemV2ForTest
+	var routed []core.IssueListItemV2ForTest
 	if status != "" {
 		routed, _ = v2GatheringRead(t, cmpr.corpus.database, unpaged, arguments, false)
 		v2AttachRosterJudgement(routed, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
-		routed = slices.DeleteFunc(routed, func(item api.IssueListItemV2ForTest) bool {
+		routed = slices.DeleteFunc(routed, func(item core.IssueListItemV2ForTest) bool {
 			return item.RouteStatus == nil || *item.RouteStatus != status
 		})
 	}
-	var whole []api.IssueListItemV2ForTest
+	var whole []core.IssueListItemV2ForTest
 	if status == "" && cmpr.whole {
 		var total int
 		whole, total = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(arguments), cmpr.corpus.corpus.Issues, 0), true)
@@ -1294,11 +1295,11 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	for offset := 0; ; offset += cmpr.limit {
 		target := cmpr.route.Target(cmpr.form, cmpr.limit, offset, 0)
 		got := cmpr.Read(t, target)
-		var want []api.IssueListItemV2ForTest
+		var want []core.IssueListItemV2ForTest
 		var total int
 		switch {
 		case status != "":
-			cut := api.PageOfForTest(routed, api.PageQueryForTest{Limit: cmpr.limit, Offset: offset})
+			cut := core.PageOfForTest(routed, core.PageQueryForTest{Limit: cmpr.limit, Offset: offset})
 			want, total = cut.Items, cut.Total
 		case cmpr.whole:
 			want, total = whole[min(offset, len(whole)):min(offset+cmpr.limit, len(whole))], len(whole)
@@ -1319,7 +1320,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
-	horizon, err := api.ServerSinceHorizonForTest(cmpr.corpus.served, ctx, api.ChangedAfterSinceWaitForTest)
+	horizon, err := api.ServerSinceHorizonForTest(cmpr.corpus.served, ctx, core.ChangedAfterSinceWaitForTest)
 	if err != nil {
 		t.Fatalf("read the horizon: %v", err)
 	}
@@ -1334,7 +1335,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 		}
 		target := cmpr.route.Target(cmpr.form, cmpr.limit, 0, cursor)
 		got := cmpr.Read(t, target)
-		want := []api.IssueListItemV2ForTest{}
+		want := []core.IssueListItemV2ForTest{}
 		through, complete := horizon, true
 		if cursor < horizon {
 			want, _ = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(cmpr.arguments), cursor, horizon, cmpr.limit), false)
@@ -1347,7 +1348,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 				if err := cmpr.corpus.database.Pool.QueryRow(ctx, examined, append(examinedArguments, cursor, horizon)...).Scan(&count, &largest); err != nil {
 					t.Fatalf("run the examined count: %v", err)
 				}
-				through, complete = api.ChangedAfterCursorForTest(count, largest, horizon)
+				through, complete = core.ChangedAfterCursorForTest(count, largest, horizon)
 			}
 		}
 		if got.Total != nil || got.ChangedThrough == nil || *got.ChangedThrough != through || got.ChangedComplete == nil || *got.ChangedComplete != complete {
@@ -1365,19 +1366,19 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 
 func v2GatheringArguments(t *testing.T, projects []string, values url.Values, viewer []byte) []any {
 	t.Helper()
-	labels, err := api.NormalizeLabelsForTest(values["label"], api.LabelFilterLimitForTest)
+	labels, err := core.NormalizeLabelsForTest(values["label"], core.LabelFilterLimitForTest)
 	if err != nil {
 		t.Fatalf("labels %v: %v", values["label"], err)
 	}
 	for index, label := range labels {
-		labels[index] = api.LabelKeyForTest(label)
+		labels[index] = core.LabelKeyForTest(label)
 	}
-	labelsFrom, labelsTo := api.LabelFoldMapForTest(labels)
-	priorities, unsetPriority, err := api.ParsePriorityFilterForTest(values["priority"])
+	labelsFrom, labelsTo := core.LabelFoldMapForTest(labels)
+	priorities, unsetPriority, err := core.ParsePriorityFilterForTest(values["priority"])
 	if err != nil {
 		t.Fatalf("priority %v: %v", values["priority"], err)
 	}
-	advances, noAdvances, anyAdvances, err := api.ParseAdvancesFilterForTest(values["advances"])
+	advances, noAdvances, anyAdvances, err := core.ParseAdvancesFilterForTest(values["advances"])
 	if err != nil {
 		t.Fatalf("advances %v: %v", values["advances"], err)
 	}
@@ -1393,7 +1394,7 @@ func v2GatheringArguments(t *testing.T, projects []string, values url.Values, vi
 		return store.MicrosecondCeiling(&at)
 	}
 	return []any{
-		projects, api.ParseStatusFilterForTest(values["status"]), strings.TrimSpace(values.Get("parent")),
+		projects, core.ParseStatusFilterForTest(values["status"]), strings.TrimSpace(values.Get("parent")),
 		moment("updated_from"), labels, values.Get("open") == "true" || values.Get("route_status") != "",
 		priorities, unsetPriority,
 		moment("closed_from"), moment("closed_to"),
@@ -1404,30 +1405,30 @@ func v2GatheringArguments(t *testing.T, projects []string, values url.Values, vi
 	}
 }
 
-func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments []any, paged bool) ([]api.IssueListItemV2ForTest, int) {
+func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments []any, paged bool) ([]core.IssueListItemV2ForTest, int) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), text, arguments...)
 	if err != nil {
 		t.Fatalf("run the gathering text: %v", err)
 	}
 	defer rows.Close()
-	items := []api.IssueListItemV2ForTest{}
+	items := []core.IssueListItemV2ForTest{}
 	total := 0
 	for rows.Next() {
-		var row api.IssueListRowV2ForTest
+		var row core.IssueListRowV2ForTest
 		var inPage bool
 		var leading []any
 		if paged {
 			leading = []any{&total, &inPage}
 		}
-		targets := append(frozenSummaryTargets(&(*api.IssueListRowV2IssueSummaryRowForTest(&row)), leading...), &(*api.IssueListRowV2LastEventIDForTest(&row)))
+		targets := append(frozenSummaryTargets(&(*core.IssueListRowV2IssueSummaryRowForTest(&row)), leading...), &(*core.IssueListRowV2LastEventIDForTest(&row)))
 		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("scan the gathering text's row: %v", err)
 		}
 		if paged && !inPage {
 			continue
 		}
-		item, err := api.IssueListRowV2ResolveForTest(&row, nil)
+		item, err := core.IssueListRowV2ResolveForTest(&row, nil)
 		if err != nil {
 			t.Fatalf("resolve the gathering text's row: %v", err)
 		}
@@ -1450,7 +1451,7 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	return items, total
 }
 
-func fillGatheringEligibility(t *testing.T, database *store.Store, items []api.IssueListItemV2ForTest) {
+func fillGatheringEligibility(t *testing.T, database *store.Store, items []core.IssueListItemV2ForTest) {
 	t.Helper()
 	places := make(map[string]int, len(items))
 	for place, item := range items {
@@ -1477,8 +1478,8 @@ func fillGatheringEligibility(t *testing.T, database *store.Store, items []api.I
 	}
 }
 
-func v2AttachRosterJudgement(items []api.IssueListItemV2ForTest, roster api.RouteRosterForTest, now time.Time) {
+func v2AttachRosterJudgement(items []core.IssueListItemV2ForTest, roster core.RouteRosterForTest, now time.Time) {
 	for index := range items {
-		api.RouteRosterJudgeForTest(roster, &items[index].IssueSummary, now)
+		core.RouteRosterJudgeForTest(roster, &items[index].IssueSummary, now)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -61,7 +62,7 @@ func listedFirstPlanDrives(tour *testserver.RouteTour) []compatibilityDrive {
 		drives = append(drives, compatibilityDrive{route: route, name: route.Method + " " + route.Pattern + ": a first plan of tasks", status: http.StatusOK,
 			setup: func(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
 				issue := tour.Issue(t)
-				return testserver.TourRequest{Path: map[string]string{"key": issue.Key, "id": uuid.NewString()}, As: testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As,
+				return testserver.TourRequest{Path: map[string]string{"key": issue.Key, "id": uuid.NewString()}, As: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As,
 					Body: map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{{"id": "work", "role": "implementer"}}}}
 			}})
 	}

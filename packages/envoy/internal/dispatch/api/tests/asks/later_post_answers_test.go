@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -341,8 +342,8 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 		renamed++
 		what := route.Method + " " + route.Pattern + " under another name"
-		route.Pattern = api.VersionPrefixForTest(route.Version) + "/renamed/{id}"
-		request := rig.Caller.Presenting(t, route.Method, api.VersionPrefixForTest(route.Version)+"/renamed/"+post, apitest.ScopedToken, nil)
+		route.Pattern = core.VersionPrefixForTest(route.Version) + "/renamed/{id}"
+		request := rig.Caller.Presenting(t, route.Method, core.VersionPrefixForTest(route.Version)+"/renamed/"+post, apitest.ScopedToken, nil)
 		request.SetPathValue("id", post)
 		request = request.WithContext(api.ServerRequestContextForTest(rig.Served, request.Context()))
 		actor, human, err := api.ServerOptionalActorForTest(rig.Served, request)
@@ -351,8 +352,8 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 		response := httptest.NewRecorder()
 		held := api.ServerHoldToSightForTest(rig.Served, route, func(http.ResponseWriter, *http.Request) { t.Errorf("%s: its handler ran", what) })
-		api.WithMountedRouteForTest(route, api.LoneCRWarnerForTest{}, api.ServerViewRequestForTest(rig.Served, held))(response, api.AdmitCallerForTest(request, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
-		requireSentOn(what, strings.TrimPrefix(api.VersionPrefixForTest(route.Version), "/api/"), post, response)
+		api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, api.ServerViewRequestForTest(rig.Served, held))(response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
+		requireSentOn(what, strings.TrimPrefix(core.VersionPrefixForTest(route.Version), "/api/"), post, response)
 	}
 	if renamed != len(writes) {
 		t.Errorf("%d routes state SendsOnLaterPost, want the %d that take or answer a message", renamed, len(writes))

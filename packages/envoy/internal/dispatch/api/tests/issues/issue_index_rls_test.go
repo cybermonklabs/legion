@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -49,35 +50,35 @@ func TestRequestStatementsSearchIssuesByIndexUnderRLS(t *testing.T) {
 	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"SRCH"}}
 	words := []string{"astrolabe"}
 	seen, sees := refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)
-	picked := api.RelatedTermsForTest{TSQuery: "'astrolabe'", Terms: []api.RelatedTermForTest{{Lexeme: "astrolabe", Surface: "astrolabe", IDF: 2.5}}}
+	picked := core.RelatedTermsForTest{TSQuery: "'astrolabe'", Terms: []core.RelatedTermForTest{{Lexeme: "astrolabe", Surface: "astrolabe", IDF: 2.5}}}
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	matches := *api.NewRelatedMatchesForTest(api.RelatedMatchesFieldsForTest{Kinds: []string{"issue"}, Ids: []string{"SRCH-1"}, WrittenAt: []time.Time{day}, Ranks: []float64{1}})
+	matches := *core.NewRelatedMatchesForTest(core.RelatedMatchesFieldsForTest{Kinds: []string{"issue"}, Ids: []string{"SRCH-1"}, WrittenAt: []time.Time{day}, Ranks: []float64{1}})
 	related := append(append([]any{
-		picked.TSQuery, "SRCH", api.SuggestionSearchDepthForTest, "astrolabe", api.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, api.SearchFusionKForTest,
-	}, api.RelatedMatchesArgumentsForTest(matches)...), testserver.DocumentSearchSeen()...)
-	search := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "astrolabe", Project: "SRCH", Limit: api.SearchDefaultLimitForTest, Viewer: viewer})
-	engine, err := api.ReadSearchEngineForTest(ctx, database.Pool, (*api.SearchParametersTextForTest(&search)))
+		picked.TSQuery, "SRCH", core.SuggestionSearchDepthForTest, "astrolabe", core.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, core.SearchFusionKForTest,
+	}, core.RelatedMatchesArgumentsForTest(matches)...), testserver.DocumentSearchSeen()...)
+	search := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "astrolabe", Project: "SRCH", Limit: core.SearchDefaultLimitForTest, Viewer: viewer})
+	engine, err := core.ReadSearchEngineForTest(ctx, database.Pool, (*core.SearchParametersTextForTest(&search)))
 	if err != nil {
 		t.Fatalf("read the query's words: %v", err)
 	}
-	matched, matchedNames := api.SearchParametersBm25ReadForTest(search, api.SearchBM25NarrowForTest)
+	matched, matchedNames := core.SearchParametersBm25ReadForTest(search, core.SearchBM25NarrowForTest)
 	everywhere := search
-	(*api.SearchParametersProjectForTest(&everywhere)) = ""
+	(*core.SearchParametersProjectForTest(&everywhere)) = ""
 	identity := (&apitest.FakeEmbedder{}).Identity()
 	for _, read := range []struct {
 		name, statement string
 		arguments       []any
 	}{
-		{"a search's match of its words", matched, api.SearchBM25ReadArgumentsForTest(search, engine, matchedNames)},
-		{"a search by its words", api.SearchStatementsKeywordForTest(api.SearchParametersStatementsForTest(search)), testserver.PresentKeywordArguments(t, ctx, database, search)},
-		{"a search by meaning in a project", api.SearchStatementsMeaningScopedForTest(api.SearchParametersStatementsForTest(search)), testserver.PresentMeaningArguments(t, ctx, database, search, apitest.QueryVector(), identity)},
-		{"a search by meaning in every project", api.SearchStatementsMeaningEveryForTest(api.SearchParametersStatementsForTest(search)), testserver.PresentMeaningArguments(t, ctx, database, everywhere, apitest.QueryVector(), identity)},
-		{"the near-copy score of an issue create", api.DuplicateScoreQueryForTest, []any{"SRCH", words, []string{"2.5"}, []string{}, "0.5", "Astrolabe", seen, sees}},
-		{"the near-copy comparison of a short text", api.DuplicateEqualLexemesQueryForTest, []any{"SRCH", "Astrolabe", "", []string{}, seen, sees}},
-		{"the counts of a text's words by the kept totals", api.RelatedTermSetSQLForTest, []any{words, "SRCH", "SRCH-1", (*string)(nil)}},
-		{"the counts of a text's words over readable rows", api.RelatedTermCountsSQLForTest, []any{words, "SRCH", "SRCH-1", (*string)(nil), seen, sees}},
-		{"the related-item check's keyword matches", api.RelatedKeywordMatchesQueryForTest, api.RelatedMatchArgumentsForTest("SRCH", viewer, picked)},
-		{"the related-item check's keyword search", api.RelatedKeywordQueryForTest, related},
+		{"a search's match of its words", matched, core.SearchBM25ReadArgumentsForTest(search, engine, matchedNames)},
+		{"a search by its words", core.SearchStatementsKeywordForTest(core.SearchParametersStatementsForTest(search)), testserver.PresentKeywordArguments(t, ctx, database, search)},
+		{"a search by meaning in a project", core.SearchStatementsMeaningScopedForTest(core.SearchParametersStatementsForTest(search)), testserver.PresentMeaningArguments(t, ctx, database, search, apitest.QueryVector(), identity)},
+		{"a search by meaning in every project", core.SearchStatementsMeaningEveryForTest(core.SearchParametersStatementsForTest(search)), testserver.PresentMeaningArguments(t, ctx, database, everywhere, apitest.QueryVector(), identity)},
+		{"the near-copy score of an issue create", core.DuplicateScoreQueryForTest, []any{"SRCH", words, []string{"2.5"}, []string{}, "0.5", "Astrolabe", seen, sees}},
+		{"the near-copy comparison of a short text", core.DuplicateEqualLexemesQueryForTest, []any{"SRCH", "Astrolabe", "", []string{}, seen, sees}},
+		{"the counts of a text's words by the kept totals", core.RelatedTermSetSQLForTest, []any{words, "SRCH", "SRCH-1", (*string)(nil)}},
+		{"the counts of a text's words over readable rows", core.RelatedTermCountsSQLForTest, []any{words, "SRCH", "SRCH-1", (*string)(nil), seen, sees}},
+		{"the related-item check's keyword matches", core.RelatedKeywordMatchesQueryForTest, core.RelatedMatchArgumentsForTest("SRCH", viewer, picked)},
+		{"the related-item check's keyword search", core.RelatedKeywordQueryForTest, related},
 		{"the workflow changes of a day", api.WorkflowChangesStatementForTest, []any{day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer)}},
 		{"the project of a workflow record", api.WorkflowRecordVisibilitySQLForTest("$2") + `select ` + api.WorkflowRecordVisibleSQLForTest + ` from events e where e.id = $1`, []any{int64(1), access.VisibilityArgument(viewer)}},
 		{"the root of an ask's issue", `select ` + api.HistoryRootForTest("coalesce(a.issue_key, ar.issue_key)", false) + ` from asks a left join artifacts ar on ar.id = a.artifact_id`, nil},

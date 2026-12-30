@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -515,7 +516,7 @@ func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 			}
 			who := apitest.DecodeBody[apitest.WhoamiAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
 			if who.Session == nil || *who.Session != apitest.BrokerTestSession {
-				t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", api.DerefForTest(who.Session), apitest.BrokerTestSession)
+				t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", core.DerefForTest(who.Session), apitest.BrokerTestSession)
 			}
 		})
 	}
@@ -2008,10 +2009,10 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			path, handler := "/api/v1/whoami", rig.Handler
 			opened := make(chan time.Time, 1)
 			if row.socket {
-				path = api.LiveSocketPatternForTest
+				path = core.LiveSocketPatternForTest
 				handler = api.ServerLiveSocketHandlerForTest(rig.Served, func(_ http.ResponseWriter, r *http.Request) {
-					kept, _ := r.Context().Value(api.BrokerSocketKeptKeyForTest{}).(*api.BrokerSocketKeptForTest)
-					opened <- api.BrokerSocketKeptGetForTest(kept)
+					kept, _ := r.Context().Value(core.BrokerSocketKeptKeyForTest{}).(*core.BrokerSocketKeptForTest)
+					opened <- core.BrokerSocketKeptGetForTest(kept)
 				})
 			}
 			request := caller.Presenting(t, http.MethodGet, path, token, nil)
@@ -2077,21 +2078,21 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 // Control: drop the eviction from remember, and the memory holds one session past its limit.
 func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
 	t.Parallel()
-	var records api.SessionRecordsForTest
-	for i := range api.SessionRecordsLimitForTest {
-		api.SessionRecordsRememberForTest(&records, fmt.Sprintf("ses_%d", i))
+	var records core.SessionRecordsForTest
+	for i := range core.SessionRecordsLimitForTest {
+		core.SessionRecordsRememberForTest(&records, fmt.Sprintf("ses_%d", i))
 	}
-	api.SessionRecordsRememberForTest(&records, "ses_0")
-	api.SessionRecordsRememberForTest(&records, "ses_new")
-	if len(api.SessionRecordsItemsForTest(&records)) != api.SessionRecordsLimitForTest || api.SessionRecordsOrderForTest(&records).Len() != api.SessionRecordsLimitForTest {
+	core.SessionRecordsRememberForTest(&records, "ses_0")
+	core.SessionRecordsRememberForTest(&records, "ses_new")
+	if len(core.SessionRecordsItemsForTest(&records)) != core.SessionRecordsLimitForTest || core.SessionRecordsOrderForTest(&records).Len() != core.SessionRecordsLimitForTest {
 		t.Fatalf("the memory holds %d sessions in its map and %d in its order, want its limit %d in each",
-			len(api.SessionRecordsItemsForTest(&records)), api.SessionRecordsOrderForTest(&records).Len(), api.SessionRecordsLimitForTest)
+			len(core.SessionRecordsItemsForTest(&records)), core.SessionRecordsOrderForTest(&records).Len(), core.SessionRecordsLimitForTest)
 	}
-	if _, held := api.SessionRecordsItemsForTest(&records)["ses_1"]; held {
+	if _, held := core.SessionRecordsItemsForTest(&records)["ses_1"]; held {
 		t.Errorf("the memory still holds ses_1, the session seen least recently, after one past its limit came")
 	}
 	for _, session := range []string{"ses_0", "ses_2", "ses_new"} {
-		if _, held := api.SessionRecordsItemsForTest(&records)[session]; !held {
+		if _, held := core.SessionRecordsItemsForTest(&records)[session]; !held {
 			t.Errorf("the memory dropped %s, which was seen more recently than ses_1", session)
 		}
 	}

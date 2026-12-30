@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -403,22 +404,22 @@ func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T)
 				rig := testserver.NewAfterMergeRig(t)
 				issue := rig.Issue(t, "An input without a recorded merge commit", apitest.AfterMergeChecks)
 				apitest.WriteHeadOnBase(t, rig.Database, repo, 1358, apitest.HeadCommit, "merged", issue, "main")
-				want := *api.NewMergeAnswerForTest(api.MergeAnswerFieldsForTest{State: api.MergeUnknownForTest})
+				want := *core.NewMergeAnswerForTest(core.MergeAnswerFieldsForTest{State: core.MergeUnknownForTest})
 				if tc.delivered {
 					apitest.WriteKnownMergeOnBase(t, rig.Database, repo, 1360, apitest.IntegrationCommit, "", "main", apitest.MergeCommit)
-					want = *api.NewMergeAnswerForTest(api.MergeAnswerFieldsForTest{State: api.MergeHeldForTest, Commit: apitest.MergeCommit})
+					want = *core.NewMergeAnswerForTest(core.MergeAnswerFieldsForTest{State: core.MergeHeldForTest, Commit: apitest.MergeCommit})
 				} else {
 					apitest.WriteHeadOnBase(t, rig.Database, repo, 1360, apitest.IntegrationCommit, "open", "", "main")
 				}
 				rig.Github.SetPull(1358, apitest.AfterMergePull(issue, 1358, apitest.HeadCommit, "legion/"+issue,
 					"main", apitest.IntegrationCommit, mergedOrderT1), 0)
 
-				reader := api.NewComparisonReaderForTest(rig.Served, api.NoCommitNamedForTest, false, nil)
-				var got api.MergeAnswerForTest
+				reader := api.NewComparisonReaderForTest(rig.Served, core.NoCommitNamedForTest, false, nil)
+				var got core.MergeAnswerForTest
 				if mode == "after_merge" {
-					got = api.AfterMergeSelectionMergeOfForTest(api.ComparisonReaderAfterMergeInForTest(reader, api.ServerRequestContextForTest(rig.Served, t.Context()), issue, repo, false))
+					got = core.AfterMergeSelectionMergeOfForTest(core.ComparisonReaderAfterMergeInForTest(reader, api.ServerRequestContextForTest(rig.Served, t.Context()), issue, repo, false))
 				} else {
-					got = api.ComparisonReaderMergeOnForTest(reader, api.ServerRequestContextForTest(rig.Served, t.Context()), issue, repo, "main", false)
+					got = core.ComparisonReaderMergeOnForTest(reader, api.ServerRequestContextForTest(rig.Served, t.Context()), issue, repo, "main", false)
 				}
 				if reads := rig.Github.PullReadsOf(1358); reads != 1 {
 					t.Fatalf("read input pull request #1358 %d times, want one refresh", reads)

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -294,7 +295,7 @@ func TestKeptIssueRepliesFilterRelationshipsMadePrivate(t *testing.T) {
 					}
 					requireKeptRelationshipIssue(t, version, original, projected, []string{visible}, unkeyedNoOp)
 					if strings.HasPrefix(call.name, "patch") {
-						change := apitest.DecodeBody[api.IssuePatchAnswerForTest](t, replayed).NeedsChange
+						change := apitest.DecodeBody[core.IssuePatchAnswerForTest](t, replayed).NeedsChange
 						if change == nil || len(change.Added) != 0 || len(change.Removed) != 0 {
 							t.Errorf("the kept patch disclosed its now-private dependency change: %s", replayed.Body)
 						}
@@ -335,8 +336,8 @@ func TestKeptStatusChangeRepliesOmitChildrenMadePrivate(t *testing.T) {
 				key := uuid.NewString()
 				initial := keptRelationshipRequest(t, rig, authorized, method, path, key, body)
 				apitest.RequireTaken(t, "keep the child status changes", initial, http.StatusOK)
-				answer := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, initial)
-				if len(answer.Changed) != 3 || !slices.ContainsFunc(answer.Changed, func(entry api.StatusChangeEntryForTest) bool {
+				answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, initial)
+				if len(answer.Changed) != 3 || !slices.ContainsFunc(answer.Changed, func(entry core.StatusChangeEntryForTest) bool {
 					return entry.Key == hidden && entry.Issue != nil && entry.Issue.Title == "Child title that must disappear"
 				}) {
 					t.Fatalf("the original reply lacks its changed child identity and title: %s", initial.Body)
@@ -366,12 +367,12 @@ func TestKeptStatusChangeRepliesOmitChildrenMadePrivate(t *testing.T) {
 						t.Errorf("the kept status reply disclosed %q: %s", hidden, replayed.Body)
 					}
 				}
-				answer := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, replayed)
+				answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayed)
 				if answer.Issue.Key != call.named || len(answer.Changed) != 2 {
 					t.Fatalf("the kept status reply lost visible changes: %s", replayed.Body)
 				}
 				for _, key := range []string{call.named, call.visible} {
-					index := slices.IndexFunc(answer.Changed, func(entry api.StatusChangeEntryForTest) bool { return entry.Key == key })
+					index := slices.IndexFunc(answer.Changed, func(entry core.StatusChangeEntryForTest) bool { return entry.Key == key })
 					if index < 0 || answer.Changed[index].Issue == nil || answer.Changed[index].Issue.Status != "todo" {
 						t.Fatalf("the kept status reply lost the committed issue %s: %s", key, replayed.Body)
 					}
@@ -436,7 +437,7 @@ func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 			if statusChange {
 				original = apitest.DecodeBody[map[string]json.RawMessage](t, initial)["issue"]
 				projected = apitest.DecodeBody[map[string]json.RawMessage](t, replayed)["issue"]
-				if changed := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, replayed).Changed; changed == nil || len(changed) != 0 {
+				if changed := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayed).Changed; changed == nil || len(changed) != 0 {
 					t.Errorf("the kept reply disclosed unverified changed entries: %s", replayed.Body)
 				}
 			}
@@ -457,7 +458,7 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			target, hidden := rig.Issue.Key, rig.RouteTour.Issue(t).Key
 			inProject := func(beside, title string) string {
 				return apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create "+title, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
-					map[string]any{"project": api.LegionProjectOfForTest(beside), "title": title, "force": true}, "alice"), http.StatusCreated)).Key
+					map[string]any{"project": core.LegionProjectOfForTest(beside), "title": title, "force": true}, "alice"), http.StatusCreated)).Key
 			}
 			visible, hiddenOpen, visibleOpen := inProject(target, "A closed blocker"), inProject(hidden, "An open blocker beside the hidden one"), inProject(target, "An open blocker")
 			apitest.SeedExec(t, rig.Database, "close the blockers of the eligible issue", `update issues set status = 'done', closed_at = now() where key = any($1)`, []string{hidden, visible})
@@ -465,7 +466,7 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			sequence, key := readIssueSequence(t, rig.Database, target), uuid.NewString()
 			admit := func(what string) (string, map[string]any) {
 				t.Helper()
-				request := rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}}),
+				request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}}),
 					testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress",
 						"blocked_by": []string{hidden, visible, hiddenOpen, visibleOpen}}}, key)
 				answer := apitest.WantStatus(t, what, rig.Serve(request), http.StatusOK)
@@ -506,7 +507,7 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			if text, _ := recover("recover the grant with unchanged access"); text != original {
 				t.Errorf("the recovered grant is %s, want it byte for byte: %s", text, original)
 			}
-			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, api.LegionProjectOfForTest(hidden), "bob")
+			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(hidden), "bob")
 			text, narrowed := recover("recover the grant once two blockers are hidden")
 			requireNames("the recovered grant", narrowed, "blocked_by", visible, visibleOpen)
 			requireNames("the recovered grant", narrowed, "needs", visible, visibleOpen)
@@ -515,16 +516,16 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			} else {
 				requireNames("the recovered grant", narrowed, "unmet_blockers", visibleOpen)
 			}
-			if strings.Contains(text, api.LegionProjectOfForTest(hidden)+"-") {
-				t.Errorf("the recovered grant names an issue of the hidden project %s: %s", api.LegionProjectOfForTest(hidden), text)
+			if strings.Contains(text, core.LegionProjectOfForTest(hidden)+"-") {
+				t.Errorf("the recovered grant names an issue of the hidden project %s: %s", core.LegionProjectOfForTest(hidden), text)
 			}
-			requireVisibleRecipients(t, rig.Database, narrowed, api.LegionProjectOfForTest(target))
+			requireVisibleRecipients(t, rig.Database, narrowed, core.LegionProjectOfForTest(target))
 			for field, want := range granted {
 				if !slices.Contains([]string{"blocked_by", "needs", "unmet_blockers", "write_recipients"}, field) && !reflect.DeepEqual(narrowed[field], want) {
 					t.Errorf("the recovered grant gives %s as %v, want the decision's %v", field, narrowed[field], want)
 				}
 			}
-			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, api.LegionProjectOfForTest(target), "bob")
+			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(target), "bob")
 			if listed, _ := recover("recover the grant of a private project as the daemon that lists it"); listed != text {
 				t.Errorf("the daemon that lists the private project recovers %s, want %s", listed, text)
 			}
@@ -562,11 +563,11 @@ func TestAnAdmissionGrantedBesideAHiddenBlockerIsRecoveredAsItWasAnswered(t *tes
 			target, hidden, visible := rig.Issue.Key, rig.RouteTour.Issue(t).Key, rig.RouteTour.Issue(t).Key
 			apitest.SeedExec(t, rig.Database, "close both blockers", `update issues set status = 'done', closed_at = now() where key = any($1)`, []string{hidden, visible})
 			testserver.WriteRule7Issue(t, rig, target, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{hidden, visible}})
-			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, api.LegionProjectOfForTest(hidden), "bob")
+			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(hidden), "bob")
 			sequence, key := readIssueSequence(t, rig.Database, target), uuid.NewString()
 			admit := func(what string) string {
 				t.Helper()
-				request := rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}}),
+				request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}}),
 					testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress"}}, key)
 				answer := apitest.WantStatus(t, what, rig.Serve(request), http.StatusOK)
 				text := answer.Body.String()

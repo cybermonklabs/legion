@@ -10,7 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -24,10 +25,10 @@ func TestNamedIssueLeadsSearchUnlessExcluded(t *testing.T) {
 	for _, asOf := range []string{"", cut.String()} {
 		query := url.Values{"q": {"tide gauge survey " + strings.ToLower(w.issue)}, "keywords_only": {"true"}}
 		if asOf != "" {
-			query.Set(api.AsOfParameterForTest, asOf)
+			query.Set(core.AsOfParameterForTest, asOf)
 		}
 		got := apitest.SearchResponse(t, w.handler, query.Encode())
-		if len(got.Results) < 2 || got.Results[0].ID != w.issue || got.Results[0].Rank < api.SearchOwnKeyLeadForTest || apitest.SearchResultOf(got, "issue", citing) == nil {
+		if len(got.Results) < 2 || got.Results[0].ID != w.issue || got.Results[0].Rank < core.SearchOwnKeyLeadForTest || apitest.SearchResultOf(got, "issue", citing) == nil {
 			t.Fatalf("as_of=%q: named issue %s must lead and citing issue %s must also be found, got %+v", asOf, w.issue, citing, got.Results)
 		}
 		query.Set("q", w.issue+" -navigation")
@@ -55,12 +56,12 @@ func TestHistoricalSearchLeadsWithNamedIssuesInQueryOrder(t *testing.T) {
 	for _, mode := range []string{"present", "historical"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "historical" {
-				query.Set(api.AsOfParameterForTest, cut.String())
+				query.Set(core.AsOfParameterForTest, cut.String())
 			}
 			got := apitest.SearchResponse(t, w.handler, query.Encode())
 			var ids []string
 			for _, hit := range got.Results {
-				if hit.Kind != "issue" || hit.Rank < api.SearchOwnKeyLeadForTest {
+				if hit.Kind != "issue" || hit.Rank < core.SearchOwnKeyLeadForTest {
 					t.Errorf("hit %s (%s) did not get the named issue lead: %v", hit.ID, hit.Kind, hit.Rank)
 				}
 				ids = append(ids, hit.ID)
@@ -120,7 +121,7 @@ func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 		{"linux 5 kernel", []string{}},
 		{"deploy 5 now", []string{}},
 	} {
-		if keys := api.SearchKeysInForTest(api.SearchReadingWordsOfForTest(api.ReadSearchQueryForTest(c.query))); !slices.Equal(keys, c.keys) {
+		if keys := core.SearchKeysInForTest(core.SearchReadingWordsOfForTest(core.ReadSearchQueryForTest(c.query))); !slices.Equal(keys, c.keys) {
 			t.Errorf("%q names %q, want %q", c.query, keys, c.keys)
 		}
 	}
@@ -135,7 +136,7 @@ func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 		{"core0", nil, 0},
 		{"core10", []string{"CORE-10"}, 0},
 	} {
-		if keys, number := api.SearchKeyFormsForTest(c.query); !slices.Equal(keys, c.keys) || number != c.number {
+		if keys, number := core.SearchKeyFormsForTest(c.query); !slices.Equal(keys, c.keys) || number != c.number {
 			t.Errorf("searchKeyForms(%q) = %q, %d; want %q, %d", c.query, keys, number, c.keys, c.number)
 		}
 	}

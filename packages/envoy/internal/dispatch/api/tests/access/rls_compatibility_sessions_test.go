@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type compatibilitySessionExpected struct {
@@ -96,20 +97,20 @@ var compatibilitySessionAdmits = map[string]compatibilitySessionAdmit{
 	},
 }
 
-func compatibilityProvenSessionCaller(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest, sent testserver.TourRequest) testserver.TourCaller {
+func compatibilityProvenSessionCaller(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, sent testserver.TourRequest) testserver.TourCaller {
 	t.Helper()
 	path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
 	var project, session string
 	switch route.Method + " " + path {
 	case "POST /issues/{key}/close":
-		return testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(sent.Path["key"]), nil).As
+		return testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(sent.Path["key"]), nil).As
 	case "PUT /results/{id}/supersession":
 		if err := tour.Database.Pool.QueryRow(t.Context(), `select i.project_key from check_results r join issues i on i.key = r.issue_key where r.id = $1`, sent.Path["id"]).Scan(&project); err != nil {
 			t.Fatalf("read the supersession review's project: %v", err)
 		}
 		session = "session-" + uuid.NewString()
 	case "DELETE /issues/{key}/subscribers/{session_id}":
-		project, session = api.LegionProjectOfForTest(sent.Path["key"]), sent.Path["session_id"]
+		project, session = core.LegionProjectOfForTest(sent.Path["key"]), sent.Path["session_id"]
 	case "DELETE /artifacts/{id}/subscribers/{session_id}":
 		if err := tour.Database.Pool.QueryRow(t.Context(), `select project_key from artifacts where id = $1`, sent.Path["id"]).Scan(&project); err != nil {
 			t.Fatalf("read the subscription's project: %v", err)
@@ -153,7 +154,7 @@ func (world *compatibilityWorld) prepareSessionDrive(
 	}
 	body := compatibilityBody(t, sent.Body)
 	for _, rule := range drive.route.Authorities {
-		if rule.Where.In != api.PartBodyForTest {
+		if rule.Where.In != core.PartBodyForTest {
 			continue
 		}
 		value, present := body[rule.Where.Name]

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -134,7 +135,7 @@ func TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates(t *testing.T) 
 			apitest.SeedExec(t, database, "give the candidate the same specification", `with spec as (
 				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 				values ($1, 'PUB', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}') returning id
-			) insert into artifact_versions (artifact_id, number, markdown) select id, 1, $2 from spec`, candidate, api.StoredMarkdownForTest(apitest.DuplicateSpecAstrolabe))
+			) insert into artifact_versions (artifact_id, number, markdown) select id, 1, $2 from spec`, candidate, core.StoredMarkdownForTest(apitest.DuplicateSpecAstrolabe))
 			mounted := testserver.NewRLSServer(t, database, true, testserver.NearCopyVerdictOptions(t))
 			path := "/api/" + version + "/issues"
 			body := map[string]any{"project": "PUB", "title": title, "spec": apitest.DuplicateSpecAstrolabe}

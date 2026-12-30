@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,7 +60,7 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 		t.Fatalf("the first plan write appended %d plan.recorded events, want one", len(recorded))
 	}
 	made := recorded[0]
-	if made.Actor.Kind != "session" || made.Actor.ID != api.LegionDaemonSessionOfForTest(issue) || made.Notify {
+	if made.Actor.Kind != "session" || made.Actor.ID != core.LegionDaemonSessionOfForTest(issue) || made.Notify {
 		t.Fatalf("the plan's event is by %+v, notify %t, want the daemon's session and no wake", made.Actor, made.Notify)
 	}
 	if read := planRead(t, handler, "LEG", issue); !reflect.DeepEqual(made.Record.PlanRecord, read) {
@@ -391,12 +392,12 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 
 	request := testserver.WithAdmittedCaller(t, rig.Served, rig.Caller.Presenting(t, http.MethodGet, "/api/v1/events/log", apitest.ScopedToken, nil))
 	who := api.ServerRequestReaderForTest(rig.Served, request)
-	ctx := api.WithRequestViewerForTest(context.WithValue(api.ServerRequestContextForTest(rig.Served, request.Context()), apitest.CountedRead{}, true), who)
+	ctx := core.WithRequestViewerForTest(context.WithValue(api.ServerRequestContextForTest(rig.Served, request.Context()), apitest.CountedRead{}, true), who)
 	viewer, err := api.ServerRequestViewerForTest(rig.Served, ctx)
 	if err != nil {
 		t.Fatalf("resolve what the reader sees: %v", err)
 	}
-	stored, err := api.ServerReadEventsAfterIDForTest(rig.Served, api.AsServerForTest(store.WithSystemWork(ctx)), model.Actor{}, first-1, first+100, api.MaxEventReplayForTest)
+	stored, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.AsServerForTest(store.WithSystemWork(ctx)), model.Actor{}, first-1, first+100, core.MaxEventReplayForTest)
 	if err != nil || len(stored) != 2*len(shapes) {
 		t.Fatalf("the log holds %d plans, want %d: %v", len(stored), 2*len(shapes), err)
 	}
@@ -449,7 +450,7 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 	record(`{"kind": "user", "id": "alice"}`, `, "tasks": "no list"`)
 	broken := model.Event{ID: apitest.EventHead(t, rig.Database), Type: model.PlanRecordedEventType, Payload: json.RawMessage(`{"tasks": "no list"}`)}
 	fault := alone(&broken)
-	if _, err := api.ServerReadEventsAfterIDForTest(rig.Served, ctx, who, first-1, first+100, api.MaxEventReplayForTest); fault == nil || err == nil || err.Error() != fault.Error() {
+	if _, err := api.ServerReadEventsAfterIDForTest(rig.Served, ctx, who, first-1, first+100, core.MaxEventReplayForTest); fault == nil || err == nil || err.Error() != fault.Error() {
 		t.Errorf("a page with a plan whose tasks are no list fails with %v, want %v", err, fault)
 	}
 }

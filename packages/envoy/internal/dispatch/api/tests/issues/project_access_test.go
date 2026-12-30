@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -714,7 +715,7 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	}
 	listed := f.Send(t, http.MethodGet, "/api/v2/members", nil, apitest.AccessAdmin)
 	apitest.WantAccess(t, "the administrator lists the members", listed, http.StatusOK, apicode.Code{})
-	if members := apitest.DecodeBody[api.PageForTest[model.Member]](t, listed); !slices.Contains(members.Items, model.Member{Email: apitest.AccessFull, MemberKind: "restricted"}) {
+	if members := apitest.DecodeBody[core.PageForTest[model.Member]](t, listed); !slices.Contains(members.Items, model.Member{Email: apitest.AccessFull, MemberKind: "restricted"}) {
 		t.Errorf("the members list %+v, want %s restricted among them", members.Items, apitest.AccessFull)
 	}
 	apitest.WantAccess(t, "a full member lists the members", f.Send(t, http.MethodGet, "/api/v2/members", nil, apitest.AccessOwner),
@@ -787,7 +788,7 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 	apitest.WantAccess(t, "a full member's token listing private SEEN they are not listed on", mint(apitest.AccessFull, []string{"SEEN"}, model.ScopePerson),
 		http.StatusBadRequest, apicode.TokenProjectsInput)
 
-	tokens := apitest.DecodeBody[api.PageForTest[model.AgentToken]](t, f.Send(t, http.MethodGet, "/api/v2/me/agent-tokens", nil, apitest.AccessRestricted))
+	tokens := apitest.DecodeBody[core.PageForTest[model.AgentToken]](t, f.Send(t, http.MethodGet, "/api/v2/me/agent-tokens", nil, apitest.AccessRestricted))
 	if len(tokens.Items) != 1 || !slices.Equal(tokens.Items[0].Projects, []string{"SEEN"}) {
 		t.Errorf("the restricted member's tokens list %+v, want one listing SEEN", tokens.Items)
 	}
@@ -804,7 +805,7 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), AccessAccounts: []api.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}})
 	f.Project(t, "PRIV")
 	apitest.WantAccess(t, "the owner lists the restricted member on PRIV", f.Send(t, http.MethodPut,
 		"/api/v2/projects/PRIV/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
@@ -888,7 +889,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 			Oidc: oidc.NewVerifierSet([]oidc.NamedIssuer{
 				{Name: "broker", URL: issuer.URL()}, {Name: "other", URL: other.URL()},
 			}, apitest.ServiceTokenAudience),
-			AccessAccounts: []api.ServiceSubject{{Issuer: "broker", Subject: apitest.ServiceTokenSubject}},
+			AccessAccounts: []core.ServiceSubject{{Issuer: "broker", Subject: apitest.ServiceTokenSubject}},
 		})
 		named.Project(t, "PRIV")
 		named.MakePrivate(t, "PRIV")

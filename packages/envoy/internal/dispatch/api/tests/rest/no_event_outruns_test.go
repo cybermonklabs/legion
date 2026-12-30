@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,13 +40,13 @@ func newCommentCommitHold(t *testing.T) *commentCommitHold {
 	return hold
 }
 
-func (h *commentCommitHold) beforeCommit(ctx context.Context, tx pgx.Tx, write api.DeliveryWriteForTest) error {
+func (h *commentCommitHold) beforeCommit(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) error {
 	held := heldCommentWrite{}
 	held.events, held.err = eventsNaming(ctx, tx, write.PostID)
 	select {
 	case h.held <- held:
 	case <-h.done:
-		return api.ErrorfForTest(apicode.DatabaseUnavailable, "the test ended while this write was held")
+		return core.ErrorfForTest(apicode.DatabaseUnavailable, "the test ended while this write was held")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -56,7 +57,7 @@ func (h *commentCommitHold) beforeCommit(ctx context.Context, tx pgx.Tx, write a
 	case err := <-h.release:
 		return err
 	case <-h.done:
-		return api.ErrorfForTest(apicode.DatabaseUnavailable, "the test ended while this write was held")
+		return core.ErrorfForTest(apicode.DatabaseUnavailable, "the test ended while this write was held")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -239,7 +240,7 @@ func TestNoEventOutrunsItsNode(t *testing.T) {
 			continue
 		}
 
-		hold.release <- api.ErrorfForTest(apicode.DatabaseUnavailable, "the test ends this write in a rollback")
+		hold.release <- core.ErrorfForTest(apicode.DatabaseUnavailable, "the test ends this write in a rollback")
 		if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusServiceUnavailable {
 			t.Fatalf("rollback: the comment write the hold rolled back answered %d %s, want the hold's 503", response.Code, response.Body.String())
 		}

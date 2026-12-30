@@ -12,8 +12,8 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -29,17 +29,17 @@ func snippetOfHeadline(t *testing.T, database *store.Store, title, headline stri
 	return snippetSharing(t, database.Pool, title, words...)
 }
 
-func snippetSharing(t *testing.T, q api.QueryerForTest, title string, words ...string) string {
+func snippetSharing(t *testing.T, q core.QueryerForTest, title string, words ...string) string {
 	t.Helper()
 	var tokens []string
 	var marked []bool
 	if err := q.QueryRow(context.Background(), `select words.tokens, words.marked
   from (select $1::text as title,
                array(select l.lexeme from unnest(to_tsvector('english', array_to_string($2::text[], ' '))) l) as shared_lex) c
-`+api.DuplicateTitleWordsSQLForTest, title, words).Scan(&tokens, &marked); err != nil {
+`+core.DuplicateTitleWordsSQLForTest, title, words).Scan(&tokens, &marked); err != nil {
 		t.Fatalf("read the title %q: %v", title, err)
 	}
-	return api.CandidateSnippetForTest(title, tokens, marked)
+	return core.CandidateSnippetForTest(title, tokens, marked)
 }
 
 func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T) {
@@ -97,7 +97,7 @@ func TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt(t *testi
 		{"a mark for each token but one", "Gyroscope <b>", []string{"Gyroscope", " ", "<b>"}, []bool{true, false}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got, want := api.CandidateSnippetForTest(row.title, row.tokens, row.marked), html.EscapeString(row.title); got != want {
+			if got, want := core.CandidateSnippetForTest(row.title, row.tokens, row.marked), html.EscapeString(row.title); got != want {
 				t.Errorf("candidateSnippet(%q, %q) = %q, want %q", row.title, row.tokens, got, want)
 			}
 		})
@@ -119,7 +119,7 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	rows, err := tx.Query(context.Background(), `select words.tokens, words.marked
   from unnest($1::text[]) with ordinality as g(title, n)
   cross join lateral (select g.title, title_lexemes(g.title) as shared_lex) c
-`+api.DuplicateTitleWordsSQLForTest+`
+`+core.DuplicateTitleWordsSQLForTest+`
  order by g.n`, titles)
 	if err != nil {
 		t.Fatalf("read the titles: %v", err)
@@ -139,18 +139,18 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 			t.Fatalf("read title %d: %v", index, err)
 		}
 		title := titles[index]
-		words, ok := api.TitleWordsForTest(title, tokens, marked)
+		words, ok := core.TitleWordsForTest(title, tokens, marked)
 		if !ok {
 			t.Errorf("the tokens of title %d, %q, do not write it", index, short(title))
 			continue
 		}
 		for _, word := range words {
-			if !api.TitleWordMarkedForTest(&word) {
+			if !core.TitleWordMarkedForTest(&word) {
 				continue
 			}
 			marks++
-			if strings.ContainsAny(api.TitleWordTextForTest(&word), " <>") {
-				t.Errorf("title %d, %q, marks %q", index, short(title), short(api.TitleWordTextForTest(&word)))
+			if strings.ContainsAny(core.TitleWordTextForTest(&word), " <>") {
+				t.Errorf("title %d, %q, marks %q", index, short(title), short(core.TitleWordTextForTest(&word)))
 			}
 		}
 	}

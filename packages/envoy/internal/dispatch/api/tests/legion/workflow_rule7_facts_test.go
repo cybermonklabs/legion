@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -105,7 +106,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 				closed_at = case when key = $1 then null else now() end
 			where key in ($1, $2)`, first, second)
 	}
-	req := rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
+	req := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
 		testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true}}, "")
 	response := rig.Serve(req.WithContext(context.WithValue(req.Context(), apitest.StatementCounterHookKey{}, hook)))
 	if !switched || switchErr != nil {
@@ -118,7 +119,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	testserver.WriteRule7Issue(t, rig, first, map[string]any{"status": "done"})
 	sequence = readSequence()
 	apitest.WantStatus(t, "confirm admission after both blockers close",
-		rig.Serve(rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
+		rig.Serve(rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
 			testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true}}, "")),
 		http.StatusOK)
 }
@@ -143,7 +144,7 @@ func checkAdmissionStatusReplay(t *testing.T, version string) {
 	dependency.PassStands(t, "d1", model.PassStandsYes)
 	closeBlocker := func() {
 		t.Helper()
-		testserver.WantClosed(t, dependency.Close(t, rig.Daemon, uuid.NewString(), dependency.Revision(t)), api.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, dependency.Close(t, rig.Daemon, uuid.NewString(), dependency.Revision(t)), core.CloseOutcomeClosedForTest)
 	}
 	closeBlocker()
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
@@ -162,7 +163,7 @@ func checkAdmissionStatusReplay(t *testing.T, version string) {
 		if status != "" {
 			input["status"] = status
 		}
-		req := rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + key}}),
+		req := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + key}}),
 			testserver.TourRequest{As: caller, Body: input}, "")
 		if requestKey != "" {
 			req.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
@@ -380,9 +381,9 @@ func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
 				t.Helper()
 				result := apitest.PlacedResult("build", "ci", "fail", head)
 				result.ID = resultID
-				state := api.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *api.NewCheckStateSubjectForTest(api.CheckStateSubjectFieldsForTest{
-					Repo: apitest.SettlementRepo, Head: head, PullRequests: []api.CheckStatePullRequestForTest{*api.NewCheckStatePullRequestForTest(api.CheckStatePullRequestFieldsForTest{Number: apitest.SettlementPull})},
-				}), *api.NewCheckStateCIForTest(api.CheckStateCIFieldsForTest{Ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, Result: &result}),
+				state := api.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{
+					Repo: apitest.SettlementRepo, Head: head, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: apitest.SettlementPull})},
+				}), *core.NewCheckStateCIForTest(core.CheckStateCIFieldsForTest{Ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, Result: &result}),
 					true, []displaymodel.CheckResult{result})
 				if (*api.CheckStateAtStateForTest(&state)) != "no" || (*api.CheckStateAtReasonForTest(&state)) != "fail" || api.CheckStateAtCiCaseForTest(&state) != "failure" {
 					t.Fatalf("the CI fixture did not derive a failed selected check: %+v", state)

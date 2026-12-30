@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -206,7 +207,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		}
 	}
 	counter := &apitest.StatementCounter{}
-	server := testserver.DirectServer(api.Deps{Store: storetest.TracedStore(t, database, counter)})
+	server := testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)})
 	for _, form := range []struct {
 		name    string
 		summary bool
@@ -216,7 +217,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		{"summary", true, []string{api.PrioritySummaryQueryForTest}},
 	} {
 		since := counter.Mark()
-		if _, _, err := api.ServerReadPrioritiesForTest(server, api.AsServerForTest(ctx), []string{}, form.summary); err != nil {
+		if _, _, err := api.ServerReadPrioritiesForTest(server, core.AsServerForTest(ctx), []string{}, form.summary); err != nil {
 			t.Fatalf("read the %s priorities: %v", form.name, err)
 		}
 		counter.Mu.Lock()

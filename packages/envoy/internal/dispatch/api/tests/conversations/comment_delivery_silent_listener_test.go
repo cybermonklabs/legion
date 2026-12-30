@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -102,9 +103,9 @@ func countedMentionListener(t *testing.T, calls *apitest.ListenerCalls) (*httpte
 	return listener, state
 }
 
-func startOutbox(t *testing.T, deps api.Deps, timers clock.Clock) (stop func()) {
+func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func()) {
 	t.Helper()
-	deps = api.DepsSystemWorkForTest(deps)
+	deps = core.DepsSystemWorkForTest(deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -120,7 +121,7 @@ func startOutbox(t *testing.T, deps api.Deps, timers clock.Clock) (stop func()) 
 	}
 }
 
-func publishedToSession(t *testing.T, deps api.Deps, issueKey, commentID, sessionID string) bool {
+func publishedToSession(t *testing.T, deps core.Deps, issueKey, commentID, sessionID string) bool {
 	t.Helper()
 	stop := startOutbox(t, deps, nil)
 	defer stop()

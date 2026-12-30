@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -159,7 +160,7 @@ func TestTheQueueDrainWaitsForTheSearchItemsLockAndWritesTheNewerRead(t *testing
 	})
 	holder := holdTheSearchItemsLock(t, database)
 
-	drain, drainPID := testserver.OneConnectionStore(t, api.Deps{System: database})
+	drain, drainPID := testserver.OneConnectionStore(t, core.Deps{System: database})
 	type drained struct {
 		taken int
 		err   error

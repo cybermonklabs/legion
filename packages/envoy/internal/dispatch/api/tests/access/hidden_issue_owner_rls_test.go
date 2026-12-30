@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -66,13 +67,13 @@ func TestAnIssueMadePrivateLeavesOpenAskCountsReviewListsAndAnswerPages(t *testi
 	}
 	requireReads := func(stage, person string, asks, reviews int) {
 		t.Helper()
-		counts, err := api.ServerAgentOpenAskCountsForTest(rig.Served, api.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), model.BrowserActor(person)), []string{"planner"})
+		counts, err := api.ServerAgentOpenAskCountsForTest(rig.Served, core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), model.BrowserActor(person)), []string{"planner"})
 		if want := map[string]int{"planner": asks}; err != nil || !maps.Equal(counts, want) {
 			t.Errorf("%s: %s reads open asks %v (%v), want %v", stage, person, counts, err, want)
 		}
 		listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/reviews", nil, person)
 		apitest.RequireTaken(t, stage+": list reviews", listed, http.StatusOK)
-		if got := apitest.DecodeBody[api.MyReviewsReadForTest](t, listed); got.Total != reviews {
+		if got := apitest.DecodeBody[core.MyReviewsReadForTest](t, listed); got.Total != reviews {
 			t.Errorf("%s: %s lists %d reviews, want %d: %s", stage, person, got.Total, reviews, listed.Body)
 		}
 	}

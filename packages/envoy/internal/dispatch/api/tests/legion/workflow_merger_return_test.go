@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -48,7 +49,7 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
@@ -303,7 +304,7 @@ func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
 	m.requireHeldFailure(t)
 	refuse("refuse a session that holds no launch of the merger",
 		m.Submit(t, m.merger, m.binding, m.Worker(t, "session-return-outsider"), facts), http.StatusForbidden,
-		refusal{"RUN_REPORT_FORBIDDEN", api.ReportSessionRefusalForTest})
+		refusal{"RUN_REPORT_FORBIDDEN", core.ReportSessionRefusalForTest})
 	refuse("refuse a binding that is not the current launch's",
 		m.Submit(t, m.merger, uuid.NewString(), m.mergerWorker, facts), http.StatusConflict,
 		refusal{"RUN_REPORT_CONFLICT", "the run or launch is not current"})

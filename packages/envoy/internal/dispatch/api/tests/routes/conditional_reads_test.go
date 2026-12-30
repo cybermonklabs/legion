@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
@@ -42,7 +43,7 @@ var routesWithTheirOwnValidator = map[string]bool{
 
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
 
-func requireConditionalReads(t *testing.T, route api.ApiRouteForTest, read conditionalRead) bool {
+func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read conditionalRead) bool {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	noETag := route.Shape.NoETag != ""
@@ -158,7 +159,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 		{"/api/v2/settings/delivery", "/api/v2/settings/delivery"},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
-			index := slices.IndexFunc(routes, func(route api.ApiRouteForTest) bool {
+			index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 				return route.Method == http.MethodGet && route.Pattern == read.pattern
 			})
 			if index < 0 {
@@ -197,7 +198,7 @@ func TestTheLegionBoardReadCarriesNoETag(t *testing.T) {
 		{"/api/v2/projects/{key}/legion/board", "/api/v2/projects/NOETAG/legion/board", []string{"computed_at"}},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
-			index := slices.IndexFunc(routes, func(route api.ApiRouteForTest) bool {
+			index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 				return route.Method == http.MethodGet && route.Pattern == read.pattern
 			})
 			if index < 0 {
@@ -291,8 +292,8 @@ func TestEachContentCodingHasItsOwnTag(t *testing.T) {
 	const target = "/api/v2"
 	plain := testserver.ListRead(t, handler, target, apitest.ListReadOptions{})
 	plainTag := apitest.ListETagOf(t, plain, "GET "+target)
-	if plain.Body.Len() < api.CompressibleMinimumForTest {
-		t.Fatalf("GET %s answers %d bytes, under the %d a compressed answer needs", target, plain.Body.Len(), api.CompressibleMinimumForTest)
+	if plain.Body.Len() < core.CompressibleMinimumForTest {
+		t.Fatalf("GET %s answers %d bytes, under the %d a compressed answer needs", target, plain.Body.Len(), core.CompressibleMinimumForTest)
 	}
 	gzipped := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Gzip: true})
 	gzipTag := apitest.ListETagOf(t, gzipped, "GET "+target+" under gzip")
@@ -332,23 +333,23 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ownTag := testserver.MadeUpRow()
-	ownTag.Pattern, ownTag.Versions = "/widgets-with-a-tag", api.OnlyV2ForTest
+	ownTag.Pattern, ownTag.Versions = "/widgets-with-a-tag", core.OnlyV2ForTest
 	ownTag.Handler = func(w http.ResponseWriter, r *http.Request) {
-		if api.AnswerNotModifiedForTest(w, r, `"own"`) {
+		if core.AnswerNotModifiedForTest(w, r, `"own"`) {
 			return
 		}
-		api.WriteJSON(w, http.StatusOK, []string{"a widget with a tag of its own"})
+		core.WriteJSON(w, http.StatusOK, []string{"a widget with a tag of its own"})
 	}
 	ownCacheControl := testserver.MadeUpRow()
-	ownCacheControl.Pattern, ownCacheControl.Versions = "/widgets-with-a-cache-control", api.OnlyV2ForTest
+	ownCacheControl.Pattern, ownCacheControl.Versions = "/widgets-with-a-cache-control", core.OnlyV2ForTest
 	ownCacheControl.Handler = func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		api.WriteJSON(w, http.StatusOK, []string{"a widget with a Cache-Control of its own"})
+		core.WriteJSON(w, http.StatusOK, []string{"a widget with a Cache-Control of its own"})
 	}
 	mux := http.NewServeMux()
-	for _, row := range []api.RouteRowForTest{ownTag, ownCacheControl} {
+	for _, row := range []core.RouteRowForTest{ownTag, ownCacheControl} {
 		for _, route := range api.MountRowForTest(row) {
-			if !api.ApiRouteTagsItsAnswersForTest(route) {
+			if !core.ApiRouteTagsItsAnswersForTest(route) {
 				t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 			}
 			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
@@ -385,16 +386,16 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	failing := testserver.MadeUpRow()
-	failing.Pattern, failing.Versions = "/widgets-failing-after-etag", api.OnlyV2ForTest
+	failing.Pattern, failing.Versions = "/widgets-failing-after-etag", core.OnlyV2ForTest
 	failing.Handler = func(w http.ResponseWriter, r *http.Request) {
-		if api.AnswerNotModifiedForTest(w, r, `"own"`) {
+		if core.AnswerNotModifiedForTest(w, r, `"own"`) {
 			return
 		}
-		api.WriteErrorForTest(w, r, apicode.InternalError, "internal server error")
+		core.WriteErrorForTest(w, r, apicode.InternalError, "internal server error")
 	}
 	mux := http.NewServeMux()
 	for _, route := range api.MountRowForTest(failing) {
-		if !api.ApiRouteTagsItsAnswersForTest(route) {
+		if !core.ApiRouteTagsItsAnswersForTest(route) {
 			t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 		}
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
@@ -454,9 +455,9 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 		rename                     func(*testing.T, string)
 		renamed                    string
 	}{
-		{"the file inline", fileVersion, api.VersionCacheControlForTest, image, renameFile, "renamed-inline.png"},
-		{"the file with download=true", fileVersion + "?download=true", api.DownloadCacheControlForTest, image, renameFile, "renamed-download.png"},
-		{"the document with download=true", "/api/v2/artifacts/" + document.ID + "/versions/1?download=true", api.DownloadCacheControlForTest, []byte(markdown),
+		{"the file inline", fileVersion, core.VersionCacheControlForTest, image, renameFile, "renamed-inline.png"},
+		{"the file with download=true", fileVersion + "?download=true", core.DownloadCacheControlForTest, image, renameFile, "renamed-download.png"},
+		{"the document with download=true", "/api/v2/artifacts/" + document.ID + "/versions/1?download=true", core.DownloadCacheControlForTest, []byte(markdown),
 			renameDocument, "renamed-notes.md"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -638,7 +639,7 @@ func TestIfNoneMatchMatchesAListAWeakTagAndAStar(t *testing.T) {
 		{"a star inside a list", []string{`"a", *`}, false},
 		{"a missing comma", []string{`"a" "b"`}, false},
 	} {
-		if got := api.IfNoneMatchMatchesForTest(row.values, `"a"`); got != row.match {
+		if got := core.IfNoneMatchMatchesForTest(row.values, `"a"`); got != row.match {
 			t.Errorf("%s: ifNoneMatchMatches(%q, %q) = %t, want %t", row.name, row.values, `"a"`, got, row.match)
 		}
 	}

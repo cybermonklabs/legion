@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -243,7 +244,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t,
 				map[string]any{"id": "work", "role": "implementer", "merges": true},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 			if _, err := f.Database.Pool.Exec(t.Context(), `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
@@ -563,7 +564,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if pin := confirmed.Placement; pin == nil || pin.Repository != apitest.SettlementRepo || pin.PullRequest != first.number || pin.Revision != first.landed {
 		t.Fatalf("production launch placement %+v does not pin the protected delivery", confirmed.Placement)
 	}
-	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: api.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	observe(first, firstAttempt)
 	if fault != omitReviewerDelivery {
 		observe(second, secondAttempt)
@@ -572,7 +573,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
 			apicode.ClosePullRequestOpen, "still open")
 		state := close.CloseState(t, close.Daemon)
-		if !slices.ContainsFunc(state.Blockers, func(blocker api.IssueCloseBlockerForTest) bool {
+		if !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseDeliveryMissing.Name() && slices.Contains(blocker.Keys, second.task)
 		}) {
 			t.Fatalf("the open reviewer-only task did not hold delivery and close: %+v", state)
@@ -626,7 +627,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		slices.Sort(keys)
 		testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, keys...)
 		state := close.CloseState(t, close.Daemon)
-		if state.State != "open" || close.Events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker api.IssueCloseBlockerForTest) bool {
+		if state.State != "open" || close.Events(t, "issue.closed") != 0 || !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
 			return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Equal(slices.Sorted(slices.Values(blocker.Keys)), keys)
 		}) {
 			t.Fatalf("close did not preserve the exact pending production checks %v: %+v", keys, state)
@@ -683,7 +684,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 			t.Fatalf("the second delivery did not verify with its own tester at its merge: %+v", launch)
 		}
 		if fault != suppressClose {
-			testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
 		}
 		state := close.CloseState(t, close.Daemon)
 		if state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" || close.Events(t, "issue.closed") != 1 {
@@ -867,7 +868,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		}), http.StatusOK)
 	}
 	selectPlan(1, false)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key); err != nil {
 		t.Fatal(err)
@@ -944,7 +945,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, f.Database)
 	repo := mergewindowtest.Repo
 	rig.ServeTaskPullIdentity(repo, apitest.SettlementPull)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 	forward := h.Origin.SHA("m_apart")
 	worktree := h.Origin.Clone(t)
 	checked := h.Origin.Git(t, worktree, "rev-parse", forward+"^2")
@@ -982,7 +983,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	confirm(review, f.Worker(t, "session-forward-reviewer"), checked)
 	owner := f.Worker(t, "session-forward-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 	accept := f.Take(t, "accept", f.Team)
 	binding := uuid.NewString()
 	apitest.WantStatus(t, "confirm the acceptance on the shared revision without a pull assignment", f.Call(t, http.MethodPut,

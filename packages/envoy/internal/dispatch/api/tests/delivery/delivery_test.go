@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -409,8 +409,8 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 		if !reflect.DeepEqual(got.IssueTitle, want.title) || !reflect.DeepEqual(got.Priority, want.priority) ||
 			!reflect.DeepEqual(got.PriorityFrom, want.from) || !reflect.DeepEqual(got.Components, want.components) {
 			t.Errorf("%s: issue_title=%v priority=%v priority_from=%v components=%v, want %v %v %v %v", id,
-				api.DerefForTest(got.IssueTitle), api.DerefForTest(got.Priority), api.DerefForTest(got.PriorityFrom), got.Components,
-				api.DerefForTest(want.title), api.DerefForTest(want.priority), api.DerefForTest(want.from), want.components)
+				core.DerefForTest(got.IssueTitle), core.DerefForTest(got.Priority), core.DerefForTest(got.PriorityFrom), got.Components,
+				core.DerefForTest(want.title), core.DerefForTest(want.priority), core.DerefForTest(want.from), want.components)
 		}
 	}
 	wantComponents := map[string]delivery.DeliveryComponentView{
@@ -551,13 +551,13 @@ func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 
 func TestNewDeliveryRowGivesEveryColourFacetAValue(t *testing.T) {
 	t.Parallel()
-	bare := api.NewDeliveryRowForTest(delivery.DeliveryPRView{Repo: "acme/widgets", Author: "octocat", Components: []string{}})
-	for _, facet := range api.DeliveryColorFacetsForTest {
-		if len(api.DeliveryRowValuesForTest(&bare)[facet]) == 0 {
-			t.Fatalf("a pull request with no issue and no session has no %s value: %v", facet, api.DeliveryRowValuesForTest(&bare))
+	bare := core.NewDeliveryRowForTest(delivery.DeliveryPRView{Repo: "acme/widgets", Author: "octocat", Components: []string{}})
+	for _, facet := range core.DeliveryColorFacetsForTest {
+		if len(core.DeliveryRowValuesForTest(&bare)[facet]) == 0 {
+			t.Fatalf("a pull request with no issue and no session has no %s value: %v", facet, core.DeliveryRowValuesForTest(&bare))
 		}
 	}
-	if got := api.DeliveryRowValuesForTest(&bare)["rework"]; len(got) != 1 || got[0] != api.DeliveryReworkValueForTest {
-		t.Fatalf("rework = %v, want [%s] for a pull request that is not rework", got, api.DeliveryReworkValueForTest)
+	if got := core.DeliveryRowValuesForTest(&bare)["rework"]; len(got) != 1 || got[0] != core.DeliveryReworkValueForTest {
+		t.Fatalf("rework = %v, want [%s] for a pull request that is not rework", got, core.DeliveryReworkValueForTest)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -69,7 +70,7 @@ func readArtifactVersionStats(t *testing.T, pool *store.Pool) artifactVersionSta
 
 func flushRequestStatistics(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice"))
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice"))
 	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
 		t.Fatalf("flush the request connection's statistics: %v", err)
 	}
@@ -320,7 +321,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		Store:         single,
 		DocumentClock: clocktest.Held(),
 	})
-	requestContext := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice"))
+	requestContext := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice"))
 	readStats := func() artifactVersionStats {
 		t.Helper()
 		flushRequestStatistics(t, served)
@@ -373,7 +374,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	checkVersionJSON := func(wantNumber int) func(*testing.T, seededCostIssue, http.Header, []byte) {
 		return func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 			t.Helper()
-			var decoded api.ArtifactVersionTextForTest
+			var decoded core.ArtifactVersionTextForTest
 			if err := json.Unmarshal(body, &decoded); err != nil {
 				t.Fatalf("%s: decode version JSON: %v", issue.shape.name, err)
 			}
@@ -385,7 +386,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	checkVersionDownload := func(wantFilename func(seededCostIssue) string) func(*testing.T, seededCostIssue, http.Header, []byte) {
 		return func(t *testing.T, issue seededCostIssue, header http.Header, _ []byte) {
 			t.Helper()
-			want := api.AttachmentDispositionForTest(wantFilename(issue))
+			want := core.AttachmentDispositionForTest(wantFilename(issue))
 			if got := header.Get("Content-Disposition"); got != want {
 				t.Errorf("%s: Content-Disposition = %q, want %q", issue.shape.name, got, want)
 			}
@@ -763,7 +764,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 					tc.name, m.stats.indexEntries, tc.maxIdx, m.stats.tableRows, tc.maxRows)
 			}
 			if tc.download {
-				want := api.AttachmentDispositionForTest(tc.wantFilename)
+				want := core.AttachmentDispositionForTest(tc.wantFilename)
 				if got := m.header.Get("Content-Disposition"); got != want {
 					t.Errorf("%s: Content-Disposition = %q, want %q", tc.name, got, want)
 				}

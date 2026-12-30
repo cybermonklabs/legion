@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -85,14 +86,14 @@ func TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), actor)
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), actor)
 	ctx = store.WithOwnerRules(ctx, "listed rank test", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerComputesAdmittedDeliveryRank})
 	tx, err := api.ServerDepsForTest(rig.Served).Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	ctx, raw, err := api.SnapshotViewerOfForTest(ctx, tx)
+	ctx, raw, err := core.SnapshotViewerOfForTest(ctx, tx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -84,7 +85,7 @@ func commentBodyState(t *testing.T, handler http.Handler, database *store.Store,
 		}
 	}
 	return fmt.Sprintf("body %q edited at %q; blocks %s at revision %d; %d replaced bodies; %d comment.edited",
-		stored.Body, api.DerefForTest(stored.EditedAt), layout, revision, replaced, edits)
+		stored.Body, core.DerefForTest(stored.EditedAt), layout, revision, replaced, edits)
 }
 
 func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T) {
@@ -133,7 +134,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	if targets.Code != http.StatusOK {
 		t.Fatalf("read the link to b2: status=%d body=%s", targets.Code, targets.Body.String())
 	}
-	link := apitest.DecodeBody[api.PageForTest[displaymodel.ReferenceTarget]](t, targets)
+	link := apitest.DecodeBody[core.PageForTest[displaymodel.ReferenceTarget]](t, targets)
 	if len(link.Items) != 1 || link.Items[0].Gone || link.Items[0].Name != "Beta, said otherwise." {
 		t.Fatalf("the link to b2 (%s) reads %+v after the save, want the block's new words, not gone", betaRef, link.Items)
 	}
@@ -384,7 +385,7 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 	}
 	layout, revision := apitest.CommentBlockLayout(t, database, comment.ID)
 	want := fmt.Sprintf("body %q edited at %q; blocks %s at revision %d; 1 replaced bodies; 1 comment.edited",
-		written, api.DerefForTest(testserver.ReadThreadComment(t, handler, comment.ID).EditedAt), layout, revision)
+		written, core.DerefForTest(testserver.ReadThreadComment(t, handler, comment.ID).EditedAt), layout, revision)
 	if got := commentBodyState(t, handler, database, issue.Key, comment.ID); got != want || revision != 2 {
 		t.Fatalf("after the two saves the comment is at\n\t%s\nwant the one save written, at revision 2:\n\t%s", got, want)
 	}
@@ -426,7 +427,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 					t.Fatalf("%s: no blocks or no revision: %s", step, response.Body.String())
 				}
 				return fmt.Sprintf("body %q edited at %q; revision %d, indexed %v, item edited at %v; blocks %s",
-					read.Body, api.DerefForTest(read.EditedAt), *read.Blocks.Revision, read.Blocks.Indexed, read.Blocks.Item.EditedAt,
+					read.Body, core.DerefForTest(read.EditedAt), *read.Blocks.Revision, read.Blocks.Indexed, read.Blocks.Item.EditedAt,
 					apitest.DescribeItemBlocks(read.Blocks.Blocks)), *read.Blocks.Revision
 			},
 		},

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -99,7 +100,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	apitest.SeedExec(t, database, "the second integration was cancelled", `update workflow_task_slots set cancelled = true where issue_key = $1 and task_id = 'two'`, middle)
 	wait(4, "the cancellation", owner[0], owner[1])
 	rig.Github.Answer(http.MethodGet, "/repos/"+apitest.CloseRepo, func(w http.ResponseWriter, _ *http.Request) {
-		api.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestRepositoryIDOf(apitest.CloseRepo), "full_name": apitest.CloseRepo, "default_branch": "other"})
+		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestRepositoryIDOf(apitest.CloseRepo), "full_name": apitest.CloseRepo, "default_branch": "other"})
 	})
 	apitest.SeedExec(t, database, "age the stored default branch past the refresh interval",
 		`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`, apitest.CloseRepo)
@@ -114,7 +115,7 @@ func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	original, containing, other := tour.Issue(t).Key, tour.Issue(t).Key, tour.Issue(t).Key
-	testserver.MakeDependencyNoticeProjectPrivate(t, tour, api.LegionProjectOfForTest(containing))
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(containing))
 	apitest.WantStatus(t, "the original project does not read the containing issue",
 		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+containing, nil, "bob"), http.StatusNotFound)
 	apitest.SeedExec(t, tour.Database, "the protected default branch", `
@@ -131,7 +132,7 @@ func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 	var wrong model.Event
 	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
 		var err error
-		wrong, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, api.OwnerEventForTest(api.IssueOwnerForTest(other),
+		wrong, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(other),
 			delivery.FinalizedEventType, delivery.FinalizedEventActor, terminal))
 		return err
 	}); err != nil {
@@ -151,7 +152,7 @@ func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := testserver.DependencyEventAfter(t, tour, containing, delivery.FinalizedEventType, after)
-	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), id, map[string]string{original: api.LegionProjectOfForTest(original)})
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), id, map[string]string{original: core.LegionProjectOfForTest(original)})
 }
 
 func TestTaskMutationWakesDependentIssues(t *testing.T) {
@@ -300,8 +301,8 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 	source := testserver.NewDependencyPlanIssue(t, tour, "work")
 	qualified := testserver.NewDependencyPlanIssue(t, tour, "wait")
 	historical := testserver.NewDependencyPlanIssue(t, tour, "wait")
-	project := api.LegionProjectOfForTest(source.Issue.Key)
-	foreign := api.LegionProjectOfForTest(qualified.Issue.Key)
+	project := core.LegionProjectOfForTest(source.Issue.Key)
+	foreign := core.LegionProjectOfForTest(qualified.Issue.Key)
 	parent := apitest.CreateAtCutIssue(t, tour.Handler, project, "Parent delegating work", nil)
 	apitest.WantStatus(t, "attach the original child", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
 		map[string]string{"parent": parent}), http.StatusOK)
@@ -380,7 +381,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	producer := testserver.NewDependencyPlanIssue(t, tour, "target", "retained")
 	waiting := testserver.NewDependencyPlanIssue(t, tour, "wait")
-	testserver.SetDefaultRepository(t, tour.Handler, api.LegionProjectOfForTest(waiting.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(waiting.Issue.Key), "acme/source")
 	apitest.WantStatus(t, "bind the original target", tour.Serve(waiting.Selection(t, uuid.NewString(), 2,
 		apitest.GraphTask("wait", producer.Need("target")))), http.StatusOK)
 	holder, team := testserver.ActiveTaskTeam(t, tour)
@@ -394,7 +395,7 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	}
 	client := testserver.RunTaskDependencyOutbox(t, tour)
 	taken := testserver.DependencyEventAfter(t, tour, waiting.Issue.Key, report.TaskChangedEvent, start)
-	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), taken, map[string]string{holder.Issue.Key: api.LegionProjectOfForTest(holder.Issue.Key)})
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), taken, map[string]string{holder.Issue.Key: core.LegionProjectOfForTest(holder.Issue.Key)})
 	replayed := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "replay the plan take", waiting.Call(t, http.MethodPost,
 		"/tasks/@plan/take", holder.Daemon, take), http.StatusOK))
 	if replayed != grant {
@@ -461,7 +462,7 @@ func finalizeTaskDependencySource(t *testing.T, tour *testserver.RouteTour, chil
 	var finalization model.Event
 	if err := pgx.BeginFunc(t.Context(), tour.Database.Pool, func(tx pgx.Tx) error {
 		var err error
-		finalization, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, api.OwnerEventForTest(api.IssueOwnerForTest(child),
+		finalization, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(child),
 			"pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
 			map[string]any{
 				"repository": "acme/widgets", "number": 7, "base": "main", "state": "merged", "protected": true,

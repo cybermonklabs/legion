@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -201,7 +202,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 		return rig.Serve(request)
 	}
 	var ids, bodies []string
-	for _, cut := range []int{100, 160, api.PersonNodeTitleRunesForTest} {
+	for _, cut := range []int{100, 160, core.PersonNodeTitleRunesForTest} {
 		prefix, suffix := "Dispatch reopened "+visible+" because ", " with "
 		body := prefix + strings.Repeat("r", cut-len(prefix)-len(suffix)-2) + suffix + hidden + " still open.\n\n- " +
 			hidden + " moved from `icebox` to `done` (`include_children`)"
@@ -215,7 +216,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 	shortID := ids[0][:8]
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
-	`, shortID+"-0000-4000-8000-000000000000", parent, api.ParentStatusRuleActorForTest, bodies[1]); err != nil {
+	`, shortID+"-0000-4000-8000-000000000000", parent, core.ParentStatusRuleActorForTest, bodies[1]); err != nil {
 		t.Fatalf("store a comment whose id starts as %s does: %v", ids[0], err)
 	}
 	tie := func(fromKind, fromID, kind, toKind, toID string) {
@@ -240,7 +241,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 	whole := func(body string) string { return body }
 	firstLine := func(body string) string { line, _ := refs.FirstLine(body, origins); return line }
 	title := func(body string) string {
-		line, _ := refs.FirstLineWithin(body, origins, api.PersonNodeTitleRunesForTest)
+		line, _ := refs.FirstLineWithin(body, origins, core.PersonNodeTitleRunesForTest)
 		return line
 	}
 
@@ -308,14 +309,14 @@ func TestAStatusCommentInAThreadIsReadAsItsReaderSeesIt(t *testing.T) {
 		asks[login] = apitest.DecodeBody[model.Ask](t, asked).ID
 		if _, err := rig.Database.Pool.Exec(t.Context(), `
 			insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)
-		`, parent, api.ParentStatusRuleActorForTest, body, asks[login]); err != nil {
+		`, parent, core.ParentStatusRuleActorForTest, body, asks[login]); err != nil {
 			t.Fatalf("store the status comment in the thread of %s's ask: %v", login, err)
 		}
 		root := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Is it moving?"}, "", ""), login))
 		apitest.RequireTaken(t, login+" starts a thread", root, http.StatusCreated)
 		if _, err := rig.Database.Pool.Exec(t.Context(), `
 			insert into comments (issue_key, author, body, reply_to) values ($1, $2::jsonb, $3, $4::uuid)
-		`, parent, api.ParentStatusRuleActorForTest, body, apitest.DecodeBody[model.Comment](t, root).ID); err != nil {
+		`, parent, core.ParentStatusRuleActorForTest, body, apitest.DecodeBody[model.Comment](t, root).ID); err != nil {
 			t.Fatalf("store the status comment as the newest reply of %s's thread: %v", login, err)
 		}
 	}

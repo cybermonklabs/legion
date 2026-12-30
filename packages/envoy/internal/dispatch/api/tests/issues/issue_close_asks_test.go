@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -790,7 +791,7 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	}
 	swept := make(chan error, 1)
 	go func() {
-		call := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor("alice"))
+		call := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, ctx), model.BrowserActor("alice"))
 		swept <- api.ServerSweepClosedIssueAsksTxForTest(served, call, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {

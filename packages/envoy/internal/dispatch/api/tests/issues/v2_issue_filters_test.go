@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -81,7 +82,7 @@ func oracleReadableSubtree(issues map[string]apitest.StoredIssueMeta, anchor str
 
 func readerSees(t *testing.T, database *store.Store, corpus issuelistseed.Corpus, login string) func(apitest.StoredIssueMeta) bool {
 	t.Helper()
-	viewer, err := access.Resolve(t.Context(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: api.PersonCredentialForTest, Proven: true})
+	viewer, err := access.Resolve(t.Context(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve %s: %v", login, err)
 	}
@@ -334,7 +335,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 	roster := &apitest.FakeRoster{}
 	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
 	handler, _, served := testserver.CachedRouteStatusServerOn(t, roster, database)
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 
 	const link33 = "PA-99933"
 	if _, err := database.Pool.Exec(ctx, `
@@ -500,8 +501,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		if item.ResolvedPriority != nil {
 			got = strconv.Itoa(*item.ResolvedPriority)
 		}
-		if !found || got != level || api.DerefForTest(item.PriorityFrom) != from {
-			t.Errorf("%s: %s found %v with resolved_priority %s from %q, want %s from %q", label, key, found, got, api.DerefForTest(item.PriorityFrom), level, from)
+		if !found || got != level || core.DerefForTest(item.PriorityFrom) != from {
+			t.Errorf("%s: %s found %v with resolved_priority %s from %q, want %s from %q", label, key, found, got, core.DerefForTest(item.PriorityFrom), level, from)
 		}
 	}
 	requireAdvancesFilters := func(t *testing.T, login, key string, ownOnly bool, filters []string, texts []priorityText) {
@@ -767,7 +768,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 			if member {
 				wantParent = corpus.HiddenLink
 			}
-			if gotParent := api.DerefForTest(e5.Parent); gotParent != wantParent {
+			if gotParent := core.DerefForTest(e5.Parent); gotParent != wantParent {
 				t.Errorf("%s key=%s as %s: found %v with parent %q, want parent %q",
 					route.name, corpus.BelowHiddenLink, reader.name, found, gotParent, wantParent)
 			}
@@ -1634,7 +1635,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		EnvoyURL: listenerURL,
 		Clock:    clocktest.Held(),
 	})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
 
 	issues := apitest.LoadStoredIssues(t, database)
 	rootSub := oracleSubtree(issues, corpus.Root)
@@ -2005,15 +2006,15 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range []struct {
-			order   api.V2OrderForTest
+			order   core.V2OrderForTest
 			query   string
 			compare func(a, b apitest.StoredIssueMeta) int
 		}{
-			{api.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{api.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{api.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+			{core.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{core.V2OrderRankForTest, "sort=rank", oracleCompareRank},
+			{core.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
-			if board && api.V2OrderRankForTest2(o.order) {
+			if board && core.V2OrderRankForTest2(o.order) {
 				continue
 			}
 			target := apitest.WithQuery(row.target, o.query)
@@ -2023,14 +2024,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				return ordered
 			}
 			scope, plainRoutes := strings.CutSuffix(row.name, "_routed_routes")
-			names := []string{row.name + api.V2OrderNameForTest(o.order)}
+			names := []string{row.name + core.V2OrderNameForTest(o.order)}
 			if plainRoutes {
-				inventory = append(inventory, textRow{name: scope + "_routes" + api.V2OrderNameForTest(o.order), target: target, refused: true, expected: row.expected})
-				if api.V2OrderRankForTest2(o.order) {
-					names = []string{scope + "_routed_keys" + api.V2OrderNameForTest(o.order), scope + "_routed_count"}
+				inventory = append(inventory, textRow{name: scope + "_routes" + core.V2OrderNameForTest(o.order), target: target, refused: true, expected: row.expected})
+				if core.V2OrderRankForTest2(o.order) {
+					names = []string{scope + "_routed_keys" + core.V2OrderNameForTest(o.order), scope + "_routed_count"}
 				}
 			}
-			everyProject := api.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
+			everyProject := core.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
 				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, ordered: true, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
@@ -2172,16 +2173,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			continue
 		}
 		for _, o := range []struct {
-			order   api.V2OrderForTest
+			order   core.V2OrderForTest
 			query   string
 			compare func(a, b apitest.StoredIssueMeta) int
 		}{
-			{api.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{api.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{api.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+			{core.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{core.V2OrderRankForTest, "sort=rank", oracleCompareRank},
+			{core.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + api.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
+				name: row.name + core.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2232,14 +2233,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				rowCreds = orderCreds
 			}
 			if row.stored {
-				(*api.ServerPrioritySideForTest(rig.Served)) = api.PrioritySideKeepForTest
+				(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideKeepForTest
 				if row.drops {
-					(*api.ServerPrioritySideForTest(rig.Served)) = api.PrioritySideDropForTest
+					(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideDropForTest
 				}
 			}
 			roster.Down.Store(row.refused)
 			defer func() {
-				(*api.ServerPrioritySideForTest(rig.Served)) = api.PrioritySideOfStatisticsForTest
+				(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideOfStatisticsForTest
 				roster.Down.Store(false)
 				if wantSQL != "" && !slices.ContainsFunc(sent.Statements()[answers.since:], func(st storetest.SentStatement) bool { return st.SQL == wantSQL }) {
 					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
@@ -2313,7 +2314,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					if row.refused {
 						resp := cred.send(row.target)
 						if len(row.expected(cred)) == 0 {
-							if page := apitest.DecodeBody[api.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
+							if page := apitest.DecodeBody[core.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
 								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
 							}
 						} else if code, _ := testserver.RefusalOf(t, resp); resp.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
@@ -2445,14 +2446,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		defer rows.Close()
 		var leaked []string
 		for rows.Next() {
-			var row api.IssueSummaryRowForTest
+			var row core.IssueSummaryRowForTest
 			var total int
 			var inPage bool
 			if err := rows.Scan(frozenSummaryTargets(&row, &total, &inPage)...); err != nil {
 				t.Fatalf("scan base v2 row: %v", err)
 			}
-			if inPage && strings.HasPrefix(api.IssueSummaryRowIssueForTest(&row).Key, corpus.PrivateProject+"-") {
-				leaked = append(leaked, api.IssueSummaryRowIssueForTest(&row).Key)
+			if inPage && strings.HasPrefix(core.IssueSummaryRowIssueForTest(&row).Key, corpus.PrivateProject+"-") {
+				leaked = append(leaked, core.IssueSummaryRowIssueForTest(&row).Key)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -2551,7 +2552,7 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 					q = f.query + "&" + q
 				}
 				resp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, route.path+"?"+q, nil, corpus.Owner)
-				var body api.QueryKeyUnknownBody
+				var body core.QueryKeyUnknownBody
 				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 					t.Fatalf("decode as_of refusal: %v body=%s", err, resp.Body.String())
 				}
@@ -2844,11 +2845,11 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 
 func v2TextsForAReaderWhoHidesRows() map[string]string {
 	names := map[string]string{}
-	for key := range api.V2IssueListBuiltByKeyForTest {
-		if api.V2IssueListTextKeyFiltersForTest(&key).HidesRows {
-			hiding := api.V2IssueListTextKeyNameForTest(key)
-			api.V2IssueListTextKeyFiltersForTest(&key).HidesRows = false
-			names[api.V2IssueListTextKeyNameForTest(key)] = hiding
+	for key := range core.V2IssueListBuiltByKeyForTest {
+		if core.V2IssueListTextKeyFiltersForTest(&key).HidesRows {
+			hiding := core.V2IssueListTextKeyNameForTest(key)
+			core.V2IssueListTextKeyFiltersForTest(&key).HidesRows = false
+			names[core.V2IssueListTextKeyNameForTest(key)] = hiding
 		}
 	}
 	return names
@@ -3134,7 +3135,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 
 func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
 	t.Helper()
-	due := fake.Now().Add(api.ChangedAfterSinceWaitForTest)
+	due := fake.Now().Add(core.ChangedAfterSinceWaitForTest)
 	answered := apitest.StartRead(t, handler, target)
 	answeredEarly := func() {
 		select {
@@ -3188,7 +3189,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		Store: storetest.SentStore(t, database, sent), Tracer: trace,
 		EnvoyURL: listenerURL, Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 	})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
 	rig := &v2IssueScanRig{database: database, handler: underTheSharedWaitCounted(t, "a changed_after read", handler), sent: sent, trace: trace}
 	owner, outsider, member := corpus.Owner, corpus.Outsider, corpus.Member
 
@@ -3489,7 +3490,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			(*time.Time)(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}),
 			"", false, (*string)(nil), false, []string(nil), false, 50, 0,
 		}
-		control := analyzeStatementsIssuesScans(t, database, []apitest.SpeedStatement{{Sql: api.V2IssueListBuiltByKeyForTest[api.V2IssueListTextKeyForTest{}], Arguments: arguments}}, false)
+		control := analyzeStatementsIssuesScans(t, database, []apitest.SpeedStatement{{Sql: core.V2IssueListBuiltByKeyForTest[core.V2IssueListTextKeyForTest{}], Arguments: arguments}}, false)
 		if read := totalIssueRows(control, "custom"); read < float64(len(fixture.flat)) || len(control.unclassified()) == 0 {
 			t.Errorf("control: the project-wide priority terms read %.0f issue rows with %d scans outside the rule, want every issue of P02 (%d) and a flagged scan\n%s",
 				read, len(control.unclassified()), len(fixture.flat), control.summary())
@@ -3893,7 +3894,7 @@ func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
 		if trees {
-			request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		response := httptest.NewRecorder()
 		apitest.UnderTheSharedWait(t, "GET "+target, handler).ServeHTTP(response, request)

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -384,8 +384,8 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 				break
 			}
 			start := from + found
-			lead := outer[api.LineStartForTest(outer, start):start]
-			if prefix, allowed := api.ContainerPrefixForTest(lead); allowed {
+			lead := outer[core.LineStartForTest(outer, start):start]
+			if prefix, allowed := core.ContainerPrefixForTest(lead); allowed {
 				starts, leads, prefixes = append(starts, start), append(leads, lead), append(prefixes, prefix)
 			}
 			from = start + 1
@@ -399,7 +399,7 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 			t.Fatalf("%s: placedPrefix answers %q, want %q, the prefix the lead %q of the first start writes",
 				row.name, placedAt, prefixes[0], leads[0])
 		}
-		if first, own := api.WithoutPrefixForTest(text, prefixes[0]), api.WithoutPrefixForTest(text, row.prefix); first == own {
+		if first, own := core.WithoutPrefixForTest(text, prefixes[0]), core.WithoutPrefixForTest(text, row.prefix); first == own {
 			t.Fatalf("%s: the block's text taken off with %q is %q, as with its own prefix %q; want another text",
 				row.name, prefixes[0], first, row.prefix)
 		}

@@ -10,7 +10,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -102,7 +103,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				}
 				return slots
 			}
-			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: api.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 			if tc.subject == "" {
 				if slots := productionSlots(); len(slots) != 0 {
 					t.Fatalf("an input with no proven protected delivery yielded production duties %+v", slots)
@@ -166,7 +167,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 			if row := apitest.TaskAttemptIn(t, f.Workflow(t), check); !row.PassStands || row.Decision != "pass" || row.Report == nil || row.Report.Commit != tc.subject {
 				t.Fatalf("the pass at the verified protected delivery did not stand: %+v", row)
 			}
-			testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
 			if state := close.CloseState(t, close.Daemon); state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" ||
 				close.Events(t, "issue.closed") != 1 {
 				t.Fatalf("the standing production pass did not verify close: %+v", state)

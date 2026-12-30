@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -584,7 +585,7 @@ func TestReadsBelowAHiddenParentGoByTheReaderOfTheirSnapshot(t *testing.T) {
 		var late atomic.Int64
 		request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, apitest.UnlistedPerson)
 		ctx := context.WithValue(request.Context(), apitest.ExpectsLateSnapshots{}, &late)
-		ctx = context.WithValue(ctx, api.ReadAttemptKeyForTest{}, api.NewReadAttemptForTest(api.ReadAttemptFieldsForTest{Began: true}))
+		ctx = context.WithValue(ctx, core.ReadAttemptKeyForTest{}, core.NewReadAttemptForTest(core.ReadAttemptFieldsForTest{Began: true}))
 		hook.Ran.Store(false)
 		hook.Armed.Store(true)
 		got := reads.Answer(t, path, request.WithContext(ctx))

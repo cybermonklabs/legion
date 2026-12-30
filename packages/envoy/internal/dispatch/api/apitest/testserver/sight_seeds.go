@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *RouteTour, route api.ApiRouteForTest) (matched, witnessed bool) {
+func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *RouteTour, route core.ApiRouteForTest) (matched, witnessed bool) {
 	t.Helper()
 	const run = "/api/v2/issues/{key}/runs/{run}"
 	seed := f.RunReport

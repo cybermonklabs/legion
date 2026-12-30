@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -180,7 +181,7 @@ func TestACheckedAdmissionCountsTheBlockersItsDaemonDoesNotSee(t *testing.T) {
 			apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, apitest.SightHidden, "alice")
 			sees = http.StatusNotFound
 		}
-		apitest.WantStatus(t, "read "+blocker+" as the daemon", rig.Serve(rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + blocker}}),
+		apitest.WantStatus(t, "read "+blocker+" as the daemon", rig.Serve(rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + blocker}}),
 			testserver.TourRequest{As: rig.Daemon}, "")), sees)
 		for _, blocking := range []struct {
 			status string

@@ -10,12 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func ActiveTaskTeam(t *testing.T, tour *RouteTour) (TaskWorkflowRig, string) {
 	t.Helper()
 	issue := tour.Issue(t)
-	daemon := OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As
+	daemon := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: daemon}
 	return rig, ActivateTaskTeam(t, rig)
 }

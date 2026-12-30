@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -190,13 +191,13 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			head := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			encoded := func() int {
 				t.Helper()
-				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, api.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, since, head, api.MaxLiveReplayForTest)
+				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, since, head, api.MaxLiveReplayForTest)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}
 				total := 0
 				for _, event := range backlog {
-					encoding, err := api.EncodeLiveEventForTest(event)
+					encoding, err := core.EncodeLiveEventForTest(event)
 					if err != nil {
 						t.Fatalf("encode event %d: %v", event.ID, err)
 					}
@@ -338,7 +339,7 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 		t.Fatalf("the socket ended (%v) waiting for an event of resumed", got.Err)
 	}
 	frame := testserver.DecodeSocketFrame(t, got.Data)
-	event, ok := frame.(api.LiveEventFrame)
+	event, ok := frame.(core.LiveEventFrame)
 	if !ok || event.Sub != "resumed" {
 		t.Fatalf("frame = %+v, want an event of resumed", frame)
 	}
@@ -482,7 +483,7 @@ func TestTheEventFeedMarksARestoreErasedResumeIncompleteEvenPastAHighEvent(t *te
 	}
 }
 
-func stopOnCleanup(t *testing.T, kind string, running api.LiveSubscriptionForTest) {
+func stopOnCleanup(t *testing.T, kind string, running core.LiveSubscriptionForTest) {
 	t.Helper()
 	testcleanup.Add(t, func() {
 		testwait.Returns(t, "the "+kind+" subscription's goroutine to return once stopped", running.Stop)
@@ -498,7 +499,7 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(api.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -521,7 +522,7 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 		t.Fatalf("first frame = %+v, want feed's events_start from 0", start)
 	}
 	for last := int64(0); last < head; {
-		frame, ok := stream.FeedNext(t, database, "feed's events").(api.LiveEventFrame)
+		frame, ok := stream.FeedNext(t, database, "feed's events").(core.LiveEventFrame)
 		if !ok {
 			t.Fatalf("frame = %+v, want feed's next event rather than its end: what it missed is within the replay's bounds", frame)
 		}
@@ -533,7 +534,7 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	}
 
 	apitest.RenameIssue(t, handler, issue, "Renamed after the drop")
-	frame, ok := stream.FeedNext(t, database, "the rename").(api.LiveEventFrame)
+	frame, ok := stream.FeedNext(t, database, "the rename").(core.LiveEventFrame)
 	if !ok || !strings.Contains(string(frame.Event), "Renamed after the drop") {
 		t.Fatalf("the caught-up subscription was sent %+v, want the rename committed after the drop", frame)
 	}
@@ -547,7 +548,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(api.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -572,7 +573,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	var last int64
 	for ended := false; !ended; {
 		switch frame := stream.FeedNext(t, database, "the end of feed").(type) {
-		case api.LiveEventFrame:
+		case core.LiveEventFrame:
 			id := mustEventFrameID(t, frame)
 			if frame.Sub != "feed" || frame.ID != strconv.FormatInt(id, 10) || id <= last {
 				t.Fatalf("event frame %+v after %d, want feed's next", frame, last)
@@ -601,7 +602,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 		t.Fatalf("the resubscribe's first frame = %+v, want its events_start at or above %d, not complete", start, last)
 	}
 	apitest.RenameIssue(t, handler, issue, "Renamed after the drop")
-	frame, ok := again.FeedNext(t, database, "the rename").(api.LiveEventFrame)
+	frame, ok := again.FeedNext(t, database, "the rename").(core.LiveEventFrame)
 	if !ok || !strings.Contains(string(frame.Event), "Renamed after the drop") {
 		t.Fatalf("the resubscribe was sent %+v, want the rename committed after the drop", frame)
 	}
@@ -619,13 +620,13 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	records := &logtest.Recorder{}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Logger: slog.New(records)})
 	testwait.Returns(t, "every connection of the server's pool to come back, so the pool closes", database.Pool.Close)
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(api.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
 	stream := testserver.NewGatedStream()
 	close(stream.Gate)
-	retry := fake.Now().Add(api.EventRelayRetryForTest)
+	retry := fake.Now().Add(core.EventRelayRetryForTest)
 	running := api.ServerStartEventsSubscriptionForTest(served, ctx, stream, "feed", nil)
 	stopOnCleanup(t, "events", running)
 	fake.AwaitArmedAt(t, "the failed subscription's retry", retry)
@@ -657,7 +658,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	hold := newCatchUpHold(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: hold})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(api.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -678,7 +679,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	}
 	seen := map[int64]bool{}
 	for last := int64(0); last < head; {
-		frame, ok := stream.FeedNext(t, database, "feed's events").(api.LiveEventFrame)
+		frame, ok := stream.FeedNext(t, database, "feed's events").(core.LiveEventFrame)
 		if !ok {
 			t.Fatalf("frame = %+v, want feed's next event", frame)
 		}
@@ -690,7 +691,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 		last = max(last, id)
 	}
 	apitest.RenameIssue(t, handler, issue, "Renamed after the catch-up")
-	frame, ok := stream.FeedNext(t, database, "the commit after the catch-up").(api.LiveEventFrame)
+	frame, ok := stream.FeedNext(t, database, "the commit after the catch-up").(core.LiveEventFrame)
 	if !ok {
 		t.Fatalf("frame = %+v, want the event of the commit after the catch-up", frame)
 	}
@@ -716,7 +717,7 @@ func newCatchUpHold(t *testing.T) *catchUpHold {
 }
 
 func (h *catchUpHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(catchUpOfTheTest{}) == nil || !strings.HasPrefix(data.SQL, api.EventSelectForTest) || !h.taken.CompareAndSwap(false, true) {
+	if ctx.Value(catchUpOfTheTest{}) == nil || !strings.HasPrefix(data.SQL, core.EventSelectForTest) || !h.taken.CompareAndSwap(false, true) {
 		return ctx
 	}
 	close(h.held)
@@ -771,10 +772,10 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 		name  string
 		frame api.LiveSubscribe
 	}{
-		{"a window", testserver.LiveSubscribe("a", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveEventsViewForTest, Window: &api.DeliveryLiveWindow{Preset: &preset}}}, "")},
-		{"a query", testserver.LiveSubscribe("b", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveEventsViewForTest, Query: &query}}, "")},
-		{"an at", testserver.LiveSubscribe("c", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveEventsViewForTest, At: &at}}, "")},
-		{"a session", testserver.LiveSubscribe("d", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveEventsViewForTest}, SessionID: &session}, "")},
+		{"a window", testserver.LiveSubscribe("a", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest, Window: &core.DeliveryLiveWindow{Preset: &preset}}}, "")},
+		{"a query", testserver.LiveSubscribe("b", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest, Query: &query}}, "")},
+		{"an at", testserver.LiveSubscribe("c", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest, At: &at}}, "")},
+		{"a session", testserver.LiveSubscribe("d", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest}, SessionID: &session}, "")},
 		{"a since that is not a number", testserver.LiveSubscribe("e", testserver.EventsView(), `{"since":"seven"}`)},
 		{"a negative since", testserver.LiveSubscribe("f", testserver.EventsView(), `{"since":"-1"}`)},
 		{"an empty since", testserver.LiveSubscribe("g", testserver.EventsView(), `{"since":""}`)},
@@ -786,9 +787,9 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 		t.Fatalf("after every refused events view: the socket ended (%v)", client.Err)
 	}
 	relay := (*api.ServerEventRelayForTest(rig.Served))
-	api.EventStreamRelayMuForTest(relay).Lock()
-	starting := api.EventStreamRelayStartingForTest(relay) != nil
-	api.EventStreamRelayMuForTest(relay).Unlock()
+	core.EventStreamRelayMuForTest(relay).Lock()
+	starting := core.EventStreamRelayStartingForTest(relay) != nil
+	core.EventStreamRelayMuForTest(relay).Unlock()
 	if starting {
 		t.Fatal("the relay is starting a generation after every events view was refused")
 	}
@@ -841,12 +842,12 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	t.Parallel()
 	event := apitest.LiveFixtureEvent()
 	sent := event
-	sent.Trees = api.EventDisplayTreesForTest(event)
+	sent.Trees = core.EventDisplayTreesForTest(event)
 	encoded, err := json.Marshal(sent)
 	if err != nil {
 		t.Fatalf("encode the event: %v", err)
 	}
-	frame := api.LiveEventFrameForTest("events-1", api.RelayedEventForTest{Event: event, Encoded: encoded})
+	frame := api.LiveEventFrameForTest("events-1", core.RelayedEventForTest{Event: event, Encoded: encoded})
 	if frame.Type != "event" || frame.Sub != "events-1" || frame.ID != "42" {
 		t.Fatalf("frame = %+v, want events-1's event 42", frame)
 	}

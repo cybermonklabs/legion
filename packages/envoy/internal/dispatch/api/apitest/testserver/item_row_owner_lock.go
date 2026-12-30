@@ -13,13 +13,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type ItemRowFixture struct {
 	Handler    http.Handler
 	Database   *store.Store
-	Deps       api.Deps
+	Deps       core.Deps
 	Served     *api.ServerForTest
 	IssueKey   string
 	ArtifactID string
@@ -167,7 +168,7 @@ func (f ItemRowFixture) AnchorBlockID(t *testing.T, commentID string) string {
 	return *blockID
 }
 
-func OneConnectionStore(t *testing.T, deps api.Deps) (*store.Store, uint32) {
+func OneConnectionStore(t *testing.T, deps core.Deps) (*store.Store, uint32) {
 	t.Helper()
 	return apitest.OneConnectionStoreOn(t, deps.System.Pool.Config())
 }

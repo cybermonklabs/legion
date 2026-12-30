@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -47,7 +48,7 @@ func mintRequest(t *testing.T, handler http.Handler, pattern, login, name string
 	t.Helper()
 	body := map[string]any{"name": name, "scopes": scopes}
 	if expiresAt != nil {
-		body["expires_at"] = api.TimestampValueForTest(*expiresAt)
+		body["expires_at"] = core.TimestampValueForTest(*expiresAt)
 	}
 	return apitest.DispatchRequest(t, handler, http.MethodPost, pattern, body, login)
 }
@@ -72,7 +73,7 @@ func listedTokens(t *testing.T, handler http.Handler, prefix, login string) []ap
 		t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 	}
 	if prefix == "/api/v2" {
-		return apitest.DecodeBody[api.PageForTest[apitest.AgentTokenRow]](t, response).Items
+		return apitest.DecodeBody[core.PageForTest[apitest.AgentTokenRow]](t, response).Items
 	}
 	return apitest.DecodeBody[[]apitest.AgentTokenRow](t, response)
 }
@@ -92,7 +93,7 @@ func databaseLater(t *testing.T, database *store.Store, at time.Time, interval s
 	t.Helper()
 	var later time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select $1::timestamptz + $2::interval`, at, interval).Scan(&later); err != nil {
-		t.Fatalf("add %s to %s on the database's clock: %v", interval, api.TimestampValueForTest(at), err)
+		t.Fatalf("add %s to %s on the database's clock: %v", interval, core.TimestampValueForTest(at), err)
 	}
 	return later
 }
@@ -101,7 +102,7 @@ func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id stri
 	t.Helper()
 	moved, err := database.Pool.Exec(context.Background(), `update `+kind.table+` set expires_at = $2 where id = $1`, id, expiresAt)
 	if err != nil || moved.RowsAffected() != 1 {
-		t.Fatalf("move the expiry of %s %s to %s: %v (%d rows)", kind.name, id, api.TimestampValueForTest(expiresAt), err, moved.RowsAffected())
+		t.Fatalf("move the expiry of %s %s to %s: %v (%d rows)", kind.name, id, core.TimestampValueForTest(expiresAt), err, moved.RowsAffected())
 	}
 }
 
@@ -115,11 +116,11 @@ func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 				want := databaseLater(t, database, minted.CreatedAt, "90 days")
 				if !minted.ExpiresAt.Equal(want) {
 					t.Errorf("the mint answered expires_at %s for created_at %s, want 90 days after it, %s",
-						api.TimestampValueForTest(minted.ExpiresAt), api.TimestampValueForTest(minted.CreatedAt), api.TimestampValueForTest(want))
+						core.TimestampValueForTest(minted.ExpiresAt), core.TimestampValueForTest(minted.CreatedAt), core.TimestampValueForTest(want))
 				}
 				for _, list := range tokenRouteVersions {
 					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(want) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, api.TimestampValueForTest(listed.ExpiresAt), api.TimestampValueForTest(want))
+						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, core.TimestampValueForTest(listed.ExpiresAt), core.TimestampValueForTest(want))
 					}
 				}
 			})
@@ -136,11 +137,11 @@ func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 				named := testserver.DatabaseNow(t, database.Pool).Add(10*24*time.Hour + 123456*time.Microsecond)
 				minted := mintTokenAt(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, version+", "+kind.name, kind.scopes, &named)
 				if !minted.ExpiresAt.Equal(named) {
-					t.Errorf("the mint answered expires_at %s, want the %s it named", api.TimestampValueForTest(minted.ExpiresAt), api.TimestampValueForTest(named))
+					t.Errorf("the mint answered expires_at %s, want the %s it named", core.TimestampValueForTest(minted.ExpiresAt), core.TimestampValueForTest(named))
 				}
 				for _, list := range tokenRouteVersions {
 					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(named) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, api.TimestampValueForTest(listed.ExpiresAt), api.TimestampValueForTest(named))
+						t.Errorf("GET %s/me/agent-tokens lists expires_at %s, want %s", list, core.TimestampValueForTest(listed.ExpiresAt), core.TimestampValueForTest(named))
 					}
 				}
 			})
@@ -173,7 +174,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 					response := mintRequest(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, name, kind.scopes, &row.expiresAt)
 					if response.Code != row.status {
 						t.Fatalf("a mint naming %s, with the database's clock at %s: status=%d body=%s, want %d",
-							api.TimestampValueForTest(row.expiresAt), api.TimestampValueForTest(clock), response.Code, response.Body.String(), row.status)
+							core.TimestampValueForTest(row.expiresAt), core.TimestampValueForTest(clock), response.Code, response.Body.String(), row.status)
 					}
 					minted := slices.ContainsFunc(listedTokens(t, handler, "/api/v1", tokenExpiryLogin), func(token apitest.AgentTokenRow) bool {
 						return token.Name == name
@@ -188,7 +189,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 						return
 					}
 					if answered := apitest.DecodeBody[apitest.AgentTokenResponse](t, response); !answered.ExpiresAt.Equal(row.expiresAt) {
-						t.Errorf("the mint answered expires_at %s, want the %s it named", api.TimestampValueForTest(answered.ExpiresAt), api.TimestampValueForTest(row.expiresAt))
+						t.Errorf("the mint answered expires_at %s, want the %s it named", core.TimestampValueForTest(answered.ExpiresAt), core.TimestampValueForTest(row.expiresAt))
 					}
 					if !minted {
 						t.Errorf("the list holds no token named %q after its mint answered 201", name)
@@ -229,8 +230,8 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 				if moment.status != http.StatusUnauthorized {
 					continue
 				}
-				if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, api.TimestampValueForTest(expiry)) {
-					t.Errorf("%s: whoami answered %s %q, want TOKEN_EXPIRED naming the expiry %s", moment.name, code, message, api.TimestampValueForTest(expiry))
+				if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, core.TimestampValueForTest(expiry)) {
+					t.Errorf("%s: whoami answered %s %q, want TOKEN_EXPIRED naming the expiry %s", moment.name, code, message, core.TimestampValueForTest(expiry))
 				}
 			}
 		})
@@ -397,7 +398,7 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 	apitest.WaitForLockWait(t, database, "%from "+kind.table+"%where token_hash%", answer)
 	expiry := at.Add(2 * time.Second)
 	if _, err := table.Exec(ctx, `update `+kind.table+` set expires_at = $2 where id = $1`, minted.ID, expiry); err != nil {
-		t.Fatalf("move the token's expiry to %s: %v", api.TimestampValueForTest(expiry), err)
+		t.Fatalf("move the token's expiry to %s: %v", core.TimestampValueForTest(expiry), err)
 	}
 	fake.Advance(identity.IdentityCacheTTL)
 	if err := table.Commit(ctx); err != nil {
@@ -409,8 +410,8 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 		t.Fatalf("a request whose two lookups each answered %s after they began, the second past the token's expiry on the cache's clock, got %d %s, want 401 TOKEN_EXPIRED",
 			identity.IdentityCacheTTL, response.Code, response.Body.String())
 	}
-	if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, api.TimestampValueForTest(expiry)) {
-		t.Fatalf("the request was refused %s %q, want TOKEN_EXPIRED naming the expiry %s", code, message, api.TimestampValueForTest(expiry))
+	if code, message := testserver.RefusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, core.TimestampValueForTest(expiry)) {
+		t.Fatalf("the request was refused %s %q, want TOKEN_EXPIRED naming the expiry %s", code, message, core.TimestampValueForTest(expiry))
 	}
 }
 
@@ -491,11 +492,11 @@ func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 					t.Errorf("the patch answered scopes %q, want person and approve", answered.Scopes)
 				}
 				if !answered.ExpiresAt.Equal(minted.ExpiresAt) {
-					t.Errorf("the patch answered expires_at %s, want the %s the mint gave", api.TimestampValueForTest(answered.ExpiresAt), api.TimestampValueForTest(minted.ExpiresAt))
+					t.Errorf("the patch answered expires_at %s, want the %s the mint gave", core.TimestampValueForTest(answered.ExpiresAt), core.TimestampValueForTest(minted.ExpiresAt))
 				}
 				for _, list := range tokenRouteVersions {
 					if listed := listedToken(t, handler, list, tokenExpiryLogin, minted.ID); !listed.ExpiresAt.Equal(minted.ExpiresAt) {
-						t.Errorf("GET %s/me/agent-tokens lists expires_at %s after the patch, want %s", list, api.TimestampValueForTest(listed.ExpiresAt), api.TimestampValueForTest(minted.ExpiresAt))
+						t.Errorf("GET %s/me/agent-tokens lists expires_at %s after the patch, want %s", list, core.TimestampValueForTest(listed.ExpiresAt), core.TimestampValueForTest(minted.ExpiresAt))
 					}
 				}
 			})
@@ -508,9 +509,9 @@ func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	for _, kind := range tokenKinds {
-		recordUse := `update agent_tokens ` + api.AgentTokenUseForTest
+		recordUse := `update agent_tokens ` + core.AgentTokenUseForTest
 		if kind.table == "agent_read_tokens" {
-			recordUse = `update agent_read_tokens ` + api.AgentTokenUseForTest
+			recordUse = `update agent_read_tokens ` + core.AgentTokenUseForTest
 		}
 		for _, row := range []struct {
 			name    string

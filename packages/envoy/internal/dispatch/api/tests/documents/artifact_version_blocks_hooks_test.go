@@ -16,7 +16,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -695,7 +696,7 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 				}
 				switch read.name {
 				case "text-at-cut", "text-with-blocks-at-cut":
-					answer := apitest.DecodeBody[api.ArtifactTextForTest](t, response)
+					answer := apitest.DecodeBody[core.ArtifactTextForTest](t, response)
 					if answer.Version == nil || *answer.Version != 1 || !strings.Contains(answer.Markdown, introduction) {
 						t.Errorf("read at the cut lost the original version or introduction: %s", response.Body)
 					}
@@ -768,7 +769,7 @@ func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
 				request.Header.Set("Dispatch-Trees", "1")
 				response := rig.Serve(request)
 				apitest.RequireTaken(t, "read current and saved text beside the pin", response, http.StatusOK)
-				node := apitest.DecodeBody[api.GraphReferencesReadForTest](t, response).Node
+				node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node
 				if node.BlockID != "assemble" || node.Pin == nil || node.Pin.Ref != pinnedRef ||
 					node.Pin.Version != 1 || node.Pin.State != "changed" {
 					t.Fatalf("current read changed the saved pin's identity: %s", response.Body)
@@ -853,7 +854,7 @@ func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
 			request.Header.Set("Dispatch-Trees", "1")
 			response := rig.Serve(request)
 			apitest.RequireTaken(t, "read the unpinned current block", response, http.StatusOK)
-			node := apitest.DecodeBody[api.GraphReferencesReadForTest](t, response).Node
+			node := apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node
 			if node.Ref != blockRef || node.BlockID != "make" || node.Pin != nil {
 				t.Fatalf("read changed the current block's identity: %s", response.Body)
 			}
@@ -983,7 +984,7 @@ func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
 				var document liveDocument
 				switch {
 				case read.list:
-					items := apitest.DecodeBody[api.PageForTest[liveDocument]](t, response).Items
+					items := apitest.DecodeBody[core.PageForTest[liveDocument]](t, response).Items
 					planIndex := slices.IndexFunc(items, func(item liveDocument) bool { return item.ID == plan.ID })
 					siblingIndex := slices.IndexFunc(items, func(item liveDocument) bool { return item.ID == sibling.ID })
 					if planIndex < 0 || siblingIndex < 0 {

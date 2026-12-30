@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,7 +102,7 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	}))
 	settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 || settled[0].State != model.DeliveryStateSent || settled[0].Attempt != 1 ||
-		api.DerefForTest(settled[0].SessionID) != apitest.StoppedAgent || settled[0].Error != nil {
+		core.DerefForTest(settled[0].SessionID) != apitest.StoppedAgent || settled[0].Error != nil {
 		t.Fatalf("the mention = %#v, want attempt 1 sent to %s", settled, apitest.StoppedAgent)
 	}
 	if row := apitest.CommentAttemptRow(t, database, comment.ID, sessionTarget, 1); row != "sent///"+apitest.StoppedAgent {
@@ -198,7 +199,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 						"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
 					}, "alice")
 					if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
-						api.DerefForTest(got[0].Error) != noHolder {
+						core.DerefForTest(got[0].Error) != noHolder {
 						t.Fatalf("a role message: deliveries = %#v, want failed %q with no session", got, noHolder)
 					}
 				}
@@ -223,9 +224,9 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 					continue
 				}
 				failure := want[delivery.Target]
-				if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || api.DerefForTest(delivery.Error) != failure {
+				if delivery.State != model.DeliveryStateFailed || delivery.SessionID != nil || core.DerefForTest(delivery.Error) != failure {
 					t.Fatalf("%s mention delivery = %#v (session %v, error %q), want failed %q with no session",
-						delivery.Target, delivery, api.DerefForTest(delivery.SessionID), api.DerefForTest(delivery.Error), failure)
+						delivery.Target, delivery, core.DerefForTest(delivery.SessionID), core.DerefForTest(delivery.Error), failure)
 				}
 				if row := apitest.CommentAttemptRow(t, database, comment.ID, delivery.Target, 1); row != "failed/"+failure+"//" {
 					t.Fatalf("%s mention attempt row = %q, want failed with no session", delivery.Target, row)
@@ -309,7 +310,7 @@ func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *te
 			}))
 			settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 			if len(settled) != 1 || settled[0].State != model.DeliveryStateFailed || settled[0].SessionID != nil ||
-				api.DerefForTest(settled[0].Error) != failure {
+				core.DerefForTest(settled[0].Error) != failure {
 				t.Fatalf("the mention = %#v, want failed %q with no session", settled, failure)
 			}
 			if row := apitest.CommentAttemptRow(t, database, comment.ID, sessionTarget, 1); row != "failed/"+failure+"//" {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -35,7 +36,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
 			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
 		}
-		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{})), api.ApiV2ForTest)
+		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV2ForTest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,11 +53,11 @@ type candidateTestDoer func(*http.Request) (*http.Response, error)
 
 func (d candidateTestDoer) Do(r *http.Request) (*http.Response, error) { return d(r) }
 
-func candidateReadForTest(ctx context.Context, doer api.GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+func candidateReadForTest(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	allowIssue := func(keys []string) (map[string]bool, error) {
 		return map[string]bool{"TEST-1": len(keys) == 1 && keys[0] == "TEST-1"}, nil
 	}
-	return api.ServerGoingReadCandidatesForTest((&api.ServerForTest{}), ctx, doer, name, raw, allowIssue)
+	return api.ServerGoingReadCandidatesForTest((&api.ServerForTest{Server: &core.Server{}}), ctx, doer, name, raw, allowIssue)
 }
 
 func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
@@ -126,7 +127,7 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 			t.Fatalf("%s: %+v, %v", call.name, got, err)
 		}
 	}
-	got, err := api.ServerGoingPeopleCandidatesForTest((&api.ServerForTest{}), t.Context(), doer, "Ada", 2)
+	got, err := api.ServerGoingPeopleCandidatesForTest((&api.ServerForTest{Server: &core.Server{}}), t.Context(), doer, "Ada", 2)
 	if err != nil || got.Cut || !strings.Contains(string(got.Body), "ada@example.test") || !strings.Contains(string(got.Body), "byron@example.test") || strings.Contains(string(got.Body), "grace@example.test") || len(want) != 0 {
 		t.Fatalf("people candidates: %+v, %v; remaining reads %v", got, err, want)
 	}
@@ -164,7 +165,7 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 		doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
 			return apitest.DispatchRequest(t, handler, r.Method, r.URL.RequestURI(), nil, login).Result(), nil
 		})
-		ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(server, t.Context()), caller)
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(server, t.Context()), caller)
 		got, err := api.ServerGoingCandidateReadForTest(server, ctx, doer, caller, tool, raw)
 		if err != nil {
 			t.Fatalf("read as %s: %v", login, err)
@@ -200,8 +201,8 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
-		if route.Method == http.MethodGet && route.Read.Writes == api.ReadWritesNothingForTest {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForTest {
 			mounted[route.Pattern] = true
 		}
 	}

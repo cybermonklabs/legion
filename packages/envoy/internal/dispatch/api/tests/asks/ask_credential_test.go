@@ -11,7 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -83,7 +84,7 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 					}
 					return path
 				}
-				check := func(t *testing.T, response *httptest.ResponseRecorder, place, threadPlace string, got model.Ask, thread *api.AskThreadForTest) {
+				check := func(t *testing.T, response *httptest.ResponseRecorder, place, threadPlace string, got model.Ask, thread *core.AskThreadForTest) {
 					t.Helper()
 					if got.ID != ask.ID || thread == nil || len(thread.Replies) != 1 || thread.Replies[0].ID != reply.ID {
 						t.Fatalf("expected the ask and its reply: %s", response.Body.String())
@@ -110,12 +111,12 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 
 				response := get(t, where(t, "/api/v1/asks/"+ask.ID))
 				apitest.RequireRoundTripSeedResponse(t, response, http.StatusOK, "read one ask")
-				single := apitest.DecodeBody[api.AskReadForTest](t, response)
-				check(t, response, "/ask", "", single.Ask.Ask, &(*api.AskReadAskThreadForTest(&single)))
+				single := apitest.DecodeBody[core.AskReadForTest](t, response)
+				check(t, response, "/ask", "", single.Ask.Ask, &(*core.AskReadAskThreadForTest(&single)))
 
 				response = get(t, where(t, issueAsks+"?thread=1"))
 				apitest.RequireRoundTripSeedResponse(t, response, http.StatusOK, "list issue asks")
-				listed := apitest.DecodeBody[[]api.IssueAskRowForTest](t, response)
+				listed := apitest.DecodeBody[[]core.IssueAskRowForTest](t, response)
 				apitest.RequireSeedCount(t, "issue asks", len(listed), 1)
 				check(t, response, "/0", "/0/thread", listed[0].Ask, listed[0].Thread)
 
@@ -125,7 +126,7 @@ func TestTheAskReadsBindTheReadersCredentialAsJSON(t *testing.T) {
 					continue
 				}
 				apitest.RequireRoundTripSeedResponse(t, response, http.StatusOK, "read the Inbox")
-				inbox := apitest.DecodeBody[[]api.InboxAskForTest](t, response)
+				inbox := apitest.DecodeBody[[]core.InboxAskForTest](t, response)
 				apitest.RequireSeedCount(t, "Inbox asks", len(inbox), 1)
 				check(t, response, "/0", "/0/thread", inbox[0].Ask, &inbox[0].Thread)
 			}

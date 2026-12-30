@@ -12,7 +12,8 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,7 +28,7 @@ type StoredSearchRecord struct {
 	Client          string
 	Words           string
 	WordsCut        bool
-	Filters         api.SearchRecordFiltersForTest
+	Filters         core.SearchRecordFiltersForTest
 	KeywordsOnly    bool
 	Limit           int
 	Offset          int
@@ -39,7 +40,7 @@ type StoredSearchRecord struct {
 	FallbackReason  *string
 	Embedder        *string
 	TextVersion     *int
-	Steps           []api.SearchStepForTest
+	Steps           []core.SearchStepForTest
 	TotalUS         int64
 	EmbedUS         *int64
 	Status          string
@@ -113,9 +114,9 @@ func (a *ScriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 
 func (a *ScriptedAnswerer) WantRecord(login, agent, project, words string) StoredSearchRecord {
 	want := StoredSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: login, Client: agent,
-		Words: words, Limit: api.SearchDefaultLimitForTest}
+		Words: words, Limit: core.SearchDefaultLimitForTest}
 	if project != "" {
-		want.Filters = api.SearchRecordFiltersForTest{Projects: []string{project}, ProjectCount: 1}
+		want.Filters = core.SearchRecordFiltersForTest{Projects: []string{project}, ProjectCount: 1}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,12 +32,12 @@ func (h *BetweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		return context.WithValue(ctx, apitest.RelatedMatchKey{}, data.SQL == h.After)
 	}
 	switch data.SQL {
-	case api.RelatedKeywordMatchesQueryForTest:
+	case core.RelatedKeywordMatchesQueryForTest:
 		if !h.Leg {
 			return context.WithValue(ctx, apitest.RelatedMatchKey{}, true)
 		}
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.Acted)
-	case api.RelatedOtherProjectsSQLForTest:
+	case core.RelatedOtherProjectsSQLForTest:
 		if h.Leg {
 			h.Run()
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -182,7 +183,7 @@ func readAuthorAsk(t *testing.T, handler http.Handler, ask string) model.Ask {
 
 func jsonString(t *testing.T, value string) string {
 	t.Helper()
-	encoded, err := api.EncodeJSONForTest(value)
+	encoded, err := core.EncodeJSONForTest(value)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,8 +334,8 @@ func TestARenewJudgesTheDocumentsTheHandBackGives(t *testing.T) {
 	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, issue.PrimaryArtifactID, map[string]any{"include_verification": true}))
 	longClaim := testserver.FormFaults[1].Broken
 	apitest.ReviseDocument(t, tree.Handler, verification.ID, cleanClaim, longClaim, 2)
-	claimFinding := func(rule specform.Rule, detail string) api.SpecFormFindingForTest {
-		return api.SpecFormFindingForTest{Document: "verification.md", ArtifactID: verification.ID, Version: 2, Finding: specform.Finding{
+	claimFinding := func(rule specform.Rule, detail string) core.SpecFormFindingForTest {
+		return core.SpecFormFindingForTest{Document: "verification.md", ArtifactID: verification.ID, Version: 2, Finding: specform.Finding{
 			Node: "refuse-write", Kind: specform.KindClaim, Where: "verification.md version 2",
 			Rule: rule, Detail: detail, Excerpt: longClaim,
 		}}
@@ -361,7 +362,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 			specform.KindName: 0, specform.KindPurpose: 0, specform.KindDefinition: 0,
 		},
 		Findings: fault.Findings(issue, 1), FindingsTotal: 1,
-		Terms: []api.SpecFormTermForTest{}, Unread: []api.SpecFormUnreadForTest{}, RefusesApproval: true,
+		Terms: []core.SpecFormTermForTest{}, Unread: []core.SpecFormUnreadForTest{}, RefusesApproval: true,
 	}
 	if !reflect.DeepEqual(read, want) {
 		t.Fatalf("read =\n%#v\nwant\n%#v", read, want)
@@ -407,7 +408,7 @@ func TestTheRefusalListsTwentyAndCountsTheRest(t *testing.T) {
 	if response.Code != http.StatusConflict {
 		t.Fatalf("request: status=%d body=%s, want 409", response.Code, response.Body.String())
 	}
-	body := apitest.DecodeBody[api.SpecFormErrorForTest](t, response)
+	body := apitest.DecodeBody[core.SpecFormErrorForTest](t, response)
 	if body.FindingsTotal != 23 || len(body.Findings) != 23 {
 		t.Fatalf("refusal = total %d, %d findings, want 23 and 23", body.FindingsTotal, len(body.Findings))
 	}
@@ -425,13 +426,13 @@ func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) 
 	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
 	const body = "Dispatch spins up a seamless lease; it starts. It ends."
 	issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "One statement with three faults", "# Spec\n\n:::requirement{#lease}\n"+body+"\n:::\n")
-	var want []api.SpecFormFindingForTest
+	var want []core.SpecFormFindingForTest
 	for _, fault := range []struct{ rule, detail string }{
 		{"ste100-phrasal-verb", `ASD-STE100 does not permit the phrasal verb: "spins up"`},
 		{"ste100-marketing-adjective", `ASD-STE100 does not permit the marketing adjective: "seamless"`},
 		{"ste100-semicolon", `ASD-STE100 does not permit a semicolon: ";"`},
 	} {
-		want = append(want, api.SpecFormFindingForTest{
+		want = append(want, core.SpecFormFindingForTest{
 			Document: "spec.md", ArtifactID: issue.PrimaryArtifactID, Version: 1,
 			Finding: specform.Finding{
 				Node: "lease", Kind: specform.KindStatement, Where: "spec.md version 1",

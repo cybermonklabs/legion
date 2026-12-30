@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -111,8 +111,8 @@ func RequireControllerP0Event(t *testing.T, rig *ControllerAPIRig, issue model.I
 		t.Errorf("%s actor = %+v, want proven session %s", eventType, actor, session)
 	}
 	if payload.P0Role != role || payload.Key != issue.Key || payload.Project != issue.Project ||
-		!api.IntPointersEqualForTest(payload.Priority, issue.Priority) || !api.IntPointersEqualForTest(payload.ResolvedPriority, issue.ResolvedPriority) ||
-		!api.StringPointersEqualForTest(payload.Parent, issue.Parent) {
+		!core.IntPointersEqualForTest(payload.Priority, issue.Priority) || !core.IntPointersEqualForTest(payload.ResolvedPriority, issue.ResolvedPriority) ||
+		!core.StringPointersEqualForTest(payload.Parent, issue.Parent) {
 		t.Errorf("%s payload for %s = %+v, want the written issue with p0_role %q", eventType, issue.Key, payload, role)
 	}
 }
@@ -129,8 +129,8 @@ func (rig *ControllerAPIRig) RequireAllowedP0Cases(t *testing.T, cases []apitest
 			written := rig.Send(t, token, method, path, c.Body)
 			apitest.RequireTaken(t, c.Name+" by the proven controller", written, wantStatus)
 			issue := apitest.DecodeBody[model.Issue](t, written)
-			if issue.Project != apitest.BrokerTestProject || !api.IntPointersEqualForTest(issue.Priority, c.Own) ||
-				!api.StringPointersEqualForTest(issue.Parent, c.Parent) || !apitest.IsP0(issue.ResolvedPriority) {
+			if issue.Project != apitest.BrokerTestProject || !core.IntPointersEqualForTest(issue.Priority, c.Own) ||
+				!core.StringPointersEqualForTest(issue.Parent, c.Parent) || !apitest.IsP0(issue.ResolvedPriority) {
 				t.Fatalf("issue after %s = %+v, want effective P0 in %s", c.Name, issue, apitest.BrokerTestProject)
 			}
 			RequireControllerP0Event(t, rig, issue, eventType, session, "controller")
@@ -160,7 +160,7 @@ func (rig *ControllerAPIRig) RequireRefusedP0Cases(t *testing.T, cases []apitest
 			priorParent := readParent()
 			apitest.RequireP0Refusal(t, send(t, method, path, c.Body))
 			apitest.RequireP0IssueKept(t, rig.Database, c.Key, before)
-			if after := readParent(); !api.StringPointersEqualForTest(after, priorParent) {
+			if after := readParent(); !core.StringPointersEqualForTest(after, priorParent) {
 				t.Errorf("refusal changed %s's parent from %v to %v", c.Key, priorParent, after)
 			}
 		})

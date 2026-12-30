@@ -6,12 +6,12 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func PrivacyTestStores() api.PrivacyStores {
-	return api.PrivacyStores{{Subject: apitest.PrivacyTestStoreSubject}: "archive"}
+func PrivacyTestStores() core.PrivacyStores {
+	return core.PrivacyStores{{Subject: apitest.PrivacyTestStoreSubject}: "archive"}
 }
 
 func SeedPrivacyPreparation(t *testing.T, f AccessFixture, project, state string, revision int64) {

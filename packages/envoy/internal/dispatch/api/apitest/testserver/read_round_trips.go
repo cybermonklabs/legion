@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -53,31 +54,31 @@ func RoundTripStatementNames(t *testing.T, texts apitest.RequestPoolTexts, cut a
 		"askEditsAndRewriteStatement": api.AskEditsAndRewriteStatementForTest, "inboxsql.AskRewrites": inboxsql.AskRewrites,
 		"inboxsql.AskReaches":     inboxsql.AskReaches,
 		"inboxsql.AskFollowers":   inboxsql.AskFollowers,
-		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": api.RouteRosterQueryForTest,
-		"replyChainQuery(ask_id)":       fmt.Sprintf(api.ReplyChainQueryForTest, "ask_id"),
+		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": core.RouteRosterQueryForTest,
+		"replyChainQuery(ask_id)":       fmt.Sprintf(core.ReplyChainQueryForTest, "ask_id"),
 		"commentThreadRepliesQuery":     api.CommentThreadRepliesQueryForTest,
-		"commentRowQuery":               api.CommentRowQueryForTest,
-		"scopedCommentSideTablesQuery":  api.ScopedCommentSideTablesQueryForTest,
-		"failedAttemptTimesSQL(target)": api.FailedAttemptTimesSQLForTest("target"),
+		"commentRowQuery":               core.CommentRowQueryForTest,
+		"scopedCommentSideTablesQuery":  core.ScopedCommentSideTablesQueryForTest,
+		"failedAttemptTimesSQL(target)": core.FailedAttemptTimesSQLForTest("target"),
 		"inboxsql.GateReviews":          inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": api.ItemBlockRowsQueriesForTest[refs.ItemComment],
-		"readerIssueAsksQueryAll":       api.ReaderIssueAsksQueryAllForTest, "readerArtifactAsksQueryAll": api.ReaderArtifactAsksQueryAllForTest,
+		"readerIssueAsksQueryAll":       core.ReaderIssueAsksQueryAllForTest, "readerArtifactAsksQueryAll": core.ReaderArtifactAsksQueryAllForTest,
 		"askThreadPageQueryAll": api.AskThreadPageQueryAllForTest, "askThreadRowsQuery": api.AskThreadRowsQueryForTest,
-		"issueHeldQuery":      api.IssueHeldQueryForTest,
+		"issueHeldQuery":      core.IssueHeldQueryForTest,
 		"askSnapshotV2Query":  api.AskSnapshotV2QueryForTest,
 		"myRepliesCountQuery": api.MyRepliesCountQueryForTest, "myRepliesPageQuery": api.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": api.MyAgentPageQueryForTest(api.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
-		"artifactByIDStatement":                        api.ArtifactByIDStatementForTest,
+		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
 		"asof.CommentBodiesNotGivenStatement":          asof.CommentBodiesNotGivenStatement,
 		"asof.CommentAnchorsOrphanedNotGivenStatement": asof.CommentAnchorsOrphanedNotGivenStatement,
 		"asof.CommentAnchorBlocksNotGivenStatement":    asof.CommentAnchorBlocksNotGivenStatement,
 		"texttrees.ReadStatement":                      texttrees.ReadStatement,
-		"pastWaitingOnStatement":                       api.PastWaitingOnStatementForTest,
-		"seenAskStatement":                             api.SeenAskStatementForTest,
-		"sightIssueStatement":                          api.SightIssueStatementForTest,
+		"pastWaitingOnStatement":                       core.PastWaitingOnStatementForTest,
+		"seenAskStatement":                             core.SeenAskStatementForTest,
+		"sightIssueStatement":                          core.SightIssueStatementForTest,
 	} {
 		add(name, sql)
 	}
@@ -118,7 +119,7 @@ func RoundTripStatementNames(t *testing.T, texts apitest.RequestPoolTexts, cut a
 	for _, ctx := range ctxs {
 		add("askRowStatement", api.AskRowStatementForTest(ctx))
 		add("inboxsql.AskEdits", inboxsql.AskEdits(ctx))
-		add("askAnswersStatement", api.AskAnswersStatementForTest(ctx))
+		add("askAnswersStatement", core.AskAnswersStatementForTest(ctx))
 		events.QueueOpenedEventIDs(ctx, &batch, ids, nil)
 		add("openedEventIDsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
 	}
@@ -144,30 +145,30 @@ func RoundTripStatementNames(t *testing.T, texts apitest.RequestPoolTexts, cut a
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)
 	add("resolveSessionTitlesQuery", probe.Sql)
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
-	add("localSettingSQL", api.LocalSettingSQLForTest)
+	add("localSettingSQL", core.LocalSettingSQLForTest)
 
-	byID := *api.NewAskV2ReadForTest(api.AskV2ReadFieldsForTest{Order: "a.id", Conditions: []string{"a.id = $1"}, Arguments: []any{apitest.MissingReadID}, ScopeFor: &model.Actor{}})
-	sql, _ := api.AskV2RowsQueryForTest(byID, nil)
+	byID := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: "a.id", Conditions: []string{"a.id = $1"}, Arguments: []any{apitest.MissingReadID}, ScopeFor: &model.Actor{}})
+	sql, _ := core.AskV2RowsQueryForTest(byID, nil)
 	add("askV2RowsQuery(by id)", sql)
 	for _, owner := range []string{"issue", "artifact"} {
-		read := *api.NewAskV2ReadForTest(api.AskV2ReadFieldsForTest{Order: "a.created_at, a.id", Conditions: []string{"a." + owner + "_" + map[string]string{"issue": "key", "artifact": "id"}[owner] + " = $1"}, Arguments: []any{apitest.MissingReadID}, ScopeFor: &model.Actor{}})
-		sql, _ := api.AskV2RowsQueryForTest(read, &api.PageQueryForTest{})
+		read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: "a.created_at, a.id", Conditions: []string{"a." + owner + "_" + map[string]string{"issue": "key", "artifact": "id"}[owner] + " = $1"}, Arguments: []any{apitest.MissingReadID}, ScopeFor: &model.Actor{}})
+		sql, _ := core.AskV2RowsQueryForTest(read, &core.PageQueryForTest{})
 		add("askV2RowsQuery("+owner+")", sql)
-		add("askV2Read.ownerCountQuery("+owner+")", api.AskV2ReadOwnerCountQueryForTest(read))
+		add("askV2Read.ownerCountQuery("+owner+")", core.AskV2ReadOwnerCountQueryForTest(read))
 	}
 	for _, filter := range []string{"all", "me"} {
 		for _, projects := range [][]string{nil, {"RINB"}} {
-			read := *api.NewAskV2ReadForTest(api.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(api.QuerySort{}), Conditions: []string{api.AskStateConditionForTest("open", true)}, ScopeFor: &model.Actor{}})
+			read := *core.NewAskV2ReadForTest(core.AskV2ReadFieldsForTest{Order: api.AskListOrderForTest(core.QuerySort{}), Conditions: []string{core.AskStateConditionForTest("open", true)}, ScopeFor: &model.Actor{}})
 			if projects != nil {
-				api.AskV2ReadWhereForTest(&read, inboxsql.AskOwnerProject+" = any("+api.AskV2ReadArgumentForTest(&read, projects)+"::text[])")
+				core.AskV2ReadWhereForTest(&read, inboxsql.AskOwnerProject+" = any("+core.AskV2ReadArgumentForTest(&read, projects)+"::text[])")
 			}
 			if filter == "me" {
-				api.AskV2ReadWhereForTest(&read, inboxsql.AskedOfPersonExpression+" = "+api.AskV2ReadArgumentForTest(&read, "alice"))
+				core.AskV2ReadWhereForTest(&read, inboxsql.AskedOfPersonExpression+" = "+core.AskV2ReadArgumentForTest(&read, "alice"))
 			}
-			api.AskV2ReadWhereForTest(&read, inboxsql.InboxAskVisible(api.AskV2ReadArgumentForTest(&read, "")))
-			sql, _ := api.AskV2RowsQueryForTest(read, &api.PageQueryForTest{})
+			core.AskV2ReadWhereForTest(&read, inboxsql.InboxAskVisible(core.AskV2ReadArgumentForTest(&read, "")))
+			sql, _ := core.AskV2RowsQueryForTest(read, &core.PageQueryForTest{})
 			add("askV2RowsQuery("+filter+")", sql)
-			add("askV2Read.countsQuery("+filter+")", api.AskV2ReadCountsQueryForTest(read))
+			add("askV2Read.countsQuery("+filter+")", core.AskV2ReadCountsQueryForTest(read))
 		}
 	}
 	return names, descriptions
@@ -227,7 +228,7 @@ func (r ReadWireRig) Request(t *testing.T, target string, trees bool) (*httptest
 	r.arguments.Begin(measured)
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, r.Login)
 	if trees {
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	response := httptest.NewRecorder()
 	r.Handler.ServeHTTP(response, request)

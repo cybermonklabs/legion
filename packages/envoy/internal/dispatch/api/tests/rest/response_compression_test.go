@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func answerUnder(tb testing.TB, handler http.Handler, target, encoding string) *httptest.ResponseRecorder {
@@ -43,8 +44,8 @@ func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	if got := plain.Header().Get("Content-Encoding"); got != "" {
 		t.Errorf("GET %s with no Accept-Encoding: Content-Encoding = %q, want none", target, got)
 	}
-	if plain.Body.Len() <= api.CompressibleMinimumForTest {
-		t.Fatalf("GET %s answers %d bytes, which is under the %d this test must be above", target, plain.Body.Len(), api.CompressibleMinimumForTest)
+	if plain.Body.Len() <= core.CompressibleMinimumForTest {
+		t.Fatalf("GET %s answers %d bytes, which is under the %d this test must be above", target, plain.Body.Len(), core.CompressibleMinimumForTest)
 	}
 
 	compressed := answerUnder(t, handler, target, "gzip")
@@ -89,7 +90,7 @@ func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 		{
 			name: "a handler that names its own type",
 			serve: func(w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, http.StatusOK, map[string]any{"body": strings.Repeat("a stored text. ", 200)})
+				core.WriteJSON(w, http.StatusOK, map[string]any{"body": strings.Repeat("a stored text. ", 200)})
 			},
 			code:      http.StatusOK,
 			mediaType: "application/json",
@@ -202,10 +203,10 @@ func TestAcceptsEncodingReadsEachCoding(t *testing.T) {
 		{header: "gzip, deflate, br, zstd", br: true, gzip: true},
 	} {
 		t.Run(test.header, func(t *testing.T) {
-			if got := api.AcceptsEncoding(test.header, "br"); got != test.br {
+			if got := core.AcceptsEncoding(test.header, "br"); got != test.br {
 				t.Errorf("AcceptsEncoding(%q, br) = %t, want %t", test.header, got, test.br)
 			}
-			if got := api.AcceptsEncoding(test.header, "gzip"); got != test.gzip {
+			if got := core.AcceptsEncoding(test.header, "gzip"); got != test.gzip {
 				t.Errorf("AcceptsEncoding(%q, gzip) = %t, want %t", test.header, got, test.gzip)
 			}
 		})
@@ -222,8 +223,8 @@ func TestAnAnswerUnderTheThresholdIsNotCompressed(t *testing.T) {
 	if answer.Code != http.StatusNotFound {
 		t.Fatalf("GET %s: status=%d body=%s, want 404", target, answer.Code, answer.Body.String())
 	}
-	if answer.Body.Len() >= api.CompressibleMinimumForTest {
-		t.Fatalf("GET %s answers %d bytes, which is over the %d threshold this test must be under", target, answer.Body.Len(), api.CompressibleMinimumForTest)
+	if answer.Body.Len() >= core.CompressibleMinimumForTest {
+		t.Fatalf("GET %s answers %d bytes, which is over the %d threshold this test must be under", target, answer.Body.Len(), core.CompressibleMinimumForTest)
 	}
 	if got := answer.Header().Get("Content-Encoding"); got != "" {
 		t.Errorf("GET %s under gzip: Content-Encoding = %q, want none under the threshold", target, got)
@@ -263,7 +264,7 @@ func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	header := apitest.AsUser("alice")
 	header.Set("Accept-Encoding", "gzip")
 	client := rig.DialBuild(t, "dev", header)
-	client.Send(t, testserver.DeliverySubscribe("live", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
+	client.Send(t, testserver.DeliverySubscribe("live", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	client.Snapshot(t, "live")
 }
 
@@ -331,8 +332,8 @@ func (w *failAfterArmedWriter) Write(p []byte) (int, error) {
 //nolint:paralleltest // its rows swap the default logger (captureLog, logtest.SetDefault).
 func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 	payload := []byte(`{"text":"` + strings.Repeat("compressible-body-", 128) + `"}` + "\n")
-	if len(payload) < api.CompressibleMinimumForTest {
-		t.Fatalf("test payload is %d bytes, want at least %d", len(payload), api.CompressibleMinimumForTest)
+	if len(payload) < core.CompressibleMinimumForTest {
+		t.Fatalf("test payload is %d bytes, want at least %d", len(payload), core.CompressibleMinimumForTest)
 	}
 	trailerErr := errors.New("broken pipe writing gzip trailer")
 

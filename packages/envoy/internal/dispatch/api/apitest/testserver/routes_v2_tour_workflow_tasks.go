@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func init() { addTourSteps("workflow-tasks", taskWorkflowTourSteps) }
@@ -47,7 +48,7 @@ func taskWorkflowTourSteps() []TourStep {
 		steps = append(steps, TourStep{Method: operation.method, Pattern: operation.path, Status: http.StatusOK,
 			Missing: []TourMissing{missing}, Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
-				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 				rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 				team := uuid.NewString()
 				request := TourRequest{Path: map[string]string{"key": issue.Key, "task": "work"}, As: rig.Daemon}
@@ -95,7 +96,7 @@ func taskWorkflowImportTourSteps() []TourStep {
 		steps = append(steps, TourStep{Method: http.MethodPut, Pattern: pattern, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
-				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), nil).As}
+				rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 				imported, plan, team := uuid.NewString(), uuid.NewString(), uuid.NewString()
 				body := map[string]any{
 					"import_id": imported,
@@ -109,7 +110,7 @@ func taskWorkflowImportTourSteps() []TourStep {
 					worker := rig.Worker(t, "session-"+uuid.NewString())
 					const agent = "legion-leg-leg-1-tester"
 					run := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue.Key+"/1/default/step/2/1"))
-					rig.WriteStep(t, issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(api.LegionProjectOfForTest(issue.Key))),
+					rig.WriteStep(t, issue, run.String(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue.Key))),
 						map[string]any{"role": "tester", "type": "testing", "agent": agent}))
 					body = map[string]any{"import_id": imported, "plan_id": plan, "generation": 1, "start": 1,
 						"attempt": map[string]any{"id": run.String(), "task": "default", "team_run": team, "current": true,
@@ -159,7 +160,7 @@ func preparedPullTourSteps() []TourStep {
 		Method: http.MethodPost, Pattern: "/issues/{key}" + apitest.PreparedPullRoute, Status: http.StatusOK,
 		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 			issue := tour.Issue(t)
-			request := OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), apitest.PreparedPullBody(issue.Key))
+			request := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), apitest.PreparedPullBody(issue.Key))
 			request.Path["key"] = issue.Key
 			return request
 		},

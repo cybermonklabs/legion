@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,19 +59,19 @@ func (rig *LiveSocketRig) HubOnClock(fake *clocktest.Fake) *HubRig {
 		Hub: api.ServerDeliveryHubForTest(rig.Served), Relay: (*api.ServerEventRelayForTest(rig.Served)),
 		hubStore: api.ServerDepsForTest(rig.Served).System, Clock: clock,
 	}
-	(*api.DeliveryHubClockForTest(hub.Hub)) = clock
+	(*core.DeliveryHubClockForTest(hub.Hub)) = clock
 	hub.observeHub()
 	return hub
 }
 
-func DeliverySubscribe(sub string, view api.DeliveryLiveView) api.LiveSubscribe {
-	return api.LiveSubscribe{Type: "subscribe", Sub: sub, View: api.LiveView{DeliveryLiveView: view}}
+func DeliverySubscribe(sub string, view core.DeliveryLiveView) api.LiveSubscribe {
+	return api.LiveSubscribe{Type: "subscribe", Sub: sub, View: core.LiveView{DeliveryLiveView: view}}
 }
 
-func (rig *LiveSocketRig) Sockets(t *testing.T, n int) []*api.LiveSocketForTest {
+func (rig *LiveSocketRig) Sockets(t *testing.T, n int) []*core.LiveSocketForTest {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%d live sockets open on the server", n), func() ([]*api.LiveSocketForTest, bool) {
-		open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
+	return testwait.Until(t, fmt.Sprintf("%d live sockets open on the server", n), func() ([]*core.LiveSocketForTest, bool) {
+		open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
 		return open, len(open) == n
 	})
 }
@@ -187,7 +188,7 @@ func (c *SocketClient) Next(t *testing.T, what string) any {
 	t.Helper()
 	for {
 		frame := DecodeSocketFrame(t, c.Take(t, what))
-		if _, beat := frame.(api.LiveHeartbeat); !beat {
+		if _, beat := frame.(core.LiveHeartbeat); !beat {
 			return frame
 		}
 	}
@@ -232,30 +233,30 @@ func (c *SocketClient) arrivalOf(heartbeats bool) <-chan apitest.SocketArrival {
 	return arrived
 }
 
-func (c *SocketClient) Snapshot(t *testing.T, sub string) api.DeliveryLiveSnapshot {
+func (c *SocketClient) Snapshot(t *testing.T, sub string) core.DeliveryLiveSnapshot {
 	t.Helper()
 	frame := c.Next(t, "the snapshot of "+sub)
-	snapshot, ok := frame.(api.DeliveryLiveSnapshot)
+	snapshot, ok := frame.(core.DeliveryLiveSnapshot)
 	if !ok || snapshot.Sub != sub {
 		t.Fatalf("frame = %+v, want the snapshot of %s", frame, sub)
 	}
 	return snapshot
 }
 
-func (c *SocketClient) Delta(t *testing.T, sub string) api.DeliveryLiveDelta {
+func (c *SocketClient) Delta(t *testing.T, sub string) core.DeliveryLiveDelta {
 	t.Helper()
 	frame := c.Next(t, "a delta of "+sub)
-	delta, ok := frame.(api.DeliveryLiveDelta)
+	delta, ok := frame.(core.DeliveryLiveDelta)
 	if !ok || delta.Sub != sub {
 		t.Fatalf("frame = %+v, want a delta of %s", frame, sub)
 	}
 	return delta
 }
 
-func (c *SocketClient) Refusal(t *testing.T, sub, code string) api.LiveError {
+func (c *SocketClient) Refusal(t *testing.T, sub, code string) core.LiveError {
 	t.Helper()
 	frame := c.Next(t, code+" for "+strconv.Quote(sub))
-	refusal, ok := frame.(api.LiveError)
+	refusal, ok := frame.(core.LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		t.Fatalf("frame = %+v, want %s for %q", frame, code, sub)
 	}
@@ -270,8 +271,8 @@ func (c *SocketClient) Refusals(t *testing.T, code string, subs ...string) {
 	}
 	for len(waiting) > 0 {
 		switch frame := DecodeSocketFrame(t, c.Take(t, code+" for each of "+strings.Join(subs, ", "))).(type) {
-		case api.LiveHeartbeat:
-		case api.LiveError:
+		case core.LiveHeartbeat:
+		case core.LiveError:
 			if frame.Code != code || !waiting[frame.Sub] {
 				t.Fatalf("frame = %+v, want %s for one of %v not yet refused", frame, code, subs)
 			}
@@ -282,10 +283,10 @@ func (c *SocketClient) Refusals(t *testing.T, code string, subs ...string) {
 	}
 }
 
-func (c *SocketClient) Event(t *testing.T, sub string) api.LiveEventFrame {
+func (c *SocketClient) Event(t *testing.T, sub string) core.LiveEventFrame {
 	t.Helper()
 	frame := c.Next(t, "an event of "+sub)
-	event, ok := frame.(api.LiveEventFrame)
+	event, ok := frame.(core.LiveEventFrame)
 	if !ok || event.Sub != sub {
 		t.Fatalf("frame = %+v, want an event of %s", frame, sub)
 	}
@@ -303,7 +304,7 @@ func (c *SocketClient) SentNothingUnread(t *testing.T, what string) {
 	for {
 		select {
 		case data := <-c.Frames:
-			if _, beat := DecodeSocketFrame(t, data).(api.LiveHeartbeat); !beat {
+			if _, beat := DecodeSocketFrame(t, data).(core.LiveHeartbeat); !beat {
 				t.Fatalf("%s: the socket sent %.200s", what, data)
 			}
 		default:
@@ -372,21 +373,21 @@ func DecodeSocketFrame(t *testing.T, data []byte) any {
 	}
 	switch head.Type {
 	case "snapshot":
-		return apitest.DecodeSocketFrameAs[api.DeliveryLiveSnapshot](t, data)
+		return apitest.DecodeSocketFrameAs[core.DeliveryLiveSnapshot](t, data)
 	case "delta":
-		return apitest.DecodeSocketFrameAs[api.DeliveryLiveDelta](t, data)
+		return apitest.DecodeSocketFrameAs[core.DeliveryLiveDelta](t, data)
 	case "freshness":
-		return apitest.DecodeSocketFrameAs[api.DeliveryLiveFreshness](t, data)
+		return apitest.DecodeSocketFrameAs[core.DeliveryLiveFreshness](t, data)
 	case "error":
-		return apitest.DecodeSocketFrameAs[api.LiveError](t, data)
+		return apitest.DecodeSocketFrameAs[core.LiveError](t, data)
 	case "heartbeat":
-		return apitest.DecodeSocketFrameAs[api.LiveHeartbeat](t, data)
+		return apitest.DecodeSocketFrameAs[core.LiveHeartbeat](t, data)
 	case "events_start":
 		return apitest.DecodeSocketFrameAs[api.LiveEventsStart](t, data)
 	case "event":
-		return apitest.DecodeSocketFrameAs[api.LiveEventFrame](t, data)
+		return apitest.DecodeSocketFrameAs[core.LiveEventFrame](t, data)
 	case "agent":
-		return apitest.DecodeSocketFrameAs[api.LiveAgentFrame](t, data)
+		return apitest.DecodeSocketFrameAs[core.LiveAgentFrame](t, data)
 	case "ended":
 		return apitest.DecodeSocketFrameAs[api.LiveEnded](t, data)
 	}
@@ -423,7 +424,7 @@ func (held *HeldWrites) Release() {
 	}
 }
 
-func (held *HeldWrites) WaitHeld(t *testing.T, socket *api.LiveSocketForTest) {
+func (held *HeldWrites) WaitHeld(t *testing.T, socket *core.LiveSocketForTest) {
 	t.Helper()
 	apitest.WaitUntil(t, "the writer held with the stream queue full", func() bool {
 		return held.Waiting.Load() > 0 && streamFull(socket)
@@ -490,6 +491,6 @@ func (c *heldConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-func streamFull(socket *api.LiveSocketForTest) bool {
-	return cap((*api.LiveSocketStreamForTest(socket))) > 0 && len((*api.LiveSocketStreamForTest(socket))) == cap((*api.LiveSocketStreamForTest(socket)))
+func streamFull(socket *core.LiveSocketForTest) bool {
+	return cap((*core.LiveSocketStreamForTest(socket))) > 0 && len((*core.LiveSocketStreamForTest(socket))) == cap((*core.LiveSocketStreamForTest(socket)))
 }

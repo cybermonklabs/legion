@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +36,7 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 		bound time.Duration
 	}{
 		{"a page of the suggestion outcome sweep", api.BeginSuggestionPageForTest, api.SuggestionPageStatementTimeoutForTest},
-		{"a project's refresh of its term statistics", api.BeginSearchTermRefreshForTest, api.SearchTermRefreshStatementTimeoutForTest},
+		{"a project's refresh of its term statistics", core.BeginSearchTermRefreshForTest, core.SearchTermRefreshStatementTimeoutForTest},
 	} {
 		if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
 			t.Fatalf("statement_timeout = %s on the pool before %s, want the role's default %s, or this test reads nothing",
@@ -68,7 +69,7 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 // default after.
 func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
-	ctx := api.AsServerForTest(context.Background())
+	ctx := core.AsServerForTest(context.Background())
 	database := storetest.Open(t)
 	atCut := asof.WithCut(ctx, apitest.DatabaseCut(t, database))
 	bound := store.StatementTimeoutSetting(api.IssueReadAtCutStatementTimeoutForTest)
@@ -98,7 +99,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 	}
 
 	counter := &apitest.StatementCounter{}
-	read := testserver.DirectServer(api.Deps{Store: storetest.TracedStore(t, database, counter)})
+	read := testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)})
 	for _, at := range []struct {
 		name  string
 		ctx   context.Context
@@ -129,7 +130,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 // role's default and read-write after.
 func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
-	ctx := api.AsServerForTest(context.Background())
+	ctx := core.AsServerForTest(context.Background())
 	database := storetest.Open(t)
 
 	var answer api.PriorityReadAnswerForTest
@@ -159,7 +160,7 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 
 	counter := &apitest.StatementCounter{}
 	since := counter.Mark()
-	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(api.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, false); err != nil {
+	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, false); err != nil {
 		t.Fatalf("read the priorities: %v", err)
 	}
 	counter.Mu.Lock()

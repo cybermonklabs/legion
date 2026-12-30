@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -47,12 +47,12 @@ var procedureFaults = []testserver.FormFault{
 
 const twentyWords = "Run the merge test against a fixture server that holds two approved specs of the same issue and three requests."
 
-func requireFormRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, act specform.Act, want ...api.SpecFormFindingForTest) api.SpecFormErrorForTest {
+func requireFormRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, act specform.Act, want ...core.SpecFormFindingForTest) core.SpecFormErrorForTest {
 	t.Helper()
 	if response.Code != http.StatusConflict {
 		t.Fatalf("%s: status=%d body=%s, want 409 SPEC_FORM", what, response.Code, response.Body.String())
 	}
-	body := apitest.DecodeBody[api.SpecFormErrorForTest](t, response)
+	body := apitest.DecodeBody[core.SpecFormErrorForTest](t, response)
 	if body.Code != "SPEC_FORM" || body.FindingsTotal != len(want) || !reflect.DeepEqual(body.Findings, want) {
 		t.Fatalf("%s: refusal = code %q, total %d, findings %#v; want SPEC_FORM, %d, %#v", what, body.Code, body.FindingsTotal, body.Findings, len(want), want)
 	}

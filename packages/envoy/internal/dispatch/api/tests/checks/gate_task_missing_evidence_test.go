@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -43,7 +44,7 @@ func TestMergeEvidenceNamesEachMissingItemWithItsRevisions(t *testing.T) {
 			h := mergewindowtest.NewHarness(t, f.Database)
 			const repo, pull = mergewindowtest.Repo, 70
 			f.ServeTaskPullIdentity(repo, pull)
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			work := h.Origin.Clone(t)
 			earlier := h.Origin.Commit(t, work, h.Origin.SHA("main"), "First revision of the joined work", map[string]string{"evidence.txt": "first\n"})
 			current := h.Origin.Commit(t, work, earlier, "Second revision of the joined work", map[string]string{"evidence.txt": "second\n"})
@@ -158,7 +159,7 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	h := mergewindowtest.NewHarness(t, f.Database)
 	const repo, pull = mergewindowtest.Repo, 70
 	f.ServeTaskPullIdentity(repo, pull)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 	work := h.Origin.Clone(t)
 	head := h.Origin.Commit(t, work, h.Origin.SHA("main"), "Implement alone", map[string]string{"alone.txt": "alone\n"})
 	h.Origin.Push(t, work, head)
@@ -168,7 +169,7 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	// architect. Only that session may work a task whose agent is the owner.
 	worker := f.Worker(t, "session-owner")
 	apitest.WantStatus(t, "the daemon names the owner's session as the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}}}), http.StatusOK)
+		map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}}}), http.StatusOK)
 	attempt := f.Take(t, "implementer", f.Team)
 	binding := uuid.NewString()
 	apitest.WantStatus(t, "bind the owner's work to the pull request", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
@@ -222,7 +223,7 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo, pull = mergewindowtest.Repo, 70
 	rig.ServeTaskPullIdentity(repo, pull)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	h := mergewindowtest.NewHarness(t, rig.Database)
 	work := h.Origin.Clone(t)
 	base := h.Origin.SHA("main")
@@ -290,7 +291,7 @@ func TestMergeEvidenceNamesAJoinedInputPassedAtAnEarlierRevision(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo, pull = mergewindowtest.Repo, 70
 	rig.ServeTaskPullIdentity(repo, pull)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	h := mergewindowtest.NewHarness(t, rig.Database)
 	work := h.Origin.Clone(t)
 	base := h.Origin.SHA("main")

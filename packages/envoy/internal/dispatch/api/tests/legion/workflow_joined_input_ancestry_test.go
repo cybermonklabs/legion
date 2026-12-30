@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -31,14 +32,14 @@ type joinedInputRig struct {
 	h    *mergewindowtest.Harness
 	work string
 	base string
-	deps api.Deps
+	deps core.Deps
 }
 
 func newJoinedInputRig(t *testing.T) joinedInputRig {
 	t.Helper()
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
 	f.ServeRepositoryRead(mergewindowtest.Repo)
-	testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), mergewindowtest.Repo)
+	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), mergewindowtest.Repo)
 	h := mergewindowtest.NewHarness(t, f.Database)
 	work := h.Origin.Clone(t)
 	transport := &apitest.JoinedContentGitTransport{Dir: work, Env: h.Origin.Environment(), Compared: make(map[[2]string]int)}
@@ -196,7 +197,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			r.writeFact(t, aPull, "input-a", aHead, "closed", "")
 			r.writeFact(t, bPull, "input-b", bHead, "closed", "")
 
-			closer := testserver.CloseRig{RouteTour: r.RouteTour, Project: api.LegionProjectOfForTest(r.Issue.Key), Issue: r.Issue.Key, Daemon: r.Daemon}
+			closer := testserver.CloseRig{RouteTour: r.RouteTour, Project: core.LegionProjectOfForTest(r.Issue.Key), Issue: r.Issue.Key, Daemon: r.Daemon}
 			before := r.Workflow(t)
 			if got := apitest.TaskAttemptIn(t, before, joined.Run); got.Delivered || got.Report == nil || got.Report.ID != joined.ID {
 				t.Fatalf("a joined merge that no carry and no post-merge read proves counts as delivered: %+v", got)
@@ -219,7 +220,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			if err != nil || len(marks) == 0 {
 				t.Fatalf("the merge and the closes left no due settlement: marks=%v err=%v", marks, err)
 			}
-			settler := api.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+			settler := api.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
 				more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
@@ -257,7 +258,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			if !got.Delivered || got.Report == nil || got.Report.ID != joined.ID {
 				t.Fatalf("the merged head %s contains every input, yet the joined task is not delivered: %+v", joinedHead, got)
 			}
-			testserver.WantClosed(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), core.CloseOutcomeClosedForTest)
 		})
 	}
 }
@@ -444,7 +445,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				!slices.Equal(owed, []string{review.ID}) {
 				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
 			}
-			settler := api.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+			settler := api.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
 				more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -45,7 +46,7 @@ func TestARowSecurityRefusalAnswersAsAMissingRow(t *testing.T) {
 			if missing.Code != http.StatusNotFound || missingCode != apicode.IssueNotFound.Name() {
 				t.Fatalf("the real missing issue answers %d %s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
 			}
-			at := slices.IndexFunc(routes, func(route api.ApiRouteForTest) bool {
+			at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 				return route.Method == http.MethodPatch && route.Pattern == version+"/issues/{key}"
 			})
 			if at < 0 {

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -88,7 +88,7 @@ func TestIssueParentFiltersHideUnseenParentsBeforePaging(t *testing.T) {
 								answer := apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response)
 								return answer.Issues, answer.Total
 							}
-							answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+							answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 							return answer.Items, answer.Total
 						}
 						for _, caller := range []struct {

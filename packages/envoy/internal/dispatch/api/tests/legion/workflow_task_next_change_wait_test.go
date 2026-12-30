@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -45,7 +46,7 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t, current...)
 			h := mergewindowtest.NewHarness(t, f.Database)
 			f.ServeTaskPullIdentity(repo, apitest.SettlementPull)
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			testserver.WriteTaskCarryHead(t, f, repo, apitest.TaskWorkflowHead, "")
 			joined := f.Take(t, "join", f.Team)
 			joiner := f.Worker(t, "session-joiner")
@@ -132,7 +133,7 @@ func TestDefectRemedyCannotBeTakenDuringOutsideTaskRelease(t *testing.T) {
 	if gap.Revision <= beforeClose.Revision || b.Key != grant.Task || b.Attempt != grant.Attempt || b.TeamRun != team ||
 		b.ReleaseID != release.ReleaseID || b.ClosedAt == nil || !b.ClosedAt.Equal(*closed.ClosedAt) ||
 		b.Cancelled || b.LaunchReady || held.Current || held.Report != nil || held.PassStands || held.Delivered ||
-		held.PlanID != plan || held.TeamIssue != outside.Issue.Key || held.TeamProject != api.LegionProjectOfForTest(outside.Issue.Key) ||
+		held.PlanID != plan || held.TeamIssue != outside.Issue.Key || held.TeamProject != core.LegionProjectOfForTest(outside.Issue.Key) ||
 		held.TeamRun != team || held.TaskKey != grant.Task || len(held.Launches) != 1 || launch == nil ||
 		launch.Number != 1 || launch.Session != worker.Token || launch.BindingID != binding.BindingID ||
 		launch.ReadinessRevision != binding.ReadinessRevision || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil ||
@@ -181,7 +182,7 @@ func TestDefectRemedyCannotConfirmAfterAddingUnfinishedTask(t *testing.T) {
 	taken := read(originalPlan)
 	original := apitest.TaskAttemptIn(t, taken, grant.Attempt)
 	if !apitest.TaskSlotIn(t, taken, "x").LaunchReady || !original.Current || original.PlanID != originalPlan ||
-		original.TaskKey != grant.Task || original.TeamRun != f.Team || original.TeamProject != api.LegionProjectOfForTest(f.Issue.Key) ||
+		original.TaskKey != grant.Task || original.TeamRun != f.Team || original.TeamProject != core.LegionProjectOfForTest(f.Issue.Key) ||
 		original.Definition.FixesDefect != defect.Receipt || len(original.Inputs) != 0 || len(original.Launches) != 0 {
 		t.Fatalf("X must hold its original launch-ready grant with no launch: %+v", original)
 	}

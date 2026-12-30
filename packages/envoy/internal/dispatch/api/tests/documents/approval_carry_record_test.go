@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -290,11 +290,11 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 	template := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, read).Ask
-	author, err := api.EncodeJSONForTest(template.Author)
+	author, err := core.EncodeJSONForTest(template.Author)
 	if err != nil {
 		t.Fatal(err)
 	}
-	options, err := api.EncodeJSONForTest(template.Options)
+	options, err := core.EncodeJSONForTest(template.Options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 		{name: "explicit integer", change: func(approved map[string]any) { approved["carries_version"] = 42 }, stored: "42", read: "42"},
 		{name: "explicit null", change: func(approved map[string]any) { approved["carries_version"] = nil }, stored: "null", read: "null"},
 		{name: "another review", change: func(approved map[string]any) {
-			approved["version"], approved["at"], approved["by"] = original.Version, api.TimestampValueForTest(original.CreatedAt), original.Actor
+			approved["version"], approved["at"], approved["by"] = original.Version, core.TimestampValueForTest(original.CreatedAt), original.Actor
 		}, stored: "null", read: "null"},
 		{name: "unmatched", change: func(approved map[string]any) { approved["at"] = "2000-01-01T00:00:00Z" }, read: "null"},
 	} {

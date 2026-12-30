@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -96,14 +97,14 @@ var deliveryRetryRoutes = []string{
 
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		if route.Method == http.MethodGet {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
 		var why []string
 		for _, request := range routeRequestTypes(route) {
-			if request == reflect.TypeFor[api.CommentInputForTest]() || request == reflect.TypeFor[api.EditCommentInputForTest]() {
+			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[api.EditCommentInputForTest]() {
 				why = append(why, "its request is "+request.Name())
 			}
 			for _, member := range deliveryMembersOf(request) {
@@ -123,15 +124,15 @@ func deliveryWriteRoutes() map[string]string {
 	return selected
 }
 
-func routeRequestTypes(route api.ApiRouteForTest) []reflect.Type {
+func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
 	var requests []any
 	switch route.Body.Kind {
-	case api.BodyStateUnionForTest, api.BodyKindUnionForTest:
+	case core.BodyStateUnionForTest, core.BodyKindUnionForTest:
 		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 			requests = append(requests, route.Body.Arms[arm])
 		}
 	default:
-		requests = append(requests, api.ApiRouteShapeForTest(route).Request)
+		requests = append(requests, core.ApiRouteShapeForTest(route).Request)
 	}
 	var types []reflect.Type
 	for _, request := range requests {
@@ -200,7 +201,7 @@ type deliveryCommits struct {
 }
 
 type heldDeliveryWrite struct {
-	write   api.DeliveryWriteForTest
+	write   core.DeliveryWriteForTest
 	intents []model.DeliveryIntent
 	events  map[int64]heldIntentEvent
 	claims  map[string]*time.Time
@@ -213,7 +214,7 @@ type heldIntentEvent struct {
 	post string
 }
 
-func (c *deliveryCommits) beforeCommit(ctx context.Context, tx pgx.Tx, write api.DeliveryWriteForTest) error {
+func (c *deliveryCommits) beforeCommit(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) error {
 	c.mu.Lock()
 	reading, rollback := c.reading, c.rollback
 	c.mu.Unlock()
@@ -228,12 +229,12 @@ func (c *deliveryCommits) beforeCommit(ctx context.Context, tx pgx.Tx, write api
 	case held.err != nil:
 		return held.err
 	case rollback:
-		return api.ErrorfForTest(apicode.DatabaseUnavailable, "the test rolls this write back at its seam before the commit")
+		return core.ErrorfForTest(apicode.DatabaseUnavailable, "the test rolls this write back at its seam before the commit")
 	}
 	return nil
 }
 
-func (c *deliveryCommits) Read(ctx context.Context, tx pgx.Tx, write api.DeliveryWriteForTest) heldDeliveryWrite {
+func (c *deliveryCommits) Read(ctx context.Context, tx pgx.Tx, write core.DeliveryWriteForTest) heldDeliveryWrite {
 	held := heldDeliveryWrite{write: write, events: map[int64]heldIntentEvent{}, claims: map[string]*time.Time{}}
 	inTransaction, err := testserver.ReadDeliveryIntents(ctx, tx, `true`)
 	if err != nil {

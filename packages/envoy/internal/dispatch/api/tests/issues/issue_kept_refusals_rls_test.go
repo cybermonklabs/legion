@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -109,7 +110,7 @@ func TestKeptIssueRefusalsHideTheNamesOfIssuesMadePrivate(t *testing.T) {
 					text: "would create a cycle: PUB-3 → PUB-4 → PRIV-3 → PUB-3"},
 				{name: "cleared priority", method: http.MethodPatch, path: "/PUB-5", body: map[string]any{"priority": nil}, token: true,
 					status: http.StatusForbidden, code: "OAUTH_SCOPE_REQUIRED",
-					text: api.P0ClearRefusalForTest("PUB-5", "PRIV-1")},
+					text: core.P0ClearRefusalForTest("PUB-5", "PRIV-1")},
 			}
 			missing := []keptIssueRefusal{
 				{name: "missing parent", method: http.MethodPatch, path: "/PUB-1", body: map[string]any{"parent": "PUB-999"},
@@ -227,7 +228,7 @@ func TestKeptPartlyAppliedCascadeStillListsTheIssuesItsCallerReads(t *testing.T)
 	rig.MakePrivate(t)
 	again := send()
 	code, text := testserver.RefusalOf(t, again)
-	if again.Code != http.StatusForbidden || code != "STATUS_WRITE_NOT_PERMITTED" || text != api.KeptRefusalWithheldForTest || !apitest.Replayed(again) ||
+	if again.Code != http.StatusForbidden || code != "STATUS_WRITE_NOT_PERMITTED" || text != core.KeptRefusalWithheldForTest || !apitest.Replayed(again) ||
 		strings.Contains(again.Body.String(), apitest.PrivateTestProject+"-") {
 		t.Errorf("the replayed refusal: %d %s", again.Code, again.Body)
 	}
@@ -241,9 +242,9 @@ func TestAKeptRefusalIsReplayedOnlyWhereEachIssueInItIsReadable(t *testing.T) {
 	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible issue", nil)
 	private := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
 	viewer := model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true}
-	mounted := api.WithHeldViewerForTest(context.WithValue(t.Context(), api.MountKeyForTest{}, api.NewMountForTest(api.MountFieldsForTest{Route: &api.ApiRouteForTest{}})), viewer)
-	statusRoute := api.WithHeldViewerForTest(context.WithValue(t.Context(), api.MountKeyForTest{}, api.NewMountForTest(api.MountFieldsForTest{Route: api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Shape: api.RouteShapeForTest{
-		Refusals: []api.RouteAnswerForTest{{Status: http.StatusConflict, Body: api.StatusChangeRefusalForTest{}}},
+	mounted := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, core.NewMountForTest(core.MountFieldsForTest{Route: &core.ApiRouteForTest{}})), viewer)
+	statusRoute := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
+		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.StatusChangeRefusalForTest{}}},
 	}}})})), viewer)
 	stopped := func(ctx context.Context) context.Context {
 		ctx, stop := context.WithCancel(ctx)
@@ -261,7 +262,7 @@ func TestAKeptRefusalIsReplayedOnlyWhereEachIssueInItIsReadable(t *testing.T) {
 		return `{"code":"PARENT_CONTENDED","error":"` + reason + `","changed":[` + strings.Join(entries, ",") + `]}`
 	}
 	withheld := func(code string) string {
-		return `{"code":"` + code + `","error":"` + api.KeptRefusalWithheldForTest + `"}`
+		return `{"code":"` + code + `","error":"` + core.KeptRefusalWithheldForTest + `"}`
 	}
 	for _, test := range []struct {
 		name       string
@@ -275,15 +276,15 @@ func TestAKeptRefusalIsReplayedOnlyWhereEachIssueInItIsReadable(t *testing.T) {
 		{"a hidden issue in another member", mounted, `{"code":"SPEC_FORM","error":"1 finding","findings":[{"issue":"` + private + `"}]}`, withheld("SPEC_FORM")},
 		{"a hidden issue in no JSON", mounted, private + " was refused", withheld("")},
 		{"a status change that applied steps before a hidden issue refused it", statusRoute,
-			applied(private+" was changed at the same time", visible, private), applied(api.KeptRefusalWithheldForTest, visible)},
+			applied(private+" was changed at the same time", visible, private), applied(core.KeptRefusalWithheldForTest, visible)},
 		{"a status change that applied a step to a hidden issue", statusRoute,
 			applied(visible+" was changed at the same time", visible, private), applied(visible+" was changed at the same time", visible)},
 		{"applied steps that cannot be checked", stopped(statusRoute),
-			applied(visible+" was changed at the same time", visible), applied(api.KeptRefusalWithheldForTest)},
+			applied(visible+" was changed at the same time", visible), applied(core.KeptRefusalWithheldForTest)},
 		{"an issue that cannot be checked", stopped(mounted), contended(visible), withheld("PARENT_CONTENDED")},
 	} {
 		for _, status := range []int{http.StatusConflict, http.StatusNotFound} {
-			got, changed, err := api.ProjectKeptIssueKeysForTest(test.ctx, rig.Database.Pool, status, []byte(test.body))
+			got, changed, err := core.ProjectKeptIssueKeysForTest(test.ctx, rig.Database.Pool, status, []byte(test.body))
 			if err != nil || string(got) != test.want || changed != (test.want != test.body) {
 				t.Errorf("%s, %d: replays %s (changed %t, error %v); want %s", test.name, status, got, changed, err, test.want)
 			}

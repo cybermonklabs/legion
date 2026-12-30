@@ -7,11 +7,12 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
-func GoingExempt(route api.Route) string { return api.RouteRouteForTest(&route).GoingExempt }
+func GoingExempt(route core.Route) string { return core.RouteRouteForTest(&route).GoingExempt }
 
 // GoingToolsLeftOut is each dispatch tool the catalogue leaves out on purpose (goingToolsLeftOut).
 func GoingToolsLeftOut() []string {
@@ -26,11 +27,11 @@ func GoingToolsLeftOut() []string {
 // sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
 // route of routes there. Every tool of a route shared by two is kept, so a check of the tools is
 // the same whatever order the table's map gives them in.
-func GoingBoundWrites(routes []api.Route) (bound map[string][]string, unresolved []string) {
-	served := map[api.RouteRef]api.ApiRouteForTest{}
+func GoingBoundWrites(routes []core.Route) (bound map[string][]string, unresolved []string) {
+	served := map[core.RouteRef]core.ApiRouteForTest{}
 	for _, route := range routes {
-		if api.RouteRouteForTest(&route).Version == api.ApiV1ForTest {
-			served[(*api.ApiRouteRefForTest(api.RouteRouteForTest(&route)))] = (*api.RouteRouteForTest(&route))
+		if core.RouteRouteForTest(&route).Version == core.ApiV1ForTest {
+			served[(*core.ApiRouteRefForTest(core.RouteRouteForTest(&route)))] = (*core.RouteRouteForTest(&route))
 		}
 	}
 	bound = map[string][]string{}

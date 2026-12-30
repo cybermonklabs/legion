@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -202,7 +203,7 @@ func newEventLogRig(t *testing.T, serving testserver.TestServerOptions) (*testse
 		}
 	}
 	readers := []eventLogReader{
-		{name: "the server", ctx: api.AsServerForTest(store.WithSystemWork(t.Context()))},
+		{name: "the server", ctx: core.AsServerForTest(store.WithSystemWork(t.Context()))},
 		{name: "the private project's owner", request: person(apitest.BrokerTestPerson)},
 		{name: "a member outside the private project", request: person(outsider)},
 		{name: "a token cut to one project", request: func(target string) *http.Request {
@@ -216,7 +217,7 @@ func newEventLogRig(t *testing.T, serving testserver.TestServerOptions) (*testse
 		}
 		request := testserver.WithAdmittedCaller(t, rig.Served, reader.request("/api/v1/events/log"))
 		reader.who = api.ServerRequestReaderForTest(rig.Served, request)
-		reader.ctx = api.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, request.Context()), reader.who)
+		reader.ctx = core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, request.Context()), reader.who)
 		if _, err := api.ServerRequestViewerForTest(rig.Served, reader.ctx); err != nil {
 			t.Fatalf("resolve what %s sees: %v", reader.name, err)
 		}
@@ -256,9 +257,9 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 
 	requireRead := func(what string, most, mostIssues float64, read func() error) {
 		t.Helper()
-		before := len(recorder.Matching(api.EventFromForTest))
+		before := len(recorder.Matching(core.EventFromForTest))
 		err := read()
-		sent := recorder.Matching(api.EventFromForTest)[before:]
+		sent := recorder.Matching(core.EventFromForTest)[before:]
 		if err != nil || len(sent) != 1 {
 			t.Fatalf("%s sent %d reads of the log, want 1: %v", what, len(sent), err)
 		}
@@ -287,18 +288,18 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 			after            int64
 			most, mostIssues float64
 		}{
-			{"a whole page", after, 2*api.MaxEventReplayForTest + 2*api.MaxEventReplayForTest/hiddenEach, api.MaxEventReplayForTest + 2*api.MaxEventReplayForTest/hiddenEach},
+			{"a whole page", after, 2*core.MaxEventReplayForTest + 2*core.MaxEventReplayForTest/hiddenEach, core.MaxEventReplayForTest + 2*core.MaxEventReplayForTest/hiddenEach},
 			{"one event", head - 1, 5, 2},
 		} {
 			what := fmt.Sprintf("%s of %d newer events with %s statistics", page.name, newer, statistics)
 			for _, reader := range readers {
 				requireRead(reader.name+" at "+what, page.most, page.mostIssues, func() error {
-					_, err := api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, page.after, head, api.MaxEventReplayForTest)
+					_, err := api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, page.after, head, core.MaxEventReplayForTest)
 					return err
 				})
 			}
 			requireRead("the relay at "+what, page.most, page.mostIssues, func() error {
-				_, err := api.ServerReadEventsAfterIDOnLogForTest(rig.Served, api.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, page.after, eventMoment(t, rig.Database, page.after), head, api.MaxEventReplayForTest)
+				_, err := api.ServerReadEventsAfterIDOnLogForTest(rig.Served, core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, page.after, eventMoment(t, rig.Database, page.after), head, core.MaxEventReplayForTest)
 				return err
 			})
 		}
@@ -362,7 +363,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	}
 	joined := func(ctx context.Context, who model.Actor, prefix, condition string, arguments ...any) string {
 		t.Helper()
-		return encode(api.ServerReadEventRowsForTest(rig.Served, ctx, who, prefix+api.EventSelectForTest+`
+		return encode(api.ServerReadEventRowsForTest(rig.Served, ctx, who, prefix+core.EventSelectForTest+`
 			where e.id > $1 and e.id <= $2`+condition+`
 			order by e.id asc limit $3
 		`, arguments...))
@@ -388,7 +389,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	pages := func(check func(after, through int64, limit int)) {
 		for _, after := range []int64{0, first - 1, first, first + 7, head - 1, head, head + 1} {
 			for _, through := range []int64{first, first + 9, head} {
-				for _, limit := range []int{1, 4, api.MaxEventReplayForTest} {
+				for _, limit := range []int{1, 4, core.MaxEventReplayForTest} {
 					check(after, through, limit)
 				}
 			}
@@ -408,14 +409,14 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 				t.Errorf("%s after %d through %d limit %d reads %s, want %s", reader.name, after, through, limit, got, want)
 			}
 		})
-		answers := map[string]string{"now": encode(api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, 0, head, api.MaxEventReplayForTest))}
+		answers := map[string]string{"now": encode(api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, 0, head, core.MaxEventReplayForTest))}
 		if reader.request != nil {
 			target := testserver.WithAsOf(t, "/api/v1/events/log?after=0", cut)
 			response := rig.Serve(reader.request(target))
 			apitest.RequireTaken(t, reader.name+" reads the log at the cut", response, http.StatusOK)
 			answers["at the cut"] = strings.TrimSpace(response.Body.String())
 			withoutEligibility := strings.NewReplacer(`"eligible":true,`, "", `"unmet_blockers":[],`, "")
-			if want := withoutEligibility.Replace(joinedLog(asof.WithCut(reader.ctx, cut), reader.who, 0, head, api.MaxEventReplayForTest)); answers["at the cut"] != want {
+			if want := withoutEligibility.Replace(joinedLog(asof.WithCut(reader.ctx, cut), reader.who, 0, head, core.MaxEventReplayForTest)); answers["at the cut"] != want {
 				t.Errorf("%s at the cut is answered %s, want %s", reader.name, answers["at the cut"], want)
 			}
 		}
@@ -432,8 +433,8 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	pages(func(after, through int64, limit int) {
 		at := eventMoment(t, rig.Database, after)
 		for _, afterAt := range []time.Time{at, at.Add(time.Second)} {
-			got := encode(api.ServerReadEventsAfterIDOnLogForTest(rig.Served, api.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, after, afterAt, through, limit))
-			want := joined(api.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, "", `
+			got := encode(api.ServerReadEventsAfterIDOnLogForTest(rig.Served, core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, after, afterAt, through, limit))
+			want := joined(core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, "", `
 				and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`, after, through, limit, afterAt)
 			if got != want {
 				t.Errorf("the relay after %d of %s through %d limit %d reads %s, want %s", after, afterAt, through, limit, got, want)

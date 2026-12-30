@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -22,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
-func compatibilityLegacyExtraSetup(route api.ApiRouteForTest) func(*testing.T, *testserver.RouteTour) testserver.TourRequest {
+func compatibilityLegacyExtraSetup(route core.ApiRouteForTest) func(*testing.T, *testserver.RouteTour) testserver.TourRequest {
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/projects/{key}/results":
 		return func(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
@@ -71,7 +72,7 @@ func compatibilityLegacyExtraSetup(route api.ApiRouteForTest) func(*testing.T, *
 				sent.Body = map[string]any{"text": "A second region doubles the cost."}
 			case strings.HasSuffix(route.Pattern, "/pointers"):
 				sent.Body = map[string]any{
-					"kind": graphstore.TupleHasKind, "action": api.PointerRetargetForTest,
+					"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest,
 					"from": "trade-off", "to": "botec",
 				}
 			case strings.HasSuffix(route.Pattern, "/settle"):
@@ -134,7 +135,7 @@ func compatibilityLegacyExtraSetup(route api.ApiRouteForTest) func(*testing.T, *
 
 func compatibilityLegacyGitHubJSON(status int, body any) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		api.WriteJSON(w, status, body)
+		core.WriteJSON(w, status, body)
 	}
 }
 
@@ -238,14 +239,14 @@ func compatibilityLegacySessionMove(t *testing.T, tour *testserver.RouteTour) (t
 			http.NotFound(w, r)
 			return
 		}
-		api.WriteJSON(w, http.StatusOK, map[string]string{
+		core.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": session, "registration_principal": "person:alice",
 			"proof_hash": moveProofHash(proof), "key_thumbprint": caller.Jkt,
 		})
 	}))
 	originalEnvoy, originalConsumers := api.ServerDepsForTest(tour.Served).Envoy, api.ServerDepsForTest(tour.Served).SessionMoveConsumers
 	api.ServerDepsForTest(tour.Served).Envoy = dispatchenvoy.New(listener.URL)
-	api.ServerDepsForTest(tour.Served).SessionMoveConsumers = []api.ServiceSubject{{Subject: sessionMoveWatch}}
+	api.ServerDepsForTest(tour.Served).SessionMoveConsumers = []core.ServiceSubject{{Subject: sessionMoveWatch}}
 	t.Cleanup(func() {
 		testserver.AwaitBackgroundWrites(t, tour.Served)
 		api.ServerDepsForTest(tour.Served).Envoy, api.ServerDepsForTest(tour.Served).SessionMoveConsumers = originalEnvoy, originalConsumers

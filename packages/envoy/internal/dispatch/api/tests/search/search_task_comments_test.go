@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,7 +122,7 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		return api.ScanSearchRowsForTest(rows, "zqorigin", api.SearchDefaultLimitForTest, 0, true)
+		return core.ScanSearchRowsForTest(rows, "zqorigin", core.SearchDefaultLimitForTest, 0, true)
 	}
 	intact, err := scan(searchRowShape)
 	if err != nil || len(intact.Results) != 1 || !slices.Equal(intact.Results[0].SnippetTreeTaskComments, []int{0}) {

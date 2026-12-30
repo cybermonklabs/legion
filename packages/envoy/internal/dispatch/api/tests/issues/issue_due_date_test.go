@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,7 +50,7 @@ func assertDueDateMember(t *testing.T, raw map[string]json.RawMessage, want *str
 	if !present {
 		t.Fatalf("%s: response omits due_date; want %s", context, formatDueDate(want))
 	}
-	if !api.StringPointersEqualForTest(got, want) {
+	if !core.StringPointersEqualForTest(got, want) {
 		t.Fatalf("%s: due_date = %s, want %s", context, formatDueDate(got), formatDueDate(want))
 	}
 }

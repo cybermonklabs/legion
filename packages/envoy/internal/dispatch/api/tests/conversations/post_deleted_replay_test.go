@@ -11,7 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -189,7 +190,7 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 			if string(againMembers["id"]) != string(firstMembers["id"]) {
 				t.Fatalf("the repeat answers post %s, want %s, the one the first answer named", againMembers["id"], firstMembers["id"])
 			}
-			for _, name := range api.ReplayKeptMembersForTest {
+			for _, name := range core.ReplayKeptMembersForTest {
 				if value, carried := firstMembers[name]; carried && string(againMembers[name]) != string(value) {
 					t.Fatalf("the repeat's %s = %s, want the first answer's %s", name, againMembers[name], value)
 				}

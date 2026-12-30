@@ -13,10 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -77,8 +77,8 @@ func sweepHeld(pattern string, ids []string) []string {
 
 func projectWriteRoutes() []string {
 	var routes []string
-	for _, route := range api.RouteRegistriesDeclarationsForTest(api.PackageRegistriesForTest()) {
-		if route.WriteClass == api.ScopeProjectForTest {
+	for _, route := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
+		if route.WriteClass == core.ScopeProjectForTest {
 			routes = append(routes, route.Method+" "+route.Pattern)
 		}
 	}
@@ -221,13 +221,13 @@ func TestAnAcceptanceListsOnlyThePublicChild(t *testing.T) {
 
 	body := map[string]any{"status": "retro", "refuse_open_foreign_children": true}
 	only := rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/v1/issues/"+privateOnly, body)
-	answer := apitest.DecodeBody[api.ForeignChildOpenErrorForTest](t, only)
+	answer := apitest.DecodeBody[core.ForeignChildOpenErrorForTest](t, only)
 	if only.Code != http.StatusConflict || answer.Code != "FOREIGN_CHILD_OPEN" || len(answer.Issues) != 0 || strings.Contains(only.Body.String(), secret) {
 		t.Errorf("over a private child alone: status=%d body=%s", only.Code, only.Body.String())
 	}
 	pair := rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/v1/issues/"+mixed, body)
-	answer = apitest.DecodeBody[api.ForeignChildOpenErrorForTest](t, pair)
-	keys := foreignKeys(answer.Issues, func(child api.ForeignChildOpenForTest) string { return child.Key })
+	answer = apitest.DecodeBody[core.ForeignChildOpenErrorForTest](t, pair)
+	keys := foreignKeys(answer.Issues, func(child core.ForeignChildOpenForTest) string { return child.Key })
 	if pair.Code != http.StatusConflict || answer.Code != "FOREIGN_CHILD_OPEN" || !slices.Equal(keys, []string{publicChild}) || strings.Contains(pair.Body.String(), secretChild) {
 		t.Errorf("over a public and a private child: status=%d keys=%v body=%s", pair.Code, keys, pair.Body.String())
 	}

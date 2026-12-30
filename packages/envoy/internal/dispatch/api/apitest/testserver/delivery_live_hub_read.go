@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -16,17 +16,17 @@ type NotePause struct {
 }
 
 type PausePoint struct {
-	match   func(api.DeliveryHubNoteForTest) bool
+	match   func(core.DeliveryHubNoteForTest) bool
 	reached chan struct{}
-	note    api.DeliveryHubNoteForTest
+	note    core.DeliveryHubNoteForTest
 	resume  chan struct{}
 	once    sync.Once
 }
 
-func PauseNotes(hub *api.DeliveryHubForTest) *NotePause {
+func PauseNotes(hub *core.DeliveryHubForTest) *NotePause {
 	pause := &NotePause{}
-	observe, lifetime := (*api.DeliveryHubObserveForTest(hub)), api.DeliveryHubLifetimeForTest(hub)
-	(*api.DeliveryHubObserveForTest(hub)) = func(note api.DeliveryHubNoteForTest) {
+	observe, lifetime := (*core.DeliveryHubObserveForTest(hub)), core.DeliveryHubLifetimeForTest(hub)
+	(*core.DeliveryHubObserveForTest(hub)) = func(note core.DeliveryHubNoteForTest) {
 		observe(note)
 		pause.mu.Lock()
 		point := pause.armed
@@ -46,7 +46,7 @@ func PauseNotes(hub *api.DeliveryHubForTest) *NotePause {
 	return pause
 }
 
-func (p *NotePause) At(match func(api.DeliveryHubNoteForTest) bool) *PausePoint {
+func (p *NotePause) At(match func(core.DeliveryHubNoteForTest) bool) *PausePoint {
 	point := &PausePoint{match: match, reached: make(chan struct{}), resume: make(chan struct{})}
 	p.mu.Lock()
 	p.armed = point
@@ -54,7 +54,7 @@ func (p *NotePause) At(match func(api.DeliveryHubNoteForTest) bool) *PausePoint 
 	return point
 }
 
-func (p *PausePoint) Wait(t *testing.T, what string) api.DeliveryHubNoteForTest {
+func (p *PausePoint) Wait(t *testing.T, what string) core.DeliveryHubNoteForTest {
 	t.Helper()
 	testwait.Receive(t, "the hub's note "+what, p.reached)
 	return p.note
@@ -62,10 +62,10 @@ func (p *PausePoint) Wait(t *testing.T, what string) api.DeliveryHubNoteForTest 
 
 func (p *PausePoint) Proceed() { p.once.Do(func() { close(p.resume) }) }
 
-func NoteIs(what string) func(api.DeliveryHubNoteForTest) bool {
-	return func(note api.DeliveryHubNoteForTest) bool { return api.DeliveryHubNoteWhatForTest(&note) == what }
+func NoteIs(what string) func(core.DeliveryHubNoteForTest) bool {
+	return func(note core.DeliveryHubNoteForTest) bool { return core.DeliveryHubNoteWhatForTest(&note) == what }
 }
 
 func (r *HubRig) RecomputesSince(mark int) int {
-	return r.Count(mark, RecomputeBegin(api.DeliveryCauseChangeForTest))
+	return r.Count(mark, RecomputeBegin(core.DeliveryCauseChangeForTest))
 }

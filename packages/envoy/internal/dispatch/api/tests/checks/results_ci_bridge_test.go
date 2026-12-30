@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -70,8 +71,8 @@ func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 		for _, job := range []string{"ci", "lint"} {
 			block := ciOKCheckOf(issue.Key, job)
 			derived := ciOKDerived(t, served, issue.Key, block)
-			states, err := api.CheckStatesCIAtForTest(store.WithSystemWork(t.Context()), api.DepsCiEvidenceForTest(*api.ServerDepsForTest(served)), api.ServerDepsForTest(served).DispatchChecks, *api.NewCheckStateHeadForTest(api.CheckStateHeadFieldsForTest{
-				Repo: repo, Sha: apitest.HeadCommit, Checks: []displaymodel.CheckBlock{block}, PullRequests: []api.CheckStatePullRequestForTest{*api.NewCheckStatePullRequestForTest(api.CheckStatePullRequestFieldsForTest{Number: 70})},
+			states, err := api.CheckStatesCIAtForTest(store.WithSystemWork(t.Context()), core.DepsCiEvidenceForTest(*api.ServerDepsForTest(served)), api.ServerDepsForTest(served).DispatchChecks, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{
+				Repo: repo, Sha: apitest.HeadCommit, Checks: []displaymodel.CheckBlock{block}, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70})},
 			}))
 			if err != nil {
 				t.Fatal(err)
@@ -80,7 +81,7 @@ func TestLegionCIRunAloneDoesNotPassACheck(t *testing.T) {
 			if got := derived.Results; (len(got) == 1 && got[0].Verdict == "pass") != wantPass || (!wantPass && len(got) != 0) {
 				t.Errorf("results read of %s/%s: %+v, want CI pass=%t", repo, job, got, wantPass)
 			}
-			if got := api.CheckStateCIResultOfForTest(states[block.BlockID]); (got != nil && got.Verdict == "pass") != wantPass || (!wantPass && got != nil) {
+			if got := core.CheckStateCIResultOfForTest(states[block.BlockID]); (got != nil && got.Verdict == "pass") != wantPass || (!wantPass && got != nil) {
 				t.Errorf("settler read of %s/%s: %+v, want CI pass=%t", repo, job, got, wantPass)
 			}
 		}
@@ -209,7 +210,7 @@ func resultGitFixture(t *testing.T) (string, func(...string) string) {
 func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
 	t.Parallel()
 	recordedRepo, otherRepo := "acme/widgets", "acme/other"
-	key := api.CiHeadKeyOfForTest(recordedRepo, apitest.HeadCommit)
+	key := core.CiHeadKeyOfForTest(recordedRepo, apitest.HeadCommit)
 	pass := api.PlacedDerivedForTest(displaymodel.CheckResult{ID: "agent-pass", CommitSHA: apitest.HeadCommit, CommitRepo: &recordedRepo, CIAbsent: true, Verdict: "pass", Role: "tester"})
 	check := displaymodel.CheckBlock{When: "before_merge", Results: []displaymodel.CheckResult{pass}}
 	recorded := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: recordedRepo, Commit: apitest.HeadCommit}
@@ -221,9 +222,9 @@ func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
 		if verdict == "fail" {
 			want = model.PassStandsNo
 		}
-		got := api.PassStandsOfForTest(check, *api.NewComparisonForTest(api.ComparisonFieldsForTest{
-			Subjects: []api.HeadSubjectForTest{*api.NewHeadSubjectForTest(api.HeadSubjectFieldsForTest{Basis: recorded, Repo: recordedRepo}), *api.NewHeadSubjectForTest(api.HeadSubjectFieldsForTest{Basis: other, Repo: otherRepo})},
-			Ci:       map[api.CiHeadKeyForTest]*model.CheckCI{key: nil},
+		got := core.PassStandsOfForTest(check, *core.NewComparisonForTest(core.ComparisonFieldsForTest{
+			Subjects: []core.HeadSubjectForTest{*core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: recorded, Repo: recordedRepo}), *core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: other, Repo: otherRepo})},
+			Ci:       map[core.CiHeadKeyForTest]*model.CheckCI{key: nil},
 		}))
 		if len(got.Subjects) != 2 || got.Subjects[0].Answer != want || len(got.Subjects[0].Results) != 1 ||
 			got.Subjects[1].Answer != model.PassStandsNo || len(got.Subjects[1].Results) != 0 {
@@ -233,14 +234,14 @@ func TestAgentResultForAnAbsentJobIsBoundToItsRepository(t *testing.T) {
 	pass.Verdict = "pass"
 	check.Results = []displaymodel.CheckResult{pass}
 	other.Kind = model.CheckBasisNamed
-	got := api.PassStandsOfForTest(check, *api.NewComparisonForTest(api.ComparisonFieldsForTest{Bases: []model.CheckBasis{other}}))
+	got := core.PassStandsOfForTest(check, *core.NewComparisonForTest(core.ComparisonFieldsForTest{Bases: []model.CheckBasis{other}}))
 	if got.Answer == model.PassStandsYes || len(got.Results) != 0 {
 		t.Errorf("named read of other repository at H: %+v; want no agent pass from %s", got, recordedRepo)
 	}
 	fail := api.PlacedDerivedForTest(displaymodel.CheckResult{ID: "ci-run:2", CommitSHA: apitest.HeadCommit, Verdict: "fail"})
 	check.Results = append(check.Results, fail)
 	other.Kind = model.CheckBasisPullRequest
-	got = api.PassStandsOfForTest(check, *api.NewComparisonForTest(api.ComparisonFieldsForTest{Subjects: []api.HeadSubjectForTest{*api.NewHeadSubjectForTest(api.HeadSubjectFieldsForTest{Basis: other, Repo: otherRepo})}}))
+	got = core.PassStandsOfForTest(check, *core.NewComparisonForTest(core.ComparisonFieldsForTest{Subjects: []core.HeadSubjectForTest{*core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: other, Repo: otherRepo})}}))
 	if len(got.Subjects) != 1 || got.Subjects[0].Answer != model.PassStandsNo || got.Subjects[0].Reason != model.PassSubjectReasonFail {
 		t.Errorf("conflict from another repository replaced the CI failure: %+v", got)
 	}
@@ -291,12 +292,12 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: job, ID: 24, SuiteID: 204,
 		Status: "in_progress", StartedAt: pendingAt})
 	rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 204, Count: 1, StartedAt: pendingAt.Add(-time.Second)})
-	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: api.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
 	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	check = apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), block)
-	if check.CI == nil || check.CI.Case != api.CiCaseNotCompletedForTest || check.PassStands.Answer == model.PassStandsYes {
+	if check.CI == nil || check.CI.Case != core.CiCaseNotCompletedForTest || check.PassStands.Answer == model.PassStandsYes {
 		t.Errorf("a pending run with completed suite must remain pending: CI=%+v standing=%+v", check.CI, check.PassStands)
 	}
 	var premature int16
@@ -322,7 +323,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	if check.CI == nil || check.CI.State != model.CIStateFail || check.CI.Result != "ci-run:22" || check.PassStands.Answer != model.PassStandsNo {
 		t.Errorf("the later Actions failure did not supersede the agent result: CI=%+v standing=%+v", check.CI, check.PassStands)
 	}
-	settler = *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: api.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	settler = *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
 	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	var run int64
 	err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results
 		where id = $1::uuid and ci_absent and commit_repo = $2 and commit_sha = $3`, id, repo, apitest.HeadCommit).Scan(&marked, &run)
-	if err != nil || marked != int16(api.CiSupersededFailureForTest) || run != realRun {
+	if err != nil || marked != int16(core.CiSupersededFailureForTest) || run != realRun {
 		t.Errorf("stored fallback supersession: outcome=%d, run=%d, err=%v; want the later Actions failure", marked, run, err)
 	}
 }
@@ -356,12 +357,12 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 	listener.Set(cistore.State{}, false, nil)
 	rig.Webhook(repo, apitest.HeadCommit, job, 22, "completed", "failure", apitest.CiRunCompletedAt)
-	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: api.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
 	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	var marked int16
-	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded from check_results where id = $1::uuid`, id).Scan(&marked); err != nil || marked != int16(api.CiSupersededFailureForTest) {
+	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded from check_results where id = $1::uuid`, id).Scan(&marked); err != nil || marked != int16(core.CiSupersededFailureForTest) {
 		t.Fatalf("the settled failure did not supersede the fallback: marker=%d err=%v", marked, err)
 	}
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "merged", issue.Key)
@@ -372,7 +373,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 			t.Fatalf("durable evidence at the merged head: CI=%+v standing=%+v; want %s/%s from %s",
 				check.CI, check.PassStands, state, answer, result)
 		}
-		body, _, err := api.ServerReadIssueChecksForTest(served, api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice")), issue.Key, apitest.HeadCommit, false, api.NewCIGateForTest(repo, 70), nil)
+		body, _, err := api.ServerReadIssueChecksForTest(served, core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice")), issue.Key, apitest.HeadCommit, false, api.NewCIGateForTest(repo, 70), nil)
 		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.State != state ||
 			body.Checks[0].PassStands.Answer != answer {
 			t.Fatalf("gate at the merged head: %+v, err=%v; want %s/%s", body.Checks, err, state, answer)
@@ -392,7 +393,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	}
 	var supersedingRun int64
 	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`, id).Scan(&marked, &supersedingRun); err != nil ||
-		marked != int16(api.CiSupersededPassForTest) || supersedingRun != 23 {
+		marked != int16(core.CiSupersededPassForTest) || supersedingRun != 23 {
 		t.Fatalf("the later pass did not replace the failure marker: marker=%d run=%d err=%v", marked, supersedingRun, err)
 	}
 	apitest.WriteHead(t, database, repo, 71, apitest.HeadCommit, "closed", issue.Key)
@@ -488,8 +489,8 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
 			t.Errorf("pending run with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
 		}
-		body, _, err := api.ServerReadIssueChecksForTest(served, api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice")), issue.Key, apitest.HeadCommit, false, api.NewCIGateForTest(repo, 70), nil)
-		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.Case != api.CiCaseNotCompletedForTest {
+		body, _, err := api.ServerReadIssueChecksForTest(served, core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("alice")), issue.Key, apitest.HeadCommit, false, api.NewCIGateForTest(repo, 70), nil)
+		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.Case != core.CiCaseNotCompletedForTest {
 			t.Errorf("pending run with fallback lost its CI case: %+v (%v)", body.Checks, err)
 		}
 	})
@@ -595,7 +596,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 					StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Minute), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(2 * time.Minute)})
 				rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 302, AppID: ciCodeQLAppID,
 					AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
-				settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: api.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+				settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
 				if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
 					t.Fatal(err)
 				}

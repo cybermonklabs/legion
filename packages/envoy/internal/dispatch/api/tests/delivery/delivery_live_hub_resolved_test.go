@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -50,9 +50,9 @@ func seedHubDelivery(t *testing.T, rig *testserver.HubRig) hubDeliverySeed {
 
 func subscribeDeliveryViews(t *testing.T, rig *testserver.HubRig, conn *testserver.FakeLiveConn) (held map[string]json.RawMessage, kinds map[string]string) {
 	t.Helper()
-	kinds = map[string]string{"t": api.DeliveryLiveTimelineForTest, "m": api.DeliveryLiveMeasuresForTest}
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", testserver.PresetView(api.DeliveryLiveMeasuresForTest, 28, "")))
+	kinds = map[string]string{"t": core.DeliveryLiveTimelineForTest, "m": core.DeliveryLiveMeasuresForTest}
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", testserver.PresetView(core.DeliveryLiveMeasuresForTest, 28, "")))
 	held = map[string]json.RawMessage{}
 	for sub, snapshot := range conn.FirstSnapshots(t, "t", "m") {
 		held[sub] = snapshot.Body
@@ -92,7 +92,7 @@ func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	t.Parallel()
 	var pause *testserver.NotePause
-	rig := testserver.NewHubRig(t, func(hub *api.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
+	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
 	seed := seedHubDelivery(t, rig)
 	y := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Page the search on-call"})
 	yc := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Write the incident timeline", "parent": y})
@@ -148,7 +148,7 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 					t.Errorf("after %s, the %s view's live body lists %s on unowned_p0: %t, want %t", step.name, kind, seed.names.Name(want.key), got, want.p0)
 				}
 			}
-			want := unownedP0Fields(t, testserver.FreshViewBody(t, rig.Handler, rig.Database, api.DeliveryLiveMeasuresForTest, held[sub], ""), api.DeliveryLiveMeasuresForTest)
+			want := unownedP0Fields(t, testserver.FreshViewBody(t, rig.Handler, rig.Database, core.DeliveryLiveMeasuresForTest, held[sub], ""), core.DeliveryLiveMeasuresForTest)
 			if got := unownedP0Fields(t, held[sub], kind); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after %s, the %s view's measures hold %v; a fresh read answers %v", step.name, kind, got, want)
 			}
@@ -166,16 +166,16 @@ func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	rig := testserver.NewHubRig(t, nil)
 	seed := seedHubDelivery(t, rig)
 	conn := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	conn.Snapshot(t, "t")
 	rig.Settle(t)
 
 	setOwnPriority(t, rig, seed.r2, new(0))
 	later := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(later, testserver.SubscribeFrame("m", testserver.PresetView(api.DeliveryLiveMeasuresForTest, 28, "")))
+	rig.Hub.Subscribe(later, testserver.SubscribeFrame("m", testserver.PresetView(core.DeliveryLiveMeasuresForTest, 28, "")))
 	snapshot := later.Snapshot(t, "m")
 	c1 := seed.names.Name(seed.c1)
-	if !unownedP0Keys(t, snapshot.Body, api.DeliveryLiveMeasuresForTest)[seed.c1] {
+	if !unownedP0Keys(t, snapshot.Body, core.DeliveryLiveMeasuresForTest)[seed.c1] {
 		t.Errorf("a new subscription's snapshot does not list %s on unowned_p0, though it takes P0 from R2", c1)
 	}
 	if !freshUnownedP0(t, rig, snapshot.Body)[seed.c1] {
@@ -195,7 +195,7 @@ type p0SetSeed struct {
 func newP0SetRig(t *testing.T) (*testserver.HubRig, *testserver.NotePause, p0SetSeed) {
 	t.Helper()
 	var pause *testserver.NotePause
-	rig := testserver.NewHubRig(t, func(hub *api.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
+	rig := testserver.NewHubRig(t, func(hub *core.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
 	apitest.SeedHubSettings(t, rig.Database)
 	var seed p0SetSeed
 	seed.root = testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Payments are down", "priority": 0})
@@ -205,7 +205,7 @@ func newP0SetRig(t *testing.T) (*testserver.HubRig, *testserver.NotePause, p0Set
 	seed.low = testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Fix a broken link", "parent": seed.other})
 	seed.names = testserver.IssueNames{seed.root: "root", seed.mid: "mid", seed.child: "child", seed.other: "other", seed.low: "low"}
 	conn := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", testserver.PresetView(api.DeliveryLiveMeasuresForTest, 28, "")))
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", testserver.PresetView(core.DeliveryLiveMeasuresForTest, 28, "")))
 	conn.Snapshot(t, "m")
 	rig.Settle(t)
 	return rig, pause, seed
@@ -245,7 +245,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	updated := func(key string, payload map[string]any) model.Event {
-		return api.OwnerEventForTest(api.IssueOwnerForTest(key), "issue.updated", alice, payload)
+		return core.OwnerEventForTest(core.IssueOwnerForTest(key), "issue.updated", alice, payload)
 	}
 	for _, row := range []struct {
 		name string
@@ -287,7 +287,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 				t.Fatalf("close child by direct SQL: %v", err)
 			}
 			holdRecomputes(t, pause)
-			rig.HeardEvent(t, api.OwnerEventForTest(api.IssueOwnerForTest(seed.child), "issue.closed", alice, resolvedPayload(seed.child, "done", nil, new(0), &seed.root)))
+			rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.child), "issue.closed", alice, resolvedPayload(seed.child, "done", nil, new(0), &seed.root)))
 			seed.require(t, rig, "after the close", seed.child, false)
 		}},
 		{"in, then a quiet event of the resolved fields alone with resolved_priority 0: in, and the views that show it marked", func(t *testing.T) {
@@ -337,7 +337,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			seed.require(t, rig, "before the claims", seed.low, false)
 			start := rig.Mark()
 			for _, eventType := range []string{"issue.claimed", "issue.released"} {
-				rig.HeardEvent(t, api.OwnerEventForTest(api.IssueOwnerForTest(seed.low), eventType, alice, map[string]any{"key": seed.low}))
+				rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.low), eventType, alice, map[string]any{"key": seed.low}))
 				seed.require(t, rig, "after "+eventType+" on low", seed.low, false)
 			}
 			rig.Settle(t)
@@ -346,7 +346,7 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			}
 			for _, eventType := range []string{"issue.claimed", "issue.released"} {
 				point := holdRecomputes(t, pause)
-				rig.HeardEvent(t, api.OwnerEventForTest(api.IssueOwnerForTest(seed.child), eventType, alice, map[string]any{"key": seed.child}))
+				rig.HeardEvent(t, core.OwnerEventForTest(core.IssueOwnerForTest(seed.child), eventType, alice, map[string]any{"key": seed.child}))
 				seed.require(t, rig, "after "+eventType+" on child", seed.child, true)
 				point.Wait(t, "the measures view's recompute, which "+eventType+" on child, in the set, marks")
 				point.Proceed()

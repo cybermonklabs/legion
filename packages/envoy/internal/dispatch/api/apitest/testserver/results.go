@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,7 +47,7 @@ func HoldRole(t *testing.T, handler http.Handler, issue, role, session string) {
 		}
 	}
 	response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
-		"holders": holders, "actor": map[string]any{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue)},
+		"holders": holders, "actor": map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue)},
 	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("give %s the role %s on %s: status=%d body=%s", session, role, issue, response.Code, response.Body.String())
@@ -219,7 +220,7 @@ func LinkedRepositoriesGitHub(t *testing.T, linked *apitest.LinkedGitHub) (http.
 	return handler, database
 }
 
-func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, options TestServerOptions) (http.Handler, *store.Store, api.Deps) {
+func LinkedRepositoriesGitHubWith(t *testing.T, linked *apitest.LinkedGitHub, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
 	pemText := apitest.FixtureAppPEM(t)
 	linked.StateReads, linked.ReadThroughs, linked.Compares = map[string]int{}, map[string]int{}, map[string]int{}

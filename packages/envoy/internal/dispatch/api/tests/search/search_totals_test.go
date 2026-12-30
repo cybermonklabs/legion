@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -100,7 +101,7 @@ func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 				target := path + "?" + query.Encode()
 				t.Run(path+"/"+row.name+", "+mode, func(t *testing.T) {
 					got, hits, degraded := readSearchTotals(t, handler, target)
-					page := min(api.SearchDefaultLimitForTest, row.want.reachable)
+					page := min(core.SearchDefaultLimitForTest, row.want.reachable)
 					if got != row.want || hits != page || degraded != "" {
 						t.Errorf("GET %s answered total %d, reachable %d and total_capped %t over %d hits, degraded %q; want %d, %d and %t over %d hits, not degraded",
 							target, got.total, got.reachable, got.capped, hits, degraded, row.want.total, row.want.reachable, row.want.capped, page)

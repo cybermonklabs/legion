@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,18 +25,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-var issueRowWithProgressStatementAtCut = api.IssueRowStatementsForTest[*api.NewIssueRowFormForTest(api.IssueRowFormFieldsForTest{Progress: true, AtCut: true})]
+var issueRowWithProgressStatementAtCut = core.IssueRowStatementsForTest[*core.NewIssueRowFormForTest(core.IssueRowFormFieldsForTest{Progress: true, AtCut: true})]
 
 func issueRowAtCutSelect(progress string) string {
-	return api.IssueRowCTEsStartForTest + api.IssueRowSelectForTest(`select $1::text as key`, ``, `i.key = $1`, api.PrioritiesLiveAtCutTermForTest+`,
-		`+api.IssueAdvancesTermsAtCutForTest, api.IssueComponentsTermsAtCutForTest, progress, true)
+	return core.IssueRowCTEsStartForTest + core.IssueRowSelectForTest(`select $1::text as key`, ``, `i.key = $1`, core.PrioritiesLiveAtCutTermForTest+`,
+		`+core.IssueAdvancesTermsAtCutForTest, core.IssueComponentsTermsAtCutForTest, progress, true)
 }
 
 var mainIssueRowStatementAtCut = issueRowAtCutSelect(mainIssueProgressLateral)
 
 func requireTheRowAtCutArguments(t *testing.T) {
 	t.Helper()
-	if issueRowAtCutSelect(api.IssueProgressLateralAtCutForTest) != issueRowWithProgressStatementAtCut {
+	if issueRowAtCutSelect(core.IssueProgressLateralAtCutForTest) != issueRowWithProgressStatementAtCut {
 		t.Fatalf("issueRowAtCutSelect(issueProgressLateralAtCut) is not issueRowWithProgressStatementAtCut: " +
 			"the arguments issueRowWithProgressStatementAtCut passes issueRowSelect changed, so main's row statement at a cut is built from others")
 	}
@@ -73,7 +74,7 @@ func cutRows(t testing.TB, database *store.Store, statement, key string) [][]any
 	return cutRowsOn(t, database.Pool, statement, key)
 }
 
-func cutRowsOn(t testing.TB, q api.QueryerForTest, statement, key string) [][]any {
+func cutRowsOn(t testing.TB, q core.QueryerForTest, statement, key string) [][]any {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement, key)
 	if err != nil {
@@ -130,7 +131,7 @@ func blockedKeys(t testing.TB, answer [][]any) []string {
 
 func cutIssueRow(t testing.TB, database *store.Store, statement, key string) (model.Issue, model.IssueProgress, bool) {
 	t.Helper()
-	issue, progress, err := api.ScanIssueRowForTest(database.Pool.QueryRow(context.Background(), statement, key))
+	issue, progress, err := core.ScanIssueRowForTest(database.Pool.QueryRow(context.Background(), statement, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Issue{}, model.IssueProgress{}, false
 	}
@@ -344,7 +345,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 				t.Errorf("the issues blocked by %s at %s are %v, want %v", target, name, got, blocked)
 			}
 		}
-		if got := firstColumn(cutRows(t, database, apitest.BoundAtCut(t, api.IssueExternalLinksStatementForTest, cut), w.subject)); !slices.Equal(got, want.links) {
+		if got := firstColumn(cutRows(t, database, apitest.BoundAtCut(t, core.IssueExternalLinksStatementForTest, cut), w.subject)); !slices.Equal(got, want.links) {
 			t.Errorf("the subject's external links at %s are %v, want %v", name, got, want.links)
 		}
 		rows := answered[cutChildrenRead][w.subject]

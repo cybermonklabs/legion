@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,7 +29,7 @@ import (
 type outsideRig struct {
 	handler   http.Handler
 	database  *store.Store
-	deps      api.Deps
+	deps      core.Deps
 	documents *docs.Service
 	settles   *clocktest.Fake
 }
@@ -44,7 +45,7 @@ func newOutsideRig(t *testing.T, adjust ...func(*testserver.TestServerOptions)) 
 	return outsideRig{handler: handler, database: database, deps: deps, documents: deps.Docs.(*docs.Service), settles: settles}
 }
 
-func serveOutside(t *testing.T, deps api.Deps) http.Handler {
+func serveOutside(t *testing.T, deps core.Deps) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
 	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)

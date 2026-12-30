@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -275,8 +276,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						target := "/api/v1/references?" + mode.query.Encode()
 						var answer struct {
 							Edges []struct {
-								Node    model.GraphNode              `json:"node"`
-								Excerpt *api.GraphExcerptReadForTest `json:"excerpt"`
+								Node    model.GraphNode               `json:"node"`
+								Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
 							} `json:"edges"`
 						}
 						response := apitest.TreesRequest(t, handler, target, true)

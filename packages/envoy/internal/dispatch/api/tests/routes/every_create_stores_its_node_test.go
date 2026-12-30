@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,7 +38,7 @@ import (
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
-func everyCreateStoresItsNode(t *testing.T, routes []api.ApiRouteForTest) {
+func everyCreateStoresItsNode(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)

@@ -13,7 +13,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -206,11 +207,11 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		if opened.Code != http.StatusOK {
 			t.Fatalf("open outage: %d %s", opened.Code, opened.Body.String())
 		}
-		parent := apitest.DecodeBody[api.LegionOutageRecordForTest](t, opened).Issue
+		parent := apitest.DecodeBody[core.LegionOutageRecordForTest](t, opened).Issue
 		child := seed(t, "Outage child", "backlog", parent)
 		ended := rig.Serve(agent.Presenting(t, http.MethodPost, path, "outage-daemon", map[string]any{"action": "end", "item": 1, "effect": 2}))
 		apitest.RequireParentStatusConflict(t, path, ended, child)
-		if _, ended, found, err := api.ReadOutageItemForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, 1); err != nil || !found || ended {
+		if _, ended, found, err := core.ReadOutageItemForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, 1); err != nil || !found || ended {
 			t.Fatalf("read refused outage end: ended=%t found=%t err=%v", ended, found, err)
 		}
 	})

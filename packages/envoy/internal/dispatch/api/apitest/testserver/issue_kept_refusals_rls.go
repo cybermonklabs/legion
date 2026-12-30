@@ -8,13 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func RequireWithheldRefusal(t *testing.T, name string, response *httptest.ResponseRecorder, status int, code, changed string) {
 	t.Helper()
-	want, err := json.Marshal(api.WithheldRefusalForTest{Code: code, Error: api.KeptRefusalWithheldForTest, Changed: json.RawMessage(changed)})
+	want, err := json.Marshal(core.WithheldRefusalForTest{Code: code, Error: core.KeptRefusalWithheldForTest, Changed: json.RawMessage(changed)})
 	if err != nil {
 		t.Fatal(err)
 	}

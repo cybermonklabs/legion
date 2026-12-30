@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -42,7 +43,7 @@ func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.C
 type searchAtCutWorld struct {
 	handler  http.Handler
 	database *store.Store
-	deps     api.Deps
+	deps     core.Deps
 	served   *api.ServerForTest
 	embedder *apitest.FakeEmbedder
 	issue    string
@@ -387,7 +388,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 				apitest.AngledVector(similarity, 1+20*index))
 		}
 		if items.filler != "" {
-			crowd(items.filler, api.SearchWindowCandidatesForTest-reservedNearest, 0.95)
+			crowd(items.filler, core.SearchWindowCandidatesForTest-reservedNearest, 0.95)
 			crowd(items.reserved, reservedNearest+reservedPast, 0.9)
 		}
 	}

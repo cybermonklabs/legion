@@ -5,17 +5,18 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePatchV1IssuesKey = declareRoute(routeDecl{
+var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsRankOrders, store.OwnerPlacesIssueRanks, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPatch,
 	Pattern:    "/api/v1/issues/{key}",
-	Caller:     callerRule{Kind: callerSignedIn},
-	Sight:      sightPath,
+	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:      core.SightPathForAPI,
 	Description: fmt.Sprintf("Update title (over %d characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, rank, assignee (the email of a person who has signed in, or null), repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue), advances, or components ({mode: inherit|explicit|none, ids, reason}; allowed on a closed issue). "+
-		limitedAssigneeDescription+
+		core.LimitedAssigneeDescription+
 		issueFoldDescription+
 		"needs_add and needs_remove are each a list of issue keys whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both is 400 BLOCKED_BY_INPUT. An added key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 DEPENDENCY_CYCLE. A removed key that is missing, hidden or not held changes nothing and does not free a place in the final link count. A closed issue refuses both (409 ISSUE_CLOSED). A write of either alone that changes no link leaves the sequence and timestamp unchanged and appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. "+
 		blockerListText+
@@ -70,19 +71,23 @@ var routePatchV1IssuesKey = declareRoute(routeDecl{
 		"whose blocks returned. It applies wording edits made while the issue was closed. If the latest "+
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
-		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+issueCloseChecksText,
+		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+core.IssueCloseChecksText,
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances,
 	),
-	Handler:    (*server).patchIssue,
-	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
-	WriteClass: scopeProject,
-	Replay:     issueAdmissionReplay,
-	Shape: routeShape{
-		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: writeAdvice{},
-		Refusals: []routeAnswer{
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).patchIssue(arg0, arg1)
+	},
+	Successor:  core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
+	WriteClass: core.ScopeProjectForAPI,
+	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
+		return issueAdmissionReplay(&server{Server: apiMoveServer})
+	},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: core.WriteAdvice{},
+		Refusals: []core.RouteAnswer{
 			// over an open child of another project (refuseOpenForeignChildren).
-			{Status: http.StatusConflict, Body: foreignChildOpenError{}},
-			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
+			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},
 	},
 })

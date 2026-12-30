@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -412,17 +412,17 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 		{"an agent address in a code span", "`dispatch://agent/s1` names nobody.", nil, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parties, err := api.CommentPartiesOfForTest(api.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
+			parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
 			if (err != nil) != tc.refused {
 				t.Fatalf("commentPartiesOf(%q) error = %v, want refusal: %v", tc.body, err, tc.refused)
 			}
 			if err != nil {
 				return
 			}
-			if !slices.Equal(api.CommentPartiesTargetsForTest(&parties), tc.targets) || !slices.Equal(api.CommentPartiesPeopleForTest(&parties), tc.people) ||
-				api.CommentPartiesNamedForTest(&parties) != tc.named {
+			if !slices.Equal(core.CommentPartiesTargetsForTest(&parties), tc.targets) || !slices.Equal(core.CommentPartiesPeopleForTest(&parties), tc.people) ||
+				core.CommentPartiesNamedForTest(&parties) != tc.named {
 				t.Errorf("commentPartiesOf(%q) = %#v / people %#v / named %v, want %#v / people %#v / named %v",
-					tc.body, api.CommentPartiesTargetsForTest(&parties), api.CommentPartiesPeopleForTest(&parties), api.CommentPartiesNamedForTest(&parties), tc.targets, tc.people, tc.named)
+					tc.body, core.CommentPartiesTargetsForTest(&parties), core.CommentPartiesPeopleForTest(&parties), core.CommentPartiesNamedForTest(&parties), tc.targets, tc.people, tc.named)
 			}
 		})
 	}
@@ -433,15 +433,15 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	t.Parallel()
 	body := "[Bob wrote this](dispatch://person/bob@example.com), [@Bob](dispatch://person/bob@example.com), " +
 		"[@Alice](dispatch://person/alice@example.com) and [@Bob again](dispatch://person/bob@example.com) should see this."
-	parties, err := api.CommentPartiesOfForTest(api.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
+	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
 	if err != nil {
 		t.Fatalf("commentPartiesOf(%q) = %v", body, err)
 	}
-	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(api.CommentPartiesPeopleForTest(&parties), want) {
-		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", api.CommentPartiesPeopleForTest(&parties), want)
+	if want := []string{"bob@example.com", "alice@example.com"}; !slices.Equal(core.CommentPartiesPeopleForTest(&parties), want) {
+		t.Fatalf("people = %#v, want %#v: each login once, in the order the body names them", core.CommentPartiesPeopleForTest(&parties), want)
 	}
-	if len(api.CommentPartiesTargetsForTest(&parties)) != 0 {
-		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", api.CommentPartiesTargetsForTest(&parties))
+	if len(core.CommentPartiesTargetsForTest(&parties)) != 0 {
+		t.Fatalf("targets = %#v, want none: nothing is delivered to a person", core.CommentPartiesTargetsForTest(&parties))
 	}
 }
 

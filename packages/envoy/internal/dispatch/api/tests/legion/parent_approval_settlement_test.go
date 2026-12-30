@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -32,7 +33,7 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	if err != nil {
 		t.Fatalf("reserve settlement lease: %v", err)
 	}
-	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	published := func(wantVersion int, wantState, wantReason string) {
 		t.Helper()

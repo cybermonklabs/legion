@@ -13,7 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -154,9 +155,9 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			testserver.SettledCommentDeliveries(t, database, reference.ID)
 			got, want := frameOf(t, answer, 2).Event, frameOf(t, reference.ID, 1).Event
 			if got.Type != "comment.created" || got.Actor.ID != "s2" || got.Project != project ||
-				api.DerefForTest(got.IssueKey) != api.DerefForTest(want.IssueKey) || api.DerefForTest(got.ArtifactID) != api.DerefForTest(want.ArtifactID) {
+				core.DerefForTest(got.IssueKey) != core.DerefForTest(want.IssueKey) || core.DerefForTest(got.ArtifactID) != core.DerefForTest(want.ArtifactID) {
 				t.Errorf("the frame carries a %s event by %+v of project %q, issue %q, document %q; want the comment.created by s2 of project %s, issue %q, document %q",
-					got.Type, got.Actor, got.Project, api.DerefForTest(got.IssueKey), api.DerefForTest(got.ArtifactID), project, api.DerefForTest(want.IssueKey), api.DerefForTest(want.ArtifactID))
+					got.Type, got.Actor, got.Project, core.DerefForTest(got.IssueKey), core.DerefForTest(got.ArtifactID), project, core.DerefForTest(want.IssueKey), core.DerefForTest(want.ArtifactID))
 			}
 			comment := got.Payload
 			if comment.ID != answer || comment.Body != body || len(comment.Mentions) != 1 || comment.Mentions[0].Target != "session:s1" {
@@ -171,9 +172,9 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			if askID != "" {
 				root = ""
 			}
-			if comment.ThreadRootID != root || api.DerefForTest(comment.ReplyTo) != root || api.DerefForTest(comment.AskID) != askID {
+			if comment.ThreadRootID != root || core.DerefForTest(comment.ReplyTo) != root || core.DerefForTest(comment.AskID) != askID {
 				t.Errorf("the frame puts the comment in the thread of comment %q (reply_to %q), ask %q; want comment %q, ask %q",
-					comment.ThreadRootID, api.DerefForTest(comment.ReplyTo), api.DerefForTest(comment.AskID), root, askID)
+					comment.ThreadRootID, core.DerefForTest(comment.ReplyTo), core.DerefForTest(comment.AskID), root, askID)
 			}
 			waitingOn := ""
 			if askID != "" && !row.reopened {

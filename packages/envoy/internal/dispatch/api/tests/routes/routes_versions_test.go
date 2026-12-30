@@ -10,18 +10,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	t.Parallel()
-	mounts := func(row api.RouteRowForTest) []string {
+	mounts := func(row core.RouteRowForTest) []string {
 		var got []string
 		for _, route := range api.MountRowForTest(row) {
-			if route.Resource != row.Resource || route.List != row.List || !api.ApiRouteColumnsForTest(&route) {
-				t.Errorf("%s %s carries %+v, not the row's columns", route.Method, route.Pattern, api.ApiRouteRouteRowForTest(&route))
+			if route.Resource != row.Resource || route.List != row.List || !core.ApiRouteColumnsForTest(&route) {
+				t.Errorf("%s %s carries %+v, not the row's columns", route.Method, route.Pattern, core.ApiRouteRouteRowForTest(&route))
 			}
-			got = append(got, fmt.Sprintf("%s %s %s", api.VersionPrefixForTest(route.Version), route.Method, route.Pattern))
+			got = append(got, fmt.Sprintf("%s %s %s", core.VersionPrefixForTest(route.Version), route.Method, route.Pattern))
 		}
 		return got
 	}
@@ -31,7 +32,7 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 		t.Errorf("a row with no Versions is mounted as %q, want %q", got, want)
 	}
 	v2 := testserver.MadeUpRow()
-	v2.Versions = api.OnlyV2ForTest
+	v2.Versions = core.OnlyV2ForTest
 	if got, want := mounts(v2), []string{"/api/v2 GET /api/v2/widgets"}; !slices.Equal(got, want) {
 		t.Errorf("a row that names onlyV2 is mounted as %q, want %q", got, want)
 	}
@@ -39,15 +40,15 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 
 func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 	t.Parallel()
-	served := &api.ServerForTest{}
+	served := &api.ServerForTest{Server: &core.Server{}}
 	write := testserver.MadeUpRow()
 	write.Method, write.Pattern = http.MethodPost, "/widgets/{id}/paints"
-	write.Body = api.RequestBodyForTest{Kind: api.BodyJSONForTest, Type: struct {
+	write.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
 		Colour string `json:"colour"`
 	}{}}
-	write.Shape = api.RouteShapeForTest{Status: http.StatusCreated, Response: struct{}{}}
-	write.Scope, write.ProjectOf = api.ScopeDeploymentForTest, api.ProjectPathNoneForTest
-	write.IDs = &api.IdRouteForTest{Reason: "a made-up widget's id"}
+	write.Shape = core.RouteShapeForTest{Status: http.StatusCreated, Response: struct{}{}}
+	write.Scope, write.ProjectOf = core.ScopeDeploymentForTest, core.ProjectPathNoneForTest
+	write.IDs = &core.IdRouteForTest{Reason: "a made-up widget's id"}
 	routes := api.MountRowForTest(write)
 	if faults := slices.Concat(api.ServerUndecidableWritesForTest(served, routes), api.ShapelessRoutesForTest(routes), api.UndecidedIDRoutesForTest(routes)); len(faults) > 0 {
 		t.Fatalf("a row whose columns say everything was refused: %q", faults)
@@ -55,14 +56,14 @@ func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 
 	for _, missing := range []struct {
 		column string
-		strip  func(*api.RouteRowForTest)
-		guard  func([]api.ApiRouteForTest) []string
+		strip  func(*core.RouteRowForTest)
+		guard  func([]core.ApiRouteForTest) []string
 	}{
-		{"Scope", func(row *api.RouteRowForTest) { row.Scope = "" }, api.ServerUndecidableWritesFuncForTest(served)},
-		{"ProjectOf", func(row *api.RouteRowForTest) { row.Scope = api.ScopeProjectForTest }, api.ServerUndecidableWritesFuncForTest(served)},
-		{"Shape", func(row *api.RouteRowForTest) { row.Shape = api.RouteShapeForTest{} }, api.ShapelessRoutesForTest},
-		{"Query", func(row *api.RouteRowForTest) { row.Shape.Params = struct{}{} }, api.ShapelessRoutesForTest},
-		{"IDs", func(row *api.RouteRowForTest) { row.IDs = nil }, api.UndecidedIDRoutesForTest},
+		{"Scope", func(row *core.RouteRowForTest) { row.Scope = "" }, api.ServerUndecidableWritesFuncForTest(served)},
+		{"ProjectOf", func(row *core.RouteRowForTest) { row.Scope = core.ScopeProjectForTest }, api.ServerUndecidableWritesFuncForTest(served)},
+		{"Shape", func(row *core.RouteRowForTest) { row.Shape = core.RouteShapeForTest{} }, api.ShapelessRoutesForTest},
+		{"Query", func(row *core.RouteRowForTest) { row.Shape.Params = struct{}{} }, api.ShapelessRoutesForTest},
+		{"IDs", func(row *core.RouteRowForTest) { row.IDs = nil }, api.UndecidedIDRoutesForTest},
 	} {
 		row := write
 		missing.strip(&row)

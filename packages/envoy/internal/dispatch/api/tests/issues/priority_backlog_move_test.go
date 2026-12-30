@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -80,7 +81,7 @@ func (h backlogMoveHistory) Write(t testing.TB, random *rand.Rand, key, status s
 	move := func(seq int, to string, mover bool, changed ...string) {
 		current = to
 		add(seq, "issue.updated", seededIssuePayload(t, to, changed...), mover)
-		if slices.Contains(api.PriorityBacklogStatusesForTest, to) {
+		if slices.Contains(core.PriorityBacklogStatusesForTest, to) {
 			login := backlogMoveOtherLogin
 			if mover {
 				login = backlogMoveMoverLogin
@@ -180,7 +181,7 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 		return key
 	}
 	backlogStatus := func(index int) string {
-		return api.PriorityBacklogStatusesForTest[index%len(api.PriorityBacklogStatusesForTest)]
+		return core.PriorityBacklogStatusesForTest[index%len(core.PriorityBacklogStatusesForTest)]
 	}
 
 	root := addIssue("todo", nil, backlogMoveHistory{events: 60, recorded: true}, backlogMoveFleetPriority)
@@ -234,7 +235,7 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 func (c backlogMoveCorpus) standingInBacklog() int {
 	listed := 0
 	for _, status := range c.statuses {
-		if slices.Contains(api.PriorityBacklogStatusesForTest, status) {
+		if slices.Contains(core.PriorityBacklogStatusesForTest, status) {
 			listed++
 		}
 	}
@@ -424,7 +425,7 @@ type backlogMoveAnswer struct {
 
 func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup []string) backlogMoveAnswer {
 	t.Helper()
-	ctx := api.AsServerForTest(context.Background())
+	ctx := core.AsServerForTest(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)
@@ -492,7 +493,7 @@ func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	movedListed := 0
 	for _, issue := range withIndex.Listing {
 		var want *backlogMove
-		if move, moved := corpus.moves[issue.Key]; moved && slices.Contains(api.PriorityBacklogStatusesForTest, issue.Status) {
+		if move, moved := corpus.moves[issue.Key]; moved && slices.Contains(core.PriorityBacklogStatusesForTest, issue.Status) {
 			want = &move
 		}
 		if requireBacklogMoveCells(t, "the listing with ?moved=true", issue.Key, want, issue.MovedAt, issue.MovedBy) {

@@ -6,15 +6,15 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func RunOutboxBeside(t *testing.T, deps api.Deps, publisher outbox.Publisher) {
+func RunOutboxBeside(t *testing.T, deps core.Deps, publisher outbox.Publisher) {
 	t.Helper()
-	deps = api.DepsSystemWorkForTest(deps)
+	deps = core.DepsSystemWorkForTest(deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

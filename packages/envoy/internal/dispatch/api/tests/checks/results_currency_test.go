@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,7 +29,7 @@ type rawCheckResults struct {
 func readRawResults(t *testing.T, handler http.Handler, issue, at string) rawCheckResults {
 	t.Helper()
 	target := "/api/v1/issues/" + issue + "/results"
-	if at != api.NoCommitNamedForTest {
+	if at != core.NoCommitNamedForTest {
 		target += "?at=" + at
 	}
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -92,14 +93,14 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 
 	first := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
-	currencyIs(t, readRawResults(t, handler, issue.Key, api.NoCommitNamedForTest), "k1", first.Result.ID,
+	currencyIs(t, readRawResults(t, handler, issue.Key, core.NoCommitNamedForTest), "k1", first.Result.ID,
 		"a result at the open head", model.CommitAtBasis, false, false, "current")
 
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.NewHeadCommit, "open", issue.Key)
 	moved := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil)))
 	failed := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key,
 		apitest.ResultBody("k3", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})))
-	read := readRawResults(t, handler, issue.Key, api.NoCommitNamedForTest)
+	read := readRawResults(t, handler, issue.Key, core.NoCommitNamedForTest)
 	currencyIs(t, read, "k1", first.Result.ID,
 		"a result at the head a push replaced", model.CommitOtherCommit, false, false, "older")
 	currencyIs(t, read, "k1", moved.Result.ID,
@@ -108,7 +109,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 		"a fail at the new head", model.CommitAtBasis, false, false, "current")
 
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecksReworded)
-	read = readRawResults(t, handler, issue.Key, api.NoCommitNamedForTest)
+	read = readRawResults(t, handler, issue.Key, core.NoCommitNamedForTest)
 	currencyIs(t, read, "k1", moved.Result.ID,
 		"a result at the head under words that moved", model.CommitAtBasis, true, false, "older")
 	currencyIs(t, read, "k1", first.Result.ID,
@@ -116,7 +117,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	if response := apitest.RetractAsPerson(t, handler, moved.Result.ID, "The run was against the wrong branch."); response.Code != http.StatusCreated {
 		t.Fatalf("retract %s: status=%d body=%s", moved.Result.ID, response.Code, response.Body.String())
 	}
-	currencyIs(t, readRawResults(t, handler, issue.Key, api.NoCommitNamedForTest), "k1", moved.Result.ID,
+	currencyIs(t, readRawResults(t, handler, issue.Key, core.NoCommitNamedForTest), "k1", moved.Result.ID,
 		"a retracted result at the head under words that moved", model.CommitAtBasis, true, true, "older")
 	currencyIs(t, read, "k3", failed.Result.ID,
 		"the sibling check's result", model.CommitAtBasis, false, false, "current")
@@ -129,7 +130,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 			t.Fatalf("retract %s: status=%d body=%s", id, response.Code, response.Body.String())
 		}
 	}
-	read = readRawResults(t, handler, issue.Key, api.NoCommitNamedForTest)
+	read = readRawResults(t, handler, issue.Key, core.NoCommitNamedForTest)
 	currencyIs(t, read, "k3", retractedAtHead.Result.ID,
 		"a retracted result at the head", model.CommitAtBasis, false, true, "")
 	currencyIs(t, read, "k1", first.Result.ID,
@@ -153,16 +154,16 @@ func TestAResultDispatchCannotPlaceAnswersNoCurrency(t *testing.T) {
 	owner := "/api/v1/issues/" + hidden.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
 	unplaced := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, hidden.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
-	currencyIs(t, readRawResults(t, handler, hidden.Key, api.NoCommitNamedForTest), "k1", unplaced.Result.ID,
+	currencyIs(t, readRawResults(t, handler, hidden.Key, core.NoCommitNamedForTest), "k1", unplaced.Result.ID,
 		"a result of a repository the App cannot read", model.CommitUnknown, false, false, "")
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecksReworded)
-	currencyIs(t, readRawResults(t, handler, hidden.Key, api.NoCommitNamedForTest), "k1", unplaced.Result.ID,
+	currencyIs(t, readRawResults(t, handler, hidden.Key, core.NoCommitNamedForTest), "k1", unplaced.Result.ID,
 		"a result of a repository the App cannot read, under words that moved", model.CommitUnknown, true, false, "")
 
 	loose := apitest.CreateInteractionIssue(t, handler, "RESCZ", "No repository", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+loose.Key, "verification.md", apitest.SiblingChecks)
 	nowhere := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, loose.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
-	currencyIs(t, readRawResults(t, handler, loose.Key, api.NoCommitNamedForTest), "k1", nowhere.Result.ID,
+	currencyIs(t, readRawResults(t, handler, loose.Key, core.NoCommitNamedForTest), "k1", nowhere.Result.ID,
 		"a result of an issue with no repository", model.CommitOtherCommit, false, false, "older")
 }
 
@@ -216,7 +217,7 @@ func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 					if currency != wantCurrency {
 						t.Errorf("currency=%q, want %q", currency, wantCurrency)
 					}
-					gate := api.PassStandsOfForTest(displaymodel.CheckBlock{Results: []displaymodel.CheckResult{result}}, api.ComparisonForTest{})
+					gate := core.PassStandsOfForTest(displaymodel.CheckBlock{Results: []displaymodel.CheckResult{result}}, core.ComparisonForTest{})
 					if gate.Answer != wantPass {
 						t.Errorf("pass_stands=%q, want %q", gate.Answer, wantPass)
 					}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -249,7 +250,7 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 			drawn.LastReply, ask.ID)
 	}
 
-	answeredAt := api.TimestampValueForTest(first.Answer.At)
+	answeredAt := core.TimestampValueForTest(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, ask.ID, "bob", "Hold", &answeredAt)
 	changed := apitest.ThreadRowWrites(t, database, "alice", ask.ID)
 	if changed.LastReply != drawn.LastReply {

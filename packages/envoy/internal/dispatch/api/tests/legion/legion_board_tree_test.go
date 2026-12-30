@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -153,7 +154,7 @@ func TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the metrics population: %v", err)
 	}
-	cards := map[string]api.LegionBoardCardForTest{}
+	cards := map[string]core.LegionBoardCardForTest{}
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
 			cards[card.Key] = card
@@ -231,7 +232,7 @@ func TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue(t *testing.T) 
 	if root := population.TreeRoot("INFRA-840"); root != "INFRA-840" {
 		t.Errorf("the metrics put INFRA-840 in tree %q, want itself", root)
 	}
-	cards := map[string]api.LegionBoardCardForTest{}
+	cards := map[string]core.LegionBoardCardForTest{}
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
 			cards[card.Key] = card
@@ -280,7 +281,7 @@ func TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn(t *testing
 	apitest.SeedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
 
 	board := testserver.LegionBoardOf(t, handler, "INFRA")
-	cards := map[string]api.LegionBoardCardForTest{}
+	cards := map[string]core.LegionBoardCardForTest{}
 	columns := map[string]string{}
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
@@ -463,14 +464,14 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	apitest.SeedLegionRead(t, rig.Database, "INFRA", now.Add(-time.Minute), "")
 	apitest.LegionExec(t, rig.Database, `alter table handoffs rename to handoffs_unreadable`)
-	reader := api.WithRequestViewerForTest(api.ServerRequestContextForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context()), model.BrowserActor("alice"))
+	reader := core.WithRequestViewerForTest(api.ServerRequestContextForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context()), model.BrowserActor("alice"))
 	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), reader, "INFRA", []string{"INFRA"}, now); !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Fatalf("the board's read with no handoffs table: %v, want the missing table, or nothing here fails a Legion read", err)
 	}
 
 	board, timeline := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(board, testserver.SubscribeFrame("board", testserver.LegionView("INFRA")))
-	rig.Hub.Subscribe(timeline, testserver.SubscribeFrame("timeline", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
+	rig.Hub.Subscribe(timeline, testserver.SubscribeFrame("timeline", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	testcleanup.Add(t, func() {
 		rig.Hub.Close(board)
 		rig.Hub.Close(timeline)
@@ -478,6 +479,6 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 
 	seedSessionEvent(t, rig.Database, bottom, "s-870", "A person's own session", now)
 	head := apitest.EventHead(t, rig.Database)
-	apitest.NotifyChannel(t, rig.Database, api.EventsChannel, "")
+	apitest.NotifyChannel(t, rig.Database, core.EventsChannel, "")
 	rig.WaitForEventCursor(t, head, "an event written while every Legion read fails")
 }

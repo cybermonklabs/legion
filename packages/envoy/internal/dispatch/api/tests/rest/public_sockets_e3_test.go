@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,11 +44,11 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	held.Hold(t)
 	last := apitest.SeedEvents(t, database, issue, 4, 0)
 	apitest.WaitUntil(t, "three event frames queued behind one write", func() bool {
-		return held.Waiting.Load() > 0 && len((*api.LiveSocketStreamForTest(socket))) == 3
+		return held.Waiting.Load() > 0 && len((*core.LiveSocketStreamForTest(socket))) == 3
 	})
 	reread := make(chan model.Actor, 1)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		if !strings.HasPrefix(query.SQL, api.EventSelectForTest) || len(query.Args) != 4 || !strings.Contains(query.SQL, "c.id = $2") {
+		if !strings.HasPrefix(query.SQL, core.EventSelectForTest) || len(query.Args) != 4 || !strings.Contains(query.SQL, "c.id = $2") {
 			return false
 		}
 		after, afterOK := query.Args[0].(int64)
@@ -105,9 +106,9 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	tail := apitest.SeedEvents(t, database, issue, 2, 0)
 	relay := (*api.ServerEventRelayForTest(rig.Served))
 	apitest.WaitUntil(t, "the two live events after the full replay to reach the relay", func() bool {
-		api.EventStreamRelayMuForTest(relay).Lock()
-		defer api.EventStreamRelayMuForTest(relay).Unlock()
-		return api.EventStreamRelayGenerationForTest(relay) != nil && api.RelayGenerationCursorForTest(api.EventStreamRelayGenerationForTest(relay)) >= tail
+		core.EventStreamRelayMuForTest(relay).Lock()
+		defer core.EventStreamRelayMuForTest(relay).Unlock()
+		return core.EventStreamRelayGenerationForTest(relay) != nil && core.RelayGenerationCursorForTest(core.EventStreamRelayGenerationForTest(relay)) >= tail
 	})
 	apitest.NotifyChannel(t, database, store.AccessChangedChannel, "")
 	testwait.Receive(t, "the access notice while the full replay is held", delivered)
@@ -140,7 +141,7 @@ func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
 		t.Fatalf("initial event log head = %d, want %d", got, head)
 	}
 	relay := (*api.ServerEventRelayForTest(rig.Served))
-	(*api.EventStreamRelayAroundReadForTest(relay)) = func() func() {
+	(*core.EventStreamRelayAroundReadForTest(relay)) = func() func() {
 		<-t.Context().Done()
 		return nil
 	}
@@ -211,7 +212,7 @@ func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.C
 	switch {
 	case data.SQL == access.VisibleProjectsSQL:
 		point = "viewer resolution"
-	case strings.HasPrefix(data.SQL, api.EventSelectForTest):
+	case strings.HasPrefix(data.SQL, core.EventSelectForTest):
 		point = "replay query"
 	}
 	if point != "" && gate.used.CompareAndSwap(false, true) {

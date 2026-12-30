@@ -15,7 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -245,7 +246,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	shared := apitest.AgentRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]any{
 		"branch": "main", "actor": session("agent-architecture-put"),
 	}, "agent-token")
-	if shared.Code != http.StatusForbidden || shared.Header().Get("WWW-Authenticate") != api.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+	if shared.Code != http.StatusForbidden || shared.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 		t.Fatalf("the shared token's put: status=%d body=%s, want 403 naming settings", shared.Code, shared.Body.String())
 	}
 	unnamed := apitest.AgentRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]any{"branch": "main"}, writer)
@@ -389,10 +390,10 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	if fake.TokenMints != 0 {
 		t.Fatalf("invalid input reached GitHub: %d mints", fake.TokenMints)
 	}
-	if owner, name, err := api.ParseSourceRepoForTest("/arch"); err == nil {
+	if owner, name, err := core.ParseSourceRepoForTest("/arch"); err == nil {
 		t.Fatalf("parseSourceRepo(/arch) = %q, %q; want an empty owner refused", owner, name)
 	}
-	if owner, name, err := api.ParseSourceRepoForTest(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
+	if owner, name, err := core.ParseSourceRepoForTest(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
 		t.Fatalf("parseSourceRepo(%q) = %q, %q, %v; want legion and arch", " Legion/Arch.git\n", owner, name, err)
 	}
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,7 +41,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		}
 		for _, row := range []string{"GET /api/v1/issues/{key}", "GET /api/v1/limits"} {
 			t.Run(row, func(t *testing.T) {
-				refusal := plantedRefusal(t, routeChange{row, func(route *api.RouteDeclForTest) {
+				refusal := plantedRefusal(t, routeChange{row, func(route *core.RouteDeclForTest) {
 					route.Read.AsOf = api.AsOfUnsetForTest
 					route.Read.AtACut = ""
 				}})
@@ -55,17 +56,17 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		for _, row := range []struct {
 			name   string
 			row    string
-			change func(*api.ReadEntryForTest)
+			change func(*core.ReadEntryForTest)
 			want   string
 		}{
-			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(entry *api.ReadEntryForTest) { entry.AsOf = api.AsOfCallerForTest }, want: "asOfCaller"},
-			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(entry *api.ReadEntryForTest) { entry.AsOf = api.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
-			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(entry *api.ReadEntryForTest) { entry.AtACut = "" }, want: "AtACut"},
-			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(entry *api.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
-			{name: "the caller row with an AtACut", row: api.AsOfCallerRowForTest, change: func(entry *api.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
+			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
+			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "" }, want: "AtACut"},
+			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "the caller row with an AtACut", row: api.AsOfCallerRowForTest, change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				refusal := plantedRefusal(t, routeChange{row.row, func(route *api.RouteDeclForTest) { row.change(&route.Read) }})
+				refusal := plantedRefusal(t, routeChange{row.row, func(route *core.RouteDeclForTest) { row.change(&route.Read) }})
 				if !strings.Contains(refusal, "read class") || !strings.Contains(refusal, row.row+": ") || !strings.Contains(refusal, row.want) {
 					t.Errorf("with %s (%s), api.Register refused %q, want a refusal of the read class naming the row and %s", row.name, row.row, refusal, row.want)
 				}
@@ -79,17 +80,17 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	t.Parallel()
-	entry := api.ReadEntryForTest{Writes: api.ReadWritesNothingForTest, AsOf: api.AsOfMemberReadsForTest, WriteNote: "Each member runs its own route."}
-	if got := api.V2AsOfForTest(entry); got != entry {
+	entry := core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfMemberReadsForTest, WriteNote: "Each member runs its own route."}
+	if got := core.V2AsOfForTest(entry); got != entry {
 		t.Errorf("v2AsOf(%+v) = %+v, want the member-reads class unchanged", entry, got)
 	}
 	for _, name := range []string{api.AsOfMemberReadsRowForTest, api.AsOfMemberReadsV2RowForTest} {
-		route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: strings.TrimPrefix(name, "GET "), Read: entry}})
-		if refusals := api.ReadClassRefusalsForTest([]api.ApiRouteForTest{route}); len(refusals) != 0 {
+		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: strings.TrimPrefix(name, "GET "), Read: entry}})
+		if refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route}); len(refusals) != 0 {
 			t.Fatalf("%s without an AtACut was refused: %v", name, refusals)
 		}
 		route.Read.AtACut = "At a cut the route answers the present."
-		refusals := api.ReadClassRefusalsForTest([]api.ApiRouteForTest{route})
+		refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route})
 		if len(refusals) != 1 || !strings.Contains(refusals[0], name+": ") || !strings.Contains(refusals[0], "AtACut") {
 			t.Errorf("%s with an AtACut was refused %v, want one refusal naming the row and AtACut", name, refusals)
 		}
@@ -122,13 +123,13 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []api.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
-	probeOf := func(route api.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != api.CallerNoticeDaemonForTest {
+	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
+		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
 			return testserver.AsOfProbe(route, query, reader)
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, routeProbeBodyValue(route))
@@ -141,8 +142,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		asOf    = "2026-01-02T03:04:05.123456789Z"
 		wantCut = "2026-01-02T03:04:05.123456Z"
 	)
-	query := url.Values{api.AsOfParameterForTest: {asOf}}.Encode()
-	malformed := []string{api.AsOfParameterForTest + "=" + asOf + "%", api.AsOfParameterForTest + "=%zz", api.AsOfParameterForTest + "=" + asOf + ";x"}
+	query := url.Values{core.AsOfParameterForTest: {asOf}}.Encode()
+	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
 	for _, route := range testserver.ReadOnlyTable() {
@@ -153,9 +154,9 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
-		if api.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
-			unknownKey, _ := api.RenderCodeForTest(route.Version, apicode.QueryKeyUnknown, 0)
-			invalidQuery, _ := api.RenderCodeForTest(route.Version, apicode.InvalidQuery, 0)
+		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
+			unknownKey, _ := core.RenderCodeForTest(route.Version, apicode.QueryKeyUnknown, 0)
+			invalidQuery, _ := core.RenderCodeForTest(route.Version, apicode.InvalidQuery, 0)
 			if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), unknownKey)
@@ -227,7 +228,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const name = "GET /api/v1/issues/{key}"
-	var route api.ApiRouteForTest
+	var route core.ApiRouteForTest
 	for _, row := range testserver.ReadOnlyTable() {
 		if row.Method+" "+row.Pattern == name {
 			route = row
@@ -251,7 +252,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		if len(recorder.Runs) != 0 {
 			t.Errorf("the query %q ran the handler %d times, want none", query, len(recorder.Runs))
 		}
-		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchInvalidAsOf || !strings.Contains(refusal.Error, api.AsOfParameterForTest) {
+		if response.Code != http.StatusBadRequest || refusal.Code != contracts.DispatchInvalidAsOf || !strings.Contains(refusal.Error, core.AsOfParameterForTest) {
 			t.Errorf("the query %q answered %d %s, want 400 %s naming as_of",
 				query, response.Code, strings.TrimSpace(response.Body.String()), contracts.DispatchInvalidAsOf)
 		}
@@ -268,9 +269,9 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		{name: "a comma before the fraction of a second", values: []string{past.Format("2006-01-02T15:04:05") + ",5Z"}},
 		{name: "the year 0", values: []string{"0000-06-01T00:00:00Z"}},
 		{name: "an offset that puts the time in the year 0 in UTC", values: []string{"0001-01-01T00:00:00+01:00"}},
-		{name: "a percent sign that escapes nothing", query: api.AsOfParameterForTest + "=" + pastText + "%"},
-		{name: "an escape that is no hex", query: api.AsOfParameterForTest + "=%zz"},
-		{name: "a semicolon", query: api.AsOfParameterForTest + "=" + pastText + ";x"},
+		{name: "a percent sign that escapes nothing", query: core.AsOfParameterForTest + "=" + pastText + "%"},
+		{name: "an escape that is no hex", query: core.AsOfParameterForTest + "=%zz"},
+		{name: "a semicolon", query: core.AsOfParameterForTest + "=" + pastText + ";x"},
 		{
 			name:    "nine fractional digits, taken rounded down",
 			values:  []string{past.Format("2006-01-02T15:04:05") + ".999999999Z"},
@@ -280,7 +281,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			query := row.query
 			if query == "" {
-				query = url.Values{api.AsOfParameterForTest: row.values}.Encode()
+				query = url.Values{core.AsOfParameterForTest: row.values}.Encode()
 			}
 			response, recorder := send(query)
 			if row.wantCut != "" {
@@ -297,7 +298,7 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		testwait.Until(t, "the gate to read an as_of one second after the database's now() while it is still later "+
 			"than its own now() (the last attempt)", func() (string, bool) {
 			sent := testserver.DatabaseNow(t, database.Pool).Add(time.Second)
-			query := url.Values{api.AsOfParameterForTest: {sent.UTC().Format(time.RFC3339Nano)}}.Encode()
+			query := url.Values{core.AsOfParameterForTest: {sent.UTC().Format(time.RFC3339Nano)}}.Encode()
 			response, recorder := send(query)
 			if len(recorder.Runs) != 0 {
 				if now := testserver.DatabaseNow(t, database.Pool); !now.Before(sent) {

@@ -9,13 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func SeedMember(t testing.TB, database *store.Store, deps api.Deps, email, kind, project string) {
+func SeedMember(t testing.TB, database *store.Store, deps core.Deps, email, kind, project string) {
 	t.Helper()
 	apitest.SeedExec(t, database, "member "+email, `insert into people (email, member_kind) values ($1, $2)
 		on conflict (email) do update set member_kind = excluded.member_kind`, email, kind)

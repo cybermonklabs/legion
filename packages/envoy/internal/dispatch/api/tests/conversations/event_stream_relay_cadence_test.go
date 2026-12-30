@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -30,8 +31,8 @@ import (
 // without the horizon moving between; and no gap schedules nothing.
 func TestEventGapRereadCadence(t *testing.T) {
 	t.Parallel()
-	var gaps api.EventGapRereadForTest
-	defer api.EventGapRereadStopForTest(&gaps)
+	var gaps core.EventGapRereadForTest
+	defer core.EventGapRereadStopForTest(&gaps)
 	for step, want := range []struct {
 		safe     int64
 		gap      events.Gap
@@ -39,20 +40,20 @@ func TestEventGapRereadCadence(t *testing.T) {
 		fallback time.Duration
 	}{
 		{safe: 5, gap: events.GapUnproven, now: true},
-		{safe: 5, gap: events.GapHeld, fallback: api.EventRelayGapMinForTest},
-		{safe: 5, gap: events.GapHeld, fallback: 2 * api.EventRelayGapMinForTest},
-		{safe: 5, gap: events.GapUnproven, fallback: 4 * api.EventRelayGapMinForTest},
-		{safe: 8, gap: events.GapHeld, fallback: api.EventRelayGapMinForTest},
+		{safe: 5, gap: events.GapHeld, fallback: core.EventRelayGapMinForTest},
+		{safe: 5, gap: events.GapHeld, fallback: 2 * core.EventRelayGapMinForTest},
+		{safe: 5, gap: events.GapUnproven, fallback: 4 * core.EventRelayGapMinForTest},
+		{safe: 8, gap: events.GapHeld, fallback: core.EventRelayGapMinForTest},
 		{safe: 9, gap: events.GapUnproven, now: true},
 		{safe: 9, gap: events.GapNone},
 	} {
-		api.EventGapRereadScheduleForTest(&gaps, want.safe, want.gap)
-		due := api.EventGapRereadDueForTest(&gaps)
+		core.EventGapRereadScheduleForTest(&gaps, want.safe, want.gap)
+		due := core.EventGapRereadDueForTest(&gaps)
 		var fallback time.Duration
-		if api.EventGapRereadTimerForTest(&gaps) != nil {
-			fallback = api.EventGapRereadWaitForTest(&gaps)
+		if core.EventGapRereadTimerForTest(&gaps) != nil {
+			fallback = core.EventGapRereadWaitForTest(&gaps)
 		}
-		now := due != nil && due == api.GapRereadNowForTest
+		now := due != nil && due == core.GapRereadNowForTest
 		if now != want.now || fallback != want.fallback || (want.gap == events.GapNone && due != nil) {
 			t.Fatalf("step %d (safe %d, gap %d): now %v, fallback %s; want %v, %s",
 				step+1, want.safe, want.gap, now, fallback, want.now, want.fallback)
@@ -152,7 +153,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	}
 
 	commitLow()
-	window := fake.Now().Add(api.EventStreamRelayWindowForTest(relay))
+	window := fake.Now().Add(core.EventStreamRelayWindowForTest(relay))
 	if testwait.Until(t, "the relay to publish both events, or to arm its coalescing window", func() (string, bool) {
 		switch {
 		case len(subscription) >= 2:
@@ -163,7 +164,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 		return fmt.Sprintf("%d published, timers armed for %v", len(subscription), fake.Armed()), false
 	}) != "published" {
 		t.Fatalf("the read the write's commit notification woke waits the %s coalescing window (armed on the relay's clock for %s); want it read at once (eventGapReread.eager)",
-			api.EventStreamRelayWindowForTest(relay), window.Format(time.RFC3339Nano))
+			core.EventStreamRelayWindowForTest(relay), window.Format(time.RFC3339Nano))
 	}
 	requireRelayPublishes(t, subscription, lowID, high)
 	if left := horizon.left(); left != 0 {
@@ -171,7 +172,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	}
 }
 
-func newCadenceRelay(t *testing.T, deps api.Deps, database *store.Store) (*api.EventStreamRelayForTest, *relayClock, *cadenceHorizonDB, <-chan relayRead) {
+func newCadenceRelay(t *testing.T, deps core.Deps, database *store.Store) (*core.EventStreamRelayForTest, *relayClock, *cadenceHorizonDB, <-chan relayRead) {
 	t.Helper()
 	horizon := &cadenceHorizonDB{Pool: database.Pool}
 	served := testserver.DirectServer(deps)
@@ -179,9 +180,9 @@ func newCadenceRelay(t *testing.T, deps api.Deps, database *store.Store) (*api.E
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := api.NewEventStreamRelayForTest(served, lifetime)
 	fake := newRelayClock(t, relay)
-	(*api.EventStreamRelayGapFallbackForTest(relay)) = time.Hour
+	(*core.EventStreamRelayGapFallbackForTest(relay)) = time.Hour
 	reads := make(chan relayRead, 64)
-	(*api.EventStreamRelayAfterReadForTest(relay)) = func(safe int64, gap events.Gap) {
+	(*core.EventStreamRelayAfterReadForTest(relay)) = func(safe int64, gap events.Gap) {
 		select {
 		case reads <- relayRead{safe: safe, gap: gap}:
 		case <-lifetime.Done():
@@ -189,15 +190,15 @@ func newCadenceRelay(t *testing.T, deps api.Deps, database *store.Store) (*api.E
 	}
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", api.EventStreamRelayWaitFuncForTest(relay))
+		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", core.EventStreamRelayWaitFuncForTest(relay))
 	})
 	return relay, fake, horizon, reads
 }
 
-func wakePending(relay *api.EventStreamRelayForTest) bool {
-	api.EventStreamRelayMuForTest(relay).Lock()
-	defer api.EventStreamRelayMuForTest(relay).Unlock()
-	return api.EventStreamRelayGenerationForTest(relay) != nil && len(api.RelayGenerationWakeForTest(api.EventStreamRelayGenerationForTest(relay))) > 0
+func wakePending(relay *core.EventStreamRelayForTest) bool {
+	core.EventStreamRelayMuForTest(relay).Lock()
+	defer core.EventStreamRelayMuForTest(relay).Unlock()
+	return core.EventStreamRelayGenerationForTest(relay) != nil && len(core.RelayGenerationWakeForTest(core.EventStreamRelayGenerationForTest(relay))) > 0
 }
 
 func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time, bool) {
@@ -210,7 +211,7 @@ func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time, 
 	})
 }
 
-func nextCadenceRead(t *testing.T, relay *api.EventStreamRelayForTest, fake *relayClock, reads <-chan relayRead, what string) relayRead {
+func nextCadenceRead(t *testing.T, relay *core.EventStreamRelayForTest, fake *relayClock, reads <-chan relayRead, what string) relayRead {
 	t.Helper()
 	var taken relayRead
 	testwait.Until(t, what, func() (string, bool) {
@@ -219,7 +220,7 @@ func nextCadenceRead(t *testing.T, relay *api.EventStreamRelayForTest, fake *rel
 			return fmt.Sprintf("%+v", taken), true
 		default:
 		}
-		if armed, moved := passCoalescingWindow(fake, api.EventStreamRelayWindowForTest(relay)); !moved {
+		if armed, moved := passCoalescingWindow(fake, core.EventStreamRelayWindowForTest(relay)); !moved {
 			return fmt.Sprintf("no read; the fake at %s holds %v armed", fake.Now().Format(time.RFC3339Nano), armed), false
 		}
 		return "no read; moved the fake past the coalescing window", false
@@ -227,7 +228,7 @@ func nextCadenceRead(t *testing.T, relay *api.EventStreamRelayForTest, fake *rel
 	return taken
 }
 
-func settleCadenceRelay(t *testing.T, relay *api.EventStreamRelayForTest, fake *relayClock, reads <-chan relayRead) relayRead {
+func settleCadenceRelay(t *testing.T, relay *core.EventStreamRelayForTest, fake *relayClock, reads <-chan relayRead) relayRead {
 	t.Helper()
 	var last relayRead
 	taken := 0
@@ -239,13 +240,13 @@ func settleCadenceRelay(t *testing.T, relay *api.EventStreamRelayForTest, fake *
 			return fmt.Sprintf("%d reads, the last leaving gap %d", taken, last.gap), rest
 		default:
 		}
-		passCoalescingWindow(fake, api.EventStreamRelayWindowForTest(relay))
+		passCoalescingWindow(fake, core.EventStreamRelayWindowForTest(relay))
 		return fmt.Sprintf("%d reads, waiting for the next", taken), false
 	})
 	return last
 }
 
-func requireCadenceRelayAtRest(t *testing.T, relay *api.EventStreamRelayForTest, fake *relayClock, reads <-chan relayRead, last relayRead, what string) {
+func requireCadenceRelayAtRest(t *testing.T, relay *core.EventStreamRelayForTest, fake *relayClock, reads <-chan relayRead, last relayRead, what string) {
 	t.Helper()
 	if last.gap == events.GapUnproven {
 		t.Fatalf("%s re-reads at once: its last read left gap %d", what, last.gap)
@@ -254,8 +255,8 @@ func requireCadenceRelayAtRest(t *testing.T, relay *api.EventStreamRelayForTest,
 		t.Fatalf("%s has a notification pending", what)
 	}
 	for _, at := range relayOwnArmed(t, fake, what) {
-		if at.Sub(fake.Now()) < (*api.EventStreamRelayGapFallbackForTest(relay)) {
-			t.Fatalf("%s has a timer armed for %s, %s from now, want none before its %s fallback", what, at.Format(time.RFC3339Nano), at.Sub(fake.Now()), (*api.EventStreamRelayGapFallbackForTest(relay)))
+		if at.Sub(fake.Now()) < (*core.EventStreamRelayGapFallbackForTest(relay)) {
+			t.Fatalf("%s has a timer armed for %s, %s from now, want none before its %s fallback", what, at.Format(time.RFC3339Nano), at.Sub(fake.Now()), (*core.EventStreamRelayGapFallbackForTest(relay)))
 		}
 	}
 	if untaken := len(reads); untaken != 0 {
@@ -409,7 +410,7 @@ func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-func requireRelayPublishes(t *testing.T, subscription <-chan api.RelayedEventForTest, ids ...int64) {
+func requireRelayPublishes(t *testing.T, subscription <-chan core.RelayedEventForTest, ids ...int64) {
 	t.Helper()
 	for _, id := range ids {
 		if event := testwait.Receive(t, fmt.Sprintf("the relay to publish event %d (of %v)", id, ids), subscription); event.Event.ID != id {

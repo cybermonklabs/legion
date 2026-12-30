@@ -12,22 +12,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func asTheRuleAdmits(route api.ApiRouteForTest) (header, value string) {
+func asTheRuleAdmits(route core.ApiRouteForTest) (header, value string) {
 	switch route.Caller.Kind {
-	case api.CallerBearerForTest, api.CallerLegionDaemonForTest, api.CallerRoleHolderDaemonForTest, api.CallerIssuePlanForTest:
+	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerIssuePlanForTest:
 		return "Authorization", "Bearer agent-token"
 	}
 	return "X-Dispatch-User", "alice"
 }
 
-func RouteProbeBody(route api.ApiRouteForTest) string {
+func RouteProbeBody(route core.ApiRouteForTest) string {
 	return RouteProbeBodyAs(route, "s1")
 }
 
-func RouteProbeBodyAs(route api.ApiRouteForTest, session string) string {
+func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 	id, _ := json.Marshal(session)
 	actor := `{"kind":"session","id":` + string(id) + `}`
 	switch route.Method + " " + route.Pattern {
@@ -48,14 +49,14 @@ func RouteProbeBodyAs(route api.ApiRouteForTest, session string) string {
 	return `{"actor":` + actor + `}`
 }
 
-func RouteProbePayload(route api.ApiRouteForTest) any {
+func RouteProbePayload(route core.ApiRouteForTest) any {
 	if body := RouteProbeBody(route); body != "" {
 		return json.RawMessage(body)
 	}
 	return nil
 }
 
-func AuthRefusal(response *httptest.ResponseRecorder, rule api.CallerRuleForTest) (bool, string) {
+func AuthRefusal(response *httptest.ResponseRecorder, rule core.CallerRuleForTest) (bool, string) {
 	switch response.Code {
 	case http.StatusUnauthorized:
 		return true, "401"
@@ -64,9 +65,9 @@ func AuthRefusal(response *httptest.ResponseRecorder, rule api.CallerRuleForTest
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		if code := api.CallerRuleRefusalCodeForTest(rule); apitest.AnswersCode(body.Code, apicode.OAuthScopeRequired) ||
+		if code := core.CallerRuleRefusalCodeForTest(rule); apitest.AnswersCode(body.Code, apicode.OAuthScopeRequired) ||
 			!code.IsZero() && apitest.AnswersCode(body.Code, code) ||
-			rule.Kind == api.CallerOwnSessionForTest && apitest.AnswersCode(body.Code, apicode.SessionScope) {
+			rule.Kind == core.CallerOwnSessionForTest && apitest.AnswersCode(body.Code, apicode.SessionScope) {
 			return true, "403 " + body.Code
 		}
 	}

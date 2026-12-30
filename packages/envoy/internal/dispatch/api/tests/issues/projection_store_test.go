@@ -21,7 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
@@ -737,13 +738,13 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		name:  "the comment write",
 		table: "comments",
 		write: func(ctx context.Context, tx pgx.Tx) error {
-			stored, err := api.CommentStoredForTest(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(),
+			stored, err := core.CommentStoredForTest(ctx, tx, commentID, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(),
 				graphstore.VisibilityProject, nil, &run.projectID, run.project, nil)
 			if err != nil {
 				return err
 			}
 			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueNodes(b, api.CommentStoreWriteWrittenForTest(&stored))
+				graphstore.QueueNodes(b, core.CommentStoreWriteWrittenForTest(&stored))
 				return nil
 			}); err != nil {
 				return err
@@ -754,7 +755,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 			`, commentID, run.issue, graphstore.KindComment); err != nil {
 				return err
 			}
-			return graphstore.Caused(ctx, tx, api.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent)
+			return graphstore.Caused(ctx, tx, core.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent)
 		},
 		left: func(ctx context.Context) ([]string, error) {
 			return apitest.ReadStrings(ctx, run.database.Pool, `

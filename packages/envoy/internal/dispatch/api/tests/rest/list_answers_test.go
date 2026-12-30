@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -271,15 +272,15 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 		basis        func(ctx context.Context) error
 	}{
 		{"the comment list", comments, func(ctx context.Context) error {
-			_, err := api.ServerReadCommentListBasisForTest(served, ctx, api.IssueOwnerForTest(key))
+			_, err := api.ServerReadCommentListBasisForTest(served, ctx, core.IssueOwnerForTest(key))
 			return err
 		}},
 		{"the activity feed", feed, func(ctx context.Context) error {
-			options, err := api.ParseEventListOptionsForTest(httptest.NewRequest(http.MethodGet, feed, nil))
+			options, err := core.ParseEventListOptionsForTest(httptest.NewRequest(http.MethodGet, feed, nil))
 			if err != nil {
 				return err
 			}
-			page, arguments, err := api.EventPageForTest(ctx, api.IssueOwnerForTest(key), options)
+			page, arguments, err := core.EventPageForTest(ctx, core.IssueOwnerForTest(key), options)
 			if err != nil {
 				return err
 			}
@@ -300,7 +301,7 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 				t.Fatalf("the basis of %s ran %d statements, want one:\n%s", list.target, len(basis), strings.Join(apitest.RoundTripLines(basis), "\n"))
 			}
 
-			answered := api.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
+			answered := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served)))
 			second := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: true, Counted: true})
 			counted := apitest.WithoutViewerResolve(t, apitest.CallersStatements(counter.TakeBatched()))
 
@@ -311,7 +312,7 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 				t.Errorf("the second read of %s answers %d bytes, want the %d the first answered",
 					list.target, second.Body.Len(), first.Body.Len())
 			}
-			if written := api.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
+			if written := core.ListAnswerCacheAnsweredForTest((*api.ServerListAnswersForTest(served))) - answered; written != 1 {
 				t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept:\n%s",
 					written, list.target, strings.Join(apitest.RoundTripLines(counted), "\n"))
 			}
@@ -338,23 +339,23 @@ func TestAWarmGzipReadOfAListIsCompressedOnce(t *testing.T) {
 		t.Run(list.name, func(t *testing.T) {
 			plain := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: true})
 			apitest.ListETagOf(t, plain, "GET "+list.target+" taking no encoding")
-			if plain.Body.Len() <= api.CompressibleMinimumForTest {
+			if plain.Body.Len() <= core.CompressibleMinimumForTest {
 				t.Fatalf("%s answers %d bytes, which is under the %d this case has to be above",
-					list.name, plain.Body.Len(), api.CompressibleMinimumForTest)
+					list.name, plain.Body.Len(), core.CompressibleMinimumForTest)
 			}
 
 			first := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: true, Gzip: true})
 			etag := apitest.ListETagOf(t, first, "GET "+list.target+" taking gzip")
-			if got := first.Header().Get("Content-Encoding"); got != api.CompressedEncodingForTest {
-				t.Fatalf("GET %s taking gzip: Content-Encoding = %q, want %q", list.target, got, api.CompressedEncodingForTest)
+			if got := first.Header().Get("Content-Encoding"); got != core.CompressedEncodingForTest {
+				t.Fatalf("GET %s taking gzip: Content-Encoding = %q, want %q", list.target, got, core.CompressedEncodingForTest)
 			}
 
 			second := testserver.ListRead(t, handler, list.target, apitest.ListReadOptions{Trees: true, Gzip: true, Etag: `"a validator of another answer"`})
 			if got := apitest.ListETagOf(t, second, "the second gzip read of "+list.target); got != etag {
 				t.Fatalf("the second gzip read of %s answers %s, want the %s the first gave", list.target, got, etag)
 			}
-			if got := second.Header().Get("Content-Encoding"); got != api.CompressedEncodingForTest {
-				t.Errorf("the second gzip read of %s: Content-Encoding = %q, want %q", list.target, got, api.CompressedEncodingForTest)
+			if got := second.Header().Get("Content-Encoding"); got != core.CompressedEncodingForTest {
+				t.Errorf("the second gzip read of %s: Content-Encoding = %q, want %q", list.target, got, core.CompressedEncodingForTest)
 			}
 			if !bytes.Equal(second.Body.Bytes(), first.Body.Bytes()) {
 				t.Errorf("the second gzip read of %s answers %d bytes, want the %d the first answered",
@@ -511,11 +512,11 @@ func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	t.Parallel()
 	cache := api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
 	const ownerBytes = 1 << 20
-	body := make(api.ListAnswerBytesForTest, 3, 4096)
-	key := *api.NewListAnswerKeyForTest(api.ListAnswerKeyFieldsForTest{Route: api.EventFeedRouteForTest, Owner: strings.Repeat("k", ownerBytes), Etag: `"a validator"`})
+	body := make(core.ListAnswerBytesForTest, 3, 4096)
+	key := *core.NewListAnswerKeyForTest(core.ListAnswerKeyFieldsForTest{Route: api.EventFeedRouteForTest, Owner: strings.Repeat("k", ownerBytes), Etag: `"a validator"`})
 
-	api.ListAnswerCacheKeepForTest(cache, key, body)
-	want := int64(cap(body)+ownerBytes+len(api.ListAnswerKeyRouteForTest(&key))+len(api.ListAnswerKeyEtagForTest(&key))) + api.ListAnswerEntryBytesForTest
+	core.ListAnswerCacheKeepForTest(cache, key, body)
+	want := int64(cap(body)+ownerBytes+len(core.ListAnswerKeyRouteForTest(&key))+len(core.ListAnswerKeyEtagForTest(&key))) + core.ListAnswerEntryBytesForTest
 	if held := cache.Held(); held != want {
 		t.Fatalf("a %d-byte answer under a %d-byte key is charged %d bytes, want the %d the entry holds",
 			len(body), ownerBytes, held, want)
@@ -523,8 +524,8 @@ func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 
 	for i := range int(api.ListAnswerCacheBytesForTest/want) + 1 {
 		next := key
-		(*api.ListAnswerKeyOwnerForTest(&next)) = fmt.Sprintf("%s-%d", (*api.ListAnswerKeyOwnerForTest(&key)), i)
-		api.ListAnswerCacheKeepForTest(cache, next, body)
+		(*core.ListAnswerKeyOwnerForTest(&next)) = fmt.Sprintf("%s-%d", (*core.ListAnswerKeyOwnerForTest(&key)), i)
+		core.ListAnswerCacheKeepForTest(cache, next, body)
 		if held := cache.Held(); held > api.ListAnswerCacheBytesForTest {
 			t.Fatalf("after %d answers under keys of %d bytes the cache is charged %d, over its %d bound",
 				i+2, ownerBytes, held, int64(api.ListAnswerCacheBytesForTest))

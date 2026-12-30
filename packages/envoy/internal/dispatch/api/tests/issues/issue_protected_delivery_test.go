@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +40,7 @@ func newDeliveryRig(t *testing.T) (testserver.TaskWorkflowRig, testserver.TourCa
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.EnablePlannedBlockerDelivery(t, rig.Database)
 	rig.ServeRepositoryRead(apitest.ProtectedDeliveryRepo)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.ProtectedDeliveryRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.ProtectedDeliveryRepo)
 	apitest.WriteMergeWindowRepository(t, rig.Database, "main")
 	return rig, rig.Worker(t, "session-delivery")
 }
@@ -435,7 +436,7 @@ func TestAPlanThatStopsMergingATaskReleasesItsWaiterOnTheMergeItKeeps(t *testing
 		  and payload @> '{"number": 1, "protected": true}'`, blocker).Scan(&finalized); err != nil {
 		t.Fatalf("read the protected finalization of %s#1: %v", apitest.ProtectedDeliveryRepo, err)
 	}
-	testserver.AssertTaskDependencyReceipts(t, rig.RouteTour, client.JS(), finalized, map[string]string{dependent: api.LegionProjectOfForTest(dependent)})
+	testserver.AssertTaskDependencyReceipts(t, rig.RouteTour, client.JS(), finalized, map[string]string{dependent: core.LegionProjectOfForTest(dependent)})
 }
 
 // R40: a missing planned delivery holds the waiter, and a merge no merging task of the selected

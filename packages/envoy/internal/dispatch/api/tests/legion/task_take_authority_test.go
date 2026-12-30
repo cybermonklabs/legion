@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -22,7 +23,7 @@ func TestUnplannedIssueOffersOneStablePlanTask(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "backlog")
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), "acme/source")
 	read := func() api.IssueWorkflowSnapshotForTest {
 		t.Helper()
 		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the backlogged source workflow",
@@ -72,7 +73,7 @@ func TestTaskTakeAndConfirmRequireCurrentSourceApproval(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 	apitest.WantStatus(t, "record the original source spec gate", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 	}), http.StatusOK)
@@ -107,7 +108,7 @@ func TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt(t *testing.T
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	other, otherTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
@@ -225,7 +226,7 @@ func TestOutsideTaskLegacyOpenRequiresTheRecordedLaunchEnd(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"},
 		map[string]any{"id": "other", "role": "implementer"})
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	worker := taker.Worker(t, "session-legacy-open-worker")
@@ -337,7 +338,7 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			source := testserver.NewTaskWorkflowRig(t)
 			source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-			testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+			testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 			apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
 			taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 			worker := taker.Worker(t, "session-retired-open-worker")
@@ -496,7 +497,7 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 		}
 		t.Run(name, func(t *testing.T) {
 			source := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
-			testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), apitest.SettlementRepo)
+			testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), apitest.SettlementRepo)
 			taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 			const path = "/tasks/join/release/"
 			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the outside join", source.Call(t, http.MethodPost,
@@ -585,7 +586,7 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testin
 	source := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), apitest.SettlementRepo)
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), apitest.SettlementRepo)
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	take := func(task, role string) string {
 		t.Helper()
@@ -777,7 +778,7 @@ func TestPersonOpenOfRetiredOutsideLaunchRequiresExactBinding(t *testing.T) {
 func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	contributor, contributes := testserver.ActiveTaskTeam(t, source.RouteTour)
@@ -860,7 +861,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 func TestSameProjectOutsideTakeRequiresTheExecutingIssue(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
-	project := api.LegionProjectOfForTest(source.Issue.Key)
+	project := core.LegionProjectOfForTest(source.Issue.Key)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
 	apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
@@ -891,7 +892,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	t.Helper()
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the original task",
 		source.Call(t, http.MethodPost, "/tasks/work/take", taker.Daemon, apitest.OutsideTaskTakeBody(
@@ -942,7 +943,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	response := source.Submit(t, grant.Attempt, binding, worker, facts)
 	if revoke {
 		apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
-		if refusal := apitest.DecodeBody[api.ErrorBodyForTest](t, response); refusal.Error != api.ApiErrorMessageForTest(api.ErrReportStaleForTest) {
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); refusal.Error != core.ApiErrorMessageForTest(core.ErrReportStaleForTest) {
 			t.Fatalf("released outside worker received %+v, want the stale team refusal", refusal)
 		}
 		after := source.Snapshot(t)
@@ -964,7 +965,7 @@ func TestOutsideTaskTakeChecksTheRelayedArchitectSession(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "later", "role": "implementer"})
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	const current = "session-replacement-architect"
 	// Construct the old architect's request before replacement, but deliver it afterwards.
@@ -1015,10 +1016,10 @@ func TestOutsideTaskTakeCommitsNativePlanAndOriginalTaskTogether(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	takerIssue := source.RouteTour.Issue(t)
 	taker := testserver.TaskWorkflowRig{RouteTour: source.RouteTour, Issue: takerIssue,
-		Daemon: testserver.OutageByItsDaemon(t, source.RouteTour, api.LegionProjectOfForTest(takerIssue.Key), nil).As}
+		Daemon: testserver.OutageByItsDaemon(t, source.RouteTour, core.LegionProjectOfForTest(takerIssue.Key), nil).As}
 	apitest.WantStatus(t, "give the team an active issue", taker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
 		"labels_add": []string{"legion"}, "status": "in_progress",
 	}), http.StatusOK)

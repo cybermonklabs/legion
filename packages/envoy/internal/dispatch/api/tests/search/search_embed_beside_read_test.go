@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,7 +32,7 @@ import (
 
 const bm25ReadSQLStart = "select list, kind, id, written_at"
 
-func isBM25ReadSQL(sql string) bool { return strings.HasSuffix(sql, api.SearchBM25ReadOrderForTest) }
+func isBM25ReadSQL(sql string) bool { return strings.HasSuffix(sql, core.SearchBM25ReadOrderForTest) }
 
 // The tests' tracer finds the BM25 read in each form searchBM25ReadSQL writes, on each path: a
 // word's, which opens with the probe of the stored word counts' statistics (searchBM25Probe), and
@@ -44,7 +45,7 @@ func TestTheTracerFindsTheBM25ReadInEachForm(t *testing.T) {
 	var reads []string
 	for _, text := range []string{"orrery", `"orrery gear"`} {
 		parameters := conditionSearch(text)
-		for path := range api.SearchBM25PathsForTest {
+		for path := range core.SearchBM25PathsForTest {
 			if read := bm25ReadOn(parameters, path); read != "" {
 				reads = append(reads, read)
 			}
@@ -62,7 +63,7 @@ func TestTheTracerFindsTheBM25ReadInEachForm(t *testing.T) {
 		}
 	}
 	requireFound(t, "the tracer", isBM25ReadSQL)
-	if count := api.SearchParametersBm25CountForTest(conditionSearch("orrery")); isBM25ReadSQL(count) {
+	if count := core.SearchParametersBm25CountForTest(conditionSearch("orrery")); isBM25ReadSQL(count) {
 		t.Errorf("the tracer takes the capped count for the BM25 read: %q", count[:min(60, len(count))])
 	}
 	explaintest.RequireControlFails(t, "a test of the read's opening select", "the control",
@@ -171,15 +172,15 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 func requireEmbeddingBesideRead(t *testing.T, record testserver.StoredSearchRecord, outcome string, held time.Duration) {
 	t.Helper()
 	names := searchStepNames(record.Steps)
-	embedAt, readAt, waitAt, statementAt := slices.Index(names, api.SearchStepEmbedForTest), slices.Index(names, api.SearchStepBM25ReadForTest),
-		slices.Index(names, api.SearchStepEmbedWaitForTest), slices.Index(names, api.SearchStepStatementForTest)
+	embedAt, readAt, waitAt, statementAt := slices.Index(names, core.SearchStepEmbedForTest), slices.Index(names, core.SearchStepBM25ReadForTest),
+		slices.Index(names, core.SearchStepEmbedWaitForTest), slices.Index(names, core.SearchStepStatementForTest)
 	if embedAt < 0 || readAt < embedAt || waitAt < readAt || statementAt < waitAt {
 		t.Fatalf("the record's steps are %v, want embed, then bm25_read, then embed_wait, then statement", names)
 	}
 	if got := record.Steps[embedAt]; got.Outcome != outcome || record.EmbedUS == nil || *record.EmbedUS != got.US {
 		t.Errorf("the embedding's step is %+v and embed_us %v, want outcome %s and embed_us its time", got, record.EmbedUS, outcome)
 	}
-	if got := record.Steps[waitAt]; got.Outcome != api.SearchOutcomeOKForTest || got.US < held.Microseconds()/2 {
+	if got := record.Steps[waitAt]; got.Outcome != core.SearchOutcomeOKForTest || got.US < held.Microseconds()/2 {
 		t.Errorf("the wait for the embedding is %+v, want outcome ok and at least half the %s the embedding was held after the read", got, held)
 	}
 	requireStepsWithinTotal(t, "a search whose embedding ran beside its read", record)
@@ -194,11 +195,11 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("the full search answered %d hits degraded %q, want its hits by meaning, unmarked", len(answer.Results), answer.Degraded)
 	}
-	if record.Shape != api.SearchShapeMeaningEveryForTest || record.FallbackReason != nil || record.Embedder == nil {
+	if record.Shape != core.SearchShapeMeaningEveryForTest || record.FallbackReason != nil || record.Embedder == nil {
 		t.Errorf("the record's shape is %q, fallback %v and vector set %v, want %q with no fallback and the embedder's set",
-			record.Shape, api.DerefForTest(record.FallbackReason), record.Embedder, api.SearchShapeMeaningEveryForTest)
+			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, core.SearchShapeMeaningEveryForTest)
 	}
-	requireEmbeddingBesideRead(t, record, api.SearchOutcomeOKForTest, embeddingHeldPastTheRead)
+	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOKForTest, embeddingHeldPastTheRead)
 }
 
 func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead(t *testing.T) {
@@ -209,11 +210,11 @@ func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead
 		t.Fatalf("the search answered %d hits degraded %q, want its keyword hits marked %q",
 			len(answer.Results), answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	if record.Shape != api.SearchShapeKeywordDegradedForTest || api.DerefForTest(record.FallbackReason) != api.SearchFallbackEmbedFailedForTest || record.Embedder != nil {
+	if record.Shape != core.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != core.SearchFallbackEmbedFailedForTest || record.Embedder != nil {
 		t.Errorf("the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
-			record.Shape, api.DerefForTest(record.FallbackReason), record.Embedder, api.SearchShapeKeywordDegradedForTest, api.SearchFallbackEmbedFailedForTest)
+			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, core.SearchShapeKeywordDegradedForTest, core.SearchFallbackEmbedFailedForTest)
 	}
-	requireEmbeddingBesideRead(t, record, api.SearchOutcomeFailedForTest, 0)
+	requireEmbeddingBesideRead(t, record, core.SearchOutcomeFailedForTest, 0)
 }
 
 func bm25ReadWaits(t *testing.T, database *store.Store, trace *apitest.StatementTrace, mark int) uint32 {
@@ -297,10 +298,10 @@ func TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding(t *
 	}
 	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 	names := searchStepNames(record.Steps)
-	embedAt := slices.Index(names, api.SearchStepEmbedForTest)
-	if api.DerefForTest(record.FallbackReason) != api.SearchFallbackMeaningTimeoutForTest || record.EmbedUS != nil || embedAt < 0 || slices.Contains(names, api.SearchStepEmbedWaitForTest) {
+	embedAt := slices.Index(names, core.SearchStepEmbedForTest)
+	if core.DerefForTest(record.FallbackReason) != core.SearchFallbackMeaningTimeoutForTest || record.EmbedUS != nil || embedAt < 0 || slices.Contains(names, core.SearchStepEmbedWaitForTest) {
 		t.Errorf("the record's fallback reason is %q, embed_us %v and steps %v, want %q, none, and an embed step with no embed_wait",
-			api.DerefForTest(record.FallbackReason), record.EmbedUS, names, api.SearchFallbackMeaningTimeoutForTest)
+			core.DerefForTest(record.FallbackReason), record.EmbedUS, names, core.SearchFallbackMeaningTimeoutForTest)
 	}
 	requireStepsWithinTotal(t, "a search whose BM25 read timed out", record)
 }
@@ -313,8 +314,8 @@ func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	held.release()
 	api.ServerDetachedForTest(held.served).Wait()
 	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
-	if record.Shape != api.SearchShapeMeaningEveryForTest || record.Status != api.SearchOutcomeCanceledForTest {
+	if record.Shape != core.SearchShapeMeaningEveryForTest || record.Status != core.SearchOutcomeCanceledForTest {
 		t.Errorf("the search its client left records the shape %q and the status %s, want %q and %s",
-			record.Shape, record.Status, api.SearchShapeMeaningEveryForTest, api.SearchOutcomeCanceledForTest)
+			record.Shape, record.Status, core.SearchShapeMeaningEveryForTest, core.SearchOutcomeCanceledForTest)
 	}
 }

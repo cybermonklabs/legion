@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -34,7 +35,7 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		var got error
 		var heard atomic.Int64
 		made := testserver.MadeUpRow()
-		made.Versions, made.Pattern, made.OwnerRules = api.OnlyV2ForTest, row.pattern, row.rules
+		made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, row.pattern, row.rules
 		made.Handler = func(w http.ResponseWriter, r *http.Request) {
 			ctx := context.WithValue(r.Context(), apitest.ExpectsUndeclaredRules{}, &heard)
 			got = pgx.BeginFunc(ctx, api.ServerDepsForTest(served).Store.Pool, func(tx pgx.Tx) error {
@@ -67,8 +68,8 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 
 func TestAModuleDefaultSetsNoOwnerRules(t *testing.T) {
 	t.Parallel()
-	registries := testserver.WithRouteRegistry(api.RouteRegistriesDeclarationsForTest(api.PackageRegistriesForTest()))
-	(*api.RouteRegistryDefaultsForTest(api.RouteRegistriesV1LegacyForTest(&registries))) = api.Policy{OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree}}
+	registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+	(*core.RouteRegistryDefaultsForTest(core.RouteRegistriesV1LegacyForTest(&registries))) = core.Policy{OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree}}
 	const want = "module v1legacy: its default policy sets OwnerRules, which only a route's own declaration states"
 	if refusal := testserver.RegisterRefusalOf(t, registries); !strings.Contains(refusal, want) {
 		t.Errorf("Register refused a default that sets OwnerRules with %q, want %q", refusal, want)

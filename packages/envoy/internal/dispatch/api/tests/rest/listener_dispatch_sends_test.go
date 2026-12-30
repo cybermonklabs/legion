@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -184,9 +185,9 @@ func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, confi
 	return mux
 }
 
-func relayIntentsBeside(t *testing.T, deps api.Deps, background api.Background) {
+func relayIntentsBeside(t *testing.T, deps core.Deps, background api.Background) {
 	t.Helper()
-	deps = api.DepsSystemWorkForTest(deps)
+	deps = core.DepsSystemWorkForTest(deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -467,9 +468,9 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the listener's answer %s: %v", stalledReadAnswer, err)
 	}
-	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, api.BroadcastResolveTimeoutForTest) {
+	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, core.BroadcastResolveTimeoutForTest) {
 		t.Fatalf("the listener answers a stalled read after %q (%v), want sooner than Dispatch's window of a call, %s, and of a broadcast's reads, %s",
-			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, api.BroadcastResolveTimeoutForTest)
+			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, core.BroadcastResolveTimeoutForTest)
 	}
 	var beside struct {
 		sync.Mutex
@@ -1333,7 +1334,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 			request, *request.DirectSend, body, message.ID, message.ID)
 	}
 	// encoding/json takes a key in any case and the listener does not, so the keys are compared.
-	payload := api.DerefForTest(request.Payload)
+	payload := core.DerefForTest(request.Payload)
 	var frame, delivery map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 		t.Fatalf("decode the payload of Dispatch's Send %s: %v", payload, err)

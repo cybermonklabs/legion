@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -97,8 +98,8 @@ func TestAgentStreamRelayOnlyMeasuresValidLiveTiming(t *testing.T) {
 			got, timing := api.AgentFrameWirePrepareForTest(&wire, []byte(row.input))
 			var millis int64
 			var measured bool
-			if api.AgentFrameTimingClosingForTest(&timing) != 0 {
-				got, millis, measured = api.AgentFrameTimingRelayForTest(timing, got, fake.Now())
+			if core.AgentFrameTimingClosingForTest(&timing) != 0 {
+				got, millis, measured = core.AgentFrameTimingRelayForTest(timing, got, fake.Now())
 			}
 			if string(got) != row.want || millis != row.millis || measured != row.measured {
 				t.Fatalf("got %s, %d ms, measured=%t; want %s, %d ms, measured=%t",
@@ -220,7 +221,7 @@ func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	source.Publish(apitest.PlannerSessionID, agentstream.Frame(barrier))
 	release()
 	apitest.WaitUntil(t, "the responder, replay and four live frames queued behind the writer", func() bool {
-		return len((*api.LiveSocketStreamForTest(socket))) == 6
+		return len((*core.LiveSocketStreamForTest(socket))) == 6
 	})
 	fake.Set(publishedAt.Add(25 * time.Millisecond))
 	writer.Release()
@@ -401,7 +402,7 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 		client.SubscribeAgent(t, sub, id)
 		client.Refusal(t, sub, "SESSION_ID_INPUT")
 	}
-	client.Send(t, testserver.LiveSubscribe("no-session", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveAgentViewForTest}}, ""))
+	client.Send(t, testserver.LiveSubscribe("no-session", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveAgentViewForTest}}, ""))
 	client.Refusal(t, "no-session", "SESSION_ID_INPUT")
 	client.Quiet(t, 300*time.Millisecond, refusedViewWhy, "after every refused session id")
 	for _, id := range ids {
@@ -421,9 +422,9 @@ func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", apitest.PlannerSessionID
 	for _, frame := range []api.LiveSubscribe{
-		testserver.LiveSubscribe("a", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveAgentViewForTest, Window: &api.DeliveryLiveWindow{Preset: &preset}}, SessionID: &session}, ""),
-		testserver.LiveSubscribe("b", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveAgentViewForTest, Query: &query}, SessionID: &session}, ""),
-		testserver.LiveSubscribe("c", api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveAgentViewForTest, At: &at}, SessionID: &session}, ""),
+		testserver.LiveSubscribe("a", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveAgentViewForTest, Window: &core.DeliveryLiveWindow{Preset: &preset}}, SessionID: &session}, ""),
+		testserver.LiveSubscribe("b", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveAgentViewForTest, Query: &query}, SessionID: &session}, ""),
+		testserver.LiveSubscribe("c", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveAgentViewForTest, At: &at}, SessionID: &session}, ""),
 	} {
 		client.Send(t, frame)
 		client.Refusal(t, frame.Sub, "INVALID_FRAME")
@@ -482,12 +483,12 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	}
 	source.Publish(apitest.PlannerSessionID, paddedFrame(frames, 64))
 	close(stream.Gate)
-	if frame, ok := stream.Next(t, "the responder").(api.LiveAgentFrame); !ok || frame.Event != "responder" {
+	if frame, ok := stream.Next(t, "the responder").(core.LiveAgentFrame); !ok || frame.Event != "responder" {
 		t.Fatalf("first frame = %+v, want the responder", frame)
 	}
 	for last := -1; ; {
 		switch frame := stream.Next(t, "the end of agent").(type) {
-		case api.LiveAgentFrame:
+		case core.LiveAgentFrame:
 			var seq int
 			if _, err := fmt.Sscanf(string(frame.Data), `{"seq":%d,`, &seq); err != nil || frame.Event != "frame" || seq != last+1 {
 				t.Fatalf("frame %+v after seq %d, want the next frame in order", frame, last)
@@ -589,7 +590,7 @@ func TestTwoAgentViewsShareOneSocket(t *testing.T) {
 		"reviewer": {`responder {"v":1,"responding":true}`},
 	}
 	for len(want["planner"])+len(want["reviewer"]) > 0 {
-		frame, ok := client.Next(t, "the views' opening frames").(api.LiveAgentFrame)
+		frame, ok := client.Next(t, "the views' opening frames").(core.LiveAgentFrame)
 		if !ok || len(want[frame.Sub]) == 0 || want[frame.Sub][0] != frame.Event+" "+string(frame.Data) {
 			t.Fatalf("frame = %+v, want the next of %v", frame, want)
 		}

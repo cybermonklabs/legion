@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -94,7 +95,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 				armed bool
 			}
 			waits := make(chan wait, 8)
-			(*api.CheckStatesHooksWaitingForTest(api.ServerCheckStatesHooksForTest(served))) = func(at time.Time, armed bool) {
+			(*core.CheckStatesHooksWaitingForTest(api.ServerCheckStatesHooksForTest(served))) = func(at time.Time, armed bool) {
 				select {
 				case waits <- wait{at, armed}:
 				default:
@@ -117,13 +118,13 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 		}},
 		{"Background.RunGitHubSnippetEvictions", func(t *testing.T) error {
 			cache := &(*api.ServerGithubSnippetsForTest(served))
-			api.GitHubSnippetFilesInitForTest(cache)
-			api.GitHubSnippetFilesMuForTest(cache).Lock()
-			api.GitHubSnippetFilesFilesForTest(cache).Put("acme/gone@commit:main.go", "bytes")
-			api.GitHubSnippetFilesGenerationsForTest(cache)["acme/gone"] = 7
-			api.GitHubSnippetFilesMuForTest(cache).Unlock()
+			core.GitHubSnippetFilesInitForTest(cache)
+			core.GitHubSnippetFilesMuForTest(cache).Lock()
+			core.GitHubSnippetFilesFilesForTest(cache).Put("acme/gone@commit:main.go", "bytes")
+			core.GitHubSnippetFilesGenerationsForTest(cache)["acme/gone"] = 7
+			core.GitHubSnippetFilesMuForTest(cache).Unlock()
 			compared := make(chan struct{}, 8)
-			(*api.GitHubSnippetFilesComparedForTest(cache)) = func() {
+			(*core.GitHubSnippetFilesComparedForTest(cache)) = func() {
 				select {
 				case compared <- struct{}{}:
 				default:
@@ -137,9 +138,9 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			testwait.Receive(t, "the eviction pass to end", compared)
 			cancel()
 			testwait.Receive(t, "the eviction loop to stop", done)
-			api.GitHubSnippetFilesMuForTest(cache).Lock()
-			_, kept := api.GitHubSnippetFilesGenerationsForTest(cache)["acme/gone"]
-			api.GitHubSnippetFilesMuForTest(cache).Unlock()
+			core.GitHubSnippetFilesMuForTest(cache).Lock()
+			_, kept := core.GitHubSnippetFilesGenerationsForTest(cache)["acme/gone"]
+			core.GitHubSnippetFilesMuForTest(cache).Unlock()
 			if kept {
 				return errors.New("the pass kept acme/gone, whose durable generation (none, 0) differs from the 7 recorded: its read of the durable generations failed")
 			}
@@ -147,7 +148,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 		}},
 		{"the comment lists' warm-up, on the server's lifetime (Background.WarmCommentLists)", func(t *testing.T) error {
 			api.ServerWarmCommentListsForTest(served, (*api.ServerLifetimeForTest(served)), *api.NewCommentListWarmPlanForTest(api.CommentListWarmPlanFieldsForTest{Active: time.Hour, MinComments: 1, Lists: 10}))
-			if api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: issue, Trees: true})) == nil {
+			if core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: issue, Trees: true})) == nil {
 				return errors.New("the warm-up kept no comment list of " + issue + ": its read of the lists to warm failed")
 			}
 			return nil

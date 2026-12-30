@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -435,8 +436,8 @@ func TestGoingPriorityWalkRequiresItsDeclaredOwnerRule(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	f := newGoingPriorityFixture(t, w, true)
 	ctx := store.WithOwnerRules(t.Context(), "GET /api/v2/going-runs/{id}/plan", api.EveryRouteOwnerRulesForTest)
-	ctx = api.WithHeldViewerForTest(ctx, model.Viewer{Sees: []string{apitest.CommandWitnessProject}})
-	if _, _, err := api.ReadIssuePriorityStandingForTest(ctx, api.ServerDepsForTest(w.Server).Store.Pool, f.parent); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	ctx = core.WithHeldViewerForTest(ctx, model.Viewer{Sees: []string{apitest.CommandWitnessProject}})
+	if _, _, err := core.ReadIssuePriorityStandingForTest(ctx, api.ServerDepsForTest(w.Server).Store.Pool, f.parent); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("undeclared priority walk returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
 }
@@ -460,18 +461,18 @@ func TestInheritedPriorityApprovalKeepsTheOriginalTokenLifetime(t *testing.T) {
 						Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
 				}
 				var err error
-				wantReason := api.GoingGrantTokenRevokedForTest
+				wantReason := core.GoingGrantTokenRevokedForTest
 				if ended == "revoked" {
 					_, err = w.Db.Pool.Exec(t.Context(), `update agent_tokens set revoked_at=clock_timestamp() where id=$1`, token.ID)
 				} else {
 					_, err = w.Db.Pool.Exec(t.Context(), `update agent_tokens set expires_at=clock_timestamp() where id=$1`, token.ID)
-					wantReason = api.GoingGrantTokenExpiredForTest
+					wantReason = core.GoingGrantTokenExpiredForTest
 				}
 				if err != nil {
 					t.Fatalf("end the run's original token: %v", err)
 				}
 				_, grantErr := api.ServerGoingGrantCallerForTest(w.Server, store.WithSystemWork(t.Context()), plan.Run, time.Now().Add(time.Hour))
-				var grantRefusal api.GoingGrantEndedForTest
+				var grantRefusal core.GoingGrantEndedForTest
 				if !errors.As(grantErr, &grantRefusal) || grantRefusal.Reason != wantReason {
 					t.Fatalf("ended token grant = %v, want %s", grantErr, wantReason)
 				}
@@ -522,7 +523,7 @@ func TestAPlansPriorityRefusalNamesNoHiddenSource(t *testing.T) {
 			if !strings.Contains(refused, "p0") {
 				t.Fatalf("the proposal that would inherit P0 was not refused for the p0 scope: %s", refused)
 			}
-			if strings.Contains(refused, f.source) == hidden || strings.Contains(refused, api.HiddenAncestorForTest) != hidden {
+			if strings.Contains(refused, f.source) == hidden || strings.Contains(refused, core.HiddenAncestorForTest) != hidden {
 				t.Errorf("the refusal reads %s, want it to name %s only to a run that sees it", refused, f.source)
 			}
 		})

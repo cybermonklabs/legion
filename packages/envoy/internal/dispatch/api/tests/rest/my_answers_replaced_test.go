@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,7 +29,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 	if !ok {
 		t.Fatalf("%s is no acting person", login)
 	}
-	limit, offset, err := api.ParseMyAnswersPageForTest(r)
+	limit, offset, err := core.ParseMyAnswersPageForTest(r)
 	if err != nil {
 		t.Fatalf("%s: read the page: %v", query, err)
 	}
@@ -43,7 +44,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 	}))
 	rows, err := api.ServerDepsForTest(served).System.Pool.Query(r.Context(), `
 		with answered as (
-		`+api.AnswerEventsQueryForTest(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
+		`+core.AnswerEventsQueryForTest(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
 		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
@@ -87,7 +88,7 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		query := at(page[0], page[1])
 		want := httptest.NewRecorder()
 		replaced := replacedMyAnswers(t, served, login, query)
-		api.WriteJSON(want, http.StatusOK, replaced)
+		core.WriteJSON(want, http.StatusOK, replaced)
 		got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers"+query, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET /api/v1/me/answers%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)
@@ -100,7 +101,7 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 			items[index] = replaced.Rows[index].MyAnswerItem
 		}
 		want = httptest.NewRecorder()
-		api.WriteJSON(want, http.StatusOK, api.NewPageForTest(items, total, api.PageQueryForTest{Limit: page[0], Offset: page[1]}))
+		core.WriteJSON(want, http.StatusOK, core.NewPageForTest(items, total, core.PageQueryForTest{Limit: page[0], Offset: page[1]}))
 		got = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET /api/v2/me/answers%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)
@@ -191,7 +192,7 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 
 	changed := apitest.CreateChangeableAsk(t, handler, root.Key)
 	first := apitest.AnswerAskForChange(t, handler, changed.ID, "alice", "Ship", nil)
-	firstAt := api.TimestampValueForTest(first.Answer.At)
+	firstAt := core.TimestampValueForTest(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, changed.ID, "alice", "Hold", &firstAt)
 
 	onIssueDocument := apitest.CreateAnswerListAsk(t, handler, leaf.Key, "On an issue's document")

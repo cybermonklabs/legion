@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -139,7 +140,7 @@ func TestAVerifiedCloseAcceptsAnEarlierCommitOfTheMergedPullRequest(t *testing.T
 	t.Parallel()
 	rig := newInclusionCloseRig(t)
 	attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
-	testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)
 	rig.requireCompares(t, 1)
 }
@@ -177,7 +178,7 @@ func TestAVerifiedCloseWaitsForTheReportedCommitsInclusion(t *testing.T) {
 		t.Fatalf("replayed close = %d %s, want %d %s", replay.Code, replay.Body, first.Code, first.Body)
 	}
 	rig.requireCompares(t, 1)
-	testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)
 	rig.requireCompares(t, 2)
 }
@@ -200,7 +201,7 @@ func TestAVerifiedCloseNeedsNoCompareForTheReportedHead(t *testing.T) {
 	t.Parallel()
 	rig := newInclusionCloseRig(t)
 	attempt := rig.Setup(t, apitest.CloseRepo, apitest.HeadCommit, apitest.MergeCommit, inclusionPull)
-	testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)
 	rig.requireCompares(t, 0)
 }
@@ -216,7 +217,7 @@ func TestAVerifiedCloseScopesInclusionToTheRepositoryHeadAndMerge(t *testing.T) 
 			t.Parallel()
 			rig := newInclusionCloseRig(t)
 			first := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
-			testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 			rig.requireDelivered(t, first, true)
 			rig.answer.Store("")
 			attempt := rig.Setup(t, test.repo, test.head, test.merge, inclusionPull+1)
@@ -263,7 +264,7 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", finalHead)
 	testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseCheckPending, check)
 	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", squash)
-	testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseDoesNotReuseAnotherPullRequestsInclusion(t *testing.T) {
@@ -281,7 +282,7 @@ func TestAVerifiedCloseDoesNotReuseAnotherPullRequestsInclusion(t *testing.T) {
 			t.Parallel()
 			rig := newInclusionCloseRig(t)
 			first := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
-			testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+			testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 			rig.requireDelivered(t, first, true)
 			if test.reusedName {
 				apitest.SeedExec(t, rig.Database, "the previous protected pull request moved to a new repository name",
@@ -326,7 +327,7 @@ func TestAVerifiedCloseScopesInclusionToTheAcceptedAttempt(t *testing.T) {
 	rig.requireCompares(t, 2)
 
 	rig.answer.Store("behind")
-	testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, second, true)
 	rig.requireCompares(t, 3)
 }
@@ -447,7 +448,7 @@ func TestAVerifiedClosePassesOverAnAttemptThatItsFirstReadMissed(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			request := rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}}),
+			request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}}),
 				testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)}}, "")
 			response := rig.Serve(request.WithContext(context.WithValue(request.Context(), apitest.StatementCounterHookKey{}, hook)))
 			if !committed {

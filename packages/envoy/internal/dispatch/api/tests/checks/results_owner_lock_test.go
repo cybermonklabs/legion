@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -132,7 +133,7 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	t.Parallel()
 	reads := &heldResultStatements{
-		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, api.ResolutionAttemptsForTest),
+		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A result that waits to write", "A spec\n")
@@ -248,7 +249,7 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	t.Parallel()
 	reads := &heldResultStatements{
 		stop: t.Context().Done(),
-		held: make(chan struct{}), release: make(chan struct{}, api.ResolutionAttemptsForTest),
+		held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Unrelated saves during a pinned result", "A spec\n")
@@ -293,7 +294,7 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	clock := newResultRetryClock()
 	reads := &heldResultStatements{
 		stop: t.Context().Done(),
-		held: make(chan struct{}), release: make(chan struct{}, api.ResolutionAttemptsForTest),
+		held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clock, Tracer: reads, DeferBlockIndexBlocks: blockBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Two edits need their index", "A spec\n")
@@ -341,7 +342,7 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	t.Helper()
 	reads := &heldResultStatements{
 		stop: t.Context().Done(),
-		held: make(chan struct{}), release: make(chan struct{}, api.ResolutionAttemptsForTest),
+		held: make(chan struct{}), release: make(chan struct{}, core.ResolutionAttemptsForTest),
 	}
 	const blockBound = 20
 	options := testserver.TestServerOptions{Tracer: reads, DeferBlockIndexBlocks: blockBound}
@@ -447,7 +448,7 @@ func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (stri
 		return d.API.Text(ctx, artifactID)
 	}
 	d.reads++
-	if d.reads <= api.ResolutionAttemptsForTest {
+	if d.reads <= core.ResolutionAttemptsForTest {
 		if err := apitest.OfferCheckRead(d.held, d.reads, d.stop); err != nil {
 			return "", err
 		}
@@ -460,7 +461,7 @@ func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (stri
 
 func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	t.Parallel()
-	reads := &contendedCheckReads{stop: t.Context().Done(), held: make(chan int), let: make(chan struct{}, api.ResolutionAttemptsForTest)}
+	reads := &contendedCheckReads{stop: t.Context().Done(), held: make(chan int), let: make(chan struct{}, core.ResolutionAttemptsForTest)}
 	handler, _ := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		apitest.ShutDownAtEnd(t, service)

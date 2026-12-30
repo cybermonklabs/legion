@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,7 +17,7 @@ func recordUndeclaredRule(ctx context.Context, route string, rule store.OwnerRul
 		expected.Add(1)
 		return
 	}
-	if _, served := ctx.Value(api.MountKeyForTest{}).(*api.MountForTest); !served {
+	if _, served := ctx.Value(core.MountKeyForTest{}).(*core.MountForTest); !served {
 		return
 	}
 	apitest.UndeclaredRules.Lock()

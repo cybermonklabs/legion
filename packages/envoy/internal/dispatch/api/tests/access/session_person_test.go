@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -270,9 +271,9 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 	alice := apitest.MintPersonalToken(t, p.rig.Handler, apitest.BrokerTestPerson, "alices other machine", []string{})
 	remembered := func() bool {
 		records := &(*api.ServerSessionRecordsForTest(p.rig.Served))
-		api.SessionRecordsMuForTest(records).Lock()
-		defer api.SessionRecordsMuForTest(records).Unlock()
-		_, held := api.SessionRecordsItemsForTest(records)[apitest.BrokerTestSession]
+		core.SessionRecordsMuForTest(records).Lock()
+		defer core.SessionRecordsMuForTest(records).Unlock()
+		_, held := core.SessionRecordsItemsForTest(records)[apitest.BrokerTestSession]
 		return held
 	}
 	// The tie the rig's claim wrote was announced too, which forgets it here; a proof after that
@@ -304,13 +305,13 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	p := newSessionPersonRig(t)
 	records := &(*api.ServerSessionRecordsForTest(p.rig.Served))
 	remembered := func() bool {
-		api.SessionRecordsMuForTest(records).Lock()
-		defer api.SessionRecordsMuForTest(records).Unlock()
-		_, held := api.SessionRecordsItemsForTest(records)[apitest.BrokerTestSession]
+		core.SessionRecordsMuForTest(records).Lock()
+		defer core.SessionRecordsMuForTest(records).Unlock()
+		_, held := core.SessionRecordsItemsForTest(records)[apitest.BrokerTestSession]
 		return held
 	}
 	proof := ciphertoken.Caller{Session: apitest.BrokerTestSession, Person: apitest.BrokerTestPerson}
-	api.SessionRecordsForgetForTest(records)
+	core.SessionRecordsForgetForTest(records)
 	// A change of a project's access holds the person's lock, which a tie takes shared.
 	holder, err := p.rig.Database.Pool.Begin(t.Context())
 	if err != nil {
@@ -335,7 +336,7 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 		}
 		return waiting
 	})
-	api.SessionRecordsForgetForTest(records)
+	core.SessionRecordsForgetForTest(records)
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatalf("release alice's lock: %v", err)
 	}
@@ -416,7 +417,7 @@ func TestARefusedDirectReadDoesNotStoreDisplayTrees(t *testing.T) {
 	read := func(token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+id+"?session="+apitest.BrokerTestSession, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		req.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		return p.rig.Serve(req)
 	}
 	checkStored(false)

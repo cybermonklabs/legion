@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -121,11 +122,11 @@ const busySlotWait = 50 * time.Millisecond
 
 func holdEverySlot(t *testing.T, srv *api.ServerForTest) (release func()) {
 	t.Helper()
-	slots := api.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
-	if err := slots.Acquire(t.Context(), api.MeaningSearchLimitForTest); err != nil {
+	slots := core.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
+	if err := slots.Acquire(t.Context(), core.MeaningSearchLimitForTest); err != nil {
 		t.Fatalf("hold every meaning slot: %v", err)
 	}
-	release = sync.OnceFunc(func() { slots.Release(api.MeaningSearchLimitForTest) })
+	release = sync.OnceFunc(func() { slots.Release(core.MeaningSearchLimitForTest) })
 	testcleanup.Add(t, release)
 	return release
 }
@@ -163,21 +164,21 @@ func requireKeywordBusyRecord(t *testing.T, srv *api.ServerForTest, database *st
 	t.Helper()
 	api.ServerDetachedForTest(srv).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
-	if record.Shape != api.SearchShapeKeywordBusyForTest || record.Status != wantStatus || record.FallbackReason != nil ||
+	if record.Shape != core.SearchShapeKeywordBusyForTest || record.Status != wantStatus || record.FallbackReason != nil ||
 		record.Embedder != nil || record.EmbedUS != nil {
 		t.Errorf("%s: record shape=%q status=%q fallback=%q embedder=%v embed_us=%v, want shape %q, status %q, no fallback reason and no embedding",
-			what, record.Shape, record.Status, api.DerefForTest(record.FallbackReason), record.Embedder, record.EmbedUS, api.SearchShapeKeywordBusyForTest, wantStatus)
+			what, record.Shape, record.Status, core.DerefForTest(record.FallbackReason), record.Embedder, record.EmbedUS, core.SearchShapeKeywordBusyForTest, wantStatus)
 	}
-	var waited *api.SearchStepForTest
+	var waited *core.SearchStepForTest
 	for i := range record.Steps {
-		if record.Steps[i].Name == api.SearchStepMeaningSlotForTest {
+		if record.Steps[i].Name == core.SearchStepMeaningSlotForTest {
 			waited = &record.Steps[i]
 		}
-		if record.Steps[i].Name == api.SearchStepEmbedForTest {
+		if record.Steps[i].Name == core.SearchStepEmbedForTest {
 			t.Errorf("%s: the record lists an embedding step %+v for a search that had no slot", what, record.Steps[i])
 		}
 	}
-	if wait := api.ServerMeaningSlotWaitBoundForTest(srv); waited == nil || waited.Outcome != api.SearchOutcomeTimedOutForTest || time.Duration(waited.US)*time.Microsecond < wait {
+	if wait := api.ServerMeaningSlotWaitBoundForTest(srv); waited == nil || waited.Outcome != core.SearchOutcomeTimedOutForTest || time.Duration(waited.US)*time.Microsecond < wait {
 		t.Errorf("%s: the meaning_slot step is %+v, want one that timed out after at least %s (steps %v)",
 			what, waited, wait, searchStepNames(record.Steps))
 	}
@@ -215,7 +216,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 			t.Errorf("%s answered in %s, want it to wait %s in line for a slot first", path, took, busySlotWait)
 		}
 		requireNoEmbedding(t, e, path, "sextant")
-		requireKeywordBusyRecord(t, srv, database, path, id, api.SearchOutcomeOKForTest)
+		requireKeywordBusyRecord(t, srv, database, path, id, core.SearchOutcomeOKForTest)
 	}
 
 	keywordsOnly := apitest.SearchRequest(t, handler, "q=sextant&keywords_only=true")
@@ -224,17 +225,17 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 		t.Errorf("a keyword-only search answered degraded %q, want none: it asked for the words alone", answer.Degraded)
 	}
 	api.ServerDetachedForTest(srv).Wait()
-	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != api.SearchShapeKeywordForTest ||
-		slices.Contains(searchStepNames(record.Steps), api.SearchStepMeaningSlotForTest) {
+	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != core.SearchShapeKeywordForTest ||
+		slices.Contains(searchStepNames(record.Steps), core.SearchStepMeaningSlotForTest) {
 		t.Errorf("the keyword-only search's record has shape %q and steps %v, want shape %q and no %s step: it takes no meaning slot",
-			record.Shape, searchStepNames(record.Steps), api.SearchShapeKeywordForTest, api.SearchStepMeaningSlotForTest)
+			record.Shape, searchStepNames(record.Steps), core.SearchShapeKeywordForTest, core.SearchStepMeaningSlotForTest)
 	}
 
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
 	local := api.ServerRelatedMeaningStageForTest(srv, stageDeadline, nil, "", "astrolabe", nil, apitest.EveryProjectViewer, nil, nil, false)
-	if api.RelatedStageReasonForTest(&local) != api.RelatedReasonMeaningTimeoutForTest {
-		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", api.RelatedStageReasonForTest(&local), api.RelatedReasonMeaningTimeoutForTest)
+	if core.RelatedStageReasonForTest(&local) != core.RelatedReasonMeaningTimeoutForTest {
+		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", core.RelatedStageReasonForTest(&local), core.RelatedReasonMeaningTimeoutForTest)
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
@@ -272,7 +273,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 		requireNoEmbedding(t, e, path, "astrolabe")
 		api.ServerDetachedForTest(srv).Wait()
 		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
-		requireKeywordBusyRecord(t, srv, database, path, record.ID, api.SearchOutcomeFailedForTest)
+		requireKeywordBusyRecord(t, srv, database, path, record.ID, core.SearchOutcomeFailedForTest)
 	}
 
 	unembedded, _, _, plain := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -305,8 +306,8 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: e, SlotWait: apitest.PastTheRun})
 	apitest.CreateInteractionIssue(t, handler, "FREE", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.AwaitBackgroundWrites(t, srv)
-	slots := api.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
-	if err := slots.Acquire(t.Context(), api.MeaningSearchLimitForTest); err != nil {
+	slots := core.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
+	if err := slots.Acquire(t.Context(), core.MeaningSearchLimitForTest); err != nil {
 		t.Fatalf("hold every meaning slot: %v", err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -325,12 +326,12 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	api.ServerDetachedForTest(srv).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	names := searchStepNames(record.Steps)
-	slot, embed := slices.Index(names, api.SearchStepMeaningSlotForTest), slices.Index(names, api.SearchStepEmbedForTest)
-	if slot < 0 || embed < slot || record.Steps[slot].Outcome != api.SearchOutcomeOKForTest || record.Shape != api.SearchShapeMeaningEveryForTest {
+	slot, embed := slices.Index(names, core.SearchStepMeaningSlotForTest), slices.Index(names, core.SearchStepEmbedForTest)
+	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOKForTest || record.Shape != core.SearchShapeMeaningEveryForTest {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and the shape %q",
-			record.Steps, record.Shape, api.SearchShapeMeaningEveryForTest)
+			record.Steps, record.Shape, core.SearchShapeMeaningEveryForTest)
 	}
-	slots.Release(api.MeaningSearchLimitForTest - 1)
+	slots.Release(core.MeaningSearchLimitForTest - 1)
 	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")
 }
 
@@ -342,7 +343,7 @@ func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	e := newPassingSearchEmbedder()
 	handler, _, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: e, SlotWait: apitest.PastTheRun})
-	slots := api.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
+	slots := core.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
 	release := holdEverySlot(t, srv)
 	client, leave := context.WithCancel(t.Context())
 	defer leave()
@@ -373,13 +374,13 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	e.pass = "astrolabe"
 	handler, _, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: e, Clock: clocktest.Held()})
 	apitest.CreateSuggestionProject(t, handler, "SLOT")
-	slots := api.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
-	pick := api.NewRelatedPickForTest(api.RelatedPickFieldsForTest{Ready: make(chan struct{}), Matched: make(chan struct{})})
-	answered := make(chan api.RelatedStageForTest, 1)
+	slots := core.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
+	pick := core.NewRelatedPickForTest(core.RelatedPickFieldsForTest{Ready: make(chan struct{}), Matched: make(chan struct{})})
+	answered := make(chan core.RelatedStageForTest, 1)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- api.ServerRelatedMeaningStageForTest(srv, api.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")), nil, "SLOT", "astrolabe", nil, apitest.EveryProjectViewer, pick, nil, false)
+		answered <- api.ServerRelatedMeaningStageForTest(srv, core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")), nil, "SLOT", "astrolabe", nil, apitest.EveryProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	testcleanup.Add(t, func() { <-stopped })
@@ -393,18 +394,18 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	held := make(chan *httptest.ResponseRecorder, 4)
 	startHeldSearches(t, handler, e, held)
 
-	(*api.RelatedPickTermsForTest(pick)) = api.RelatedTermsForTest{Terms: []api.RelatedTermForTest{{Lexeme: "astrolabe", IDF: 1}}, TSQuery: "'astrolabe'"}
-	close(api.RelatedPickReadyForTest(pick))
-	api.RelatedPickFoundForTest(pick, api.RelatedMatchesForTest{}, nil)
+	(*core.RelatedPickTermsForTest(pick)) = core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: "astrolabe", IDF: 1}}, TSQuery: "'astrolabe'"}
+	close(core.RelatedPickReadyForTest(pick))
+	core.RelatedPickFoundForTest(pick, core.RelatedMatchesForTest{}, nil)
 	apitest.WaitUntil(t, "the stage to take its internal place, or to answer", func() bool {
 		if len(answered) > 0 {
 			return true
 		}
-		return !allPlacesFree(api.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), api.MeaningSearchLimitForTest-1)
+		return !allPlacesFree(core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), core.MeaningSearchLimitForTest-1)
 	})
 	select {
 	case stage := <-answered:
-		t.Fatalf("with all four slots held, the stage answered reason %q instead of waiting for a slot", api.RelatedStageReasonForTest(&stage))
+		t.Fatalf("with all four slots held, the stage answered reason %q instead of waiting for a slot", core.RelatedStageReasonForTest(&stage))
 	default:
 	}
 	select {
@@ -412,8 +413,8 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("no held search took the release of one embedding before the test binary's deadline")
 	}
-	if stage := testwait.Receive(t, "the stage to answer once a slot came free", answered); api.RelatedStageReasonForTest(&stage) != "" {
-		t.Errorf("once a slot came free, the stage answered reason %q, want its meaning statement's answer", api.RelatedStageReasonForTest(&stage))
+	if stage := testwait.Receive(t, "the stage to answer once a slot came free", answered); core.RelatedStageReasonForTest(&stage) != "" {
+		t.Errorf("once a slot came free, the stage answered reason %q, want its meaning statement's answer", core.RelatedStageReasonForTest(&stage))
 	}
 	releaseAll()
 	for range 4 {
@@ -454,11 +455,11 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	for _, block := range blocks {
 		questions[block.Question] = true
 	}
-	checked := make(chan []api.DecisionBlockCheckForTest, 1)
+	checked := make(chan []core.DecisionBlockCheckForTest, 1)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- api.ServerDecisionBlockChecksForTest(srv, api.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, api.ServerClockForTest(srv).Now(), func(ctx context.Context) (model.Viewer, error) {
 				return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
 			})
@@ -497,7 +498,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	}
 	checks := testwait.Receive(t, "the edit's checks to answer", checked)
 	for _, check := range checks {
-		if check.Suggestions == nil || check.Suggestions.Search != api.RelatedMeaningAndKeywordsForTest {
+		if check.Suggestions == nil || check.Suggestions.Search != core.RelatedMeaningAndKeywordsForTest {
 			t.Errorf("block %s answered %+v, want a search by meaning and keywords: its stage should wait for a place within its allowance",
 				check.BlockID, check.Suggestions)
 		}
@@ -506,14 +507,14 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 
 const relatedLegQuestion = "astrolabe"
 
-func pickedRelatedTerms() *api.RelatedPickForTest {
-	pick := api.NewRelatedPickForTest(api.RelatedPickFieldsForTest{
+func pickedRelatedTerms() *core.RelatedPickForTest {
+	pick := core.NewRelatedPickForTest(core.RelatedPickFieldsForTest{
 		Ready:   make(chan struct{}),
 		Matched: make(chan struct{}),
-		Terms:   api.RelatedTermsForTest{Terms: []api.RelatedTermForTest{{Lexeme: relatedLegQuestion, IDF: 1}}, TSQuery: "'" + relatedLegQuestion + "'"},
+		Terms:   core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: relatedLegQuestion, IDF: 1}}, TSQuery: "'" + relatedLegQuestion + "'"},
 	})
-	close(api.RelatedPickReadyForTest(pick))
-	api.RelatedPickFoundForTest(pick, api.RelatedMatchesForTest{}, nil)
+	close(core.RelatedPickReadyForTest(pick))
+	core.RelatedPickFoundForTest(pick, core.RelatedMatchesForTest{}, nil)
 	return pick
 }
 
@@ -545,23 +546,23 @@ func allPlacesFree(places *semaphore.Weighted, capacity int64) bool {
 func requireMeaningSlotsFree(t *testing.T, srv *api.ServerForTest, after string) {
 	t.Helper()
 	slots := api.ServerMeaningSearchSlotsForTest(srv)
-	if !allPlacesFree(api.MeaningSlotsSharedForTest(&slots), api.MeaningSearchLimitForTest) {
+	if !allPlacesFree(core.MeaningSlotsSharedForTest(&slots), core.MeaningSearchLimitForTest) {
 		t.Fatalf("a meaning slot was still held once %s", after)
 	}
-	if !allPlacesFree(api.MeaningSlotsRelatedWorkForTest(&slots), api.MeaningSearchLimitForTest-1) {
+	if !allPlacesFree(core.MeaningSlotsRelatedWorkForTest(&slots), core.MeaningSearchLimitForTest-1) {
 		t.Fatalf("a related place was still held once %s", after)
 	}
 }
 
-func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome api.CrossProjectOutcomeForTest, wantReason string) {
+func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome core.CrossProjectOutcomeForTest, wantReason string) {
 	t.Helper()
 	source := apitest.SeedRelatedTitles(t, database, project, []string{"Ledger close checklist"})[0]
-	api.ServerRecordRelatedChecksForTest(srv, testserver.AsRequest(srv), *api.NewRelatedCheckRecordForTest(api.RelatedCheckRecordFieldsForTest{
-		Source: *api.NewSuggestionSourceForTest(api.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
+	api.ServerRecordRelatedChecksForTest(srv, testserver.AsRequest(srv), *core.NewRelatedCheckRecordForTest(core.RelatedCheckRecordFieldsForTest{
+		Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		Suggestions: &displaymodel.Suggestions{
-			Outcome: api.RelatedNoneForTest, Search: api.RelatedMeaningAndKeywordsForTest, Related: []displaymodel.WriteSuggestion{},
+			Outcome: core.RelatedNoneForTest, Search: core.RelatedMeaningAndKeywordsForTest, Related: []displaymodel.WriteSuggestion{},
 		},
-		Record: *api.NewRelatedRecordForTest(api.RelatedRecordFieldsForTest{Project: project, Terms: []string{}, CrossProject: outcome}),
+		Record: *core.NewRelatedRecordForTest(core.RelatedRecordFieldsForTest{Project: project, Terms: []string{}, CrossProject: outcome}),
 	}))
 	var took *int
 	var dropped *bool
@@ -584,16 +585,16 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	e.gates = map[string]chan struct{}{relatedLegQuestion: embedding}
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: e})
 	apitest.CreateSuggestionProject(t, handler, "QUEUE")
-	places := api.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
+	places := core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	meaning, endMeaning := context.WithCancel(api.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")))
+	meaning, endMeaning := context.WithCancel(core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
 	testcleanup.Add(t, running.Wait)
-	answered := make(chan api.RelatedStageForTest, 1)
+	answered := make(chan core.RelatedStageForTest, 1)
 	running.Go(func() {
 		answered <- api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "QUEUE", relatedLegQuestion, nil, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
 	})
@@ -604,20 +605,20 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	close(embedding)
 
 	stage := testwait.Receive(t, "the question's meaning stage", answered)
-	if api.RelatedStageReasonForTest(&stage) != "" || api.RelatedStageCrossForTest(&stage) == nil {
+	if core.RelatedStageReasonForTest(&stage) != "" || core.RelatedStageCrossForTest(&stage) == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
-			api.RelatedStageReasonForTest(&stage), api.RelatedStageCrossForTest(&stage) != nil)
+			core.RelatedStageReasonForTest(&stage), core.RelatedStageCrossForTest(&stage) != nil)
 	}
 	if err := testwait.Receive(t, "the later question's place", later); err != nil {
 		t.Fatalf("the later question took no place once the stage gave its own back: %v", err)
 	}
 	apitest.WaitUntil(t, "the leg to wait for a place", func() bool { return placeIsQueued(places) })
-	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, api.RelatedStageCrossForTest(&stage), api.RelatedStageLegForTest(&stage))
+	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, core.RelatedStageCrossForTest(&stage), core.RelatedStageLegForTest(&stage))
 	if results != nil {
 		t.Fatalf("the check took %d results from a leg that never had a slot", len(results))
 	}
 	endMeaning()
-	if results := testwait.Receive(t, "the leg to end once the check ended it", api.RelatedStageCrossForTest(&stage)); len(results) != 0 {
+	if results := testwait.Receive(t, "the leg to end once the check ended it", core.RelatedStageCrossForTest(&stage)); len(results) != 0 {
 		t.Fatalf("the leg that never had a slot answered %d results", len(results))
 	}
 	places.Release(3)
@@ -637,25 +638,25 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	meaning, endMeaning := context.WithCancel(api.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")))
+	meaning, endMeaning := context.WithCancel(core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 
 	stage := api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "READ", relatedLegQuestion, nil, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
-	if api.RelatedStageReasonForTest(&stage) != "" || api.RelatedStageCrossForTest(&stage) == nil {
+	if core.RelatedStageReasonForTest(&stage) != "" || core.RelatedStageCrossForTest(&stage) == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
-			api.RelatedStageReasonForTest(&stage), api.RelatedStageCrossForTest(&stage) != nil)
+			core.RelatedStageReasonForTest(&stage), core.RelatedStageCrossForTest(&stage) != nil)
 	}
 	testwait.Receive(t, "the leg to come to its read", reading)
-	if allPlacesFree(api.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), api.MeaningSearchLimitForTest-1) {
+	if allPlacesFree(core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), core.MeaningSearchLimitForTest-1) {
 		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
 	}
-	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, api.RelatedStageCrossForTest(&stage), api.RelatedStageLegForTest(&stage))
+	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, core.RelatedStageCrossForTest(&stage), core.RelatedStageLegForTest(&stage))
 	if results != nil {
 		t.Fatalf("the check took %d results from a leg whose read never answered", len(results))
 	}
 	endMeaning()
-	testwait.Receive(t, "the leg to end once the check ended it", api.RelatedStageCrossForTest(&stage))
+	testwait.Receive(t, "the leg to end once the check ended it", core.RelatedStageCrossForTest(&stage))
 	requireMeaningSlotsFree(t, srv, "the check had ended the leg")
 	requireStoredRelatedLegDrop(t, srv, database, "READ", outcome, "grace_ended")
 }

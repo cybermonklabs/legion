@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,7 +71,7 @@ func (f *fakeAnswerer) Read() ([]string, []going.Hit, map[string]going.Body) {
 	return f.asked, f.hits, f.bodies
 }
 
-func newGoingRoutesRig(t *testing.T, answerer api.Answerer) testserver.GoingRoutesRig {
+func newGoingRoutesRig(t *testing.T, answerer core.Answerer) testserver.GoingRoutesRig {
 	t.Helper()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: answerer, Clock: clocktest.Held()})
 	return testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
@@ -309,7 +310,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 
 	var backend uint32
 	var prepared int
-	readCtx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(server, ctx), model.BrowserActor("alice"))
+	readCtx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(server, ctx), model.BrowserActor("alice"))
 	if err := api.ServerDepsForTest(server).Store.Pool.QueryRow(readCtx, `
 		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
 	`, []string{api.GoingEventsAfterForTest, api.GoingRunStateOfForTest}).Scan(&backend, &prepared); err != nil {
@@ -681,7 +682,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v2/going-requests", nil)
-	request = api.WithDecodedV2ForTest(request, api.NewV2RequestForTest(api.V2RequestFieldsForTest{BodyRead: true, Body: api.CreateGoingRequestInputForTest{Words: "who holds the connection?"}}))
+	request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: api.CreateGoingRequestInputForTest{Words: "who holds the connection?"}}))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	api.ServerCreateGoingRequestV2ForTest(rig.Server, response, testserver.WithAdmittedCaller(t, rig.Server, request))
@@ -711,12 +712,12 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve alice before the hold: %v", err)
 	}
-	resolved := context.WithValue(context.Background(), api.AdmittedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: actor, Human: human}))
+	resolved := context.WithValue(context.Background(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human}))
 	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v2/going-requests", nil)
-	request = api.WithDecodedV2ForTest(request, api.NewV2RequestForTest(api.V2RequestFieldsForTest{BodyRead: true, Body: api.CreateGoingRequestInputForTest{Words: "who answers a run nothing can detach?"}}))
+	request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: api.CreateGoingRequestInputForTest{Words: "who answers a run nothing can detach?"}}))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	api.ServerCreateGoingRequestV2ForTest(rig.Server, response, request)

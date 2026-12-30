@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -64,11 +65,11 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 		t.Fatalf("NewAzure: %v", err)
 	}
 	hedge := primary.ForDeployment("eval-embed-v-4-0")
-	inputs := api.SearchPipelineInputsOfForTest(api.Deps{Embedder: primary, HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmIdentity: hedge.Identity()})
+	inputs := api.SearchPipelineInputsOfForTest(core.Deps{Embedder: primary, HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmIdentity: hedge.Identity()})
 	if inputs.HedgeIdentity != hedge.Identity() || inputs.KeepWarmInterval != 45*time.Second || inputs.KeepWarmIdentity != hedge.Identity() {
 		t.Errorf("the inputs of a server with the hedge and a warm-other keep-warm are %+v, want the hedge's identity, 45s and the hedge's identity", inputs)
 	}
-	for name, deps := range map[string]api.Deps{
+	for name, deps := range map[string]core.Deps{
 		"no deployment": {Embedder: primary, EmbedKeepWarmInterval: 45 * time.Second},
 		"no interval":   {Embedder: primary, EmbedKeepWarmIdentity: primary.Identity()},
 	} {
@@ -76,7 +77,7 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 			t.Errorf("%s: the inputs name the keep-warm %s %q, want none", name, inputs.KeepWarmInterval, inputs.KeepWarmIdentity)
 		}
 	}
-	plain := api.SearchPipelineInputsOfForTest(api.Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
+	plain := api.SearchPipelineInputsOfForTest(core.Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
 	older, _ := json.Marshal(struct {
 		BuildCommit         string
 		EmbedderIdentity    string

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -571,7 +572,7 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	}))
 	defer listener.Close()
 	held := clocktest.Held()
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, Lifetime: context.Background()})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, Lifetime: context.Background()})
 
 	resolved := api.ServerResolveDeliveryTargetForTest(served,
 		context.Background(), model.Route{Kind: "role", ID: "reviewer"}, "steer",

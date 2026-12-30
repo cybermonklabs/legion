@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -831,7 +831,7 @@ func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 		t.Fatalf("the answer names the holder it read: %q", body.Error)
 	}
 	if extra := len(lookups); extra != 0 {
-		t.Fatalf("the cycle took %d listener lookups past the bound of %d", extra, api.ResolutionAttemptsForTest)
+		t.Fatalf("the cycle took %d listener lookups past the bound of %d", extra, core.ResolutionAttemptsForTest)
 	}
 	if holder := currentHolder(t, handler, key); holder != "session-three" {
 		t.Fatalf("nothing was applied: holder = %q", holder)
@@ -875,7 +875,7 @@ func TestClaimJudgedAgainstNobodyNeverTakesALiveHoldersClaim(t *testing.T) {
 }
 
 func whileTheRowIsHeld(
-	t *testing.T, database *store.Store, deps api.Deps, key string, holder string,
+	t *testing.T, database *store.Store, deps core.Deps, key string, holder string,
 	request func(http.Handler) *httptest.ResponseRecorder,
 ) *httptest.ResponseRecorder {
 	t.Helper()
@@ -899,7 +899,7 @@ func whileTheRowIsHeld(
 		ID:     holder,
 		Origin: &model.ActorOrigin{SessionTitle: "worker " + holder},
 	}
-	if err := api.WriteIssueClaimForTest(ctx, tx, key, &holderActor); err != nil {
+	if err := core.WriteIssueClaimForTest(ctx, tx, key, &holderActor); err != nil {
 		t.Fatalf("move the claim to %s: %v", holder, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

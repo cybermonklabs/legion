@@ -6,17 +6,17 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func ClaimHandler(t *testing.T, live *apitest.LiveRegistry) (http.Handler, *store.Store, api.Deps) {
+func ClaimHandler(t *testing.T, live *apitest.LiveRegistry) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
 	return ClaimHandlerOn(t, live, TestServerOptions{ClaimWalkBound: apitest.PastTheRun})
 }
 
-func ClaimHandlerOn(t *testing.T, live *apitest.LiveRegistry, options TestServerOptions) (http.Handler, *store.Store, api.Deps) {
+func ClaimHandlerOn(t *testing.T, live *apitest.LiveRegistry, options TestServerOptions) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
 	options.EnvoyURL = apitest.ClaimListener(t, live, nil).URL
 	return NewTestServer(t, options)

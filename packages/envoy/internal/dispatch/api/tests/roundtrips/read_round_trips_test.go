@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -135,7 +136,7 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 		apitest.InboxRoute:  {"", "assignee=me", "project=RINB", "project=RDOC"}, apitest.V1CommentRoute: {""}, apitest.V2CommentRoute: {"", "include=blocks"},
 	}
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		declared[route.Method+" "+route.Pattern] = true
 	}
 	seen := map[string]bool{}
@@ -536,7 +537,7 @@ func requireRoundTripListed(t *testing.T, row roundTripRoute, n int, response *h
 	if row.pattern != apitest.V2AsksRoute || response.Code != http.StatusOK {
 		return
 	}
-	listed := apitest.DecodeBody[api.PageForTest[json.RawMessage]](t, response)
+	listed := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, response)
 	if listed.Total != n || listed.Limit < 1 || len(listed.Items) != min(n, listed.Limit) {
 		t.Errorf("%s listed %d of %d asks under the limit %d, want all %d eligible asks, as many of them as the limit holds", row.label(), len(listed.Items), listed.Total, listed.Limit, n)
 		return

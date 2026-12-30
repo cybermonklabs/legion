@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,14 +42,14 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	apitest.SeedSnapshotReader(t, rig.Database)
 	visible := rig.Issue(t, apitest.BrokerTestProject, "still public", nil)
 	revoked := rig.Issue(t, apitest.PrivateTestProject, "revoked", nil)
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: rig.Deps})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: rig.Deps})
 	api.ServerDepsForTest(served).Store = apitest.SnapshotRequestStore(t, rig.Database)
 	api.ServerDepsForTest(served).System = rig.Database
 	caller := model.Actor{
 		Kind: "session", ID: "snapshot-listed-session", Owner: new(apitest.SnapshotReader), Project: new(apitest.PrivateTestProject),
 		Credential: &model.Credential{Session: "snapshot-listed-session", Projects: []string{apitest.PrivateTestProject}},
 	}
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)
 	gate, err := api.ServerRequestViewerForTest(served, ctx)
 	if err != nil || !slices.Contains(gate.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("gate did not see the project: %+v, %v", gate, err)
@@ -61,11 +62,11 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	readCtx, viewer, err := api.SnapshotViewerOfForTest(ctx, tx)
+	readCtx, viewer, err := core.SnapshotViewerOfForTest(ctx, tx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = api.SnapshotViewerOfForTest(ctx, tx); err != nil {
+	if _, _, err = core.SnapshotViewerOfForTest(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	if got := apitest.SnapshotIssueKeys(t, readCtx, tx, visible, revoked); !slices.Equal(got, []string{visible}) {
@@ -74,7 +75,7 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if slices.Contains(viewer.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("snapshot kept revoked project: %+v", viewer)
 	}
-	carried := api.ViewerFromForTest(readCtx)
+	carried := core.ViewerFromForTest(readCtx)
 	if slices.Contains(carried.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("snapshot carried listed write hold: %+v", carried)
 	}
@@ -82,13 +83,13 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if reads := hook.Reads.Load() - before; reads != 1 {
 		t.Fatalf("one snapshot and repeated explicit safeguards resolved %d times, want once", reads)
 	}
-	listedCtx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)
+	listedCtx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)
 	raw, err := api.ServerRequestViewerForTest(served, listedCtx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	api.HoldListedProjectForTest(listedCtx, raw, apitest.PrivateTestProject)
-	if held := api.ViewerFromForTest(listedCtx); !slices.Contains(held.Sees, apitest.PrivateTestProject) {
+	if held := core.ViewerFromForTest(listedCtx); !slices.Contains(held.Sees, apitest.PrivateTestProject) {
 		t.Fatal("fixture did not install the admitted write-only hold")
 	}
 	for _, read := range []struct {
@@ -97,8 +98,8 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 		want []string
 	}{
 		{"an ordinary read beside the hold", listedCtx, []string{visible}},
-		{"a decision read of the admitted write", api.WithAdmittedReadsForTest(listedCtx), []string{visible, revoked}},
-		{"a decision read with no write admitted", api.WithAdmittedReadsForTest(api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)), []string{visible}},
+		{"a decision read of the admitted write", core.WithAdmittedReadsForTest(listedCtx), []string{visible, revoked}},
+		{"a decision read with no write admitted", core.WithAdmittedReadsForTest(core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), caller)), []string{visible}},
 	} {
 		rows, err := api.ServerDepsForTest(served).Store.Pool.Query(read.ctx, `select key from issues where key=any($1) order by key`, []string{visible, revoked})
 		if err != nil {
@@ -119,7 +120,7 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if err := writeTx.Rollback(listedCtx); err != nil {
 		t.Fatal(err)
 	}
-	readTx, err := api.ServerDepsForTest(served).Store.Pool.BeginTx(api.WithAdmittedReadsForTest(listedCtx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	readTx, err := api.ServerDepsForTest(served).Store.Pool.BeginTx(core.WithAdmittedReadsForTest(listedCtx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,10 +138,10 @@ func TestEveryRequestRepeatableReadSnapshotRefreshesItsViewer(t *testing.T) {
 	apitest.SeedSnapshotReader(t, rig.Database)
 	visible := rig.Issue(t, apitest.BrokerTestProject, "public boundary control", nil)
 	revoked := rig.Issue(t, apitest.PrivateTestProject, "hidden boundary row", nil)
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: rig.Deps})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: rig.Deps})
 	api.ServerDepsForTest(served).Store = apitest.SnapshotRequestStore(t, rig.Database)
 	api.ServerDepsForTest(served).System = rig.Database
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor(apitest.SnapshotReader))
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor(apitest.SnapshotReader))
 	before := hook.Reads.Load()
 	for range 3 {
 		if _, err := api.ServerRequestViewerForTest(served, ctx); err != nil {

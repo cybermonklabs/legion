@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -38,7 +39,7 @@ type RouteTour struct {
 	Handler                     http.Handler
 	Database                    *store.Store
 	Served                      *api.ServerForTest
-	Routes                      map[string]api.ApiRouteForTest
+	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
 	AgentStream                 *agentstream.Memory
 	Github                      *apitest.TourGitHub
@@ -68,7 +69,7 @@ func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequ
 		Path: map[string]string{"key": issue.Key},
 		Body: map[string]any{
 			"holders": holders,
-			"actor":   map[string]any{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue.Key)},
+			"actor":   map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 		},
 		As: TourBearer("agent-token"),
 	}
@@ -142,13 +143,13 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 		AgentSecretsURL:          secrets.Server.URL,
 		BrokerTokens:             apitest.StubBrokerTokens(t, brokerTokens),
 		Oidc:                     serviceTokens.Verifier(t),
-		ProjectRepositoryReaders: []api.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
-		AccessAccounts:           []api.ServiceSubject{{Subject: apitest.TourAccessAccount}},
+		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
 		PrivacyStores:            PrivacyTestStores(),
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
 		AgentStream:              agentStream,
 		PodView:                  &apitest.FakePodReader{},
-		RewriteDefine:            api.NewRewriteDefine(api.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
@@ -175,17 +176,17 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	return tour
 }
 
-func tourRouteIndex(served *api.ServerForTest) map[string]api.ApiRouteForTest {
-	routes := map[string]api.ApiRouteForTest{}
+func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
+	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(served) {
-		if api.ApiRouteV2BoundForTest(route) {
+		if core.ApiRouteV2BoundForTest(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
 	return routes
 }
 
-func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) api.ApiRouteForTest {
+func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core.ApiRouteForTest {
 	t.Helper()
 	name := method + " /api/v2" + pattern
 	route, mounted := tour.Routes[name]
@@ -285,12 +286,12 @@ func (tour *RouteTour) EventsBesideReceipts(t *testing.T) int {
 
 type StampedCIStamps struct{}
 
-func (StampedCIStamps) Stamp(context.Context, string, string, string, string) (api.CIStamp, bool, error) {
-	return api.CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
+func (StampedCIStamps) Stamp(context.Context, string, string, string, string) (core.CIStamp, bool, error) {
+	return core.CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 func StepWriteOf(issue apitest.TourIssue, run string, body map[string]any) TourRequest {
-	body["actor"] = map[string]any{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue.Key)}
+	body["actor"] = map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)}
 	return TourRequest{
 		Path: map[string]string{"key": issue.Key, "id": run},
 		Body: body,
@@ -332,7 +333,7 @@ func TourDeliveryListener(t *testing.T, upstream string) string {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			api.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient})
+			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": apitest.TourRecipient})
 		default:
 			forward.ServeHTTP(w, r)
 		}

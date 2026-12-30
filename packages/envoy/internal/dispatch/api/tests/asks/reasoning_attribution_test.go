@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -41,7 +42,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 		}
 		return response
 	}
-	requireAuthor := func(t *testing.T, what string, author *api.ReasoningAuthorForTest, session string) {
+	requireAuthor := func(t *testing.T, what string, author *core.ReasoningAuthorForTest, session string) {
 		t.Helper()
 		switch {
 		case session == "" && author != nil:

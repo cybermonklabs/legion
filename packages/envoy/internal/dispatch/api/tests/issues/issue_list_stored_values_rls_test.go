@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,9 +31,9 @@ var storedAgainstInherited = `
 	), stored as materialized (
 		select i.key, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner,
 		       (select source.key from issues source where source.key = r.priority_source) as shown_source,
-		       array(select m.priority_id from priority_members m ` + api.PriorityMembersLiveForTest + `
+		       array(select m.priority_id from priority_members m ` + core.PriorityMembersLiveForTest + `
 		             where m.issue_key = i.key and m.own order by m.priority_id collate "C") as ids,
-		       array(select m.priority_id from priority_members m ` + api.PriorityMembersLiveForTest + `
+		       array(select m.priority_id from priority_members m ` + core.PriorityMembersLiveForTest + `
 		             where m.issue_key = i.key and m.inherited order by m.priority_id collate "C") as inherited,
 		       coalesce((select max(t.seq) from priority_tuples t
 		             where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.from_id = i.key), 0) as revision
@@ -67,7 +68,7 @@ func TestAnIssueListsStoredValuesAreThoseALimitedCallerInherits(t *testing.T) {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
 	mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
-	reader := api.WithRequestViewerForTest(api.ServerRequestContextForTest(mounted.Served, t.Context()), model.BrowserActor(corpus.Outsider))
+	reader := core.WithRequestViewerForTest(api.ServerRequestContextForTest(mounted.Served, t.Context()), model.BrowserActor(corpus.Outsider))
 	readable := 0
 	compare := func(when string, inheritsGoal bool) {
 		t.Helper()

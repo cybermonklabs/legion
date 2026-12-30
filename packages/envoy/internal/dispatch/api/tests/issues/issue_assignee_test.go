@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -291,7 +292,7 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(context.Background())
-	query, args := events.IssueLoginsOf(issue.Key, api.MovedLoginsForTest(nil, "alice", "carol")...).SQL(1)
+	query, args := events.IssueLoginsOf(issue.Key, core.MovedLoginsForTest(nil, "alice", "carol")...).SQL(1)
 	logins := []string{}
 	if err := tx.QueryRow(context.Background(), query, args...).Scan(&logins); err != nil {
 		t.Fatalf("read the write's logins: %v", err)
@@ -396,7 +397,7 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 		if v2.Code != http.StatusOK {
 			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
 		}
-		if got := apitest.DecodeBody[api.PageForTest[api.DispatchUserForTest]](t, v2).Items; !slices.Equal(got, users) {
+		if got := apitest.DecodeBody[core.PageForTest[api.DispatchUserForTest]](t, v2).Items; !slices.Equal(got, users) {
 			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
 		}
 	}
@@ -406,7 +407,7 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), api.Deps{
+	testcleanup.Add(t, api.Register(mux, t.Context(), core.Deps{
 		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
 	}).Wait)

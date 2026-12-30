@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
@@ -54,7 +54,7 @@ func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing
 
 func TestGitHubSnippetBothVersionSchemasDeclareAuthorityHeaders(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version api.ApiVersionForTest) {
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
 		var document struct {
 			Paths map[string]map[string]struct {
 				Responses map[string]struct {

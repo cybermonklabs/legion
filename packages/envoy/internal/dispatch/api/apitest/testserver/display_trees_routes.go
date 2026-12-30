@@ -15,16 +15,17 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func variantsOf(route api.ApiRouteForTest, cut string) []apitest.ReadVariant {
+func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
 	variants := []apitest.ReadVariant{{Name: "as the target asks"}}
-	if params := api.ApiRouteShapeForTest(route).Params; params != nil {
+	if params := core.ApiRouteShapeForTest(route).Params; params != nil {
 		shape := reflect.TypeOf(params)
 		for shape.Kind() == reflect.Pointer {
 			shape = shape.Elem()
@@ -48,13 +49,13 @@ func variantsOf(route api.ApiRouteForTest, cut string) []apitest.ReadVariant {
 		}
 	}
 	variants = append(variants, apitest.ShapeVariants[route.Method+" "+route.Pattern]...)
-	if route.Method == http.MethodGet && route.Read.AsOf == api.AsOfAnswersForTest {
+	if route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest {
 		variants = append(variants, apitest.ReadVariant{Name: "as_of=" + cut, Query: "as_of=" + url.QueryEscape(cut)})
 	}
 	return variants
 }
 
-func (w *DriveWorld) DriveStoredText(t *testing.T, route api.ApiRouteForTest, targets []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
+func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	for _, path := range paths {
@@ -126,11 +127,11 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 		var varies bool
 		for _, line := range response.Header().Values("Vary") {
 			for _, field := range strings.Split(line, ",") {
-				varies = varies || strings.EqualFold(strings.TrimSpace(field), api.DisplayTreesHeaderForTest)
+				varies = varies || strings.EqualFold(strings.TrimSpace(field), core.DisplayTreesHeaderForTest)
 			}
 		}
 		if !varies {
-			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), api.DisplayTreesHeaderForTest)
+			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), core.DisplayTreesHeaderForTest)
 		}
 	}
 	plain := apitest.DecodeBody[map[string]any](t, bare)
@@ -163,7 +164,7 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 	}
 }
 
-func (w *DriveWorld) storedTextAnswer(t *testing.T, route api.ApiRouteForTest, target string, body any, trees bool) *httptest.ResponseRecorder {
+func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
 	if strings.Contains(route.Pattern, "{session_id}") {
@@ -172,7 +173,7 @@ func (w *DriveWorld) storedTextAnswer(t *testing.T, route api.ApiRouteForTest, t
 		request = apitest.NewDispatchRequest(t, route.Method, target, body, apitest.DrivePerson)
 	}
 	if trees {
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	if route.Method != http.MethodGet {
 		request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("stored-text-%d", apitest.StoredTextReadings.Add(1)))
@@ -184,7 +185,7 @@ var pieceFields = map[reflect.Type]apitest.PieceField{
 	reflect.TypeOf(displaymodel.ItemBlock{}):          {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {
-		return api.ItemBodyBlockForTest(api.ReplyBlockOwnerForTest(apitest.MemberString(holder, "node")))
+		return core.ItemBodyBlockForTest(core.ReplyBlockOwnerForTest(apitest.MemberString(holder, "node")))
 	}},
 }
 
@@ -280,7 +281,7 @@ func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[str
 	}
 	trees := map[string]json.RawMessage{}
 	for name, raw := range fields {
-		pointer := "/" + api.HandoffPointerTokenForTest.Replace(name)
+		pointer := "/" + core.HandoffPointerTokenForTest.Replace(name)
 		var text string
 		if err := json.Unmarshal(raw, &text); err == nil {
 			if text != "" {
@@ -288,7 +289,7 @@ func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[str
 			}
 			continue
 		}
-		if name != api.HandoffProofFieldForTest {
+		if name != core.HandoffProofFieldForTest {
 			continue
 		}
 		var entries []json.RawMessage

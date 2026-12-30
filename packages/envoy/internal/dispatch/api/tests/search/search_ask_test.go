@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -87,7 +88,7 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 		"selected": []string{"Brass"}, "text": "Brass resists wear.",
 	})
 	apitest.AnswerSearchAsk(t, handler, changed, map[string]any{
-		"text": "Neither metal: use steel.", "expected_answer_at": api.TimestampValueForTest(first.At),
+		"text": "Neither metal: use steel.", "expected_answer_at": core.TimestampValueForTest(first.At),
 	})
 	history := apitest.DecodeBody[apitest.AnswerHistoryRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+changed, nil, "alice"))
 	if len(history.Answers) != 2 {
@@ -230,7 +231,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(row.ctx, 10*time.Second)
 			defer cancel()
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Trees: true, Display: true,
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Trees: true, Display: true,
 				Deadline: time.Now().Add(time.Minute), Clock: clock.Real()})
 			reads := api.ServerSearchReadsForTest(w.served, parameters)
 			rows, err := reads.Query(ctx, "select 1 where false")
@@ -246,7 +247,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 				t.Fatalf("the read after one whose rows had ended = %d, %v; want 2 on the connection that one gave back", next, err)
 			}
 			results := []displaymodel.SearchResult{{Kind: "ask", ID: id}}
-			if err := api.ServerReadAfterPageForTest(w.served, api.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), reads, parameters, results); err != nil {
+			if err := api.ServerReadAfterPageForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), reads, parameters, results); err != nil {
 				t.Fatalf("the page's reads did not end on the pool's one connection: %v", err)
 			}
 			if ask := results[0].Ask; ask == nil || ask.State != row.state || ask.Answer == nil ||
@@ -280,7 +281,7 @@ func searchOnce(t *testing.T, handler http.Handler, target, login string) search
 	t.Helper()
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 	ctx := context.WithValue(request.Context(), apitest.ExpectsLateSnapshots{}, new(atomic.Int64))
-	ctx = context.WithValue(ctx, api.ReadAttemptKeyForTest{}, api.NewReadAttemptForTest(api.ReadAttemptFieldsForTest{Began: true}))
+	ctx = context.WithValue(ctx, core.ReadAttemptKeyForTest{}, core.NewReadAttemptForTest(core.ReadAttemptFieldsForTest{Began: true}))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request.WithContext(ctx))
 	if response.Code != http.StatusOK {

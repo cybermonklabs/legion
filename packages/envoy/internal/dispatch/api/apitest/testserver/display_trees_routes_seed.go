@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -49,8 +50,8 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 	}
 	apitest.WantStatus(t, "publish the architect for the workflow text fixtures", PeopleRequest(t, f.Tour, http.MethodPut,
 		f.Path+"/role-holder-session-set", f.Daemon, map[string]any{
-			"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
-			"actor":   map[string]string{"kind": "session", "id": api.LegionDaemonSessionOfForTest(f.Issue.Key)},
+			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
 		}), http.StatusOK)
 
 	const (
@@ -146,7 +147,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		},
 	}, http.StatusOK)
 	w.seedStoredTextRewrite(t, ask)
-	answered := apitest.DecodeBody[api.AskReadForTest](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
+	answered := apitest.DecodeBody[core.AskReadForTest](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
 	write("the answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Yes, `keep it`"}, "text": "Keeping it **here**.", "expected_edited_at": answered.Ask.EditedAt,
 	}, http.StatusOK)
@@ -229,7 +230,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		},
 	}, http.StatusOK)
 	w.seedStoredTextRewrite(t, guideAsk.ID)
-	guideEdited := apitest.DecodeBody[api.AskReadForTest](t, write("the guide's ask read before it is answered", http.MethodGet,
+	guideEdited := apitest.DecodeBody[core.AskReadForTest](t, write("the guide's ask read before it is answered", http.MethodGet,
 		"/api/v1/asks/"+guideAsk.ID, nil, http.StatusOK))
 	write("the answer the guide's ask carries", http.MethodPost, "/api/v1/asks/"+guideAsk.ID+"/answer", map[string]any{
 		"selected": []string{"Yes, `it does`"}, "text": "It says so **plainly**.", "expected_edited_at": guideEdited.Ask.EditedAt,
@@ -359,13 +360,13 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		t.Fatalf("load the ask before its seeded rewrite: %v", err)
 	}
 	person := model.Actor{Kind: "user", ID: "alice"}
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(w.Rig.Served, t.Context()), model.BrowserActor(person.ID))
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(w.Rig.Served, t.Context()), model.BrowserActor(person.ID))
 	run := *api.NewAskRewriteRunForTest(api.AskRewriteRunFieldsForTest{AskID: id, Run: uuid.NewString(), Person: person})
-	original, err := api.EncodeJSONForTest(api.AskWordingReadForTest(ask))
+	original, err := core.EncodeJSONForTest(api.AskWordingReadForTest(ask))
 	if err != nil {
 		t.Fatal(err)
 	}
-	askedBy, err := api.EncodeJSONForTest(person)
+	askedBy, err := core.EncodeJSONForTest(person)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +380,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	_, err = api.ServerAppendEventForTest(w.Rig.Served, ctx, tx, api.OwnerEventForTest(api.OwnerOfForTest(ask.IssueKey, ask.ArtifactID),
+	_, err = api.ServerAppendEventForTest(w.Rig.Served, ctx, tx, core.OwnerEventForTest(core.OwnerOfForTest(ask.IssueKey, ask.ArtifactID),
 		"ask.rewriting", person, model.AskRewriteEventPayload{
 			ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Rewrite: model.TextRewrite{

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -165,9 +165,9 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 	return fixture
 }
 
-func getDeliveryMeasures(t *testing.T, database *store.Store, query string) api.DeliveryMeasuresResponseForTest {
+func getDeliveryMeasures(t *testing.T, database *store.Store, query string) core.DeliveryMeasuresResponseForTest {
 	t.Helper()
-	return testserver.DecodeDeliveryBody[api.DeliveryMeasuresResponseForTest](t, database, api.DeliveryLiveMeasuresForTest, query)
+	return testserver.DecodeDeliveryBody[core.DeliveryMeasuresResponseForTest](t, database, core.DeliveryLiveMeasuresForTest, query)
 }
 
 func assertMeasuresFloat(t *testing.T, name string, got, want float64) {
@@ -202,8 +202,8 @@ func TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow(t *testing.T) {
 		measuresFixtureWindow + "&issue=ACME-101&q=facet",
 	} {
 		timeline := testserver.DecodeDeliveryBody[struct {
-			Measures *api.DeliveryMeasuresResponseForTest `json:"measures"`
-		}](t, database, api.DeliveryLiveTimelineForTest, query)
+			Measures *core.DeliveryMeasuresResponseForTest `json:"measures"`
+		}](t, database, core.DeliveryLiveTimelineForTest, query)
 		if timeline.Measures == nil {
 			t.Fatalf("timeline?%s carries no measures", query)
 		}

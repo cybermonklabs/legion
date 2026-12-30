@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -222,10 +223,10 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			if response.Code != wantStatus {
 				t.Fatalf("upload: status=%d, want %d: %s", response.Code, wantStatus, response.Body)
 			}
-			var created api.ArtifactUploadResponseForTest
+			var created core.ArtifactUploadResponseForTest
 			var want []string
 			if row.picked {
-				created = apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, response)
+				created = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, response)
 				if created.Version.Number != 2 {
 					t.Fatalf("picker upload stored version %d, want version 2", created.Version.Number)
 				}
@@ -1118,7 +1119,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	}
 }
 
-func heldDismissalHandler(t *testing.T, deps api.Deps) (http.Handler, uint32) {
+func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	deps.Store = callStore
@@ -1180,7 +1181,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	logged, logger := apitest.ServerLog()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastTheRun, Logger: logger})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))), (*api.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = 0, 0, apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))), (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = 0, 0, apitest.PastTheRun
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 	seedTestProject(t, database)
 	before := len(apitest.AccessLines(t, logged))
@@ -1232,14 +1233,14 @@ func sendSearch(t *testing.T, handler http.Handler, logged *apitest.LogBuffer, p
 	before := len(apitest.AccessLines(t, logged))
 	request := apitest.AliceSearch(context.Background(), path, query.Encode())
 	if trees {
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	response := httptest.NewRecorder()
 	testwait.Returns(t, "the search of "+path+" to answer", func() { handler.ServeHTTP(response, request) })
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s?%s = %d: %s", path, query.Encode(), response.Code, response.Body.String())
 	}
-	if query.Has(api.AsOfParameterForTest) && response.Header().Get(contracts.DispatchAsOfHeader) == "" {
+	if query.Has(core.AsOfParameterForTest) && response.Header().Get(contracts.DispatchAsOfHeader) == "" {
 		t.Fatalf("GET %s?%s was answered with no %s, so not at a cut", path, query.Encode(), contracts.DispatchAsOfHeader)
 	}
 	lines := apitest.AccessLines(t, logged)[before:]
@@ -1259,16 +1260,16 @@ func sendSearch(t *testing.T, handler http.Handler, logged *apitest.LogBuffer, p
 func unkeyedHashes(t *testing.T, query url.Values) []string {
 	t.Helper()
 	asOf := ""
-	if query.Has(api.AsOfParameterForTest) {
-		cut, err := time.Parse(time.RFC3339Nano, query.Get(api.AsOfParameterForTest))
+	if query.Has(core.AsOfParameterForTest) {
+		cut, err := time.Parse(time.RFC3339Nano, query.Get(core.AsOfParameterForTest))
 		if err != nil {
-			t.Fatalf("read the search's as_of %q: %v", query.Get(api.AsOfParameterForTest), err)
+			t.Fatalf("read the search's as_of %q: %v", query.Get(core.AsOfParameterForTest), err)
 		}
 		asOf = cut.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, api.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, core.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1337,9 +1338,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		bound := 100 * time.Millisecond
 		(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
 		testserver.EndSearchStatementsAt(t, served, bound)
-		settings := (*api.SearchKeywordScanForTest)
-		(*api.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*api.SearchKeywordScanForTest) = settings })
+		settings := (*core.SearchKeywordScanForTest)
+		(*core.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
+		testcleanup.Add(t, func() { (*core.SearchKeywordScanForTest) = settings })
 		release := apitest.HoldMeaningStatements(t, database)
 		defer release()
 		before := len(apitest.AccessLines(t, logged))
@@ -1359,9 +1360,9 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 		w := testserver.NewHedgeWorld(t, hedge)
 		testserver.EndSearchStatementsAt(t, w.Served, bound)
-		settings := (*api.SearchKeywordScanForTest)
-		(*api.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*api.SearchKeywordScanForTest) = settings })
+		settings := (*core.SearchKeywordScanForTest)
+		(*core.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
+		testcleanup.Add(t, func() { (*core.SearchKeywordScanForTest) = settings })
 		release := apitest.HoldMeaningStatements(t, w.Database)
 		defer release()
 		before := len(apitest.AccessLines(t, logged))
@@ -1371,8 +1372,8 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
 		}
-		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != api.SearchFallbackKeywordForTest {
-			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, api.SearchFallbackKeywordForTest, lines[0])
+		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != core.SearchFallbackKeywordForTest {
+			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, core.SearchFallbackKeywordForTest, lines[0])
 		}
 		key := accesslogtest.Field(lines[0], "search_key")
 		if key == "" {
@@ -1421,7 +1422,7 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	apitest.AwaitTextVersionsPast(t, database, cut)
 
 	at := func(query url.Values) url.Values {
-		query.Set(api.AsOfParameterForTest, cut.String())
+		query.Set(core.AsOfParameterForTest, cut.String())
 		return query
 	}
 	for _, shape := range []struct {
@@ -1496,8 +1497,8 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 		{member: "offset", set: func(query url.Values) { query.Set("offset", "1") }},
 		{member: "keywords_only", set: func(query url.Values) { query.Set("keywords_only", "true") }},
 		{member: "trees", set: func(url.Values) {}, trees: true},
-		{member: "as_of", set: func(query url.Values) { query.Set(api.AsOfParameterForTest, later.String()) }},
-		{member: "as_of, at an earlier cut", set: func(query url.Values) { query.Set(api.AsOfParameterForTest, earlier.String()) }},
+		{member: "as_of", set: func(query url.Values) { query.Set(core.AsOfParameterForTest, later.String()) }},
+		{member: "as_of, at an earlier cut", set: func(query url.Values) { query.Set(core.AsOfParameterForTest, earlier.String()) }},
 	} {
 		t.Run(row.member, func(t *testing.T) {
 			query := base()
@@ -1523,13 +1524,13 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": api.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": core.SearchIndexedKindsForTest[:]}},
 		{"as_of sent twice",
-			url.Values{"q": {"lighthouse"}, api.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {"lighthouse"}, api.AsOfParameterForTest: {later.String()}}},
+			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
+			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
 		{"as_of in another zone at the same instant",
-			url.Values{"q": {"lighthouse"}, api.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {"lighthouse"}, api.AsOfParameterForTest: {later.Time().In(time.FixedZone("", 2*60*60)).Format(time.RFC3339Nano)}}},
+			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
+			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.Time().In(time.FixedZone("", 2*60*60)).Format(time.RFC3339Nano)}}},
 	} {
 		_, first := sendSearch(t, handler, logged, "/api/v1/search", same.first, false)
 		_, second := sendSearch(t, handler, logged, "/api/v1/search", same.second, false)

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -122,7 +122,7 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 		t.Fatalf("write the private comment's mention of the ask: %v", err)
 	}
 
-	if counted, err := refs.BacklinkCounts(ctx, database.Pool, api.EveryReaderForTest, "ask", []string{ask}, refs.AskBacklinkExclusions); err != nil {
+	if counted, err := refs.BacklinkCounts(ctx, database.Pool, core.EveryReaderForTest, "ask", []string{ask}, refs.AskBacklinkExclusions); err != nil {
 		t.Fatalf("count the ask's backlinks as everyReader: %v", err)
 	} else if counted[ask] != 0 {
 		t.Fatalf("everyReader counts %d backlink of the ask, want 0: the one comment citing it is reserved for alice", counted[ask])

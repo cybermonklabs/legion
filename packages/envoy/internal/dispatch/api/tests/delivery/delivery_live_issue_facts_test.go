@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -22,14 +22,14 @@ func issueFactsChange(project, issue string, closedBefore, closedAfter time.Time
 	return delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFacts, Repo: project, Ref: issue, TOld: &closedBefore, TNew: &closedAfter}
 }
 
-func boardViewShowing(project string, issues ...string) *api.DeliveryViewForTest {
-	return viewShowingIssues(*api.NewDeliveryLiveSpecForTest(api.DeliveryLiveSpecFieldsForTest{Kind: api.LegionBoardViewForTest, Project: project}), issues)
+func boardViewShowing(project string, issues ...string) *core.DeliveryViewForTest {
+	return viewShowingIssues(*core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: core.LegionBoardViewForTest, Project: project}), issues)
 }
 
-func viewShowingIssues(spec api.DeliveryLiveSpecForTest, issues []string) *api.DeliveryViewForTest {
-	view := api.NewDeliveryViewForTest(api.DeliveryViewFieldsForTest{Spec: spec, Issues: map[string]struct{}{}})
+func viewShowingIssues(spec core.DeliveryLiveSpecForTest, issues []string) *core.DeliveryViewForTest {
+	view := core.NewDeliveryViewForTest(core.DeliveryViewFieldsForTest{Spec: spec, Issues: map[string]struct{}{}})
 	for _, issue := range issues {
-		api.DeliveryViewIssuesForTest(view)[issue] = struct{}{}
+		core.DeliveryViewIssuesForTest(view)[issue] = struct{}{}
 	}
 	return view
 }
@@ -52,7 +52,7 @@ func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 
 	type viewCase struct {
 		what string
-		view *api.DeliveryViewForTest
+		view *core.DeliveryViewForTest
 		want bool
 	}
 	tests := []viewCase{
@@ -61,18 +61,18 @@ func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 		{"a Legion board of the project that shows none", boardViewShowing("INFRA"), true},
 		{"a Legion board of another project", boardViewShowing("OPS", "OPS-7"), false},
 	}
-	for _, kind := range slices.Sorted(maps.Keys(api.DeliveryLiveKindsForTest)) {
-		if kind == api.LegionBoardViewForTest {
+	for _, kind := range slices.Sorted(maps.Keys(core.DeliveryLiveKindsForTest)) {
+		if kind == core.LegionBoardViewForTest {
 			continue
 		}
 		for _, key := range []string{change.Ref, "INFRA-8"} {
-			spec := *api.NewDeliveryLiveSpecForTest(api.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: key, Preset: 7})
+			spec := *core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: key, Preset: 7})
 			tests = append(tests, viewCase{kind + " showing " + key, viewShowingIssues(spec, []string{key}), false})
 		}
 	}
 	woken, left := 0, 0
 	for _, test := range tests {
-		got := api.DeliveryViewTouchedByForTest(test.view, change, now)
+		got := core.DeliveryViewTouchedByForTest(test.view, change, now)
 		if got != test.want {
 			t.Errorf("%s: touchedBy = %t, want %t", test.what, got, test.want)
 		}
@@ -89,9 +89,9 @@ func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	change := delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFilings, Repo: "INFRA", Ref: "INFRA-7", TNew: &now}
-	for kind := range api.DeliveryLiveKindsForTest {
-		view := viewShowingIssues(*api.NewDeliveryLiveSpecForTest(api.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: change.Ref, Preset: 7}), []string{change.Ref})
-		if api.DeliveryViewTouchedByForTest(view, change, now) {
+	for kind := range core.DeliveryLiveKindsForTest {
+		view := viewShowingIssues(*core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: change.Ref, Preset: 7}), []string{change.Ref})
+		if core.DeliveryViewTouchedByForTest(view, change, now) {
 			t.Errorf("an issue_filings change touched the %s view", kind)
 		}
 	}
@@ -107,25 +107,25 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 	at := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	later := at.Add(time.Hour)
 	const key = "ACME-1"
-	body := func(column, phase string, minutes float64, clock time.Time) api.LegionBoardResponseForTest {
-		population := api.NewLegionBoardPopulationForTest(api.LegionBoardPopulationFieldsForTest{
+	body := func(column, phase string, minutes float64, clock time.Time) core.LegionBoardResponseForTest {
+		population := core.NewLegionBoardPopulationForTest(core.LegionBoardPopulationFieldsForTest{
 			Project: "ACME",
-			Cards:   map[string][]api.LegionBoardCardForTest{column: {{Key: key, Phase: phase}}},
-			Telemetry: api.LegionBoardTelemetryForTest{
-				State:  api.TelemetryConfiguredForTest,
-				Window: delivery.DeliveryWindowView{From: clock.AddDate(0, 0, -api.LegionBoardTelemetryDaysForTest), To: clock},
+			Cards:   map[string][]core.LegionBoardCardForTest{column: {{Key: key, Phase: phase}}},
+			Telemetry: core.LegionBoardTelemetryForTest{
+				State:  core.TelemetryConfiguredForTest,
+				Window: delivery.DeliveryWindowView{From: clock.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest), To: clock},
 				Segments: []telemetry.IssueSegment{{
 					Project: "ACME", IssueKey: key, Kind: "stage", Segment: "implementing", Segments: 1, Minutes: minutes, ComputedAt: at,
 				}},
 				Stages: []telemetry.IssueStage{}, StageStats: []telemetry.StageStat{}, TypeSummaries: []telemetry.TypeSummary{},
 			},
 		})
-		return api.LegionBoardComputeForTest(population, clock)
+		return core.LegionBoardComputeForTest(population, clock)
 	}
-	held := testserver.MustEncodeLive(t, api.LegionBoardViewForTest, body(legion.ColumnImplementing, legion.PhaseImplementing, 60, at))
+	held := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, body(legion.ColumnImplementing, legion.PhaseImplementing, 60, at))
 	for _, row := range []struct {
 		name  string
-		after api.LegionBoardResponseForTest
+		after core.LegionBoardResponseForTest
 		set   []string
 	}{
 		{"only the clock moves", body(legion.ColumnImplementing, legion.PhaseImplementing, 60, later), nil},
@@ -133,7 +133,7 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 		{"a number moves", body(legion.ColumnImplementing, legion.PhaseImplementing, 120, later), []string{"telemetry"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			delta, sent := api.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, api.LegionBoardViewForTest, row.after), api.DeliveryLiveEncodedRevsForTest(&held))
+			delta, sent := core.DiffDeliveryBodyForTest(testserver.MustEncodeLive(t, core.LegionBoardViewForTest, row.after), core.DeliveryLiveEncodedRevsForTest(&held))
 			if sent != (row.set != nil) {
 				t.Fatalf("sent = %t, want %t: %+v", sent, row.set != nil, delta)
 			}
@@ -161,16 +161,16 @@ func writeIssueFacts(t *testing.T, database *store.Store, project, issue, root s
 	}
 }
 
-func recomputeOfView(t *testing.T, frame api.DeliveryLiveView) func(api.DeliveryHubNoteForTest) bool {
+func recomputeOfView(t *testing.T, frame core.DeliveryLiveView) func(core.DeliveryHubNoteForTest) bool {
 	t.Helper()
-	spec, refusal := api.ParseDeliveryLiveViewForTest(frame)
-	if refusal == nil && api.DeliveryLiveSpecKindForTest(&spec) == api.LegionBoardViewForTest {
-		refusal = api.DeliveryLiveSpecSeenByForTest(&spec, []string{api.DeliveryLiveSpecProjectForTest(&spec)})
+	spec, refusal := core.ParseDeliveryLiveViewForTest(frame)
+	if refusal == nil && core.DeliveryLiveSpecKindForTest(&spec) == core.LegionBoardViewForTest {
+		refusal = core.DeliveryLiveSpecSeenByForTest(&spec, []string{core.DeliveryLiveSpecProjectForTest(&spec)})
 	}
 	if refusal != nil {
 		t.Fatalf("read the %s view: %+v", frame.Kind, refusal)
 	}
-	return func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && api.DeliveryHubNoteViewForTest(&note) == api.DeliveryLiveSpecKeyForTest(&spec) && api.DeliveryHubNoteCauseForTest(&note) == api.DeliveryCauseChangeForTest
+	return func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == core.DeliveryLiveSpecKeyForTest(&spec) && core.DeliveryHubNoteCauseForTest(&note) == core.DeliveryCauseChangeForTest
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,7 +42,7 @@ func TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	eventWritten := func(q api.QueryerForTest, index string) []string {
+	eventWritten := func(q core.QueryerForTest, index string) []string {
 		return slices.DeleteFunc(indexCoveredColumns(t, q, index), func(column string) bool {
 			return !slices.Contains(appendWrittenIssueColumns, column)
 		})

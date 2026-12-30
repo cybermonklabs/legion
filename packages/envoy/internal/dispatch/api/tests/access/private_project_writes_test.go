@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -218,21 +219,21 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	private := rig.Issue(t, apitest.PrivateTestProject, "A private project's issue", nil)
 	own := rig.Issue(t, apitest.BrokerTestProject, "An issue of the caller's own project", nil)
 	rig.MakePrivate(t)
-	ctx := api.AsServerForTest(context.Background())
+	ctx := core.AsServerForTest(context.Background())
 	for _, site := range []struct {
 		name, code string
 		read       func(tx pgx.Tx, caller, key string) error
 	}{
 		{"readCreateParent", "PARENT_INPUT", func(tx pgx.Tx, caller, key string) error {
-			_, _, err := api.ReadCreateParentForTest(ctx, tx, caller, key)
+			_, _, err := core.ReadCreateParentForTest(ctx, tx, caller, key)
 			return err
 		}},
 		{"validateIssueParent", "PARENT_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return api.ValidateIssueParentForTest(ctx, tx, own, caller, key)
+			return core.ValidateIssueParentForTest(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return api.WriteBlockedByForTest(ctx, tx, own, apitest.BrokerTestProject, caller, *api.NewIssueWaitsInputForTest(api.IssueWaitsInputFieldsForTest{
-				Targets: []string{key}, Provided: true, Field: api.BlockedByMemberForTest,
+			return core.WriteBlockedByForTest(ctx, tx, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
+				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
 			}))
 		}},
 	} {
@@ -246,18 +247,18 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 				defer tx.Rollback(ctx)
 				return site.read(tx, caller, key)
 			}
-			var refused, missing *api.ApiErrorForTest
+			var refused, missing *core.ApiErrorForTest
 			if err := answer(apitest.BrokerTestProject, private); !errors.As(err, &refused) {
 				t.Fatalf("%s of the private key %s answered %v, want the error of a key that no issue holds", site.name, private, err)
 			}
 			if err := answer(apitest.BrokerTestProject, apitest.MissingIssue); !errors.As(err, &missing) {
 				t.Fatalf("%s of the missing key %s answered %v, want its 400 %s", site.name, apitest.MissingIssue, err, site.code)
 			}
-			want := strings.ReplaceAll(api.ApiErrorMessageForTest(missing), apitest.MissingIssue, private)
-			if api.ApiErrorCodeForTest(refused).Status() != http.StatusBadRequest || api.ApiErrorCodeForTest(refused).V1Name() != site.code ||
-				api.ApiErrorCodeForTest(refused) != api.ApiErrorCodeForTest(missing) || api.ApiErrorMessageForTest(refused) != want {
+			want := strings.ReplaceAll(core.ApiErrorMessageForTest(missing), apitest.MissingIssue, private)
+			if core.ApiErrorCodeForTest(refused).Status() != http.StatusBadRequest || core.ApiErrorCodeForTest(refused).V1Name() != site.code ||
+				core.ApiErrorCodeForTest(refused) != core.ApiErrorCodeForTest(missing) || core.ApiErrorMessageForTest(refused) != want {
 				t.Errorf("%s answers %d %s %q for the private key and %d %s %q for a missing key, want one 400 %s",
-					site.name, api.ApiErrorCodeForTest(refused).Status(), api.ApiErrorCodeForTest(refused).V1Name(), api.ApiErrorMessageForTest(refused), api.ApiErrorCodeForTest(missing).Status(), api.ApiErrorCodeForTest(missing).V1Name(), api.ApiErrorMessageForTest(missing), site.code)
+					site.name, core.ApiErrorCodeForTest(refused).Status(), core.ApiErrorCodeForTest(refused).V1Name(), core.ApiErrorMessageForTest(refused), core.ApiErrorCodeForTest(missing).Status(), core.ApiErrorCodeForTest(missing).V1Name(), core.ApiErrorMessageForTest(missing), site.code)
 			}
 			if err := answer(apitest.PrivateTestProject, private); err != nil {
 				t.Errorf("%s for a caller that names %s answered %v, want the key taken", site.name, apitest.PrivateTestProject, err)
@@ -277,7 +278,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
 	own := rig.Issue(t, apitest.BrokerTestProject, "Records on a private project's check", map[string]any{"parent": parent})
 	rig.MakePrivate(t)
-	ctx := api.AsServerForTest(context.Background())
+	ctx := core.AsServerForTest(context.Background())
 	for _, site := range []struct {
 		name, code string
 		status     int

@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -266,7 +267,7 @@ func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
 	binding := f.ConfirmAt(t, current, worker, apitest.TaskWorkflowHead)
 	_, selected := f.WorkflowWithPlan(t)
 	legacy := testserver.TourBearer("agent-token")
-	body := apitest.DefaultPlanBody(apitest.DaemonSessionOf(api.LegionProjectOfForTest(f.Issue.Key)), 2)
+	body := apitest.DefaultPlanBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(f.Issue.Key)), 2)
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -274,7 +275,7 @@ func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
 			path := "/api/" + version + "/issues/" + f.Issue.Key + "/plans/" + id
 			send := func(caller testserver.TourCaller) {
 				t.Helper()
-				response := f.Serve(f.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPut, Pattern: path}}), testserver.TourRequest{As: caller, Body: body}, ""))
+				response := f.Serve(f.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: path}}), testserver.TourRequest{As: caller, Body: body}, ""))
 				if caller.Broker == nil {
 					apitest.RequireRefused(t, response, http.StatusForbidden, "STEP_WRITER")
 				} else {
@@ -304,7 +305,7 @@ func TestTaskFieldsWithoutRoleRequireProvenPlanDaemon(t *testing.T) {
 	f := testserver.NewTaskWorkflowRig(t)
 	path := "/plans/" + uuid.NewString()
 	unproven := testserver.TourBearer("agent-token")
-	project := api.LegionProjectOfForTest(f.Issue.Key)
+	project := core.LegionProjectOfForTest(f.Issue.Key)
 	apitest.WantStatus(t, "the shared token can record a positional plan", f.Call(t, http.MethodPut, path, unproven,
 		apitest.DefaultPlanBody(apitest.DaemonSessionOf(project), 1)), http.StatusOK)
 	body := apitest.WithFields(apitest.DefaultPlanBody(apitest.DaemonSessionOf(project), 2), map[string]any{

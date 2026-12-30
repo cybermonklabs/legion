@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,7 +98,7 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 	t.Helper()
 	switch {
 	case request.v2:
-		listed := apitest.DecodeBody[api.LogPageForTest[displaymodel.IssueSummary]](t, answer)
+		listed := apitest.DecodeBody[core.LogPageForTest[displaymodel.IssueSummary]](t, answer)
 		if len(listed.Items) != priorityListPage || listed.Total == nil || *listed.Total != request.answers {
 			t.Fatalf("%s answers %d issues of %v, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -239,7 +240,7 @@ func TestANoticeNamingAHiddenIssueTellsNoMoreOfItThanAComment(t *testing.T) {
 	type post struct{ issue, id, event, answer string }
 	alike := func(posted post, response *httptest.ResponseRecorder) string {
 		return strings.NewReplacer(posted.issue, "ISSUE", `"source_seq":`+posted.event, `"source_seq":0`).
-			Replace(testserver.CompatibilityAnswer(t, api.ApiRouteForTest{}, response))
+			Replace(testserver.CompatibilityAnswer(t, core.ApiRouteForTest{}, response))
 	}
 	send := func(issue, route string) post {
 		t.Helper()

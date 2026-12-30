@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -107,9 +108,9 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 	}
 }
 
-func runOutboxUntilSettled(t *testing.T, deps api.Deps, publisher outbox.Publisher, issueKey string) {
+func runOutboxUntilSettled(t *testing.T, deps core.Deps, publisher outbox.Publisher, issueKey string) {
 	t.Helper()
-	deps = api.DepsSystemWorkForTest(deps)
+	deps = core.DepsSystemWorkForTest(deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

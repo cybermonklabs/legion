@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -54,7 +55,7 @@ func newHeldFinding(t *testing.T) heldFinding {
 	})
 	intents, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `state = 'pending' and event_id in (
 		select id from events where issue_key = $1 and type = $2 and payload->>'receipt' = $3)`, f.Issue.Key, report.Event, finding.ID)
-	if err != nil || len(intents) != 1 || !strings.HasPrefix(intents[0].DedupeID, api.TaskFixFindingIntentPrefixForTest) {
+	if err != nil || len(intents) != 1 || !strings.HasPrefix(intents[0].DedupeID, core.TaskFixFindingIntentPrefixForTest) {
 		t.Fatalf("the finding %s wrote the intents %+v (%v), want one of its own key", finding.ID, intents, err)
 	}
 	return heldFinding{TaskSettlementFixture: f, intent: intents[0], finish: func() {
@@ -150,15 +151,15 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 					mu.Lock()
 					sent = append(sent, send.IdempotencyKey)
 					mu.Unlock()
-					api.WriteJSON(w, http.StatusOK, map[string]string{
+					core.WriteJSON(w, http.StatusOK, map[string]string{
 						"event_id": "envelope-finding", "recipient": apitest.TourRecipient,
 						"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
 					})
 				case r.URL.Path == "/v1/registry/"+apitest.TourRecipient && !row.gone:
-					api.WriteJSON(w, http.StatusOK, readAsBeforeLiveRow(apitest.TourRecipient,
+					core.WriteJSON(w, http.StatusOK, readAsBeforeLiveRow(apitest.TourRecipient,
 						readAsBeforeSession{title: "fixer", capabilities: []string{"steer", "aside", "btw"}}))
 				default:
-					api.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "no live session " + apitest.TourRecipient, "state": dispatchenvoy.StateGone})
+					core.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "no live session " + apitest.TourRecipient, "state": dispatchenvoy.StateGone})
 				}
 			}))
 			t.Cleanup(listener.Close)
@@ -188,11 +189,11 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 			if published := publisher.Published(); len(published) != row.published {
 				t.Errorf("the queue took %+v, want %d", published, row.published)
 			}
-			delivery, err := api.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, f.intent.PostID, 1)
-			if err != nil || delivery.State != row.state || !strings.HasPrefix(api.DerefForTest(delivery.Error), row.failure) ||
+			delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, f.intent.PostID, 1)
+			if err != nil || delivery.State != row.state || !strings.HasPrefix(core.DerefForTest(delivery.Error), row.failure) ||
 				(row.failure == "") != (delivery.Error == nil) {
 				t.Errorf("the finding's attempt reads %s with the reason %q (%v), want %s with %q",
-					delivery.State, api.DerefForTest(delivery.Error), err, row.state, row.failure)
+					delivery.State, core.DerefForTest(delivery.Error), err, row.state, row.failure)
 			}
 		})
 	}

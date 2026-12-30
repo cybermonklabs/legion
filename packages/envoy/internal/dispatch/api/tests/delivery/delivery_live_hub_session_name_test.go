@@ -8,23 +8,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func sessionsHeardWhileReading(t *testing.T, rig *testserver.HubRig) map[string]string {
 	t.Helper()
-	api.DeliveryHubMuForTest(rig.Hub).Lock()
-	defer api.DeliveryHubMuForTest(rig.Hub).Unlock()
+	core.DeliveryHubMuForTest(rig.Hub).Lock()
+	defer core.DeliveryHubMuForTest(rig.Hub).Unlock()
 	heard, reading := map[string]string{}, 0
-	for _, view := range api.HubGenerationViewsForTest(api.DeliveryHubGenerationForTest(rig.Hub)) {
-		if !api.DeliveryViewReadingForTest(view) {
+	for _, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(rig.Hub)) {
+		if !core.DeliveryViewReadingForTest(view) {
 			continue
 		}
 		reading++
-		maps.Copy(heard, api.DeliveryViewHeardSessionsForTest(view))
+		maps.Copy(heard, core.DeliveryViewHeardSessionsForTest(view))
 	}
 	if reading != 1 {
 		t.Fatalf("views whose read is under way = %d, want the one this test holds", reading)
@@ -46,7 +46,7 @@ func hubSessionTitles(t *testing.T, body json.RawMessage) map[string]string {
 func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	t.Parallel()
 	var pause *testserver.NotePause
-	rig := testserver.NewStillHubRig(t, func(hub *api.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
 	apitest.SeedHubSettings(t, rig.Database)
 	testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Hold the project"})
 
@@ -60,7 +60,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 		apitest.UpsertPR(t, rig.Database, pr)
 	}
 	conn := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
+	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	held := conn.Snapshot(t, "t").Body
 	rig.SettlePastQuiet(t)
 	if got := hubSessionTitles(t, held); got[named] != named || got[nameless] != nameless {
@@ -68,17 +68,17 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	}
 
 	start := rig.Mark()
-	titled := testserver.AppendHubEvent(t, rig, api.OwnerEventForTest(api.ProjectOwnerForTest("HUB"), "user_state.updated",
+	titled := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: named, Origin: &model.ActorOrigin{SessionTitle: "Release sender"}}, map[string]any{}))
-	rig.WaitForEvent(t, start, "the titled write on the hub's feed", func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "event" && api.DeliveryHubNoteEventIDForTest(&note) == titled.ID
+	rig.WaitForEvent(t, start, "the titled write on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == titled.ID
 	})
 	rig.PassQuiet(t)
 	delta := conn.Delta(t, "t")
 	if got := liveMapValues(t, delta, "session_titles"); got[named] != "Release sender" {
 		t.Fatalf("the delta's session_titles = %v, want %s under the title it stamped", got, named)
 	}
-	held = testserver.ApplyLiveDelta(t, api.DeliveryLiveTimelineForTest, held, delta)
+	held = testserver.ApplyLiveDelta(t, core.DeliveryLiveTimelineForTest, held, delta)
 
 	start = rig.Mark()
 	writeWithoutATitle(t, rig, named)
@@ -102,7 +102,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	if title, changed := liveMapValues(t, again, "session_titles")[named]; changed && title != "Release sender" {
 		t.Fatalf("the delta renames %s to %v, want the name it stamped kept", named, title)
 	}
-	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, api.DeliveryLiveTimelineForTest, held, again, "")
+	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.DeliveryLiveTimelineForTest, held, again, "")
 	if got := hubSessionTitles(t, held); got[named] != "Release sender" || got[nameless] != nameless {
 		t.Fatalf("the page holds session_titles = %v, want %s named %q and %s by its bare id", got, named, "Release sender", nameless)
 	}
@@ -115,10 +115,10 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 func writeWithoutATitle(t *testing.T, rig *testserver.HubRig, session string) {
 	t.Helper()
 	start := rig.Mark()
-	written := testserver.AppendHubEvent(t, rig, api.OwnerEventForTest(api.ProjectOwnerForTest("HUB"), "user_state.updated",
+	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: session}, map[string]any{}))
-	rig.WaitForEvent(t, start, "the write carrying no origin on the hub's feed", func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "event" && api.DeliveryHubNoteEventIDForTest(&note) == written.ID
+	rig.WaitForEvent(t, start, "the write carrying no origin on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == written.ID
 	})
 	recordSessionTitles(t, rig.Database, time.Now().UTC(), map[string]string{session: ""})
 	rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the write carrying an empty title")

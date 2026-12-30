@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -78,7 +79,7 @@ var transactionRuleWrites = []struct {
 // no second change: one change and one event of the two calls.
 func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 	// Not parallel: it holds each answer to a wall-clock bound, serverTransactionBound plus half a
-	limit := api.ServerTransactionBoundForTest + 500*time.Millisecond
+	limit := core.ServerTransactionBoundForTest + 500*time.Millisecond
 	for _, write := range transactionRuleWrites {
 		t.Run(write.name+": lock", func(t *testing.T) {
 			ctx := t.Context()
@@ -111,9 +112,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s behind the held owner lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			if took < api.ServerTransactionBoundForTest {
+			if took < core.ServerTransactionBoundForTest {
 				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
-					write.name, took, api.ServerTransactionBoundForTest)
+					write.name, took, core.ServerTransactionBoundForTest)
 			}
 			requireBackendGoneBy(t, database, callPID, started.Add(limit))
 
@@ -180,9 +181,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s behind the held room lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
 					write.name, response.Code, response.Body.String())
 			}
-			if took < api.ServerTransactionBoundForTest {
+			if took < core.ServerTransactionBoundForTest {
 				t.Fatalf("%s answered 503 TRANSACTION_TIMEOUT after %s, before the bound of %s ran out",
-					write.name, took, api.ServerTransactionBoundForTest)
+					write.name, took, core.ServerTransactionBoundForTest)
 			}
 			requireBackendGoneBy(t, database, callPID, started.Add(limit))
 			requireOwnerLockFree(t, database, issue.Key)
@@ -249,7 +250,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 // as they were, and the delete sent again under the same key removes the document.
 func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.T) {
 	// Not parallel: it holds the answer to a wall-clock bound, serverTransactionBound plus half a
-	limit := api.ServerTransactionBoundForTest + 500*time.Millisecond
+	limit := core.ServerTransactionBoundForTest + 500*time.Millisecond
 	const key = "keyed-delete"
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "A keyed delete whose commit step the bound ends", "# Spec\n")
@@ -346,7 +347,7 @@ func answerWithin(t *testing.T, what string, started time.Time, limit time.Durat
 	}
 }
 
-func proxiedConnectionHandler(t *testing.T, deps api.Deps, proxy *postgresProxy) (http.Handler, uint32) {
+func proxiedConnectionHandler(t *testing.T, deps core.Deps, proxy *postgresProxy) (http.Handler, uint32) {
 	t.Helper()
 	config := deps.Store.Pool.Config()
 	config.ConnConfig.TLSConfig = nil
@@ -374,7 +375,7 @@ type postgresProxy struct {
 	served                 sync.WaitGroup
 }
 
-func newPostgresProxy(t *testing.T, deps api.Deps) *postgresProxy {
+func newPostgresProxy(t *testing.T, deps core.Deps) *postgresProxy {
 	t.Helper()
 	config := deps.Store.Pool.Config().ConnConfig
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -548,12 +549,12 @@ func isCommitQuery(body []byte) bool {
 func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	past := time.Now().Add(-time.Second)
-	ended, endBound := context.WithDeadlineCause(context.Background(), past, api.ErrTransactionPastBoundForTest)
+	ended, endBound := context.WithDeadlineCause(context.Background(), past, core.ErrTransactionPastBoundForTest)
 	defer endBound()
-	bound := context.WithValue(ended, api.TransactionBoundKeyForTest{}, struct{}{})
-	running, endRunning := context.WithTimeoutCause(context.Background(), time.Hour, api.ErrTransactionPastBoundForTest)
+	bound := context.WithValue(ended, core.TransactionBoundKeyForTest{}, struct{}{})
+	running, endRunning := context.WithTimeoutCause(context.Background(), time.Hour, core.ErrTransactionPastBoundForTest)
 	defer endRunning()
-	underWay := context.WithValue(running, api.TransactionBoundKeyForTest{}, struct{}{})
+	underWay := context.WithValue(running, core.TransactionBoundKeyForTest{}, struct{}{})
 	other, endOther := context.WithDeadline(context.Background(), past)
 	defer endOther()
 	commit := func(ctx context.Context, err error) error {
@@ -594,7 +595,7 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 	} {
 		response := httptest.NewRecorder()
 		request := httptest.NewRequestWithContext(row.ctx, http.MethodDelete, "/api/v1/artifacts/a", nil)
-		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), response, request, row.err)
+		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, row.err)
 		if refusal := apitest.DecodeBody[apitest.RefusedWrite](t, response); response.Code != row.status || refusal.Code != row.code {
 			t.Errorf("%s: status=%d body=%s, want %d %s", row.name, response.Code, response.Body.String(), row.status, row.code)
 		}
@@ -609,7 +610,7 @@ func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 	t.Parallel()
 	bounded, cancel := api.BoundedTransactionForTest(context.Background())
 	defer cancel()
-	if err := api.LimitToTransactionBoundForTest(context.WithoutCancel(bounded), nil); err != nil {
+	if err := core.LimitToTransactionBoundForTest(context.WithoutCancel(bounded), nil); err != nil {
 		t.Fatalf("limits under a context with the bound's mark and no deadline: %v, want none set", err)
 	}
 }

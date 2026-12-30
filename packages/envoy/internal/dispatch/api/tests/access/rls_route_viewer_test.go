@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -109,7 +110,7 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 			resolved += snapshot
 		}
 		wantPerson, wantResolved := model.CanonicalLogin(caller), 1
-		if api.CallerKindFactsNoCredentialOfForTest(api.CallerKindFactsOfForTest(route.Caller.Kind)) {
+		if core.CallerKindFactsNoCredentialOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) {
 			wantPerson, wantResolved = "", 0
 		}
 		switch {

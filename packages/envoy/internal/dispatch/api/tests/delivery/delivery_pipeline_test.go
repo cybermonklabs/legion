@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -27,7 +27,7 @@ func TestDeliveryPipelineProductionCardMergesJobNames(t *testing.T) {
 	settings := apitest.PipelineSettings()
 	settings.ProductionJobNames = []string{oldName, newName}
 	started := apitest.PipelineFixtureTime(32, 8, 0)
-	pop := *api.NewPipelinePopulationForTest(api.PipelinePopulationFieldsForTest{
+	pop := *core.NewPipelinePopulationForTest(core.PipelinePopulationFieldsForTest{
 		Deploys: delivery.RunsWithJobs{
 			Runs: []delivery.DeliveryRun{
 				{Repo: "acme/widgets", RunID: 1, StartedAt: started, CompletedAt: new(started.Add(time.Hour)), Conclusion: new(delivery.DeliveryRunConclusionSuccess)},
@@ -39,7 +39,7 @@ func TestDeliveryPipelineProductionCardMergesJobNames(t *testing.T) {
 			},
 		},
 	})
-	body := api.DeliveryPipelineComputeForTest(settings, pop, apitest.PipelineFixtureTime(32, 12, 0), apitest.PipelineFixtureTime(32, 12, 0))
+	body := core.DeliveryPipelineComputeForTest(settings, pop, apitest.PipelineFixtureTime(32, 12, 0), apitest.PipelineFixtureTime(32, 12, 0))
 	if body.ProductionApply.Job != oldName+" or "+newName || body.ProductionApply.Total.N != 2 || body.ProductionApply.Total.Success != 2 {
 		t.Fatalf("production_apply = %+v, want two successful results under both names", body.ProductionApply)
 	}
@@ -63,8 +63,8 @@ func TestDeliveryPipelineCardKeysSurviveReorderedCards(t *testing.T) {
 		cards,
 		measures.ShownDays(apitest.PipelineFixtureTime(32, 12, 0)),
 	)
-	stagingE2E := api.OptionalDeployJobTimingForTest(timings, measures.CardStagingE2E)
-	stagingApply := api.OptionalDeployJobTimingForTest(timings, measures.CardStagingApply)
+	stagingE2E := core.OptionalDeployJobTimingForTest(timings, measures.CardStagingE2E)
+	stagingApply := core.OptionalDeployJobTimingForTest(timings, measures.CardStagingApply)
 	production := timings[measures.CardProductionApply]
 	if stagingE2E == nil || stagingE2E.Job != "staging-e2e / run" {
 		t.Fatalf("staging_e2e = %+v, want its card's timing", stagingE2E)
@@ -77,10 +77,10 @@ func TestDeliveryPipelineCardKeysSurviveReorderedCards(t *testing.T) {
 	}
 }
 
-func getDeliveryPipeline(t *testing.T, database *store.Store, query string) (map[string]any, api.DeliveryPipelineResponseForTest) {
+func getDeliveryPipeline(t *testing.T, database *store.Store, query string) (map[string]any, core.DeliveryPipelineResponseForTest) {
 	t.Helper()
-	return testserver.DecodeDeliveryBody[map[string]any](t, database, api.DeliveryLivePipelineForTest, query),
-		testserver.DecodeDeliveryBody[api.DeliveryPipelineResponseForTest](t, database, api.DeliveryLivePipelineForTest, query)
+	return testserver.DecodeDeliveryBody[map[string]any](t, database, core.DeliveryLivePipelineForTest, query),
+		testserver.DecodeDeliveryBody[core.DeliveryPipelineResponseForTest](t, database, core.DeliveryLivePipelineForTest, query)
 }
 
 func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
@@ -174,7 +174,7 @@ func TestGetDeliveryPipelineAnswersEmptyListsAsArrays(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedMeasuresSettings(t, database)
-	text := string(testserver.ReadDeliveryBody(t, database, api.DeliveryLivePipelineForTest, "at="+pipelineAt))
+	text := string(testserver.ReadDeliveryBody(t, database, core.DeliveryLivePipelineForTest, "at="+pipelineAt))
 	for _, want := range []string{`"slowest_jobs":[]`, `"failing_jobs":[]`, `"staging_e2e":null`, `"staging_apply":null`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("body lacks %s: %s", want, text)

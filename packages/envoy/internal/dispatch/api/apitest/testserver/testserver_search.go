@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func searchTestInput(options apitest.SearchTestOptions) api.SearchDepsInput {
 	return api.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues}
 }
 
-func searchTestDeps(options apitest.SearchTestOptions, deps *api.Deps) {
+func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
 	deps.SearchItemsWorkerRuns = options.SearchItemsWorkerRuns
 }
 

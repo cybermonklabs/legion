@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -332,7 +333,7 @@ func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	var lost atomic.Bool
 	for _, served := range rig.servers {
-		(*api.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(served))) = func(key string) {
+		(*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(served))) = func(key string) {
 			if strings.HasPrefix(key, "visibility ") {
 				lost.Store(true)
 			}

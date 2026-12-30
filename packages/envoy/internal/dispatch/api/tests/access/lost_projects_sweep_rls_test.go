@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,7 +19,7 @@ func untilPrivateRoutes(t *testing.T, served *api.ServerForTest, read bool, driv
 	t.Helper()
 	routes := map[string]bool{}
 	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Sight != api.SightUntilPrivateForTest || (route.Method == http.MethodGet) != read {
+		if route.Sight != core.SightUntilPrivateForTest || (route.Method == http.MethodGet) != read {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

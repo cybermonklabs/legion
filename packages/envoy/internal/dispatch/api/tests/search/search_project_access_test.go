@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -173,8 +174,8 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	f := testserver.SeedProjectAccess(t, true)
 	ctx := context.Background()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=quillwortage", nil)
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: apitest.ProjectAccessWord, Limit: api.SearchDefaultLimitForTest})
-	empty := &api.ServerForTest{}
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.ProjectAccessWord, Limit: core.SearchDefaultLimitForTest})
+	empty := &api.ServerForTest{Server: &core.Server{}}
 	tests := []struct {
 		name string
 		run  func() error
@@ -184,20 +185,20 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"keyword", func() error {
-			_, err := api.ServerRunKeywordSearchForTest(empty, ctx, parameters, api.SearchStatementBoundForTest)
+			_, err := api.ServerRunKeywordSearchForTest(empty, ctx, parameters, core.SearchStatementBoundForTest)
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := api.ServerRunMeaningSearchForTest(empty, ctx, parameters, api.ReadyEmbeddingForTest(apitest.QueryVector()))
+			_, err := api.ServerRunMeaningSearchForTest(empty, ctx, parameters, core.ReadyEmbeddingForTest(apitest.QueryVector()))
 			return err
 		}},
 		{"related match", func() error {
-			_, err := api.RelatedMatchKeywordsForTest(ctx, nil, "OPEN", model.Viewer{}, api.RelatedTermsForTest{TSQuery: "'quillwortage'"})
+			_, err := core.RelatedMatchKeywordsForTest(ctx, nil, "OPEN", model.Viewer{}, core.RelatedTermsForTest{TSQuery: "'quillwortage'"})
 			return err
 		}},
 		{"related", func() error {
-			_, err := api.ServerRelatedSearchForTest(empty, ctx, nil, api.RelatedKeywordStatementForTest, "OPEN",
-				model.Viewer{}, api.RelatedTermsForTest{TSQuery: "'quillwortage'"}, api.RelatedMatchesForTest{}, nil, false, nil)
+			_, err := api.ServerRelatedSearchForTest(empty, ctx, nil, core.RelatedKeywordStatementForTest, "OPEN",
+				model.Viewer{}, core.RelatedTermsForTest{TSQuery: "'quillwortage'"}, core.RelatedMatchesForTest{}, nil, false, nil)
 			return err
 		}},
 		{"other projects", func() error {
@@ -206,13 +207,13 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		}},
 	}
 	for _, test := range tests {
-		if err := test.run(); !errors.Is(err, api.ErrSearchWithoutViewerForTest) {
+		if err := test.run(); !errors.Is(err, core.ErrSearchWithoutViewerForTest) {
 			t.Errorf("%s with no viewer: got %v, want the unresolved-viewer error", test.name, err)
 		}
 	}
 	for _, viewer := range []func(context.Context) (model.Viewer, error){nil, api.FixedRelatedViewerForTest(model.Viewer{})} {
-		check, _ := api.ServerRunRelatedCheckForTest(f.Served, ctx, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{Project: "OPEN", Text: apitest.ProjectAccessWord, Viewer: viewer}), time.Now())
-		if check.Outcome != api.RelatedNotMadeForTest || check.Missing != api.RelatedSearchFailedMissingForTest {
+		check, _ := api.ServerRunRelatedCheckForTest(f.Served, ctx, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OPEN", Text: apitest.ProjectAccessWord, Viewer: viewer}), time.Now())
+		if check.Outcome != core.RelatedNotMadeForTest || check.Missing != core.RelatedSearchFailedMissingForTest {
 			t.Errorf("related check with no viewer: got %+v, want not made because search failed", check)
 		}
 	}
@@ -221,8 +222,8 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	if err != nil || len(viewer.Sees) != 0 || !viewer.Restricted {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
-	(*api.SearchParametersViewerForTest(&parameters)) = viewer
-	found, err := api.ServerRunKeywordSearchForTest(f.Served, api.WithRequestViewerForTest(api.ServerRequestContextForTest(f.Served, ctx), model.BrowserActor("nobody@example.com")), parameters, api.SearchStatementBoundForTest)
+	(*core.SearchParametersViewerForTest(&parameters)) = viewer
+	found, err := api.ServerRunKeywordSearchForTest(f.Served, core.WithRequestViewerForTest(api.ServerRequestContextForTest(f.Served, ctx), model.BrowserActor("nobody@example.com")), parameters, core.SearchStatementBoundForTest)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -504,11 +505,11 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: apitest.ProjectAccessWord, Project: project, Status: "triage",
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.ProjectAccessWord, Project: project, Status: "triage",
 				Limit: api.SearchMaxLimitForTest, Who: bob, Viewer: viewer})
-			statement := api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters))))
+			statement := core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 			if scoped {
-				statement = api.SearchStatementsMeaningScopedForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters))))
+				statement = core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 			}
 			arguments := testserver.PresentMeaningArguments(t, ctx, fixture.Database, parameters, apitest.QueryVector(), api.ServerDepsForTest(fixture.Served).Embedder.Identity())
 			return apitest.ReadStatementAnswer(t, ctx, fixture.Database, statement, arguments, nil)
@@ -789,13 +790,13 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	if _, err := lockTx.Exec(context.Background(), "lock table people in access exclusive mode"); err != nil {
 		t.Fatalf("lock people: %v", err)
 	}
-	writer := context.WithValue(t.Context(), api.AdmittedCallerKeyForTest{}, *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.BrowserActor("alice"), Human: true}))
+	writer := context.WithValue(t.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.BrowserActor("alice"), Human: true}))
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil).WithContext(writer)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
-		suggestions, _ := api.ServerRelatedCheckOfForTest(srv, request, *api.NewRelatedInputForTest(api.RelatedInputFieldsForTest{
+		suggestions, _ := api.ServerRelatedCheckOfForTest(srv, request, *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
 			Project: "SLOWACC", Text: "Zymurgy ledger totals drift",
-			Source: *api.NewSuggestionSourceForTest(api.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
+			Source: *core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 			Record: true,
 		}))
 		answered <- suggestions
@@ -806,7 +807,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	if err := lockTx.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the lock: %v", err)
 	}
-	if want := api.RelatedAccessTimedOutForTest + "500ms"; suggestions.Outcome != api.RelatedNotMadeForTest || suggestions.Missing != want {
+	if want := core.RelatedAccessTimedOutForTest + "500ms"; suggestions.Outcome != core.RelatedNotMadeForTest || suggestions.Missing != want {
 		t.Fatalf("suggestions = %+v, want not made, missing %q", suggestions, want)
 	}
 	rows := readRelatedCheckRows(t, database, "source_issue_key = $1 and reason = 'timeout'", source)
@@ -833,14 +834,14 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 	if err != nil {
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "nonmatchingprojectword", Limit: api.SearchMaxLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "nonmatchingprojectword", Limit: api.SearchMaxLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
 	arguments := testserver.PresentMeaningArguments(t, ctx, held.Database, parameters, apitest.QueryVector(), api.ServerDepsForTest(held.Served).Embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}
 		apitest.SeedExec(t, held.Database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
-		labelled := apitest.ReadStatementAnswer(t, ctx, held.Database, api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))), arguments, settings)
+		labelled := apitest.ReadStatementAnswer(t, ctx, held.Database, core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), arguments, settings)
 		apitest.SeedExec(t, held.Database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
-		unlabelled := apitest.ReadStatementAnswer(t, ctx, held.Database, api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest(api.SearchKindsForTest(0))), arguments, settings)
+		unlabelled := apitest.ReadStatementAnswer(t, ctx, held.Database, core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))), arguments, settings)
 		if !slices.Contains(labelled.Items, "issue/OPEN-1") {
 			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.Items)
 		}

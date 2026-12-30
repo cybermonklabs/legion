@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,7 +39,7 @@ func TestCompatibilityClaimReleaseRepeatKeepsANewClaimOnlyWhenKeyed(t *testing.T
 		key := uuid.NewString()
 		first := apitest.ServeAnswer(t, tour.Handler, release(key))
 		apitest.RequireTaken(t, "release the original v2 claim", first, http.StatusOK)
-		if apitest.Replayed(first) || apitest.DecodeBody[api.ClaimAnswerForTest](t, first).Claim != nil {
+		if apitest.Replayed(first) || apitest.DecodeBody[core.ClaimAnswerForTest](t, first).Claim != nil {
 			t.Fatalf("the first v2 release answered replayed=%t, body=%s", apitest.Replayed(first), first.Body)
 		}
 		claim("bob")
@@ -93,7 +94,7 @@ func TestCompatibilityClaimReleaseRepeatKeepsANewClaimOnlyWhenKeyed(t *testing.T
 		key := uuid.NewString()
 		first := apitest.ServeAnswer(t, tour.Handler, release("bob", key))
 		apitest.RequireTaken(t, "release the original v1 claim", first, http.StatusOK)
-		firstAnswer := apitest.DecodeBody[api.ClaimAnswerForTest](t, first)
+		firstAnswer := apitest.DecodeBody[core.ClaimAnswerForTest](t, first)
 		if apitest.Replayed(first) || firstAnswer.Claim != nil || firstAnswer.Parent == nil || *firstAnswer.Parent != parent.Key ||
 			firstAnswer.ResolvedPriority == nil || *firstAnswer.ResolvedPriority != 1 {
 			t.Fatalf("the initial v1 release answered replayed=%t, body=%s", apitest.Replayed(first), first.Body)
@@ -117,7 +118,7 @@ func TestCompatibilityClaimReleaseRepeatKeepsANewClaimOnlyWhenKeyed(t *testing.T
 
 		noop := apitest.ServeAnswer(t, tour.Handler, release("bob", key))
 		apitest.RequireTaken(t, "repeat the unkeyed v1 release while unclaimed", noop, http.StatusOK)
-		noopAnswer := apitest.DecodeBody[api.ClaimAnswerForTest](t, noop)
+		noopAnswer := apitest.DecodeBody[core.ClaimAnswerForTest](t, noop)
 		if apitest.Replayed(noop) || noopAnswer.Claim != nil || noopAnswer.Title != "Child after parent turned private" ||
 			noopAnswer.Parent != nil || noopAnswer.PriorityFrom != nil ||
 			noopAnswer.ResolvedPriority == nil || *noopAnswer.ResolvedPriority != 1 ||
@@ -140,7 +141,7 @@ func TestCompatibilityClaimReleaseRepeatKeepsANewClaimOnlyWhenKeyed(t *testing.T
 		if err := tour.Database.Pool.QueryRow(t.Context(), `select claimed_by from issues where key = $1`, child.Key).Scan(&held); err != nil {
 			t.Fatalf("read the claim after the unkeyed v1 repeat: %v", err)
 		}
-		if held != nil || apitest.Replayed(again) || apitest.DecodeBody[api.ClaimAnswerForTest](t, again).Claim != nil ||
+		if held != nil || apitest.Replayed(again) || apitest.DecodeBody[core.ClaimAnswerForTest](t, again).Claim != nil ||
 			strings.Contains(again.Body.String(), parent.Key) {
 			t.Fatalf("the unkeyed v1 repeat did not release the new claim cleanly: claim=%+v, replayed=%t, body=%s", held, apitest.Replayed(again), again.Body)
 		}

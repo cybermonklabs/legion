@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -321,12 +322,12 @@ func stateRosterServer(t *testing.T, rows []map[string]any) *api.ServerForTest {
 	}))
 	testcleanup.Add(t, listener.Close)
 	held := clocktest.Held()
-	return api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, Lifetime: context.Background()})
+	return api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, Lifetime: context.Background()})
 }
 
-func listedRoster(t *testing.T, served *api.ServerForTest) api.RouteRosterForTest {
+func listedRoster(t *testing.T, served *api.ServerForTest) core.RouteRosterForTest {
 	t.Helper()
-	var listed api.RouteRosterForTest
+	var listed core.RouteRosterForTest
 	testwait.Returns(t, "the listener's answer to the roster read", func() {
 		listed = api.ServerListRouteRosterForTest(served, context.Background())
 	})
@@ -345,8 +346,8 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 		{"session_id": "ses-stalled", "state": "unresponsive", "last_seen": 1699999000000, "roles": []string{"legion-planner"}},
 	})
 	roster := listedRoster(t, served)
-	if !api.RouteRosterAnsweredForTest(&roster) {
-		t.Fatalf("the roster did not answer: %v", api.RouteRosterErrForTest(&roster))
+	if !core.RouteRosterAnsweredForTest(&roster) {
+		t.Fatalf("the roster did not answer: %v", core.RouteRosterErrForTest(&roster))
 	}
 	for _, tc := range []struct {
 		route  string
@@ -360,7 +361,7 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 		{route: "session:ses-ended", status: "no_holder", holder: "null"},
 		{route: "role:legion-nobody", status: "no_holder", holder: "null"},
 	} {
-		reach := api.RouteRosterReachForTest(roster, &tc.route)
+		reach := core.RouteRosterReachForTest(roster, &tc.route)
 		if got, want := apitest.ReachText(reach.RouteStatus, reach.RouteHolder), tc.status+" "+tc.holder; got != want {
 			t.Errorf("%s reaches %s, want %s", tc.route, got, want)
 		}
@@ -426,12 +427,12 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 		{name: "a human holder", claim: claim("user", "alice@example.com"), want: "null null null"},
 		{name: "nobody", claim: nil, want: "null null null"},
 	} {
-		if got := text(api.RouteRosterClaimLivenessForTest(roster, tc.claim, now)); got != tc.want {
+		if got := text(core.RouteRosterClaimLivenessForTest(roster, tc.claim, now)); got != tc.want {
 			t.Errorf("%s: holder_state/last_seen/takeable_at = %s, want %s", tc.name, got, tc.want)
 		}
 	}
-	silent := *api.NewRouteRosterForTest(api.RouteRosterFieldsForTest{Reason: model.RouteReasonUnreachable})
-	if got := text(api.RouteRosterClaimLivenessForTest(silent, claim("session", "ses-live"), now)); got != "unknown null null" {
+	silent := *core.NewRouteRosterForTest(core.RouteRosterFieldsForTest{Reason: model.RouteReasonUnreachable})
+	if got := text(core.RouteRosterClaimLivenessForTest(silent, claim("session", "ses-live"), now)); got != "unknown null null" {
 		t.Fatalf("with no list to judge by: %s, want unknown null null", got)
 	}
 }
@@ -452,8 +453,8 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 		{"session_id":"ses-stalled","title":"worker ses-stalled","roles":["planner"],
 		 "last_seen":1700000000000,"state":"unresponsive"}
 	]`)
-	cache := &api.RosterCacheForTest{}
-	roster, err := api.RosterCacheRememberForTest(cache, time.UnixMilli(lastSeen), true, "", "", stored)
+	cache := &core.RosterCacheForTest{}
+	roster, err := core.RosterCacheRememberForTest(cache, time.UnixMilli(lastSeen), true, "", "", stored)
 	if err != nil {
 		t.Fatalf("read the stored answer: %v", err)
 	}
@@ -464,14 +465,14 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 		{route: "role:planner", want: "holder_unresponsive ses-stalled"},
 		{route: "session:ses-ended", want: "no_holder null"},
 	} {
-		reach := api.RouteRosterReachForTest(roster, &tc.route)
+		reach := core.RouteRosterReachForTest(roster, &tc.route)
 		if got := apitest.ReachText(reach.RouteStatus, reach.RouteHolder); got != tc.want {
 			t.Errorf("%s reaches %s, want %s", tc.route, got, tc.want)
 		}
 	}
 	now := time.UnixMilli(lastSeen).Add(time.Minute).UTC()
 	claim := &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "ses-old"}, At: now}
-	liveness := api.RouteRosterClaimLivenessForTest(roster, claim, now)
+	liveness := core.RouteRosterClaimLivenessForTest(roster, claim, now)
 	if liveness.HolderState == nil || *liveness.HolderState != envoy.StateLive {
 		t.Fatalf("holder_state = %v, want live", liveness.HolderState)
 	}
@@ -545,8 +546,8 @@ func secondRouteStatusServer(t *testing.T, served *api.ServerForTest) (http.Hand
 	mux := http.NewServeMux()
 	other := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(served)), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, other) })
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(other))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(other))) = (*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served)))
-	(*api.RosterCacheTimeoutForTest(api.ServerRostersForTest(other))) = (*api.RosterCacheTimeoutForTest(api.ServerRostersForTest(served)))
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(other))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(other))) = (*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served)))
+	(*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(other))) = (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served)))
 	return mux, other
 }
 
@@ -560,7 +561,7 @@ func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	roster := &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	handler, _, served := testserver.CachedRouteStatusServer(t, roster)
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	other, _ := secondRouteStatusServer(t, served)
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 	before := roster.Lookups.Load()
@@ -588,7 +589,7 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	roster := &apitest.FakeRoster{}
 	roster.Down.Store(true)
 	handler, _, served := testserver.CachedRouteStatusServer(t, roster)
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 	other, _ := secondRouteStatusServer(t, served)
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 	before := roster.Lookups.Load()
@@ -623,7 +624,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	roster.Set("ses-sre", "sre")
 	roster.Refilling.Store(true)
 	handler, _, served := testserver.CachedRouteStatusServer(t, roster)
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*api.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
 	other, _ := secondRouteStatusServer(t, served)
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 
@@ -660,7 +661,7 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	testcleanup.Add(t, release)
 	_, _, _, first := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(first))) = apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(first))) = apitest.PastTheRun
 	_, second := secondRouteStatusServer(t, first)
 
 	older := startRosterRead(first)

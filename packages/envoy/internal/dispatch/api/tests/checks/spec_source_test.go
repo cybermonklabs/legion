@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -180,7 +180,7 @@ func TestEverySpecSourceWriteNeedsTheSettingsScope(t *testing.T) {
 	} {
 		response := apitest.AgentRequest(t, handler, refusal.method, path, refusal.body, "agent-token")
 		if code := apitest.ResponseCode(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
-			response.Header().Get("WWW-Authenticate") != api.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+			response.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Errorf("the shared token %s: status=%d body=%s, want 403 %s naming settings", refusal.what, response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		if got := apitest.SpecSourceStrings(apitest.ListSpecSources(t, handler, "CORE")); len(got) != 0 {

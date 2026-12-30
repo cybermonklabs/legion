@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1048,7 +1049,7 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 				listener, _ := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 				handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 					EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
-					RewriteDefine: api.NewRewriteDefine(api.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+					RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 				})
 				rig := testserver.SweepRig{T: t, Database: database}
 				testserver.CreateTestIssue(t, handler, "STOP", "Stopped Defines at the cutoff")
@@ -1233,7 +1234,7 @@ func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	unsendable := rig.StrandMentions(issue, 3, "10 minutes", false)
 	document := testserver.CreateProjectDocument(t, handler, "FIRST", "Glossary", "# Glossary\n\nA word.\n").ID
 	ids := rig.StrandSideQuestions(document, api.DeliverySweepWorkersForTest+1, "30 seconds")
-	lapsed := rig.StrandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((api.SideQuestionWaitForTest+time.Second).Seconds())))[0]
+	lapsed := rig.StrandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((core.SideQuestionWaitForTest+time.Second).Seconds())))[0]
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -1308,14 +1309,14 @@ func TestAFailedReadOfTheStoppedDefinesLeavesTheRestOfTheResumePass(t *testing.T
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: trace,
-		RewriteDefine: api.NewRewriteDefine(api.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 	})
 	rig := testserver.SweepRig{T: t, Database: database}
 	issue := testserver.CreateTestIssue(t, handler, "UNREAD", "A failed read of the stopped Defines")
 	unsendable := rig.StrandMentions(issue, 1, "10 minutes", false)[0]
 	document := testserver.CreateProjectDocument(t, handler, "UNREAD", "Glossary", "# Glossary\n\nA word.\n").ID
 	owed := rig.StrandSideQuestions(document, 1, "30 seconds")[0]
-	lapsed := rig.StrandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((api.SideQuestionWaitForTest+time.Second).Seconds())))[0]
+	lapsed := rig.StrandSideQuestions(document, 1, fmt.Sprintf("%d seconds", int((core.SideQuestionWaitForTest+time.Second).Seconds())))[0]
 	rig.Exec(`alter table definitions rename column heartbeat_at to heartbeat_at_renamed`)
 
 	if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(context.Background())); err != nil {

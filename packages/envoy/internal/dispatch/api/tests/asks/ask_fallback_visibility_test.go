@@ -7,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,7 +41,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	document := f.Send(t, http.MethodPost, "/api/v1/projects/FALLBACK/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Review notes"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create a standalone document", document, http.StatusCreated)
-	documentAsks := "/api/v1/artifacts/" + apitest.DecodeBody[api.ArtifactUploadResponseForTest](t, document).Artifact.ID + "/asks"
+	documentAsks := "/api/v1/artifacts/" + apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact.ID + "/asks"
 	documentAskResponse := f.Send(t, http.MethodPost, documentAsks, map[string]string{"question": "Who can review this document?"}, apitest.AccessRestricted)
 	apitest.NamedPersonStatus(t, "create a document ask with the fallback", documentAskResponse, http.StatusCreated)
 	documentAsk := apitest.DecodeBody[model.Ask](t, documentAskResponse)
@@ -67,7 +67,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 		t.Helper()
 		v1 := f.Send(t, http.MethodGet, testserver.WithAsOf(t, path, cut), nil, login)
 		apitest.NamedPersonStatus(t, "read the ask at the cut in v1", v1, http.StatusOK)
-		if got := apitest.DecodeBody[api.AskReadForTest](t, v1).Ask.WaitingOnPerson; got != want {
+		if got := apitest.DecodeBody[core.AskReadForTest](t, v1).Ask.WaitingOnPerson; got != want {
 			t.Errorf("v1 historical waiting_on_person as %s = %q; want %q", login, got, want)
 		}
 		list := f.Send(t, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+issue.Key+"/asks", cut), nil, login)

@@ -10,15 +10,16 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-func heldRosterMux(t *testing.T, mux *http.ServeMux, deps api.Deps) (served *api.ServerForTest, calls *atomic.Int32, release func()) {
+func heldRosterMux(t *testing.T, mux *http.ServeMux, deps core.Deps) (served *api.ServerForTest, calls *atomic.Int32, release func()) {
 	t.Helper()
 	listenerURL, calls, release := apitest.HeldRosterListener(t)
 	deps.Clock = clocktest.Held()
 	deps.Envoy = envoy.New(listenerURL, envoy.WithClock(deps.Clock))
 	served = api.RegisterForTest(mux, t.Context(), deps)
-	(*api.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	return served, calls, release
 }

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -44,7 +44,7 @@ func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 	apitest.AnswerSearchAsk(t, handler, askID, map[string]any{
 		"selected":           []string{chosenBrass, chosenCopper},
 		"text":               "Both, **checked** against each other.",
-		"expected_answer_at": api.TimestampValueForTest(first.At),
+		"expected_answer_at": core.TimestampValueForTest(first.At),
 	})
 	if _, err := database.Pool.Exec(context.Background(),
 		`update asks set options = jsonb_set(options, '{2,label}', to_jsonb($2::text)) where id = $1`,
@@ -131,7 +131,7 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
 	first := apitest.AnswerSearchAsk(t, handler, askID, map[string]any{"selected": []string{chosenBronze, chosenCopper}})
 	apitest.AnswerSearchAsk(t, handler, askID, map[string]any{
-		"selected": []string{chosenBrass}, "expected_answer_at": api.TimestampValueForTest(first.At),
+		"selected": []string{chosenBrass}, "expected_answer_at": core.TimestampValueForTest(first.At),
 	})
 	if _, err := database.Pool.Exec(context.Background(),
 		`update asks set options = jsonb_set(options, '{2,label}', to_jsonb($2::text)) where id = $1`,
@@ -157,7 +157,7 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		var payload struct {
 			PreviousAnswer *model.AskAnswer `json:"previous_answer"`
 		}
-		if event.Type != "ask.answered" || json.Unmarshal(api.EventPayloadJSONForTest(event), &payload) != nil ||
+		if event.Type != "ask.answered" || json.Unmarshal(core.EventPayloadJSONForTest(event), &payload) != nil ||
 			payload.PreviousAnswer == nil {
 			continue
 		}
@@ -165,7 +165,7 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		requireChosenLabelEventTrees(t, "the event log", event.Trees, want)
 		live := event
 		live.Trees = nil
-		requireChosenLabelEventTrees(t, "a live frame", api.EventDisplayTreesForTest(live), want)
+		requireChosenLabelEventTrees(t, "a live frame", core.EventDisplayTreesForTest(live), want)
 	}
 	if replaced != 1 {
 		t.Fatalf("the event log carried %d ask.answered events that replaced an answer, want 1", replaced)

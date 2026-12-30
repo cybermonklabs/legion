@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -333,7 +334,7 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 
 const inboxReadRaceThreads = 24
 
-func markAllOnPlan(t *testing.T, deps api.Deps, plan storetest.Plan) http.Handler {
+func markAllOnPlan(t *testing.T, deps core.Deps, plan storetest.Plan) http.Handler {
 	t.Helper()
 	deps.Store = &store.Store{Pool: storetest.Planned(t, deps.Store.Pool, plan)}
 	mux := http.NewServeMux()

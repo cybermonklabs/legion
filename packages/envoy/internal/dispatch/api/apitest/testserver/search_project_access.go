@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,12 +39,12 @@ func SeedProjectAccess(t *testing.T, vault bool) ProjectAccessFixture {
 	return SeedProjectAccessWithAnswerer(t, vault, nil)
 }
 
-func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom api.Answerer) ProjectAccessFixture {
+func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answerer) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
 	answerer := &ScriptedAnswerer{Searches: map[string][]string{apitest.ProjectAccessQuestion: {apitest.ProjectAccessWord}}}
-	var answering api.Answerer = answerer
+	var answering core.Answerer = answerer
 	if custom != nil {
 		answering = custom
 	}

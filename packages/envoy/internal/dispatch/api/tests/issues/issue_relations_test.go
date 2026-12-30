@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -153,7 +154,7 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 	if listedV2.Code != http.StatusOK {
 		t.Fatalf("v2 list: %d %s", listedV2.Code, listedV2.Body.String())
 	}
-	v2Page := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, listedV2)
+	v2Page := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, listedV2)
 	summary, found := listedRow(v2Page.Items, keys[0])
 	if !found {
 		t.Fatal("the v2 listing contains no waiting issue")
@@ -200,11 +201,11 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		requireDependencyIssueUnchanged(t, handler, row.method+" "+row.path, before)
 	}
 
-	for _, route := range []struct{ method, path, owner string }{
-		{http.MethodPost, "/api/v1/issues", "createIssueInput"},
-		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput"},
-		{http.MethodPost, "/api/v2/issues", "createIssueInput"},
-		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input"},
+	for _, route := range []struct{ method, path, owner, decodedOwner string }{
+		{http.MethodPost, "/api/v1/issues", "createIssueInput", "CreateIssueInput"},
+		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput", "UpdateIssueInput"},
+		{http.MethodPost, "/api/v2/issues", "createIssueInput", "CreateIssueInput"},
+		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input", "patchIssueV2Input"},
 	} {
 		const head = `{"project":"SPELL","title":"Refused relation write`
 		for _, row := range []struct {
@@ -215,14 +216,14 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 			{"blocked_by before trailing bytes", head + `","blocked_by":"bad"}{}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
 			{"an element of blocked_by before trailing bytes", head + `","blocked_by":[7]}{}`, "INVALID_JSON", "cannot unmarshal number into " + route.owner + ".blocked_by.0 of type string"},
 			{"blocked_by before labels", head + `","blocked_by":"bad","labels":42}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
-			{"labels before blocked_by", head + `","labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.owner + ".labels of type []string"},
+			{"labels before blocked_by", head + `","labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.decodedOwner + ".labels of type []string"},
 			{"an element of blocked_by", head + `","blocked_by":["SPELL-2",7]}`, "INVALID_JSON", "cannot unmarshal number into " + route.owner + ".blocked_by.1 of type string"},
 			{"blocked_by beside a NUL", head + `\u0000","blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
 			{"a NUL beside a sound needs", head + `\u0000","needs":["SPELL-2"]}`, "NUL_CHARACTER", "NUL character"},
 			{"equal lists with different whitespace", head + `","needs":[ "SPELL-999" ],"blocked_by":["SPELL-999"]}`, "NEEDS_INPUT", "needs issue SPELL-999 not found"},
 			{"equal lists with different escapes", head + `","needs":["SPELL-\u0039\u0039\u0039"],"blocked_by":["SPELL-999"]}`, "NEEDS_INPUT", "needs issue SPELL-999 not found"},
 			{"malformed duplicate before labels", head + `","blocked_by":"bad","labels":42,"blocked_by":[]}`, "INVALID_JSON", "Go struct field " + route.owner + ".blocked_by of type []string"},
-			{"labels before malformed duplicate", head + `","blocked_by":[],"labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.owner + ".labels of type []string"},
+			{"labels before malformed duplicate", head + `","blocked_by":[],"labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "Go struct field " + route.decodedOwner + ".labels of type []string"},
 		} {
 			before := apitest.ReadTestIssue(t, handler, keys[0])
 			request := apitest.RawJSONRequest(route.method, route.path, row.raw)
@@ -250,12 +251,12 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 
-	cached := api.CreateIssueInputForTest{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
+	cached := core.CreateIssueInputForTest{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
 	if err := cached.ValidateJSONBody(nil); err != nil {
 		t.Fatalf("ValidateJSONBody: %v", err)
 	}
-	resolved, err := api.ResolveIssueWaitsForTest(api.CreateIssueInputWaitsForTest(&cached))
-	if err != nil || !slices.Equal(api.IssueWaitsInputTargetsForTest(&resolved), []string{"SPELL-1", "SPELL-2"}) {
+	resolved, err := core.ResolveIssueWaitsForTest(core.CreateIssueInputWaitsForTest(&cached))
+	if err != nil || !slices.Equal(core.IssueWaitsInputTargetsForTest(&resolved), []string{"SPELL-1", "SPELL-2"}) {
 		t.Fatalf("resolveIssueWaits = %+v, err %v", resolved, err)
 	}
 
@@ -532,11 +533,11 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
-	request = request.WithContext(api.AsServerForTest(request.Context()))
-	api.ReplayRecoveredForTest(s, api.ServerReplayStatusChangeFuncForTest(s))(response, request, *api.NewHeldRequestKeyForTest(api.HeldRequestKeyFieldsForTest{Recovery: point}), nil)
+	request = request.WithContext(core.AsServerForTest(request.Context()))
+	api.ReplayRecoveredForTest(s, api.ServerReplayStatusChangeFuncForTest(s))(response, request, *core.NewHeldRequestKeyForTest(core.HeldRequestKeyFieldsForTest{Recovery: point}), nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -589,7 +590,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			if stringListErr == nil {
 				t.Fatalf("%s accepted malformed blocked_by %s", route.owner, raw)
 			}
-			_, got := api.DecodeIssueWaitsForTest(*api.NewIssueDependencyMembersForTest(api.IssueDependencyMembersFieldsForTest{BlockedBy: json.RawMessage(raw), Owner: route.owner}), []byte(body))
+			_, got := core.DecodeIssueWaitsForTest(*core.NewIssueDependencyMembersForTest(core.IssueDependencyMembersFieldsForTest{BlockedBy: json.RawMessage(raw), Owner: route.owner}), []byte(body))
 			want := "invalid JSON body: " + stringListErr.Error()
 			if got == nil || got.Error() != want {
 				t.Fatalf("%s blocked_by %s: the route's refusal %v, the []string decoder's %q", route.owner, raw, got, want)
@@ -603,7 +604,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			request.Header.Set("X-Dispatch-User", "alice")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			if got := apitest.DecodeBody[api.ErrorBodyForTest](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
+			if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
 				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
 			}
 		}
@@ -642,7 +643,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 				if row.want == nil {
 					want := "invalid JSON body: " + stringListErr.Error()
 					apitest.RequireRefusal(t, row.name, response, "INVALID_JSON", want)
-					if got := apitest.DecodeBody[api.ErrorBodyForTest](t, response); got.Error != want {
+					if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); got.Error != want {
 						t.Fatalf("refusal text = %q, want the []string decoder's %q", got.Error, want)
 					}
 					requireDependencyIssueUnchanged(t, handler, row.name, before)
@@ -674,7 +675,7 @@ func TestRecoveryDependencyCopiesFollowStoredBlockedBy(t *testing.T) {
 		{`{"blocked_by":[],"needs":["IGNORED-1"]}`, []string{}},
 		{`{"blocked_by":["STORED-1"],"needs":["IGNORED-1"]}`, []string{"STORED-1"}},
 	} {
-		var point api.StatusChangeRecoveryForTest
+		var point core.StatusChangeRecoveryForTest
 		body := `{"issue":` + row.issue + `,"changed":[{"issue":` + row.issue + `}]}`
 		if err := json.Unmarshal([]byte(body), &point); err != nil {
 			t.Fatal(err)

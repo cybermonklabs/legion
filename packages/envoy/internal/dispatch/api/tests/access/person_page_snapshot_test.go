@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 )
@@ -61,7 +62,7 @@ func TestAPersonPageDecidesAndListsInOneSnapshot(t *testing.T) {
 		t.Fatalf("%s reads %s's page as %d %s, want 200: the route decides before the write, in a snapshot in which %s may see her comment %s",
 			reader, person, answered.Code, answered.Body.String(), reader, comment)
 	}
-	read := apitest.DecodeBody[api.PersonNodesForTest](t, answered)
+	read := apitest.DecodeBody[core.PersonNodesForTest](t, answered)
 	if len(read.Rows) == 0 {
 		t.Fatalf("%s reads %s's page as 200 with no rows (%s): the route decided on one snapshot that %s holds a node %s may see, and listed her rows on another, in which the write reserving her comment %s for her had committed",
 			reader, person, answered.Body.String(), person, reader, comment)

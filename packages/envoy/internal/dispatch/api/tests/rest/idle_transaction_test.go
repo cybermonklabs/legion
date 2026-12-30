@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -555,7 +556,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	hold := lockstep.HoldRow(t, w.Db, &lockstep.Hold{Name: "the run's row"}, `select 1 from going_runs where id = $1::uuid for update`, plan.Run)
 	const limit = 300 * time.Millisecond
 	err := api.ServerWithinReviewLimitForTest(w.Server, testserver.AsRequestOf(w.Server, apitest.CommandWitnessAlice), limit, func(ctx context.Context) error {
-		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, *api.NewGoingGrantForTest(api.GoingGrantFieldsForTest{Kind: api.GoingGrantSignInForTest}),
+		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
 			api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
 		return err
 	})
@@ -610,12 +611,12 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 	})
 	_, lost := api.ServerKeepGoingReviewForTest(w.Server, testserver.AsRequestOf(w.Server, apitest.CommandWitnessAlice), time.Minute, plan.Run, person, signIn,
 		api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version})
-	var unknown *api.CommitUnknownErrorForTest
+	var unknown *core.CommitUnknownErrorForTest
 	if !reached || !errors.As(lost, &unknown) {
 		t.Fatalf("the review whose commit lost its connection = %v (reached its commit: %t), want its result marked unknown", lost, reached)
 	}
-	if err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), time.Minute, func(context.Context) error { return lost }); err != api.CommitUnknownErrorErrForTest(unknown) {
-		t.Errorf("within its limit the review answered %v, want the commit's own error %v", err, api.CommitUnknownErrorErrForTest(unknown))
+	if err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), time.Minute, func(context.Context) error { return lost }); err != core.CommitUnknownErrorErrForTest(unknown) {
+		t.Errorf("within its limit the review answered %v, want the commit's own error %v", err, core.CommitUnknownErrorErrForTest(unknown))
 	}
 	past := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), time.Millisecond, func(ctx context.Context) error {
 		<-ctx.Done()

@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func CommentListBody(t *testing.T, response *httptest.ResponseRecorder, what string) []byte {
@@ -18,7 +18,7 @@ func CommentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	if response.Header().Get("Content-Encoding") != api.CompressedEncodingForTest {
+	if response.Header().Get("Content-Encoding") != core.CompressedEncodingForTest {
 		return response.Body.Bytes()
 	}
 	reader, err := gzip.NewReader(bytes.NewReader(response.Body.Bytes()))

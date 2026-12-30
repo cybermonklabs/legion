@@ -8,9 +8,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -42,7 +42,7 @@ func TestASearchAnswersADocumentWhoseBlockPassesTheVectorLimit(t *testing.T) {
 			t.Errorf("keywords_only=%s answers %+v degraded %q, want the document %s, not degraded", mode, answer.Results, answer.Degraded, document.ID)
 			continue
 		}
-		if named := api.DerefForTest(answer.Results[at].BlockID); mode == "false" && named != dense {
+		if named := core.DerefForTest(answer.Results[at].BlockID); mode == "false" && named != dense {
 			t.Errorf("the hit by meaning names the block %q, want the dense block %q", named, dense)
 		}
 	}

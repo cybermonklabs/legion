@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -185,7 +186,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 		}
 		twin := row
 		twin.route = route.Method + " /api/v1" + step.Pattern
-		var v1 *api.ApiRouteForTest
+		var v1 *core.ApiRouteForTest
 		if !twins[twin.route] {
 			for _, mounted := range api.ServerRoutesForTest(tour.Served) {
 				if mounted.Method+" "+mounted.Pattern == twin.route {
@@ -302,7 +303,7 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 	return twin
 }
 
-func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKeyRow, route api.ApiRouteForTest, request testserver.TourRequest, unborn string) {
+func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKeyRow, route core.ApiRouteForTest, request testserver.TourRequest, unborn string) {
 	t.Helper()
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.Name(), row.status)
@@ -348,7 +349,7 @@ type issueKeyRow struct {
 	code     string
 	namesKey bool
 	setup    func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest
-	base     func(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest) (string, testserver.TourRequest)
+	base     func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest)
 	mutate   func(body map[string]any, unborn string)
 	writes   []string
 }
@@ -406,9 +407,9 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	return wanted
 }
 
-func requestTypesOf(route api.ApiRouteForTest) []reflect.Type {
+func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {
 	var types []reflect.Type
-	if request := api.ApiRouteShapeForTest(route).Request; request != nil {
+	if request := core.ApiRouteShapeForTest(route).Request; request != nil {
 		types = append(types, reflect.TypeOf(request))
 	}
 	for _, kind := range slices.Sorted(maps.Keys(route.Body.Arms)) {
@@ -536,11 +537,11 @@ func tourBodyMap(t *testing.T, body any) map[string]any {
 	return object
 }
 
-func fromStep(name string, project func(request testserver.TourRequest) string) func(*testing.T, *testserver.RouteTour, api.ApiRouteForTest) (string, testserver.TourRequest) {
-	return func(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest) (string, testserver.TourRequest) {
+func fromStep(name string, project func(request testserver.TourRequest) string) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
 		t.Helper()
 		method, pattern := route.Method, strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v2"), "/api/v1")
-		if route.Version == api.ApiV1ForTest && route.Successor.Pattern != "" {
+		if route.Version == core.ApiV1ForTest && route.Successor.Pattern != "" {
 			method, pattern = route.Successor.Method, route.Successor.Pattern
 		}
 		for _, step := range testserver.TourSteps() {
@@ -610,10 +611,10 @@ func issueKeyBodyRows() []issueKeyRow {
 			setting(fields)(body, unborn)
 		}
 	}
-	refused := func(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, api.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
+	refused := func(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
 		return issueKeyRow{route: route, field: field, status: status, code: code, namesKey: true, base: base, mutate: mutate}
 	}
-	answered := func(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, api.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
+	answered := func(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
 		return issueKeyRow{route: route, field: field, status: status, code: code, base: base, mutate: mutate}
 	}
 	writing := func(row issueKeyRow, tables ...string) issueKeyRow {
@@ -709,12 +710,12 @@ func issueKeyBodyRows() []issueKeyRow {
 		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
 			return map[string]any{}
 		}), setting(map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": api.PointerAppendForTest, "to": block,
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": block,
 		})),
 		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
 			return map[string]any{"to": lens}
 		}), setting(map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": api.PointerRetargetForTest, "from": block,
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": block,
 		})),
 		refused("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusBadRequest, "ARTIFACT_INPUT", premortemBase, setting(map[string]any{
 			"dry_run": true, "prevented_by": []any{map[string]any{"risk": 1, "checks": []any{block}, "reason": "It holds."}},
@@ -727,8 +728,8 @@ func issueKeyBodyRows() []issueKeyRow {
 	return rows
 }
 
-func withVerification(base func(*testing.T, *testserver.RouteTour, api.ApiRouteForTest) (string, testserver.TourRequest)) func(*testing.T, *testserver.RouteTour, api.ApiRouteForTest) (string, testserver.TourRequest) {
-	return func(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest) (string, testserver.TourRequest) {
+func withVerification(base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest)) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
 		t.Helper()
 		project, request := base(t, tour, route)
 		tour.IssueDocument(t, request.Path["key"], "verification.md", apitest.TourChecks)
@@ -738,19 +739,19 @@ func withVerification(base func(*testing.T, *testserver.RouteTour, api.ApiRouteF
 
 func noProject(testserver.TourRequest) string { return "" }
 
-func inboxBase(t *testing.T, tour *testserver.RouteTour, _ api.ApiRouteForTest) (string, testserver.TourRequest) {
+func inboxBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
 	return tour.Project(t), testserver.TourRequest{Body: map[string]any{}, As: testserver.TourPerson("alice")}
 }
 
-func issueBase(t *testing.T, tour *testserver.RouteTour, _ api.ApiRouteForTest) (string, testserver.TourRequest) {
+func issueBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
 	issue := tour.Issue(t)
 	return projectOfKey(t, issue.Key), testserver.TourRequest{Path: map[string]string{"key": issue.Key}, Body: map[string]any{}, As: testserver.TourPerson("alice")}
 }
 
-func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserver.RouteTour, api.ApiRouteForTest) (string, testserver.TourRequest) {
-	return func(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest) (string, testserver.TourRequest) {
+func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
 		t.Helper()
 		project, request := issueBase(t, tour, route)
 		key := request.Path["key"]
@@ -768,7 +769,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 	}
 }
 
-func premortemBase(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest) (string, testserver.TourRequest) {
+func premortemBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
 	t.Helper()
 	project, request := issueBase(t, tour, route)
 	document := tour.IssueDocument(t, request.Path["key"], "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown)
@@ -833,14 +834,14 @@ func issueKeyPathRows() []issueKeyRow {
 			"lens": lens, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": check,
 		}))),
 		row("POST /api/v1/issues/{key}/nodes/{id}/pointers", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens),
-			fixed(map[string]any{"kind": graphstore.TuplePreventedBy, "action": api.PointerAppendForTest, "to": check}))),
+			fixed(map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}))),
 		row("POST /api/v1/issues/{key}/nodes/{id}/findings", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens),
 			fixed(map[string]any{"text": "A finding on an issue not yet created."}))),
 		row("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens),
 			fixed(map[string]any{"state": graphstore.StateOvertaken}))),
 		row("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens), fixed(map[string]any{}))),
 		node("POST /api/v1/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
-		node("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": api.PointerAppendForTest, "to": check}),
+		node("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
 		row("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", on(person, key, func(unborn string) any {

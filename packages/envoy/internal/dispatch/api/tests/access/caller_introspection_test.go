@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -36,18 +37,18 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := introspectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := introspectionRoute(t, table, "POST /api/v2/issues")
-		deletion := api.MountRowForTest(api.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: api.OnlyV2ForTest})[0]
-		bothVersions := api.ApiRouteRouteRowForTest(&future[1])
+		deletion := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
+		bothVersions := core.ApiRouteRouteRowForTest(&future[1])
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
 		credentialRoute := future[0]
 		credentialRoute.CreatesCredential = true
 		credentialStates := future[0]
 		credentialStates.CreatesCredentialStates = []string{"approved"}
-		for _, route := range []api.ApiRouteForTest{getIssues, postIssues, deletion, api.MountRowForTest(bothVersions)[0], credentialRoute, credentialStates} {
+		for _, route := range []core.ApiRouteForTest{getIssues, postIssues, deletion, api.MountRowForTest(bothVersions)[0], credentialRoute, credentialStates} {
 			route.CallerIntrospection = true
 			name := route.Method + " " + route.Pattern
-			faults := api.ReadClassRefusalsForTest([]api.ApiRouteForTest{route})
+			faults := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route})
 			if !slices.ContainsFunc(faults, func(fault string) bool { return strings.HasPrefix(fault, name+":") }) {
 				t.Errorf("%s: marked row with credential creation=%t or states=%v: wanted a route refusal, got %v", name, route.CreatesCredential, route.CreatesCredentialStates, faults)
 			}
@@ -59,19 +60,19 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Fatalf("the two future introspection routes were refused: %v", faults)
 		}
 		post := future[0]
-		post.Read = api.ReadNoHistoryForTest
-		if faults := api.ReadClassRefusalsForTest([]api.ApiRouteForTest{post}); len(faults) != 1 || !strings.HasPrefix(faults[0], introspectionCheck+":") {
+		post.Read = core.ReadNoHistoryForTest
+		if faults := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{post}); len(faults) != 1 || !strings.HasPrefix(faults[0], introspectionCheck+":") {
 			t.Errorf("a marked POST stating a read class must be refused by name, got %v", faults)
 		}
 	})
 
 	t.Run("admission", func(t *testing.T) {
-		driveCallerIntrospectionAdmission(t, append([]api.ApiRouteForTest{introspectionRoute(t, table, apitest.IntrospectionDocument)}, future...))
+		driveCallerIntrospectionAdmission(t, append([]core.ApiRouteForTest{introspectionRoute(t, table, apitest.IntrospectionDocument)}, future...))
 	})
 
 	t.Run("mark-removed", func(t *testing.T) {
 		unmarked := slices.Clone(table)
-		at := slices.IndexFunc(unmarked, func(route api.ApiRouteForTest) bool {
+		at := slices.IndexFunc(unmarked, func(route core.ApiRouteForTest) bool {
 			return route.Method+" "+route.Pattern == apitest.IntrospectionDocument
 		})
 		if at < 0 {
@@ -104,7 +105,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				rig.Broker.Says(row.name, row.answer)
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, caller.Presenting(t, route.Method, route.Pattern, row.name, nil))
-				if why := apitest.NotTheGatesRefusal(response, row.code, api.CutTextForTest(cut.Time())); why != "" {
+				if why := apitest.NotTheGatesRefusal(response, row.code, core.CutTextForTest(cut.Time())); why != "" {
 					t.Fatalf("%s without the mark %s, want 403 %s", apitest.IntrospectionDocument, why, row.code)
 				}
 				t.Logf("%s without the mark: %d %s", apitest.IntrospectionDocument, response.Code, apitest.GateRefusalOf(response).Code)
@@ -116,7 +117,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusal-codes", func(t *testing.T) {
-		_, document := testserver.ReadOpenAPI(t, api.ApiV2ForTest)
+		_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
 		operation := func(path string) apitest.OpenAPIOperationForTest {
 			row, exists := document.Paths[path]["get"]
 			if !exists || row.RefusalCodes == nil {
@@ -170,10 +171,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		for _, row := range []struct {
 			name, code string
 			answer     ciphertoken.Introspection
-			listed     func(api.ApiRouteForTest) bool
+			listed     func(core.ApiRouteForTest) bool
 		}{
-			{"results-only", "RESULTS_ONLY_TOKEN", apitest.ResultsOnlyToken(caller.Jkt, apitest.ResultsTokenProject), func(route api.ApiRouteForTest) bool { return route.ResultsScope }},
-			{"approve-only", "APPROVE_ONLY_TOKEN", apitest.ApproveOnlyAnswer(caller.Jkt), func(route api.ApiRouteForTest) bool { return route.ApproveOnly }},
+			{"results-only", "RESULTS_ONLY_TOKEN", apitest.ResultsOnlyToken(caller.Jkt, apitest.ResultsTokenProject), func(route core.ApiRouteForTest) bool { return route.ResultsScope }},
+			{"approve-only", "APPROVE_ONLY_TOKEN", apitest.ApproveOnlyAnswer(caller.Jkt), func(route core.ApiRouteForTest) bool { return route.ApproveOnly }},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				rig.Broker.Says(row.name, row.answer)
@@ -204,7 +205,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 }
 
-func introspectionRoute(t *testing.T, table []api.ApiRouteForTest, name string) api.ApiRouteForTest {
+func introspectionRoute(t *testing.T, table []core.ApiRouteForTest, name string) core.ApiRouteForTest {
 	t.Helper()
 	for _, route := range table {
 		if route.Method+" "+route.Pattern == name {
@@ -212,22 +213,22 @@ func introspectionRoute(t *testing.T, table []api.ApiRouteForTest, name string) 
 		}
 	}
 	t.Fatalf("%s is not mounted", name)
-	return api.ApiRouteForTest{}
+	return core.ApiRouteForTest{}
 }
 
-func futureIntrospectionRoutes() []api.ApiRouteForTest {
-	check := api.MountRowForTest(api.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Versions: api.OnlyV2ForTest,
-		Resource: "capability-checks", Kind: api.KindComputationForTest, CallerIntrospection: true,
+func futureIntrospectionRoutes() []core.ApiRouteForTest {
+	check := api.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
+		Resource: "capability-checks", Kind: core.KindComputationForTest, CallerIntrospection: true,
 	})[0]
-	read := api.MountRowForTest(api.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Versions: api.OnlyV2ForTest,
-		Resource: "invocations", Kind: api.KindItemForTest, Key: "{id}", Read: api.ReadNoHistoryForTest, CallerIntrospection: true,
+	read := api.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
+		Resource: "invocations", Kind: core.KindItemForTest, Key: "{id}", Read: core.ReadNoHistoryForTest, CallerIntrospection: true,
 	})[0]
-	return []api.ApiRouteForTest{check, read}
+	return []core.ApiRouteForTest{check, read}
 }
 
-func driveCallerIntrospectionAdmission(t *testing.T, routes []api.ApiRouteForTest) {
+func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTest) {
 	t.Helper()
 	database := storetest.Open(t)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
@@ -282,7 +283,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []api.ApiRouteForTes
 		{name: "results-only", request: broker("results", apitest.ResultsOnlyToken(caller.Jkt, apitest.ResultsTokenProject)), refusal: "RESULTS_ONLY_TOKEN"},
 		{name: "approve-only", request: broker("approve", apitest.ApproveOnlyAnswer(caller.Jkt)), refusal: "APPROVE_ONLY_TOKEN"},
 		{name: "read-only-broker", request: broker("reader", apitest.ReadOnlyToken(caller.Jkt)), want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestReader), Session: new(apitest.BrokerTestSession), Scopes: []string{"read"}}},
-		{name: "cut", request: broker("cut", apitest.CutTokenAnswer(t, caller.Jkt, cut)), want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Cut: new(api.CutTextForTest(cut.Time())), Scopes: []string{"person", "read"}}},
+		{name: "cut", request: broker("cut", apitest.CutTokenAnswer(t, caller.Jkt, cut)), want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Cut: new(core.CutTextForTest(cut.Time())), Scopes: []string{"person", "read"}}},
 		{name: "read-only-personal", request: bearer(readOnlyPersonal), want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"read"}}},
 		{name: "writing-personal", request: bearer(testserver.PersonalTokenHolding(t, database, model.ScopePerson)), want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"person"}}},
 		{name: "shared-agent", request: bearer("agent-token"), want: api.MeV2ForTest{Kind: "agent"}},
@@ -300,9 +301,9 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []api.ApiRouteForTes
 				}
 				got := apitest.DecodeBody[api.MeV2ForTest](t, me)
 				want := credential.want
-				if got.Kind != want.Kind || !api.StringPointersEqualForTest(got.Person, want.Person) ||
-					!api.StringPointersEqualForTest(got.Service, want.Service) || !api.StringPointersEqualForTest(got.Session, want.Session) ||
-					!api.StringPointersEqualForTest(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||
+				if got.Kind != want.Kind || !core.StringPointersEqualForTest(got.Person, want.Person) ||
+					!core.StringPointersEqualForTest(got.Service, want.Service) || !core.StringPointersEqualForTest(got.Session, want.Session) ||
+					!core.StringPointersEqualForTest(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||
 					got.Admin != want.Admin ||
 					(want.Scopes != nil && !slices.Equal(got.Scopes, want.Scopes)) {
 					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t admin=%t",
@@ -312,7 +313,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []api.ApiRouteForTes
 			switch credential.name {
 			case "cut":
 				response := rig.Serve(credential.request(http.MethodGet, "/api/v2/block-schema"))
-				if why := apitest.NotTheGatesRefusal(response, "AS_OF_TOKEN_NOT_SERVED", api.CutTextForTest(cut.Time())); why != "" {
+				if why := apitest.NotTheGatesRefusal(response, "AS_OF_TOKEN_NOT_SERVED", core.CutTextForTest(cut.Time())); why != "" {
 					t.Fatalf("GET /api/v2/block-schema %s, want 403 AS_OF_TOKEN_NOT_SERVED", why)
 				}
 			case "service-broker":
@@ -332,7 +333,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []api.ApiRouteForTes
 	})
 }
 
-func assertIntrospectionAdmits(t *testing.T, served *api.ServerForTest, route api.ApiRouteForTest, request *http.Request) {
+func assertIntrospectionAdmits(t *testing.T, served *api.ServerForTest, route core.ApiRouteForTest, request *http.Request) {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	recorder := &apitest.CutRecorder{}
@@ -341,7 +342,7 @@ func assertIntrospectionAdmits(t *testing.T, served *api.ServerForTest, route ap
 	if route.Method == http.MethodPost {
 		admitted := api.ServerRefuseLimitedTokenForTest(served, route, route.Handler)
 		outer := api.ServerDecideBrokerTokenForTest(served, api.ServerRouteContextForTest(served, api.ServerDrainBeforeAnswerForTest(served, route, api.VaryOnDisplayTreesForTest(admitted))))
-		handler = api.WithMountedRouteForTest(route, *api.NewLoneCRWarnerForTest(api.LoneCRWarnerFieldsForTest{Callers: &(*api.ServerLoneCRCallersForTest(served)), Clock: api.ServerClockForTest(served)}), accesslog.HandlerFuncOn(route.Pattern, api.CompressAnswersForTest(outer), api.ServerClockForTest(served), api.ServerDepsForTest(served).Logger, api.ServerDepsForTest(served).Shares))
+		handler = api.WithMountedRouteForTest(route, *core.NewLoneCRWarnerForTest(core.LoneCRWarnerFieldsForTest{Callers: &(*api.ServerLoneCRCallersForTest(served)), Clock: api.ServerClockForTest(served)}), accesslog.HandlerFuncOn(route.Pattern, api.CompressAnswersForTest(outer), api.ServerClockForTest(served), api.ServerDepsForTest(served).Logger, api.ServerDepsForTest(served).Shares))
 	} else {
 		handler = api.ServerRouteHandlerForTest(served, route)
 	}

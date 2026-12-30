@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,32 +31,32 @@ import (
 
 var commentListVariants = []apitest.ListReadOptions{{Trees: true, Gzip: true}, {Trees: true}, {Gzip: true}, {}}
 
-func wholeCommentList(t *testing.T, served *api.ServerForTest, who model.Actor, owner api.OwnerForTest, filter string, trees bool) []byte {
+func wholeCommentList(t *testing.T, served *api.ServerForTest, who model.Actor, owner core.OwnerForTest, filter string, trees bool) []byte {
 	t.Helper()
-	ctx := api.AsServerForTest(store.WithSystemWork(context.Background()))
-	comments, err := api.ServerLoadOwnerCommentsForTest(served, ctx, api.ServerDepsForTest(served).System.Pool, api.EveryReaderForTest, who, owner, filter)
+	ctx := core.AsServerForTest(store.WithSystemWork(context.Background()))
+	comments, err := api.ServerLoadOwnerCommentsForTest(served, ctx, api.ServerDepsForTest(served).System.Pool, core.EveryReaderForTest, who, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)
 	}
 	reader := api.ServerReadDisplayTreesForTest(served, ctx, trees)
-	reads := api.ShapedCommentsForTest(comments, reader)
-	api.DisplayTreeReaderResolveForTest(reader)
-	encoded, err := api.EncodeListAnswerForTest(reads)
+	reads := core.ShapedCommentsForTest(comments, reader)
+	core.DisplayTreeReaderResolveForTest(reader)
+	encoded, err := core.EncodeListAnswerForTest(reads)
 	if err != nil {
 		t.Fatalf("encode the list whole: %v", err)
 	}
 	return encoded
 }
 
-func sharesRows(before, after *api.CommentListForTest) bool {
+func sharesRows(before, after *core.CommentListForTest) bool {
 	if before == nil || after == nil {
 		return false
 	}
-	held := make(map[*api.CommentListRowForTest]bool, len(api.CommentListRowsForTest(before)))
-	for _, row := range api.CommentListRowsForTest(before) {
+	held := make(map[*core.CommentListRowForTest]bool, len(core.CommentListRowsForTest(before)))
+	for _, row := range core.CommentListRowsForTest(before) {
 		held[row] = true
 	}
-	for _, row := range api.CommentListRowsForTest(after) {
+	for _, row := range core.CommentListRowsForTest(after) {
 		if held[row] {
 			return true
 		}
@@ -63,10 +64,10 @@ func sharesRows(before, after *api.CommentListForTest) bool {
 	return false
 }
 
-func commentListCacheHolds(cache *api.CommentListCacheForTest) (held int64, lists, evicted int) {
-	api.CommentListCacheMuForTest(cache).Lock()
-	defer api.CommentListCacheMuForTest(cache).Unlock()
-	return api.CommentListCacheHeldForTest(cache), len(api.CommentListCacheItemsForTest(cache)), api.CommentListCacheEvictedForTest(cache)
+func commentListCacheHolds(cache *core.CommentListCacheForTest) (held int64, lists, evicted int) {
+	core.CommentListCacheMuForTest(cache).Lock()
+	defer core.CommentListCacheMuForTest(cache).Unlock()
+	return core.CommentListCacheHeldForTest(cache), len(core.CommentListCacheItemsForTest(cache)), core.CommentListCacheEvictedForTest(cache)
 }
 
 func requireKeptListAsBuilt(t *testing.T, served *api.ServerForTest, handler http.Handler, issue, write string, fromKept bool) {
@@ -74,18 +75,18 @@ func requireKeptListAsBuilt(t *testing.T, served *api.ServerForTest, handler htt
 	target := apitest.CommentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.Trees, variant.Gzip, write)
-		key := *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: issue, Trees: variant.Trees})
-		before := api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)
+		key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: issue, Trees: variant.Trees})
+		before := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)
 		kept := testserver.CommentListBody(t, testserver.ListRead(t, handler, target, variant), what)
 		if variant.Gzip {
-			switch shared := sharesRows(before, api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)); {
+			switch shared := sharesRows(before, core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)); {
 			case fromKept && !shared:
 				t.Fatalf("%s was not built from the list the server kept", what)
 			case !fromKept && shared:
 				t.Fatalf("%s was not built whole", what)
 			}
 		}
-		if whole := wholeCommentList(t, served, apitest.PrivateNodeAuthor(), api.IssueOwnerForTest(issue), "", variant.Trees); !bytes.Equal(kept, whole) {
+		if whole := wholeCommentList(t, served, apitest.PrivateNodeAuthor(), core.IssueOwnerForTest(issue), "", variant.Trees); !bytes.Equal(kept, whole) {
 			t.Fatalf("%s answers other bytes than the list read whole:\n\tkept:  %s\n\twhole: %s",
 				what, abbreviate(kept), abbreviate(whole))
 		}
@@ -95,16 +96,16 @@ func requireKeptListAsBuilt(t *testing.T, served *api.ServerForTest, handler htt
 func requireBrowserListBuilt(t *testing.T, world *testserver.AsOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := apitest.CommentListOf(world.Issue)
-	key := *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true})
-	before := api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), key)
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true})
+	before := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), key)
 	read := testserver.CommentListBody(t, testserver.ListRead(t, world.Handler, target, apitest.BrowserListRead), "GET "+target+" "+what)
-	switch shared := sharesRows(before, api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), key)); {
+	switch shared := sharesRows(before, core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), key)); {
 	case fromKept && !shared:
 		t.Fatalf("GET %s %s was not built from the list the server kept", target, what)
 	case !fromKept && shared:
 		t.Fatalf("GET %s %s was not built whole", target, what)
 	}
-	if whole := wholeCommentList(t, world.Served, apitest.PrivateNodeAuthor(), api.IssueOwnerForTest(world.Issue), "", true); !bytes.Equal(read, whole) {
+	if whole := wholeCommentList(t, world.Served, apitest.PrivateNodeAuthor(), core.IssueOwnerForTest(world.Issue), "", true); !bytes.Equal(read, whole) {
 		t.Fatalf("GET %s %s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			target, what, abbreviate(read), abbreviate(whole))
 	}
@@ -221,12 +222,12 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	}
 }
 
-func keptRowOf(list *api.CommentListForTest, id string) *api.CommentListRowForTest {
+func keptRowOf(list *core.CommentListForTest, id string) *core.CommentListRowForTest {
 	if list == nil {
 		return nil
 	}
-	for _, row := range api.CommentListRowsForTest(list) {
-		if api.CommentListRowIdForTest(row) == id {
+	for _, row := range core.CommentListRowsForTest(list) {
+		if core.CommentListRowIdForTest(row) == id {
 			return row
 		}
 	}
@@ -277,15 +278,15 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	world.Settle(t)
 
 	target := apitest.CommentListOf(world.Issue)
-	key := *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true})
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: world.Issue, Trees: true})
 	readers := map[string]model.Actor{"alice": apitest.PrivateNodeAuthor(), "bob": apitest.PrivateNodeReader()}
 	onIssueNames := ""
-	read := func(login, want, when string) *api.CommentListForTest {
+	read := func(login, want, when string) *core.CommentListForTest {
 		t.Helper()
 		what := fmt.Sprintf("%s's read of %s %s", login, target, when)
 		(*api.ServerListAnswersForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
 		answer := testserver.CommentListBody(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Login: login, Trees: true, Gzip: true}), what)
-		if whole := wholeCommentList(t, served, readers[login], api.IssueOwnerForTest(world.Issue), "", true); !bytes.Equal(answer, whole) {
+		if whole := wholeCommentList(t, served, readers[login], core.IssueOwnerForTest(world.Issue), "", true); !bytes.Equal(answer, whole) {
 			t.Fatalf("%s answers other bytes than the list read whole for %s:\n\tread:  %s\n\twhole: %s",
 				what, login, abbreviate(answer), abbreviate(whole))
 		}
@@ -299,13 +300,13 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 		if got != onIssueNames || got == "absent" {
 			t.Fatalf("%s names %s for the comment on the issue, want %s, as the first read named it", what, got, onIssueNames)
 		}
-		kept := api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)
+		kept := core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(served)), key)
 		if kept == nil {
 			t.Fatalf("%s kept no list", what)
 		}
 		return kept
 	}
-	requireBuiltFrom := func(before, after *api.CommentListForTest, what string) {
+	requireBuiltFrom := func(before, after *core.CommentListForTest, what string) {
 		t.Helper()
 		if keptRowOf(after, onIssue) != keptRowOf(before, onIssue) {
 			t.Fatalf("%s was not built from the list kept before it: the row of the comment on the issue was made again", what)
@@ -374,7 +375,7 @@ func TestAKeptCommentListBuildsFromItsMarksOnceTheirRowsAreFrozen(t *testing.T) 
 
 type restoredCommentList struct {
 	target     string
-	owner      api.OwnerForTest
+	owner      core.OwnerForTest
 	column     string
 	columnType string
 	value      string
@@ -388,7 +389,7 @@ func newRestoredCommentList(t *testing.T, project string, document bool) (*tests
 	world, _ := testserver.NewAsOfThreadWorld(t, project)
 	if !document {
 		return world, restoredCommentList{
-			target: apitest.CommentListOf(world.Issue), owner: api.IssueOwnerForTest(world.Issue), column: "issue_key", columnType: "text", value: world.Issue,
+			target: apitest.CommentListOf(world.Issue), owner: core.IssueOwnerForTest(world.Issue), column: "issue_key", columnType: "text", value: world.Issue,
 			owners: "issues", ownerKey: "key",
 			comment: func(body string) string { return world.Comment(t, map[string]any{"body": body}) },
 		}
@@ -398,7 +399,7 @@ func newRestoredCommentList(t *testing.T, project string, document bool) (*tests
 	}](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, "alice")).Artifact.ID
 	return world, restoredCommentList{
-		target: "/api/v1/artifacts/" + id + "/comments", owner: api.OwnerForTest{ArtifactID: &id}, column: "artifact_id", columnType: "uuid", value: id,
+		target: "/api/v1/artifacts/" + id + "/comments", owner: core.OwnerForTest{ArtifactID: &id}, column: "artifact_id", columnType: "uuid", value: id,
 		owners: "artifacts", ownerKey: "id",
 		comment: func(body string) string {
 			return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+id+"/comments",
@@ -630,7 +631,7 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 			if revalidated.Code != http.StatusOK {
 				t.Fatalf("GET %s with the validator given before the restore: status=%d body=%s, want 200", target, revalidated.Code, revalidated.Body.String())
 			}
-			var listed api.PageForTest[struct {
+			var listed core.PageForTest[struct {
 				ID string `json:"id"`
 			}]
 			if err := json.Unmarshal(revalidated.Body.Bytes(), &listed); err != nil {
@@ -792,7 +793,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 			}
 			requireListAsReadWhole(t, world, list, "in that state")
 			testserver.CommentListBody(t, testserver.ListRead(t, world.Handler, list.target, apitest.ListReadOptions{Trees: true}), "GET "+list.target+" plain")
-			if api.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: list.value, Trees: true})) != nil {
+			if core.CommentListCacheGetForTest((*api.ServerCommentListsForTest(world.Served)), *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: list.value, Trees: true})) != nil {
 				t.Fatalf("the server kept the list of %s, read in that state", list.target)
 			}
 			if held := (*api.ServerListAnswersForTest(world.Served)).Held(); held != 0 {
@@ -863,24 +864,24 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 // UPDATE of the watermark.
 func TestACommentListContinuesOnlyThroughARaiseThatMarked(t *testing.T) {
 	t.Parallel()
-	kept := api.NewCommentListForTest(*api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 100, Epoch: 1, Storage: "s"}), time.Time{}, nil, nil)
-	marked := []api.CommentListMarkForTest{*api.NewCommentListMarkForTest(api.CommentListMarkFieldsForTest{Comment: [16]byte{1}, Seq: 6, Xmin: 200})}
+	kept := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 100, Epoch: 1, Storage: "s"}), time.Time{}, nil, nil)
+	marked := []core.CommentListMarkForTest{*core.NewCommentListMarkForTest(core.CommentListMarkFieldsForTest{Comment: [16]byte{1}, Seq: 6, Xmin: 200})}
 	for _, reading := range []struct {
 		name   string
-		now    api.CommentListStampForTest
-		marked []api.CommentListMarkForTest
+		now    core.CommentListStampForTest
+		marked []core.CommentListMarkForTest
 		want   bool
 	}{
-		{"the same watermark raised by the same transaction", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 100, Epoch: 1, Storage: "s"}), nil, true},
-		{"the same watermark raised by another transaction", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 101, Epoch: 1, Storage: "s"}), nil, false},
-		{"a raise that marked a comment at the new watermark", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 1, Storage: "s"}), marked, true},
-		{"a raise that marked nothing", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 1, Storage: "s"}), nil, false},
-		{"a raise whose mark is another transaction's", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 201, Epoch: 1, Storage: "s"}), marked, false},
-		{"a watermark set back", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 4, RaisedBy: 100, Epoch: 1, Storage: "s"}), nil, false},
-		{"another epoch", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 2, Storage: "s"}), marked, false},
-		{"another storage", *api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 1, Storage: "t"}), marked, false},
+		{"the same watermark raised by the same transaction", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 100, Epoch: 1, Storage: "s"}), nil, true},
+		{"the same watermark raised by another transaction", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 5, RaisedBy: 101, Epoch: 1, Storage: "s"}), nil, false},
+		{"a raise that marked a comment at the new watermark", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 1, Storage: "s"}), marked, true},
+		{"a raise that marked nothing", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 1, Storage: "s"}), nil, false},
+		{"a raise whose mark is another transaction's", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 201, Epoch: 1, Storage: "s"}), marked, false},
+		{"a watermark set back", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 4, RaisedBy: 100, Epoch: 1, Storage: "s"}), nil, false},
+		{"another epoch", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 2, Storage: "s"}), marked, false},
+		{"another storage", *core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 6, RaisedBy: 200, Epoch: 1, Storage: "t"}), marked, false},
 	} {
-		if got := api.CommentListContinuedByForTest(kept, reading.now, reading.marked); got != reading.want {
+		if got := core.CommentListContinuedByForTest(kept, reading.now, reading.marked); got != reading.want {
 			t.Errorf("%s: continuedBy answers %t, want %t", reading.name, got, reading.want)
 		}
 	}
@@ -989,9 +990,9 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 	list.comment("Not selected by any set.")
 	id := list.comment("Selected by its own id.")
 	world.Settle(t)
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(world.Served, t.Context()), model.BrowserActor("alice"))
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(world.Served, t.Context()), model.BrowserActor("alice"))
 	for _, ids := range [][]string{nil, {}, {id}} {
-		comments, err := api.ReadOwnerCommentsAmongForTest(ctx, api.ServerDepsForTest(world.Served).Store.Pool, list.owner, "", ids)
+		comments, err := core.ReadOwnerCommentsAmongForTest(ctx, api.ServerDepsForTest(world.Served).Store.Pool, list.owner, "", ids)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1008,15 +1009,15 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 	t.Parallel()
 	request := strings.Repeat("x", 1<<20)
-	key := *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: request[10:20], Filter: request[30:40]})
-	kept := api.NewCommentListForTest(api.CommentListStampForTest{}, time.Time{}, nil, nil)
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: request[10:20], Filter: request[30:40]})
+	kept := core.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
 	cache := api.NewCommentListCacheForTest(1 << 20)
-	api.CommentListCachePutForTest(cache, key, kept)
-	entry := api.CommentListCacheOrderForTest(cache).Front().Value.(*api.CommentListEntryForTest)
-	for name, stored := range map[string]string{"owner": api.CommentListKeyOwnerForTest(api.CommentListEntryKeyForTest(entry)), "filter": api.CommentListKeyFilterForTest(api.CommentListEntryKeyForTest(entry))} {
-		original := api.CommentListKeyOwnerForTest(&key)
+	core.CommentListCachePutForTest(cache, key, kept)
+	entry := core.CommentListCacheOrderForTest(cache).Front().Value.(*core.CommentListEntryForTest)
+	for name, stored := range map[string]string{"owner": core.CommentListKeyOwnerForTest(core.CommentListEntryKeyForTest(entry)), "filter": core.CommentListKeyFilterForTest(core.CommentListEntryKeyForTest(entry))} {
+		original := core.CommentListKeyOwnerForTest(&key)
 		if name == "filter" {
-			original = api.CommentListKeyFilterForTest(&key)
+			original = core.CommentListKeyFilterForTest(&key)
 		}
 		if unsafe.StringData(stored) == unsafe.StringData(original) {
 			t.Errorf("the kept key's %s pins the request's 1 MiB string", name)
@@ -1031,33 +1032,33 @@ func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 13, 0, 0, 0, 0, time.UTC)
-	row := func(index int, words string) *api.CommentListRowForTest {
+	row := func(index int, words string) *core.CommentListRowForTest {
 		encoded, err := json.Marshal(map[string]any{"index": index, "body": strings.Repeat(words, 1+index%7)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return api.NewCommentListRowForTest(api.CommentListRowFieldsForTest{Id: fmt.Sprintf("%08d-0000-0000-0000-000000000000", index), CreatedAt: start.Add(time.Duration(index) * time.Second), Encoded: encoded})
+		return core.NewCommentListRowForTest(core.CommentListRowFieldsForTest{Id: fmt.Sprintf("%08d-0000-0000-0000-000000000000", index), CreatedAt: start.Add(time.Duration(index) * time.Second), Encoded: encoded})
 	}
 	words := strings.Repeat("a comment's words, with <html> and \"quotes\" in them ", 200)
-	rows := make([]*api.CommentListRowForTest, 120)
+	rows := make([]*core.CommentListRowForTest, 120)
 	for index := range rows {
 		rows[index] = row(index, words)
 	}
-	requireInflates := func(list *api.CommentListForTest, what string) {
+	requireInflates := func(list *core.CommentListForTest, what string) {
 		t.Helper()
 		var want bytes.Buffer
-		values := make([]json.RawMessage, len(api.CommentListRowsForTest(list)))
-		for index, row := range api.CommentListRowsForTest(list) {
-			values[index] = api.CommentListRowEncodedForTest(row)
+		values := make([]json.RawMessage, len(core.CommentListRowsForTest(list)))
+		for index, row := range core.CommentListRowsForTest(list) {
+			values[index] = core.CommentListRowEncodedForTest(row)
 		}
 		if err := json.NewEncoder(&want).Encode(values); err != nil {
 			t.Fatal(err)
 		}
-		if plain := api.CommentListPlainForTest(list); !bytes.Equal(plain, want.Bytes()) || len(plain) != api.CommentListSizeForTest(list) {
+		if plain := core.CommentListPlainForTest(list); !bytes.Equal(plain, want.Bytes()) || len(plain) != core.CommentListSizeForTest(list) {
 			t.Fatalf("%s: the plain answer is %d bytes (size says %d), want the %d the list's encoder writes",
-				what, len(plain), api.CommentListSizeForTest(list), want.Len())
+				what, len(plain), core.CommentListSizeForTest(list), want.Len())
 		}
-		reader, err := gzip.NewReader(bytes.NewReader(api.CommentListGzippedForTest(list)))
+		reader, err := gzip.NewReader(bytes.NewReader(core.CommentListGzippedForTest(list)))
 		if err != nil {
 			t.Fatalf("%s: the compressed answer is no gzip stream: %v", what, err)
 		}
@@ -1070,26 +1071,26 @@ func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 		}
 	}
 
-	first := api.NewCommentListForTest(*api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 1}), start, rows, nil)
-	if len(api.CommentListPiecesForTest(first)) < 3 {
-		t.Fatalf("%d rows of %d bytes were compressed in %d pieces; this case needs several", len(rows), api.CommentListSizeForTest(first), len(api.CommentListPiecesForTest(first)))
+	first := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), start, rows, nil)
+	if len(core.CommentListPiecesForTest(first)) < 3 {
+		t.Fatalf("%d rows of %d bytes were compressed in %d pieces; this case needs several", len(rows), core.CommentListSizeForTest(first), len(core.CommentListPiecesForTest(first)))
 	}
 	requireInflates(first, "the first build")
 
-	changed := append([]*api.CommentListRowForTest(nil), rows...)
+	changed := append([]*core.CommentListRowForTest(nil), rows...)
 	changed[len(rows)/2] = row(len(rows)/2, "a rewritten comment ")
 	for index := len(rows); index < len(rows)+5; index++ {
 		changed = append(changed, row(index, words))
 	}
-	next := api.NewCommentListForTest(*api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 2}), start, changed, api.CommentListPiecesForTest(first))
+	next := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 2}), start, changed, core.CommentListPiecesForTest(first))
 	requireInflates(next, "a build after a row was rewritten and rows were added")
-	if &api.CommentListPieceDeflatedForTest(&api.CommentListPiecesForTest(next)[0])[0] != &api.CommentListPieceDeflatedForTest(&api.CommentListPiecesForTest(first)[0])[0] {
+	if &core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(next)[0])[0] != &core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(first)[0])[0] {
 		t.Error("the first piece, which the change left alone, was compressed again")
 	}
 
-	empty := api.NewCommentListForTest(*api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 3}), start, nil, nil)
-	if got := string(api.CommentListPlainForTest(empty)); got != "[]\n" || api.CommentListSizeForTest(empty) != len(got) {
-		t.Fatalf("the empty list answers %q (size %d), want %q", got, api.CommentListSizeForTest(empty), "[]\n")
+	empty := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 3}), start, nil, nil)
+	if got := string(core.CommentListPlainForTest(empty)); got != "[]\n" || core.CommentListSizeForTest(empty) != len(got) {
+		t.Fatalf("the empty list answers %q (size %d), want %q", got, core.CommentListSizeForTest(empty), "[]\n")
 	}
 }
 
@@ -1106,20 +1107,20 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 	cache := api.NewCommentListCacheForTest(limit)
 
 	encoded := append(make([]byte, 0, 64<<10), `{"id":"00000000-0000-0000-0000-000000000001"}`...)
-	row := api.NewCommentListRowForTest(api.CommentListRowFieldsForTest{Id: "00000000-0000-0000-0000-000000000001", Encoded: encoded})
-	kept := api.NewCommentListForTest(*api.NewCommentListStampForTest(api.CommentListStampFieldsForTest{Watermark: 1}), time.Time{}, []*api.CommentListRowForTest{row}, nil)
-	key := *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: "KEPT-1", Filter: strings.Repeat("f", 8<<10)})
-	api.CommentListCachePutForTest(cache, key, kept)
-	least := int64(cap(api.CommentListRowEncodedForTest(row)) + cap(api.CommentListPieceDeflatedForTest(&api.CommentListPiecesForTest(kept)[0])) + len(api.CommentListKeyOwnerForTest(&key)) + len(api.CommentListKeyFilterForTest(&key)))
+	row := core.NewCommentListRowForTest(core.CommentListRowFieldsForTest{Id: "00000000-0000-0000-0000-000000000001", Encoded: encoded})
+	kept := core.NewCommentListForTest(*core.NewCommentListStampForTest(core.CommentListStampFieldsForTest{Watermark: 1}), time.Time{}, []*core.CommentListRowForTest{row}, nil)
+	key := *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: "KEPT-1", Filter: strings.Repeat("f", 8<<10)})
+	core.CommentListCachePutForTest(cache, key, kept)
+	least := int64(cap(core.CommentListRowEncodedForTest(row)) + cap(core.CommentListPieceDeflatedForTest(&core.CommentListPiecesForTest(kept)[0])) + len(core.CommentListKeyOwnerForTest(&key)) + len(core.CommentListKeyFilterForTest(&key)))
 	if held, _, _ := commentListCacheHolds(cache); held < least {
 		t.Fatalf("a list of one row, its %d bytes of JSON in an array of %d, under a key of %d bytes is charged %d bytes, less than the %d its arrays and its key hold",
-			len(api.CommentListRowEncodedForTest(row)), cap(api.CommentListRowEncodedForTest(row)), len(api.CommentListKeyOwnerForTest(&key))+len(api.CommentListKeyFilterForTest(&key)), held, least)
+			len(core.CommentListRowEncodedForTest(row)), cap(core.CommentListRowEncodedForTest(row)), len(core.CommentListKeyOwnerForTest(&key))+len(core.CommentListKeyFilterForTest(&key)), held, least)
 	}
 
 	const most = limit / 256
-	empty := api.NewCommentListForTest(api.CommentListStampForTest{}, time.Time{}, nil, nil)
+	empty := core.NewCommentListForTest(core.CommentListStampForTest{}, time.Time{}, nil, nil)
 	for index := range 10_000 {
-		api.CommentListCachePutForTest(cache, *api.NewCommentListKeyForTest(api.CommentListKeyFieldsForTest{Owner: api.CommentListKeyOwnerForTest(&key), Filter: fmt.Sprintf("made-up-%d", index)}), empty)
+		core.CommentListCachePutForTest(cache, *core.NewCommentListKeyForTest(core.CommentListKeyFieldsForTest{Owner: core.CommentListKeyOwnerForTest(&key), Filter: fmt.Sprintf("made-up-%d", index)}), empty)
 		held, lists, _ := commentListCacheHolds(cache)
 		switch {
 		case held > limit:
@@ -1128,7 +1129,7 @@ func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T
 			t.Fatalf("after %d empty lists the cache keeps %d of them, more than the %d its bound holds", index+1, lists, most)
 		}
 	}
-	if api.CommentListCacheGetForTest(cache, key) != nil {
+	if core.CommentListCacheGetForTest(cache, key) != nil {
 		t.Error("the first list was kept though the empty lists that followed it passed the cache's whole bound")
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -124,7 +125,7 @@ func (f mentionFixture) inbox(t *testing.T, login, state string) inbox.Page {
 	}
 	page, err := inbox.Read(t.Context(), f.database.Pool, inbox.Request{
 		Reader: login, Who: actor, Credential: credential, State: state,
-		WaitingOn: inbox.WaitingOnMe, RewriteBound: api.AskRewriteBoundForTest(),
+		WaitingOn: inbox.WaitingOnMe, RewriteBound: core.AskRewriteBoundForTest(),
 	})
 	if err != nil {
 		t.Fatalf("inbox.Read for %s, state=%s: %v", login, state, err)
@@ -138,7 +139,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read threads = %+v, want only %s", page.Threads, thread)
 	}
 	stored := page.Threads[0]
-	row, answered, err := api.ScanMyReplyRowForTest(api.WithHeldViewerForTest(t.Context(), model.Viewer{}), stored.Row, apitest.TestOrigins)
+	row, answered, err := api.ScanMyReplyRowForTest(core.WithHeldViewerForTest(t.Context(), model.Viewer{}), stored.Row, apitest.TestOrigins)
 	if err != nil {
 		t.Fatalf("read inbox.Read's row for %s: %v", thread, err)
 	}
@@ -369,7 +370,7 @@ func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
 			if row.deliver {
 				want = []string{apitest.MentionBob}
 			}
-			if got := api.BodyPersonMentionsForTest(row.body, apitest.TestOrigins); !slices.Equal(got, want) {
+			if got := core.BodyPersonMentionsForTest(row.body, apitest.TestOrigins); !slices.Equal(got, want) {
 				t.Errorf("mention recipients = %q, want %q", got, want)
 			}
 			refs := pmdoc.ReadBodyReferences(row.body, apitest.TestOrigins)

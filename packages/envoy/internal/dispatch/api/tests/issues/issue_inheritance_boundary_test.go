@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -140,7 +140,7 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 					answer := apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response)
 					rows, total = answer.Issues, answer.Total
 				} else {
-					answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+					answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 					rows, total = answer.Items, answer.Total
 				}
 				var checked []string
@@ -168,7 +168,7 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 					answer := apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response)
 					count, total = len(answer.Issues), answer.Total
 				} else {
-					answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+					answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 					count, total = len(answer.Items), answer.Total
 				}
 				want := 0

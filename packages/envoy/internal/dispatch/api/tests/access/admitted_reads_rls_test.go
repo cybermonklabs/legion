@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,7 +39,7 @@ func TestTheDaemonOfAPrivateProjectClosesItsIssueByItsChecks(t *testing.T) {
 	rig.Record(t, "k1", "pass", apitest.HeadCommit)
 	rig.PassStands(t, "k1", model.PassStandsYes)
 	rig.HideFrom(t, rig.Daemon)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
 		t.Fatalf("the private project's close left mark %+v, want a verified one", mark)
 	}
@@ -249,7 +250,7 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 			t.Errorf("the gated steps of a project that the credential does not list answer %d %s", refused.Code, refused.Body)
 		}
 	}
-	listed := apitest.DecodeBody[api.PageForTest[api.ProjectV2ForTest]](t, apitest.WantStatus(t, "list the projects", testserver.PeopleRequest(t, request, http.MethodGet, "/api/v2/projects", bySession, nil), http.StatusOK))
+	listed := apitest.DecodeBody[core.PageForTest[api.ProjectV2ForTest]](t, apitest.WantStatus(t, "list the projects", testserver.PeopleRequest(t, request, http.MethodGet, "/api/v2/projects", bySession, nil), http.StatusOK))
 	counts := map[string]int{}
 	for _, project := range listed.Items {
 		counts[project.Key] = project.OpenAsks

@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -180,7 +181,7 @@ func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 
 	person := apitest.DispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), apitest.ImplementerStart(nil), "alice")
 	apitest.ExpectRefusal(t, "a person's write", person, http.StatusForbidden, contracts.StepWriterCode)
-	for _, session := range []string{api.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
+	for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 		refused := apitest.PutStep(t, handler, issue, uuid.NewString(), apitest.ImplementerStart(map[string]any{"kind": "session", "id": session}))
 		apitest.ExpectRefusal(t, "a write as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
 	}
@@ -292,9 +293,9 @@ func TestAStepWriteAppendsItsEvent(t *testing.T) {
 		t.Fatalf("the start appended %d step.recorded events, want one", len(recorded))
 	}
 	start := recorded[0]
-	if start.Actor.Kind != "session" || start.Actor.ID != api.LegionDaemonSessionOfForTest(issue) || start.Notify {
+	if start.Actor.Kind != "session" || start.Actor.ID != core.LegionDaemonSessionOfForTest(issue) || start.Notify {
 		t.Fatalf("the start's event is by %+v, notify %t, want the daemon's session %s and no wake",
-			start.Actor, start.Notify, api.LegionDaemonSessionOfForTest(issue))
+			start.Actor, start.Notify, core.LegionDaemonSessionOfForTest(issue))
 	}
 	if read := apitest.StepRead(t, handler, issue, id); !reflect.DeepEqual(start.Record.StepRecord, read) {
 		t.Fatalf("the start's event carries %+v, want the record the steps read lists, %+v", start.Record.StepRecord, read)
@@ -717,7 +718,7 @@ func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 		path := "/api/v1/issues/" + issue + "/steps/" + id + "/experiment"
 		person := apitest.DispatchRequest(t, handler, http.MethodPut, path, apitest.WithFields(apitest.StepIdentity(nil), pair), "alice")
 		apitest.ExpectRefusal(t, "a person's variant of "+id, person, http.StatusForbidden, contracts.StepWriterCode)
-		for _, session := range []string{api.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
+		for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 			refused := apitest.PutExperiment(t, handler, issue, id, apitest.WithFields(apitest.StepIdentity(map[string]any{"kind": "session", "id": session}), pair))
 			apitest.ExpectRefusal(t, "a variant of "+id+" as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
 		}
@@ -973,7 +974,7 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 		}
 	}
 	provingTheDaemon := func(token string, answer ciphertoken.Introspection) func(t *testing.T, path string, body map[string]any) *http.Request {
-		answer.Session = api.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+		answer.Session = core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
 		rig.Broker.Says(token, answer)
 		return func(t *testing.T, path string, body map[string]any) *http.Request {
 			return caller.Presenting(t, http.MethodPut, path, token, body)
@@ -1032,7 +1033,7 @@ func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-named-token-proving-a-daemon-session"
 	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Session = api.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	answer.Session = core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
 	rig.Broker.Says(token, answer)
 	apitest.CreateAdviceProject(t, rig.Handler, apitest.BrokerTestProject)
 	apitest.CreateAdviceProject(t, rig.Handler, "OTH")
@@ -1156,7 +1157,7 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 				if strings.HasPrefix(route, "/api/v1/") {
 					return apitest.DecodeBody[[]model.Event](t, response)
 				}
-				return apitest.DecodeBody[api.LogPageForTest[model.Event]](t, response).Items
+				return apitest.DecodeBody[core.LogPageForTest[model.Event]](t, response).Items
 			}
 			for _, token := range []string{apitest.NamingToken, apitest.ScopedToken} {
 				after := min(approvedAfter, scopedAfter)
@@ -1188,7 +1189,7 @@ func writeSignedSightStep(t *testing.T, rig *testserver.PrivateProjectRig, proje
 	written := apitest.DecodeBody[model.StepRecord](t, response)
 	for _, row := range apitest.StepEventsOf(t, rig.Database, issue) {
 		if row.Record.ID == id {
-			if !reflect.DeepEqual(row.Record.StepRecord, written) || row.Record.Issue != issue || row.Actor.ID != api.LegionDaemonSessionOfForTest(issue) {
+			if !reflect.DeepEqual(row.Record.StepRecord, written) || row.Record.Issue != issue || row.Actor.ID != core.LegionDaemonSessionOfForTest(issue) {
 				t.Fatalf("the stored step disagrees with its own write: response=%+v stored=%+v", written, row)
 			}
 			return row
@@ -1208,7 +1209,7 @@ func writeSignedSightPlan(t *testing.T, rig *testserver.PrivateProjectRig, proje
 	written := apitest.DecodeBody[model.PlanRecord](t, response)
 	recorded := apitest.PlanEventsOf(t, rig.Database, issue)
 	if len(recorded) != 1 || recorded[0].Record.ID != id || recorded[0].Record.Issue != issue ||
-		!reflect.DeepEqual(recorded[0].Record.PlanRecord, written) || recorded[0].Actor.ID != api.LegionDaemonSessionOfForTest(issue) {
+		!reflect.DeepEqual(recorded[0].Record.PlanRecord, written) || recorded[0].Actor.ID != core.LegionDaemonSessionOfForTest(issue) {
 		t.Fatalf("the real plan write did not append its exact record: response=%+v stored=%+v", written, recorded)
 	}
 	return recorded[0]
@@ -1327,9 +1328,9 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 					beforeRevoke = new(writeSignedSightStep(t, rig, apitest.PrivateTestProject, private))
 					apitest.WaitUntil(t, "the resumed record is in the relay's committed range", func() bool {
 						relay := (*api.ServerEventRelayForTest(rig.Served))
-						api.EventStreamRelayMuForTest(relay).Lock()
-						defer api.EventStreamRelayMuForTest(relay).Unlock()
-						return api.EventStreamRelayGenerationForTest(relay) != nil && api.RelayGenerationCursorForTest(api.EventStreamRelayGenerationForTest(relay)) >= beforeRevoke.ID
+						core.EventStreamRelayMuForTest(relay).Lock()
+						defer core.EventStreamRelayMuForTest(relay).Unlock()
+						return core.EventStreamRelayGenerationForTest(relay) != nil && core.RelayGenerationCursorForTest(core.EventStreamRelayGenerationForTest(relay)) >= beforeRevoke.ID
 					})
 					gate.armed.Store(true)
 					testserver.SendEventsSubscribe(t, socket, "events", &since)
@@ -1358,7 +1359,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 				path := fmt.Sprintf("/api/v2/events?after=%d", since)
 				response := rig.Send(t, apitest.NamingToken, http.MethodGet, path, nil)
 				apitest.RequireTaken(t, path, response, http.StatusOK)
-				return apitest.DecodeBody[api.LogPageForTest[model.Event]](t, response).Items
+				return apitest.DecodeBody[core.LogPageForTest[model.Event]](t, response).Items
 			}, func(rows []model.Event) bool { return slices.ContainsFunc(rows, isMarker) }, func(rows []model.Event) string { return fmt.Sprintf("%d rows", len(rows)) })
 			for _, stored := range []*apitest.RecordedEvent[model.StepRecordedEventPayload]{beforeRevoke, &late, &visible} {
 				if stored == nil {
@@ -1378,7 +1379,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 				if surface == "rest-v1" {
 					rows = apitest.DecodeBody[[]model.Event](t, response)
 				} else {
-					rows = apitest.DecodeBody[api.LogPageForTest[model.Event]](t, response).Items
+					rows = apitest.DecodeBody[core.LogPageForTest[model.Event]](t, response).Items
 				}
 			} else {
 				last := since

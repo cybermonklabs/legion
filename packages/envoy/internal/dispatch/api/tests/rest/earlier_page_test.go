@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -29,7 +30,7 @@ func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	const name = "GET /api/v1/issues/{key}"
 	table := testserver.ReadOnlyTable()
-	index := slices.IndexFunc(table, func(route api.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
+	index := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
 	if index < 0 {
 		t.Fatalf("the route table holds no row %s", name)
 	}
@@ -82,7 +83,7 @@ func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
 		response := httptest.NewRecorder()
-		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), response, request, fmt.Errorf("rebuild the document: %w", refusal.err))
+		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal.err))
 		code, text := testserver.RefusalOf(t, response)
 		if response.Code != http.StatusConflict || code != refusal.code || text != refusal.words {
 			t.Errorf("%v answered %d %s, want 409 %s with the words its caller shows", refusal.err, response.Code, response.Body.String(), refusal.code)

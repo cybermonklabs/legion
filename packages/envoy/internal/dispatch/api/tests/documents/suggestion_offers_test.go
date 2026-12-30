@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -105,7 +106,7 @@ func offerSuggestedIDs(rows []offerRow) []string {
 type offerFixture struct {
 	handler      http.Handler
 	database     *store.Store
-	deps         api.Deps
+	deps         core.Deps
 	host         string
 	hostArtifact string
 	owner        string
@@ -320,8 +321,8 @@ func seedWriteSuggestionOffers(t *testing.T, database *store.Store, offers []see
 				(created_at, source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
 				 role, rank, suggested_kind, suggested_id)
 			values ($1, $2, $3, $4, $5, 'user', 'alice', $6, $7, 'ask', $8)
-		`, offer.at, offer.sourceKind, api.NullableTextForTest(offer.issueKey), api.NullableTextForTest(offer.artifactID),
-			api.NullableTextForTest(offer.askID), offer.role, offer.rank, offer.suggestedID); err != nil {
+		`, offer.at, offer.sourceKind, core.NullableTextForTest(offer.issueKey), core.NullableTextForTest(offer.artifactID),
+			core.NullableTextForTest(offer.askID), offer.role, offer.rank, offer.suggestedID); err != nil {
 			t.Fatalf("seed write_suggestions %+v: %v", offer, err)
 		}
 	}

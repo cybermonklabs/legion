@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,10 +30,10 @@ func EventFeedFrame(t *testing.T, client *SocketClient, what string) any {
 	return DecodeSocketFrame(t, arrived.Data)
 }
 
-func EventFeedEvent(t *testing.T, client *SocketClient, sub string) api.LiveEventFrame {
+func EventFeedEvent(t *testing.T, client *SocketClient, sub string) core.LiveEventFrame {
 	t.Helper()
 	frame := EventFeedFrame(t, client, "an event of "+sub)
-	event, ok := frame.(api.LiveEventFrame)
+	event, ok := frame.(core.LiveEventFrame)
 	if !ok || event.Sub != sub {
 		t.Fatalf("frame = %+v, want an event of %s", frame, sub)
 	}
@@ -85,7 +86,7 @@ func EventsStartID(t *testing.T, client *SocketClient, sub string) int64 {
 	return id
 }
 
-func NextEvent(t *testing.T, client *SocketClient, sub string) (api.LiveEventFrame, apitest.FeedEvent) {
+func NextEvent(t *testing.T, client *SocketClient, sub string) (core.LiveEventFrame, apitest.FeedEvent) {
 	t.Helper()
 	frame := EventFeedEvent(t, client, sub)
 	var event apitest.FeedEvent
@@ -104,7 +105,7 @@ func NextEventID(t *testing.T, client *SocketClient, sub string) int64 {
 	return event.ID
 }
 
-func EventOfType(t *testing.T, client *SocketClient, sub, eventType string) (api.LiveEventFrame, apitest.FeedEvent) {
+func EventOfType(t *testing.T, client *SocketClient, sub, eventType string) (core.LiveEventFrame, apitest.FeedEvent) {
 	t.Helper()
 	for range api.MaxLiveReplayForTest {
 		frame, event := NextEvent(t, client, sub)
@@ -113,7 +114,7 @@ func EventOfType(t *testing.T, client *SocketClient, sub, eventType string) (api
 		}
 	}
 	t.Fatalf("no %s event reached %s", eventType, sub)
-	return api.LiveEventFrame{}, apitest.FeedEvent{}
+	return core.LiveEventFrame{}, apitest.FeedEvent{}
 }
 
 func CreatePlainIssue(t *testing.T, handler http.Handler, project string) string {
@@ -149,8 +150,8 @@ func (stream *GatedStream) SendWait(ctx context.Context, frame any) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if queued, ok := frame.(api.QueuedLiveEventForTest); ok {
-		frame = api.QueuedLiveEventWireForTest(&queued)
+	if queued, ok := frame.(core.QueuedLiveEventForTest); ok {
+		frame = core.QueuedLiveEventWireForTest(&queued)
 	}
 	select {
 	case stream.Frames <- frame:
@@ -172,14 +173,14 @@ func (stream *GatedStream) FeedNext(t *testing.T, database *store.Store, what st
 	return horizontest.WaitInProcess(t, what, stream.Frames, database)
 }
 
-func LiveFixtureEventFrame(t *testing.T) api.LiveEventFrame {
+func LiveFixtureEventFrame(t *testing.T) core.LiveEventFrame {
 	t.Helper()
 	pmdoc.SetBlockIDGenerator(func() string { return apitest.LiveFixtureBlockID })
 	defer pmdoc.SetBlockIDGenerator(nil)
 	event := apitest.LiveFixtureEvent()
-	encoded, err := api.EncodeLiveEventForTest(event)
+	encoded, err := core.EncodeLiveEventForTest(event)
 	if err != nil {
 		t.Fatalf("encode the event frame: %v", err)
 	}
-	return api.LiveEventFrameForTest("events-1", api.RelayedEventForTest{Event: event, Encoded: encoded})
+	return api.LiveEventFrameForTest("events-1", core.RelayedEventForTest{Event: event, Encoded: encoded})
 }

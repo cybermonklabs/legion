@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type IssueNames map[string]string
@@ -166,9 +167,9 @@ func (s resolvedState) String() string {
 }
 
 func (s resolvedState) equal(other resolvedState) bool {
-	return api.StringPointersEqualForTest(s.parent, other.parent) && s.status == other.status &&
+	return core.StringPointersEqualForTest(s.parent, other.parent) && s.status == other.status &&
 		apitest.PriorityName(s.own) == apitest.PriorityName(other.own) && s.lastSeq == other.lastSeq &&
-		apitest.PriorityName(s.resolved) == apitest.PriorityName(other.resolved) && api.StringPointersEqualForTest(s.from, other.from)
+		apitest.PriorityName(s.resolved) == apitest.PriorityName(other.resolved) && core.StringPointersEqualForTest(s.from, other.from)
 }
 
 func (r *BrokerTokenRig) ReadResolvedStates(t *testing.T, keys ...string) map[string]resolvedState {

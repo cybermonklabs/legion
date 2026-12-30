@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -94,7 +95,7 @@ func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
 		i := slices.IndexFunc(answer.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID && item.Owner.Key == consumer
 		})
-		if answer.Outcome != api.RelatedFoundForTest || answer.Search != api.RelatedKeywordsOnlyForTest || i < 0 {
+		if answer.Outcome != core.RelatedFoundForTest || answer.Search != core.RelatedKeywordsOnlyForTest || i < 0 {
 			t.Fatalf("related check did not find public plan %s by its prose: %s", plan.ID, response.Body)
 		}
 		item := answer.Related[i]
@@ -295,7 +296,7 @@ func seedRelatedChecks(t *testing.T, database *store.Store, askID string, checks
 				 outcome, search, reason, keyword_ms, total_ms)
 			values ($1, $2, $3, $4, $5, $6, 'user', 'alice', $7, $8, $9, $10, $11)
 		`, check.at, check.project, check.kind, check.issue, ask, block, check.outcome,
-			api.NullableTextForTest(check.search), api.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
+			core.NullableTextForTest(check.search), core.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
 			t.Fatalf("seed related_checks %+v: %v", check, err)
 		}
 	}
@@ -436,8 +437,8 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 
 	suggestions := apitest.GetRelated(t, handler, "RORDER", url.Values{"title": {"The " + subject}})
 	owners := apitest.RelatedOwners(suggestions)
-	if len(owners) != api.SuggestionRelatedCountForTest {
-		t.Fatalf("related owners = %v, want %d of them", owners, api.SuggestionRelatedCountForTest)
+	if len(owners) != core.SuggestionRelatedCountForTest {
+		t.Fatalf("related owners = %v, want %d of them", owners, core.SuggestionRelatedCountForTest)
 	}
 	for _, key := range []string{byTitle, bySpec, byComment} {
 		if !slices.Contains(owners, key) {
@@ -512,8 +513,8 @@ func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *test
 	const keeperWord = "zymurgy"
 	keeper := apitest.CreateSearchIssue(t, handler, "RWIN", "Ledger totals in "+keeperWord, "")
 	words := []string{keeperWord}
-	excluded := make([]string, 0, api.SuggestionSearchDepthForTest+1)
-	for index := range api.SuggestionSearchDepthForTest + 1 {
+	excluded := make([]string, 0, core.SuggestionSearchDepthForTest+1)
+	for index := range core.SuggestionSearchDepthForTest + 1 {
 		first, second := fmt.Sprintf("quo%cvex", 'a'+index), fmt.Sprintf("pli%czor", 'a'+index)
 		words = append(words, first, second)
 		excluded = append(excluded, apitest.CreateSearchIssue(t, handler, "RWIN",

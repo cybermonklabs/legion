@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,12 +23,12 @@ import (
 // no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
-	served := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
 
 	t.Run("a mutating row with no class fails this walk", func(t *testing.T) {
-		undecidable := api.ServerUndecidableWritesForTest(served, []api.ApiRouteForTest{
-			*api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}}}),
-			*api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}}}),
+		undecidable := api.ServerUndecidableWritesForTest(served, []core.ApiRouteForTest{
+			*core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/widgets", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}}),
+			*core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}}),
 		})
 		if len(undecidable) != 1 || !strings.HasPrefix(undecidable[0], "POST /api/v1/widgets:") {
 			t.Fatalf("the walk answered %q, want the unclassed POST named and the GET left alone", undecidable)
@@ -35,8 +36,8 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	})
 
 	t.Run("a project row whose address names no object fails it too", func(t *testing.T) {
-		undecidable := api.ServerUndecidableWritesForTest(served, []api.ApiRouteForTest{
-			*api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint", Caller: api.CallerRuleForTest{Kind: api.CallerSignedInForTest}, Scope: api.ScopeProjectForTest}}),
+		undecidable := api.ServerUndecidableWritesForTest(served, []core.ApiRouteForTest{
+			*core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Scope: core.ScopeProjectForTest}}),
 		})
 		if len(undecidable) != 1 || !strings.Contains(undecidable[0], "names no object") {
 			t.Fatalf("the walk answered %q, want the unresolvable project row named", undecidable)
@@ -52,30 +53,30 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 // placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
-	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{TestHooksEnabled: true}})))); len(faults) > 0 {
+	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
-	project := func(method, pattern string) api.RouteRowForTest {
-		return api.RouteRowForTest{Method: method, Pattern: pattern, Scope: api.ScopeProjectForTest, ProjectOf: api.ProjectPathProjectForTest}
+	project := func(method, pattern string) core.RouteRowForTest {
+		return core.RouteRowForTest{Method: method, Pattern: pattern, Scope: core.ScopeProjectForTest, ProjectOf: core.ProjectPathProjectForTest}
 	}
-	routeLevel := func(row api.RouteRowForTest) api.ApiRouteForTest {
-		row.Caller = api.CallerRuleForTest{Kind: api.CallerSettingsOrControllerForTest}
-		return *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: row})
+	routeLevel := func(row core.RouteRowForTest) core.ApiRouteForTest {
+		row.Caller = core.CallerRuleForTest{Kind: core.CallerSettingsOrControllerForTest}
+		return *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: row})
 	}
-	fieldLevel := func(row api.RouteRowForTest, scopes api.RouteScopeSetForTest) api.ApiRouteForTest {
-		row.Authorities = []api.AuthorityRuleForTest{{Where: api.AuthorityWhereForTest{In: api.PartBodyForTest, Name: "member"}, Scopes: scopes, Alternative: api.ControllerRuleForTest}}
-		return *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: row})
+	fieldLevel := func(row core.RouteRowForTest, scopes core.RouteScopeSetForTest) core.ApiRouteForTest {
+		row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "member"}, Scopes: scopes, Alternative: core.ControllerRuleForTest}}
+		return *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: row})
 	}
 	deployment := project(http.MethodPut, "/api/v2/projects/{key}/deployment-wide")
-	deployment.Scope, deployment.ProjectOf = api.ScopeDeploymentForTest, api.ProjectPathNoneForTest
-	routes := []api.ApiRouteForTest{
+	deployment.Scope, deployment.ProjectOf = core.ScopeDeploymentForTest, core.ProjectPathNoneForTest
+	routes := []core.ApiRouteForTest{
 		routeLevel(project(http.MethodPut, "/api/v2/projects/{key}/placed")),
-		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/placed-member"), api.SettingsScopeForTest),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/placed-member"), core.SettingsScopeForTest),
 		routeLevel(project(http.MethodGet, "/api/v2/projects/{key}/a-read")),
 		routeLevel(deployment),
-		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/person-member"), api.V2PersonScopeForTest),
-		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/settings-and-person-member"), api.RouteScopeSetForTest{model.ScopeSettings, model.ScopePerson}),
-		fieldLevel(deployment, api.SettingsScopeForTest),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/person-member"), core.V2PersonScopeForTest),
+		fieldLevel(project(http.MethodPatch, "/api/v2/projects/{key}/settings-and-person-member"), core.RouteScopeSetForTest{model.ScopeSettings, model.ScopePerson}),
+		fieldLevel(deployment, core.SettingsScopeForTest),
 	}
 	var named []string
 	for _, fault := range api.ControllerRuleFaultsForTest(routes) {

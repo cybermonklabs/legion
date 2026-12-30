@@ -6,8 +6,8 @@ import (
 	"context"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func recordSnapshotOnceBegan(ctx context.Context) {
@@ -15,7 +15,7 @@ func recordSnapshotOnceBegan(ctx context.Context) {
 		expected.Add(1)
 		return
 	}
-	if _, served := ctx.Value(api.MountKeyForTest{}).(*api.MountForTest); !served {
+	if _, served := ctx.Value(core.MountKeyForTest{}).(*core.MountForTest); !served {
 		return
 	}
 	apitest.LateSnapshots.Lock()
@@ -23,5 +23,5 @@ func recordSnapshotOnceBegan(ctx context.Context) {
 	if apitest.LateSnapshots.Routes == nil {
 		apitest.LateSnapshots.Routes = map[string]bool{}
 	}
-	apitest.LateSnapshots.Routes[api.RouteNameForTest(ctx)] = true
+	apitest.LateSnapshots.Routes[core.RouteNameForTest(ctx)] = true
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -67,7 +68,7 @@ func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true})
 	var log bytes.Buffer
-	server := api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Store: rig.Database, System: rig.Database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}})
+	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: rig.Database, System: rig.Database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}})
 	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.Private.Document, nil)
 	request.SetPathValue("room", rig.Private.Document)
 	ctx, err := api.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))

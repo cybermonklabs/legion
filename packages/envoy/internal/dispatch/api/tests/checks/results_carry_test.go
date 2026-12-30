@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -179,8 +179,8 @@ func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T
 					t.Fatalf("carry from a former head to %s = HTTP %d %s, want 201", to.name, res.Code, res.Body)
 				}
 				repo := apitest.StoredCommitRepo(t, r.database, apitest.DecodeBody[apitest.RecordedResult](t, res).Result)
-				if api.DerefForTest(repo) != row.commitRepo {
-					t.Errorf("carry from a former head to %s stored commit_repo %q, want %q", to.name, api.DerefForTest(repo), row.commitRepo)
+				if core.DerefForTest(repo) != row.commitRepo {
+					t.Errorf("carry from a former head to %s stored commit_repo %q, want %q", to.name, core.DerefForTest(repo), row.commitRepo)
 				}
 			}
 		})
@@ -396,7 +396,7 @@ func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
 		requireCarryRefusal(t, testwait.Receive(t, "the carry of a check whose index is owed", done),
 			http.StatusConflict, "BLOCK_INDEX_OWED")
 	}
-	_, rendered := testserver.ReadOpenAPI(t, api.ApiV2ForTest)
+	_, rendered := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
 	for _, pattern := range []string{"/api/v2/issues/{key}/result-carries", "/api/v2/issues/{key}/result-carries/dry-run"} {
 		if _, listed := rendered.Paths[pattern]["post"].RefusalCodes["BLOCK_INDEX_OWED"]; !listed {
 			t.Errorf("POST %s answers 409 BLOCK_INDEX_OWED, which its x-refusal-codes does not list", pattern)

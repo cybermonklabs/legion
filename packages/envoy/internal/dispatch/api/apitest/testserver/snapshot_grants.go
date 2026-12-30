@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type AfterTheViewerRead struct {
@@ -23,7 +24,7 @@ type AfterTheViewerRead struct {
 }
 
 func (h *AfterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if _, carried := ctx.Value(api.RequestViewerKeyForTest{}).(*api.LazyViewerForTest); carried &&
+	if _, carried := ctx.Value(core.RequestViewerKeyForTest{}).(*core.LazyViewerForTest); carried &&
 		(strings.HasPrefix(data.SQL, "begin isolation level repeatable read") || strings.HasPrefix(data.SQL, "begin isolation level serializable")) {
 		h.Snapshots.Add(1)
 	}

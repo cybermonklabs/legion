@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -121,7 +122,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 
 	after := apitest.LastEventID(t, rig.Database)
 	repairs := 0
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
 		if issue == rig.Issue {
 			repairs++
 		}
@@ -152,9 +153,9 @@ func publishLegacyCheckChange(t *testing.T, ctx context.Context, rig *testserver
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	owner := api.IssueOwnerForTest(rig.Issue)
+	owner := core.IssueOwnerForTest(rig.Issue)
 	broker := api.CheckStatesSettlerEventsForTest(rig.Settler)
-	if err := broker.LockOwners(ctx, tx, api.OwnerEventForTest(owner, model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
+	if err := broker.LockOwners(ctx, tx, core.OwnerEventForTest(owner, model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		t.Fatal(err)
 	}
 	serial, err := api.CheckStatesSerialForTest(ctx, tx, rig.Issue)
@@ -162,7 +163,7 @@ func publishLegacyCheckChange(t *testing.T, ctx context.Context, rig *testserver
 		t.Fatal(err)
 	}
 	serial++
-	event, err := broker.Append(ctx, tx, api.OwnerEventForTest(owner, model.CheckStateChangedEventType, model.CheckStatesActor, model.CheckStateChangedEventPayload{
+	event, err := broker.Append(ctx, tx, core.OwnerEventForTest(owner, model.CheckStateChangedEventType, model.CheckStatesActor, model.CheckStateChangedEventPayload{
 		Issue: rig.Issue, CheckArtifactID: api.CheckStatesComputedArtifactForTest(&draft), Repo: api.HeadStatesRepoForTest(&head), Head: api.HeadStatesHeadForTest(&head), Serial: serial,
 		PullRequests: (*api.HeadStatesPullRequestsForTest(&head)), Checks: (*api.HeadStatesChecksForTest(&head)), Check: &(*api.CheckStateAtCheckForTest(&state)), CheckVersion: &(*api.CheckStateAtVersionForTest(&state)),
 		State: &(*api.CheckStateAtStateForTest(&state)), Reason: (*api.CheckStateAtReasonForTest(&state)), Roles: (*api.CheckStateAtRolesForTest(&state)), Results: api.CheckStateAtResultsForTest(&state), CICase: api.CheckStateAtCiCaseForTest(&state),

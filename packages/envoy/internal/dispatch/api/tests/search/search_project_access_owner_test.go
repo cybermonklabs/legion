@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,23 +91,23 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			name, author string
 			ranksFirst   bool
 		}{{"author-filtered", "alice", false}, {"unfiltered", "", true}} {
-			statement, err := asof.Bind(api.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
+			statement, err := asof.Bind(core.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
 			if err != nil {
 				t.Fatalf("bind the %s historical search statement: %v", form.name, err)
 			}
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "zebraquill OR spare", Author: form.author, Limit: api.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
-			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, api.SearchQueryArgumentsForTest(ctx, parameters), nil)
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "zebraquill OR spare", Author: form.author, Limit: api.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
+			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, core.SearchQueryArgumentsForTest(ctx, parameters), nil)
 			for _, item := range []string{"comment/" + comment, "ask/" + ask} {
 				if found := slices.Contains(answer.Items, item); found != reader.want {
 					t.Errorf("%s: %s reads %s at the cut: %t, want %t (items %v)", form.name, reader.name, item, found, reader.want, answer.Items)
 				}
 			}
-			meaning, err := asof.Bind(api.SearchAsOfMeaningQueryForTest(versions, form.ranksFirst, 0), cut)
+			meaning, err := asof.Bind(core.SearchAsOfMeaningQueryForTest(versions, form.ranksFirst, 0), cut)
 			if err != nil {
 				t.Fatalf("bind the %s historical meaning statement: %v", form.name, err)
 			}
-			(*api.SearchParametersTextForTest(&parameters)) = "nothing any text holds"
-			near := apitest.ReadStatementAnswer(t, ctx, database, meaning, api.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), identity), nil)
+			(*core.SearchParametersTextForTest(&parameters)) = "nothing any text holds"
+			near := apitest.ReadStatementAnswer(t, ctx, database, meaning, core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), identity), nil)
 			if found := slices.Contains(near.Items, "ask/"+ask); found != reader.want {
 				t.Errorf("%s: %s reads the ask by its meaning at the cut: %t, want %t (items %v)", form.name, reader.name, found, reader.want, near.Items)
 			}
@@ -161,12 +162,12 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			name, author string
 			ranksFirst   bool
 		}{{"author-filtered", "alice", false}, {"unfiltered", "", true}} {
-			statement, err := asof.Bind(api.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
+			statement, err := asof.Bind(core.SearchAsOfQueryForTest(versions, form.ranksFirst, 0), cut)
 			if err != nil {
 				t.Fatalf("bind the %s historical ask tail statement: %v", form.name, err)
 			}
-			parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "tailaskowner", Author: form.author, Limit: api.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
-			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, api.SearchQueryArgumentsForTest(ctx, parameters), nil)
+			parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "tailaskowner", Author: form.author, Limit: api.SearchMaxLimitForTest, Who: reader.actor, Viewer: viewer})
+			answer := apitest.ReadStatementAnswer(t, ctx, database, statement, core.SearchQueryArgumentsForTest(ctx, parameters), nil)
 			var wantRows []string
 			var total, reachable int64
 			if reader.want {

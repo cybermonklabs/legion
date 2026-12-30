@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -351,7 +351,7 @@ func TestListIssuesFindsGitHubLinksRegardlessOfCase(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("ref %q: status=%d body=%s", tc.ref, response.Code, response.Body.String())
 			}
-			result := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+			result := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 			gotKeys := summaryKeys(result.Items)
 			if result.Total != len(tc.wantKeys) || !slices.Equal(gotKeys, tc.wantKeys) {
 				t.Errorf("ref %q: total=%d keys=%v, want total=%d keys=%v", tc.ref, result.Total, gotKeys, len(tc.wantKeys), tc.wantKeys)

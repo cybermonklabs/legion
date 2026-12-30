@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func compatibilityPremortemRequest(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
@@ -58,7 +59,7 @@ func compatibilityPremortemRequest(t *testing.T, tour *testserver.RouteTour) tes
 	}
 }
 
-func compatibilityRequirePremortemInputs(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest) {
+func compatibilityRequirePremortemInputs(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) {
 	t.Helper()
 	if route.Method+" "+route.Pattern != api.PremortemConvertRouteForTest {
 		return

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type myHistoryQuery struct {
@@ -30,7 +31,7 @@ func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 	filters := historyFilters{projects: query["project"], root: query.Get("root"), token: query.Get("through_token")}
 	for _, project := range filters.projects {
 		if strings.TrimSpace(project) == "" {
-			return filters, errorf(apicode.InvalidQuery, "project must name a project key")
+			return filters, core.Errorf(apicode.InvalidQuery, "project must name a project key")
 		}
 	}
 	for _, bound := range []struct {
@@ -39,17 +40,17 @@ func parseHistoryFilters(r *http.Request) (historyFilters, error) {
 	}{{"since", &filters.since}, {"until", &filters.until}} {
 		if value, present := query[bound.name]; present {
 			if len(value) != 1 {
-				return filters, errorf(apicode.InvalidQuery, "%s must be one RFC 3339 timestamp", bound.name)
+				return filters, core.Errorf(apicode.InvalidQuery, "%s must be one RFC 3339 timestamp", bound.name)
 			}
 			at, err := time.Parse(time.RFC3339Nano, value[0])
 			if err != nil {
-				return filters, errorf(apicode.InvalidQuery, "%s must be an RFC 3339 timestamp", bound.name)
+				return filters, core.Errorf(apicode.InvalidQuery, "%s must be an RFC 3339 timestamp", bound.name)
 			}
 			*bound.target = &at
 		}
 	}
 	if filters.since != nil && filters.until != nil && filters.since.After(*filters.until) {
-		return filters, errorf(apicode.InvalidQuery, "since must not be after until")
+		return filters, core.Errorf(apicode.InvalidQuery, "since must not be after until")
 	}
 	return filters, nil
 }

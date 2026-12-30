@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -156,7 +157,7 @@ func TestAWriteWhoseEventsCannotBeCheckedNamesNone(t *testing.T) {
 	api.ServerDepsForTest(served).ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return []model.WriteEventDestinations{{Event: model.Event{ID: 1}, Items: []model.WriteRecipient{{Kind: "session", ID: "a watcher", State: "routed"}}}}, nil
 	}
-	ctx, cancel := context.WithCancel(api.WithHeldViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.Viewer{Person: "bob", AnyPrivate: true}))
+	ctx, cancel := context.WithCancel(core.WithHeldViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.Viewer{Person: "bob", AnyPrivate: true}))
 	cancel()
 	answer := api.ServerWriteRecipientsForTest(served, ctx, []int64{1, 2})
 	if answer.Known || answer.EventIDs == nil || len(answer.EventIDs) != 0 || len(answer.Items) != 0 {

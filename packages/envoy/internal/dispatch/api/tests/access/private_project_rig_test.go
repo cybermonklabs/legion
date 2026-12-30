@@ -18,7 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,7 +80,7 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 				apitest.RequireTaken(t, "read the parent's visible activity", response, http.StatusOK)
 				var items []model.Event
 				if v2 {
-					page := apitest.DecodeBody[api.PageForTest[model.Event]](t, response)
+					page := apitest.DecodeBody[core.PageForTest[model.Event]](t, response)
 					items = page.Items
 					if page.Total != 1 {
 						t.Errorf("parent-only activity total = %d; want 1", page.Total)
@@ -293,7 +294,7 @@ func TestReadTokenGetsOnlyTheEffectiveBillingOwnerOfVisiblePublicIssues(t *testi
 	answer := rig.Send(t, token, http.MethodGet, path, nil)
 	apitest.RequireTaken(t, "list visible issues with their billing owners", answer, http.StatusOK)
 	found := make(map[string]issue)
-	for _, item := range apitest.DecodeBody[api.PageForTest[issue]](t, answer).Items {
+	for _, item := range apitest.DecodeBody[core.PageForTest[issue]](t, answer).Items {
 		found[item.Key] = item
 	}
 	for key, email := range map[string]string{assigned: `"assigned@example.test"`, unassigned: `"default@example.test"`} {
@@ -309,7 +310,7 @@ func TestReadTokenGetsOnlyTheEffectiveBillingOwnerOfVisiblePublicIssues(t *testi
 	}
 	plain := rig.Send(t, token, http.MethodGet, "/api/v2/issues", nil)
 	apitest.RequireTaken(t, "list the same page without billing owners", plain, http.StatusOK)
-	withoutOwners := apitest.DecodeBody[api.PageForTest[issue]](t, plain)
+	withoutOwners := apitest.DecodeBody[core.PageForTest[issue]](t, plain)
 	if len(withoutOwners.Items) != len(found) {
 		t.Fatalf("billing owner include changed the page size: got %d, want %d", len(found), len(withoutOwners.Items))
 	}
@@ -320,7 +321,7 @@ func TestReadTokenGetsOnlyTheEffectiveBillingOwnerOfVisiblePublicIssues(t *testi
 	}
 	member := rig.AsPerson(t, http.MethodGet, "/api/v2/projects/"+apitest.PrivateTestProject+"/issues?include=billing_owner_email", nil)
 	apitest.RequireTaken(t, "list a private project as its member", member, http.StatusOK)
-	items := apitest.DecodeBody[api.PageForTest[issue]](t, member).Items
+	items := apitest.DecodeBody[core.PageForTest[issue]](t, member).Items
 	if len(items) != 1 || items[0].Key != hidden || string(items[0].BillingOwner) != "null" {
 		t.Fatalf("private project member's list = %s, want the issue with no billing owner", member.Body)
 	}
@@ -535,7 +536,7 @@ func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 				apitest.RequireTaken(t, "plan the visible issue's status change", dry, http.StatusOK)
 				checkStatus := func(what string, response *httptest.ResponseRecorder) {
 					t.Helper()
-					got := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, response)
+					got := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response)
 					check(what, got.Issue)
 					if len(got.Changed) != 1 || got.Changed[0].Key != child {
 						t.Errorf("%s lost the visible status-change entry: %s", what, response.Body)
@@ -610,7 +611,7 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			}
 			issue := apitest.DecodeBody[model.Issue](t, answer)
 			if tc.method == http.MethodPost {
-				issue = apitest.DecodeBody[api.StatusChangeAnswerForTest](t, answer).Issue
+				issue = apitest.DecodeBody[core.StatusChangeAnswerForTest](t, answer).Issue
 			}
 			if issue.Key != tc.issue || issue.Title != tc.wantTitle || issue.Status != tc.wantStatus ||
 				issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 || issue.Parent != nil || issue.PriorityFrom != nil {
@@ -688,7 +689,7 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 			}
 			issue := apitest.DecodeBody[model.Issue](t, replayedScoped)
 			if tc.version == "v2" {
-				answer := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, replayedScoped)
+				answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayedScoped)
 				issue = answer.Issue
 				if len(answer.Changed) != 1 || answer.Changed[0].Key != child || answer.Changed[0].Parent != nil {
 					t.Errorf("the scoped replay lost or failed to project the visible plan entry: %s", replayedScoped.Body)
@@ -764,7 +765,7 @@ func TestKeptConflictOmitsUnverifiedBlockers(t *testing.T) {
 		t.Fatalf("the request did not replay its kept refusal: %s", replayed.Body)
 	}
 	apitest.RequireTaken(t, "replay the kept conflict without unverified blockers", replayed, http.StatusConflict)
-	got := apitest.DecodeBody[api.ParentStatusConflictBodyForTest](t, replayed)
+	got := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, replayed)
 	if got.Code != "PARENT_STATUS_CONFLICT" || len(got.Issues) != 0 ||
 		strings.Contains(replayed.Body.String(), child) || strings.Contains(replayed.Body.String(), title) {
 		t.Errorf("the kept refusal lost its code or included unverified details: %s", replayed.Body)
@@ -814,12 +815,12 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 			checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
 				t.Helper()
 				apitest.RequireTaken(t, "parent status conflict", response, http.StatusConflict)
-				answer := apitest.DecodeBody[api.ParentStatusConflictBodyForTest](t, response)
+				answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
 				if answer.Code != tc.code || len(answer.Issues) != len(keys) {
 					t.Errorf("wrong conflict shape: %s", response.Body)
 				}
 				for _, key := range keys {
-					if !slices.ContainsFunc(answer.Issues, func(issue api.ParentStatusConflictIssueForTest) bool { return issue.Key == key }) ||
+					if !slices.ContainsFunc(answer.Issues, func(issue core.ParentStatusConflictIssueForTest) bool { return issue.Key == key }) ||
 						!strings.Contains(answer.Error, key) {
 						t.Errorf("conflict lost the visible issue %s: %s", key, response.Body)
 					}
@@ -828,7 +829,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 			authorized, public := inside(), outside()
 			checkConflict(authorized, hidden, visible)
 			checkConflict(public, hidden, visible)
-			if answer := apitest.DecodeBody[api.ParentStatusConflictBodyForTest](t, public); !strings.Contains(answer.Error, "in_progress") {
+			if answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, public); !strings.Contains(answer.Error, "in_progress") {
 				t.Fatalf("the first scoped conflict did not carry the private-to-be detail: %s", public.Body)
 			}
 			rig.MakePrivate(t)
@@ -845,7 +846,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 			}
 			checkConflict(scopedReplay, visible)
 			if strings.Contains(scopedReplay.Body.String(), hidden) || strings.Contains(scopedReplay.Body.String(), hiddenTitle) ||
-				strings.Contains(apitest.DecodeBody[api.ParentStatusConflictBodyForTest](t, scopedReplay).Error, "in_progress") {
+				strings.Contains(apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, scopedReplay).Error, "in_progress") {
 				t.Errorf("the replay disclosed the hidden child's key, title or status: %s", scopedReplay.Body)
 			}
 		})
@@ -858,8 +859,8 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible blocker", nil)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private change subject", nil)
 	rig.MakePrivate(t)
-	conflict := api.ParentStatusConflictBodyForTest2((api.NewParentStatusConflictForTest(api.ParentStatusConflictFieldsForTest{Issues: []api.ParentStatusConflictIssueForTest{*api.NewParentStatusConflictIssueForTest(api.ParentStatusConflictIssueFieldsForTest{
-		Key: visible, Title: "Visible blocker", Status: "done", Relation: api.RelationParentForTest, Of: hidden, Reason: "is done",
+	conflict := core.ParentStatusConflictBodyForTest2((core.NewParentStatusConflictForTest(core.ParentStatusConflictFieldsForTest{Issues: []core.ParentStatusConflictIssueForTest{*core.NewParentStatusConflictIssueForTest(core.ParentStatusConflictIssueFieldsForTest{
+		Key: visible, Title: "Visible blocker", Status: "done", Relation: core.RelationParentForTest, Of: hidden, Reason: "is done",
 	})}})), "PARENT_STATUS_CONFLICT")
 	original, err := json.Marshal(conflict)
 	if err != nil {
@@ -868,17 +869,17 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 	if !strings.Contains(conflict.Error, hidden) || conflict.Issues[0].Key == hidden {
 		t.Fatal("the generated fixture must carry the hidden address only in its reason")
 	}
-	route := api.NewMountForTest(api.MountFieldsForTest{Route: api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Shape: api.RouteShapeForTest{
-		Refusals: []api.RouteAnswerForTest{{Status: http.StatusConflict, Body: api.ParentStatusConflictBodyForTest{}}},
+	route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
+		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
 	}}})})
-	ctx := context.WithValue(t.Context(), api.MountKeyForTest{}, route)
+	ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, route)
 	for _, authorized := range []bool{true, false} {
 		sees := []string{apitest.BrokerTestProject}
 		if authorized {
 			sees = append(sees, apitest.PrivateTestProject)
 		}
-		ctx := api.WithHeldViewerForTest(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
-		got, changed, err := api.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, http.StatusConflict, original)
+		ctx := core.WithHeldViewerForTest(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
+		got, changed, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, http.StatusConflict, original)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -924,7 +925,7 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 				if version == "v1" {
 					rows = apitest.DecodeBody[model.NearCopyChecksPage](t, response).Checks
 				} else {
-					rows = apitest.DecodeBody[api.PageForTest[model.NearCopyCheck]](t, response).Items
+					rows = apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
 				}
 				for _, want := range []struct {
 					issue, parent string

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func CompatibilityAnswer(t *testing.T, route api.ApiRouteForTest, response *httptest.ResponseRecorder) string {
+func CompatibilityAnswer(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	body := apitest.CompatibilityDigest.ReplaceAll(response.Body.Bytes(), []byte("sha256:<digest>"))
 	body = apitest.CompatibilitySecret.ReplaceAll(body, []byte(`"$1":"<secret>"`))

@@ -6,11 +6,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-func ReconcileBlockIndexPass(t *testing.T, deps api.Deps) docs.BlockIndexTick {
+func ReconcileBlockIndexPass(t *testing.T, deps core.Deps) docs.BlockIndexTick {
 	t.Helper()
 	service, ok := DocumentServiceOf(deps.Docs)
 	if !ok {

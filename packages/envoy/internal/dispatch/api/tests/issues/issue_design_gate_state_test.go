@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -66,7 +66,7 @@ func publishGates(t *testing.T, rig *testserver.LegionStatusRig, credential stri
 func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
-	daemon := api.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
 	for _, tc := range []struct {
 		credential       string
 		open             bool
@@ -113,7 +113,7 @@ func TestDesignGatePublicationStoresNoOpenFromAnotherProjectsDaemon(t *testing.T
 			t.Fatalf("another project's daemon publishing open=%t stored open=%s open_present=%t, want no open", open, stored, present)
 		}
 	}
-	if kind, id := storedPublisher(t, rig.Database, key); kind != "session" || id != api.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject {
+	if kind, id := storedPublisher(t, rig.Database, key); kind != "session" || id != core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject {
 		t.Fatalf("published_by %s %q, want the publishing daemon's session", kind, id)
 	}
 }
@@ -141,7 +141,7 @@ func TestDesignGatePublicationDistinguishesMissingAndNullOpen(t *testing.T) {
 func TestOnlyTheDaemonChangesAStoredGateVerdict(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
-	daemon := api.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
 	put := func(credential string, body map[string]any) func(*testing.T, string) *httptest.ResponseRecorder {
 		return func(t *testing.T, key string) *httptest.ResponseRecorder {
 			return rig.Credential(t, credential).Send(t, http.MethodPut, "/api/v1/issues/"+key+"/design-gates", body)

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -130,7 +131,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			for _, pull := range []int{joinPull, apiPull, runnerPull} {
 				f.ServeTaskPullIdentity(repo, pull)
 			}
-			testserver.SetDefaultRepository(t, f.Handler, api.LegionProjectOfForTest(f.Issue.Key), repo)
+			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 			work := h.Origin.Clone(t)
 			git := func(args ...string) string { return h.Origin.Git(t, work, args...) }
 			base := h.Origin.SHA("main")
@@ -365,7 +366,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			}
 
 			gate := api.NewGateReader(deps, deps.ConflictWorker)
-			settler := api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+			settler := api.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			settle := func(stage string) bool {
 				t.Helper()
 				more, err := api.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), f.Issue.Key)
@@ -408,7 +409,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			if tc.pendingTester {
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "in_progress", "", "")
 				settle("publish the pending runner check")
-				requireRunnerCI("no", api.CiCaseNotCompletedForTest)
+				requireRunnerCI("no", core.CiCaseNotCompletedForTest)
 				// R7: applicable non-CI checks decide a testing task's pass. The runner's only check is
 				// its CI, so the tester's pass stands while that CI still runs.
 				runnerCheck = run(runnerCheckTask, f.Worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
@@ -427,7 +428,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			finalReview := run("final-review", f.Worker(t, "session-joined-final-review"), joinHead, joinPull, "{}")
 			owner := f.Worker(t, "session-joined-architect")
 			apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-				map[string]any{"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			assertMergers("after final review but before owner acceptance", 0)
 			if settleWithoutBot {
 				clearMarks("before owner acceptance")
@@ -587,7 +588,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			ctx, pool := t.Context(), f.Database.Pool
 			assertVerification := func(version, checkVersion int, wantPass bool) {
 				t.Helper()
-				selected, required, err := api.ReadVerificationApprovalForTest(ctx, pool, verificationArtifact)
+				selected, required, err := core.ReadVerificationApprovalForTest(ctx, pool, verificationArtifact)
 				if err != nil || required == tc.liveVerification || selected != version {
 					t.Fatalf("selected Verification approval version %d required=%t err=%v, want version %d required=%t",
 						selected, required, err, version, !tc.liveVerification)
@@ -648,7 +649,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				}
 				content := apitest.CheckStatesBlock(forwardManual, attrs, originalWords)
 				if verificationTiming {
-					project := api.LegionProjectOfForTest(f.Issue.Key)
+					project := core.LegionProjectOfForTest(f.Issue.Key)
 					steps := []string{model.GatedStepSpec}
 					if tc.liveVerification {
 						steps = []string{}
@@ -719,7 +720,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 					return nil
 				}
 				result, err := gate.ResultsAt(t.Context(), f.Issue.Key, joinHead, repo, base, joinPull)
-				if !retargeted || !errors.Is(err, api.ErrReportStaleForTest) || result.Read || result.AcceptancePassed {
+				if !retargeted || !errors.Is(err, core.ErrReportStaleForTest) || result.Read || result.AcceptancePassed {
 					t.Errorf("gate after a same-commit retarget: retargeted=%t result=%+v err=%v, want a stale refusal", retargeted, result, err)
 				}
 				assertCarries("after the same-commit retarget", joinHead, 0, nil)
@@ -752,7 +753,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				first := recordPass("The first run passed.")
 				beforeRetraction := f.Workflow(t).Revision
 				raceDeps := deps
-				evidence := api.DepsCiEvidenceForTest(api.DepsSystemWorkForTest(deps))
+				evidence := core.DepsCiEvidenceForTest(core.DepsSystemWorkForTest(deps))
 				retracted := false
 				raceDeps.CIEvidence = joinedGateCIReader(func(ctx context.Context, repository, head string) (cievents.Head, error) {
 					record, err := evidence.Read(ctx, repository, head)
@@ -767,7 +768,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				})
 				racingGate := api.NewGateReader(raceDeps, h.Evaluator.Worker)
 				result, err := racingGate.ResultsAt(t.Context(), f.Issue.Key, joinHead, repo, base, joinPull)
-				if !retracted || !errors.Is(err, api.ErrReportStaleForTest) || result.Read || result.AcceptancePassed {
+				if !retracted || !errors.Is(err, core.ErrReportStaleForTest) || result.Read || result.AcceptancePassed {
 					t.Errorf("gate interrupted by Verification retraction: retracted=%t result=%+v err=%v, want a stale refusal", retracted, result, err)
 				}
 				assertCarries("after the interrupted gate", joinHead, 0, nil)
@@ -870,7 +871,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				close(resume)
 				select {
 				case got := <-answer:
-					if !errors.Is(got.err, api.ErrReportStaleForTest) || got.result.Read || got.result.AcceptancePassed {
+					if !errors.Is(got.err, core.ErrReportStaleForTest) || got.result.Read || got.result.AcceptancePassed {
 						t.Errorf("gate from plan version 1 answered %+v, err=%v, want a stale report refusal", got.result, got.err)
 					}
 				case <-ctx.Done():

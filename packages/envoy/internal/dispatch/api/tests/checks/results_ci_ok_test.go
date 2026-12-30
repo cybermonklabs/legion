@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,8 +47,8 @@ func ciOKDerived(t *testing.T, served *api.ServerForTest, issue string, check di
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}
 	ctx := store.WithSystemWork(t.Context())
-	reader := api.NewComparisonReaderForTest(served, api.NoCommitNamedForTest, false, map[string]api.RepositoryAnswerForTest{})
-	api.ComparisonReaderLearnForTest(reader, ctx, checks)
+	reader := api.NewComparisonReaderForTest(served, core.NoCommitNamedForTest, false, map[string]core.RepositoryAnswerForTest{})
+	core.ComparisonReaderLearnForTest(reader, ctx, checks)
 	if _, err := api.ServerDeriveCIResultsForTest(served, ctx, reader, issue, checks, nil); err != nil {
 		t.Fatalf("derive the CI results of %s: %v", issue, err)
 	}
@@ -67,7 +68,7 @@ func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, head,
 	case verdict == "" && len(derived.Results) != 0:
 		t.Fatalf("%s: the read derived %+v, want no result", what, derived.Results)
 	case verdict != "" && (len(derived.Results) != 1 || derived.Results[0].Verdict != verdict || derived.Results[0].CommitSHA != head ||
-		derived.Results[0].ID != api.CiResultIDPrefixForTest+strconv.FormatInt(runID, 10)):
+		derived.Results[0].ID != core.CiResultIDPrefixForTest+strconv.FormatInt(runID, 10)):
 		t.Fatalf("%s: the read derived %+v, want one result of %s at %s from run %d", what, derived.Results, verdict, head, runID)
 	}
 }
@@ -87,18 +88,18 @@ func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 	}{
 		{name: "a ci-ok success that started an hour after the end", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(101, "ci-ok", "success", end.Add(time.Hour))},
-			state: model.CIStateNoResult, ciCase: api.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
 		{name: "a ci-ok success that started at the end", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(102, "ci-ok", "success", end)},
-			state: model.CIStateNoResult, ciCase: api.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
 		{name: "a ci-ok failure that started after the end", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(103, "ci-ok", "failure", end.Add(time.Minute))},
-			state: model.CIStateNoResult, ciCase: api.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
 		{name: "a run of another name of ci-ok's after the end", ciCheck: "ci-ok (run 7 tests this head)",
 			runs:  []map[string]any{ciOKRunStarted(104, "ci-ok (run 7 tests this head)", "success", end.Add(time.Hour))},
-			state: model.CIStateNoResult, ciCase: api.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
 		{name: "a ci-ok success GitHub gives no start", ciCheck: "ci-ok", runs: []map[string]any{noStart},
-			state: model.CIStateNoResult, ciCase: api.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
 		{name: "a ci-ok success that started a second before the end and completed after it", ciCheck: "ci-ok",
 			runs:  []map[string]any{ciOKRunStarted(105, "ci-ok", "success", end.Add(-time.Second))},
 			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 105},
@@ -135,7 +136,7 @@ func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 				ciOKRunStarted(119, "ci-ok", "success", end.Add(time.Hour)),
 				ciOKRunStarted(120, "ci-ok", "success", end.Add(2*time.Hour)),
 			},
-			state: model.CIStateNoResult, ciCase: api.CiCaseAbsentForTest},
+			state: model.CIStateNoResult, ciCase: core.CiCaseAbsentForTest},
 		{name: "another job's success after the end", ciCheck: "go-checks",
 			runs:  []map[string]any{ciOKRunStarted(107, "go-checks", "success", end.Add(time.Hour))},
 			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 107},

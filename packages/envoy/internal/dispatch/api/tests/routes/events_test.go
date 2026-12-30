@@ -12,9 +12,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -334,7 +334,7 @@ func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Null selected events", "A spec")
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
 	first := apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
-	firstAt := api.TimestampValueForTest(first.Answer.At)
+	firstAt := core.TimestampValueForTest(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 
 	var changedID int64

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,7 +87,7 @@ func requireIssueAncestorViewer(t *testing.T, mounted *testserver.RlsServer, wri
 	if err != nil {
 		t.Fatalf("resolve the child writer's viewer: %v", err)
 	}
-	if !api.ViewerReadsForTest(viewer, "PUB") || api.ViewerReadsForTest(viewer, "PRIV") != authorized {
+	if !core.ViewerReadsForTest(viewer, "PUB") || core.ViewerReadsForTest(viewer, "PRIV") != authorized {
 		t.Fatalf("child writer's viewer = %+v, want PUB and ancestor visibility %t", viewer, authorized)
 	}
 	ctx := store.WithViewer(t.Context(), store.Viewer{
@@ -378,13 +379,13 @@ func TestForeignChildRefusalHidesPrivateKeysFromViewerWithoutProject(t *testing.
 		path := "/api/" + version + "/issues/PUB-1"
 		outside := testserver.IssueWriteRequest(t, mounted, "bob", http.MethodPatch, path, body)
 		apitest.RequireTaken(t, "refuse hidden foreign child", outside, http.StatusConflict)
-		refusal := apitest.DecodeBody[api.ForeignChildOpenErrorForTest](t, outside)
+		refusal := apitest.DecodeBody[core.ForeignChildOpenErrorForTest](t, outside)
 		if refusal.Code != "FOREIGN_CHILD_OPEN" || len(refusal.Issues) != 0 || strings.Contains(outside.Body.String(), "PRIV") {
 			t.Fatalf("foreign-child refusal exposes hidden identity: %s", outside.Body)
 		}
 		inside := testserver.IssueWriteRequest(t, mounted, "alice", http.MethodPatch, path, body)
 		apitest.RequireTaken(t, "authorized foreign child refusal", inside, http.StatusConflict)
-		if got := apitest.DecodeBody[api.ForeignChildOpenErrorForTest](t, inside); len(got.Issues) != 1 || got.Issues[0].Key != "PRIV-1" {
+		if got := apitest.DecodeBody[core.ForeignChildOpenErrorForTest](t, inside); len(got.Issues) != 1 || got.Issues[0].Key != "PRIV-1" {
 			t.Fatalf("authorized refusal lost foreign child: %s", inside.Body)
 		}
 	}
@@ -439,7 +440,7 @@ func TestIssueWriteOwnerRulesAreRequired(t *testing.T) {
 	apitest.SeedIssueWriteRow(t, database, "PUB-1", "", "triage", "M", nil)
 	apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "N", nil)
 	ctx := store.WithOwnerRules(store.WithViewer(context.Background(), store.Viewer{Sees: []string{"PUB"}}), "PATCH /no-owner-rules", nil)
-	ctx = api.WithHeldViewerForTest(ctx, model.Viewer{Sees: []string{"PUB"}})
+	ctx = core.WithHeldViewerForTest(ctx, model.Viewer{Sees: []string{"PUB"}})
 	if _, err := api.ServerOwnerIssueReadForTest(mounted.Served, ctx, api.ServerDepsForTest(mounted.Served).Store.Pool, model.Issue{Key: "PUB-1"}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("undeclared issue-record owner operation returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
@@ -479,7 +480,7 @@ func TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer(t *testing.
 			if !apitest.Replayed(replay) || strings.Contains(replay.Body.String(), "PRIV-1") {
 				t.Fatalf("recovery answer was not projected under the current viewer: %s", replay.Body)
 			}
-			answer := apitest.DecodeBody[api.StatusChangeAnswerForTest](t, replay)
+			answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replay)
 			if answer.Issue.ResolvedPriority == nil || *answer.Issue.ResolvedPriority != 1 || len(answer.Changed) == 0 {
 				t.Fatalf("recovery projection removed a visible value or committed change: %s", replay.Body)
 			}
@@ -518,7 +519,7 @@ func TestStatusChangeConflictsAndCascadesProjectHiddenBranches(t *testing.T) {
 			}
 			refused := testserver.IssueWriteRequest(t, mounted, "bob", method, path, map[string]any{"status": "done", "dry_run": true})
 			apitest.RequireTaken(t, "refuse close above hidden open child", refused, http.StatusConflict)
-			body := apitest.DecodeBody[api.StatusChangeConflictForTest](t, refused)
+			body := apitest.DecodeBody[core.StatusChangeConflictForTest](t, refused)
 			if body.Code != "PARENT_STATUS_CONFLICT" || len(body.Issues) != 0 || strings.Contains(refused.Body.String(), "PRIV-1") || strings.Contains(refused.Body.String(), "PUB-2") {
 				t.Fatalf("status conflict exposed hidden branch: %s", refused.Body)
 			}
@@ -823,10 +824,10 @@ func TestIssueWriterVisibilityDoesNotChangeStoredInheritance(t *testing.T) {
 							}
 							if authorized {
 								authorizedValues, authorizedPayload = got, payload
-							} else if !api.IntPointersEqualForTest(got.Priority, authorizedValues.Priority) || !api.StringPointersEqualForTest(got.Source, authorizedValues.Source) ||
-								!api.StringPointersEqualForTest(got.Repo, authorizedValues.Repo) || got.MemberOwn != authorizedValues.MemberOwn ||
+							} else if !core.IntPointersEqualForTest(got.Priority, authorizedValues.Priority) || !core.StringPointersEqualForTest(got.Source, authorizedValues.Source) ||
+								!core.StringPointersEqualForTest(got.Repo, authorizedValues.Repo) || got.MemberOwn != authorizedValues.MemberOwn ||
 								got.MemberInherited != authorizedValues.MemberInherited || got.Claimed != authorizedValues.Claimed ||
-								!slices.Equal(payload.Ancestors, authorizedPayload.Ancestors) || !api.StringPointersEqualForTest(payload.ResolvedRepo, authorizedPayload.ResolvedRepo) {
+								!slices.Equal(payload.Ancestors, authorizedPayload.Ancestors) || !core.StringPointersEqualForTest(payload.ResolvedRepo, authorizedPayload.ResolvedRepo) {
 								t.Fatalf("writer visibility changed persisted values: authorized %+v %+v, restricted %+v %+v",
 									authorizedValues, authorizedPayload, got, payload)
 							}
@@ -898,7 +899,7 @@ func TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers(t *testing
 	removed := testserver.IssueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1",
 		map[string]any{"needs_remove": []string{"PRIV-1"}})
 	apitest.RequireTaken(t, "ignore a guessed hidden blocker removal", removed, http.StatusOK)
-	change := apitest.DecodeBody[api.IssuePatchAnswerForTest](t, removed)
+	change := apitest.DecodeBody[core.IssuePatchAnswerForTest](t, removed)
 	if change.NeedsChange == nil || len(change.NeedsChange.Removed) != 0 || strings.Contains(removed.Body.String(), "PRIV-1") {
 		t.Fatalf("needs-change answer exposed a hidden key: %s", removed.Body)
 	}
@@ -931,8 +932,8 @@ func TestAParentTooDeepRefusalCountsNoUnseenIssue(t *testing.T) {
 		}
 		return parent
 	}
-	underUnseen := chain("PRIV-1", 101, api.ParentDepthCapForTest)
-	underSeen := chain("PUB-200", 201, api.ParentDepthCapForTest)
+	underUnseen := chain("PRIV-1", 101, core.ParentDepthCapForTest)
+	underSeen := chain("PUB-200", 201, core.ParentDepthCapForTest)
 	apitest.SeedIssueWriteRow(t, database, "PUB-300", "", "triage", "MPUB-300", nil)
 	apitest.SeedIssueWriteRow(t, database, "PRIV-300", "PUB-300", "triage", "MPRIV-300", nil)
 	apitest.SeedIssueWriteRow(t, database, "PUB-400", "", "triage", "MPUB-400", nil)

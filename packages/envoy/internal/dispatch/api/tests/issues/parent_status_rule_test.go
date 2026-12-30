@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,23 +34,23 @@ import (
 // below, and no group to a string that is not a status.
 func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	t.Parallel()
-	groups := map[string]api.GroupForTest{
-		"triage":       api.GroupNotStartedForTest,
-		"icebox":       api.GroupNotStartedForTest,
-		"backlog":      api.GroupNotStartedForTest,
-		"todo":         api.GroupInWorkForTest,
-		"in_progress":  api.GroupInWorkForTest,
-		"testing":      api.GroupInWorkForTest,
-		"needs_review": api.GroupInWorkForTest,
-		"retro":        api.GroupInWorkForTest,
-		"done":         api.GroupDoneForTest,
+	groups := map[string]core.GroupForTest{
+		"triage":       core.GroupNotStartedForTest,
+		"icebox":       core.GroupNotStartedForTest,
+		"backlog":      core.GroupNotStartedForTest,
+		"todo":         core.GroupInWorkForTest,
+		"in_progress":  core.GroupInWorkForTest,
+		"testing":      core.GroupInWorkForTest,
+		"needs_review": core.GroupInWorkForTest,
+		"retro":        core.GroupInWorkForTest,
+		"done":         core.GroupDoneForTest,
 	}
 	for _, status := range slices.Sorted(maps.Keys(groups)) {
-		if got, want := api.StatusGroupForTest(status), groups[status]; got != want {
+		if got, want := core.StatusGroupForTest(status), groups[status]; got != want {
 			t.Errorf("statusGroup(%q) = %q, want %q", status, got, want)
 		}
 	}
-	if got := api.StatusGroupForTest("closed"); got != "" {
+	if got := core.StatusGroupForTest("closed"); got != "" {
 		t.Errorf(`statusGroup("closed") = %q, want no group for a string that is not a status`, got)
 	}
 }
@@ -303,7 +304,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("begin the first write: %v", err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
-		if err := api.LockDeploymentIssueDependenciesForTest(ctx, tx); err != nil {
+		if err := core.LockDeploymentIssueDependenciesForTest(ctx, tx); err != nil {
 			t.Fatalf("take the deployment dependency lock: %v", err)
 		}
 		return tx
@@ -422,19 +423,19 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 // The event of a system author wakes nobody.
 func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	t.Parallel()
-	ctx := api.AsServerForTest(context.Background())
+	ctx := core.AsServerForTest(context.Background())
 	rig := newRuleRig(t, true)
 	parent := rig.File(t, "Parent closed with a comment", "in_progress", "")
 	child := rig.File(t, "Child that holds the close", "todo", parent)
 	body := "Dispatch closed this issue once " + child + " was done."
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	call := *api.NewIssueWriteCallForTest(api.IssueWriteCallFieldsForTest{
-		Writer:      *api.NewIssueWriterForTest(api.IssueWriterFieldsForTest{Actor: alice}),
+	call := *core.NewIssueWriteCallForTest(core.IssueWriteCallFieldsForTest{
+		Writer:      *core.NewIssueWriterForTest(core.IssueWriterFieldsForTest{Actor: alice}),
 		Key:         parent,
-		Fields:      api.UpdateIssueInputForTest{Status: new("done")},
+		Fields:      core.UpdateIssueInputForTest{Status: new("done")},
 		Outliving:   ctx,
 		AdviceRoute: "PATCH /api/v1/issues/{key}",
-		Comment:     api.NewIssueCommentForTest(api.IssueCommentFieldsForTest{Author: api.ParentStatusRuleActorForTest, Words: func(model.Issue) string { return body }}),
+		Comment:     core.NewIssueCommentForTest(core.IssueCommentFieldsForTest{Author: core.ParentStatusRuleActorForTest, Words: func(model.Issue) string { return body }}),
 	})
 	served := testserver.DirectServer(rig.Deps)
 
@@ -476,7 +477,7 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	}
 
 	refusedAt := apitest.IssueLastSeq(t, rig.Database, parent)
-	if _, err := api.ServerWriteIssueForTest(served, ctx, call); !errors.As(err, new(*api.ParentStatusConflictForTest)) {
+	if _, err := api.ServerWriteIssueForTest(served, ctx, call); !errors.As(err, new(*core.ParentStatusConflictForTest)) {
 		t.Fatalf("the close of %s with a comment over its open child answered %v, want the rule's conflict", parent, err)
 	}
 	if stored := comments(t); len(stored) != 0 {
@@ -499,15 +500,15 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 		t.Fatalf("the close left the comments %+v on %s, want exactly one", stored, parent)
 	}
 	comment := stored[0]
-	if comment.actor != api.ParentStatusRuleActorForTest || comment.text != body {
-		t.Errorf("the comment is %q by %+v, want %q by %+v", comment.text, comment.actor, body, api.ParentStatusRuleActorForTest)
+	if comment.actor != core.ParentStatusRuleActorForTest || comment.text != body {
+		t.Errorf("the comment is %q by %+v, want %q by %+v", comment.text, comment.actor, body, core.ParentStatusRuleActorForTest)
 	}
-	appended := eventsAfter(t, api.IssueWriteResultPreviousLastSeqForTest(&written))
+	appended := eventsAfter(t, core.IssueWriteResultPreviousLastSeqForTest(&written))
 	if len(appended) != 2 ||
 		appended[0].kind != "issue.closed" || appended[0].actor != alice ||
-		appended[1].kind != "comment.created" || appended[1].actor != api.ParentStatusRuleActorForTest || appended[1].text != comment.id {
+		appended[1].kind != "comment.created" || appended[1].actor != core.ParentStatusRuleActorForTest || appended[1].text != comment.id {
 		t.Fatalf("the close appended %+v on %s, want issue.closed by %+v, then comment.created of %s by %+v",
-			appended, parent, alice, comment.id, api.ParentStatusRuleActorForTest)
+			appended, parent, alice, comment.id, core.ParentStatusRuleActorForTest)
 	}
 	created := appended[1]
 	if created.notify {
@@ -528,14 +529,14 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	// the project's quiet rank-order event after the comment (queueRankOrderChanges, R58). That event
 	// is no event of the parent: the parent's last event is the comment.
 	var last *model.Event
-	for _, event := range api.IssueWriteResultAppendedForTest(&written) {
+	for _, event := range core.IssueWriteResultAppendedForTest(&written) {
 		if event.IssueKey != nil && *event.IssueKey == parent {
 			last = event
 		}
 	}
-	if last == nil || last.Type != "comment.created" || strconv.FormatInt(last.ID, 10) != created.id || api.IssueWriteResultIssueForTest(&written).LastSeq != created.seq {
+	if last == nil || last.Type != "comment.created" || strconv.FormatInt(last.ID, 10) != created.id || core.IssueWriteResultIssueForTest(&written).LastSeq != created.seq {
 		t.Errorf("the write answered the last event %+v of %s and last_seq %d, want the comment.created %s at %d",
-			last, parent, api.IssueWriteResultIssueForTest(&written).LastSeq, created.id, created.seq)
+			last, parent, core.IssueWriteResultIssueForTest(&written).LastSeq, created.id, created.seq)
 	}
 }
 

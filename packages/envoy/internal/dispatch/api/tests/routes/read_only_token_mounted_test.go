@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -60,7 +61,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			case readWalkRuleRefusal:
 				if why := notTheCallerRulesRefusal(response, route); why != "" {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
-						token.Name, name, why, api.CallerRuleRefusalCodeForTest(route.Caller))
+						token.Name, name, why, core.CallerRuleRefusalCodeForTest(route.Caller))
 				}
 			case readWalkNoSession:
 				if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
@@ -89,10 +90,10 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			tally.Count(want)
 		}
 
-		live := rig.Serve(token.Presenting(t, caller, http.MethodGet, api.LiveSocketPatternForTest, nil))
+		live := rig.Serve(token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil))
 		liveWant := liveSocketAnswer(token)
 		if why := apitest.NotTheGatesRefusal(live, liveWant, token.Cut); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, api.LiveSocketPatternForTest, why, liveWant)
+			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, core.LiveSocketPatternForTest, why, liveWant)
 		}
 		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
 		document := rig.Serve(token.Presenting(t, caller, http.MethodGet, room, nil))
@@ -110,7 +111,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			}
 		default:
 			if why := apitest.NotTheGatesRefusal(document, liveWant, token.Cut); why != "" {
-				t.Errorf("%s: GET %s %s, want 403 %s, as GET %s answers it", token.Name, room, why, liveWant, api.LiveSocketPatternForTest)
+				t.Errorf("%s: GET %s %s, want 403 %s, as GET %s answers it", token.Name, room, why, liveWant, core.LiveSocketPatternForTest)
 			}
 		}
 		if named := document.Header().Get(docs.ProcessHeader); named != process {

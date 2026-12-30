@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,13 +36,13 @@ func newRefusedSocketRig(t *testing.T, listen func(net.Listener) net.Listener) *
 	}
 	rig.LiveSocketRig = testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		Identity: rig.person, Clock: rig.fake, LiveSocketClock: clocktest.Held(), LiveSocketPingClock: rig.pings,
-		LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: rig.events.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: rig.events.Kind(true)},
 	}, listen)
 	(*api.ServerLiveWriterBeforePickForTest(rig.Served)) = rig.writer.beforePick
 	return rig
 }
 
-func (rig *refusedSocketRig) openHeld(t *testing.T) (*testserver.SocketClient, *api.LiveSocketForTest, *atomic.Int32) {
+func (rig *refusedSocketRig) openHeld(t *testing.T) (*testserver.SocketClient, *core.LiveSocketForTest, *atomic.Int32) {
 	t.Helper()
 	rig.person.Ended.Store(false)
 	rig.writer.holdNext()
@@ -59,34 +60,34 @@ func (rig *refusedSocketRig) openHeld(t *testing.T) (*testserver.SocketClient, *
 	return client, socket, pinged
 }
 
-func (rig *refusedSocketRig) Refuse(t *testing.T, socket *api.LiveSocketForTest) {
+func (rig *refusedSocketRig) Refuse(t *testing.T, socket *core.LiveSocketForTest) {
 	t.Helper()
 	rig.person.Ended.Store(true)
 	next := rig.fake.Now().Add(api.ServerDepsForTest(rig.Served).CredentialCheck)
 	apitest.AwaitArmedAt(t, rig.fake, "the socket's next check", next)
 	rig.fake.Set(next)
-	testwait.Receive(t, "the socket's context to end at the check that refused its person", api.LiveSocketCtxForTest(socket).Done())
+	testwait.Receive(t, "the socket's context to end at the check that refused its person", core.LiveSocketCtxForTest(socket).Done())
 }
 
 func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 	t.Parallel()
 	const rounds = 8
-	hubFrame := api.LiveRefusalForTest("hub", "INVALID_FRAME", "a frame on the hub's queue")
-	streamFrame := api.LiveEventFrame{Type: "event", Sub: "stream", ID: "1", Event: json.RawMessage(`{}`)}
+	hubFrame := core.LiveRefusalForTest("hub", "INVALID_FRAME", "a frame on the hub's queue")
+	streamFrame := core.LiveEventFrame{Type: "event", Sub: "stream", ID: "1", Event: json.RawMessage(`{}`)}
 	for _, row := range []struct {
 		name  string
-		ready func(t *testing.T, rig *refusedSocketRig, socket *api.LiveSocketForTest)
+		ready func(t *testing.T, rig *refusedSocketRig, socket *core.LiveSocketForTest)
 	}{
-		{"a queued frame", func(t *testing.T, rig *refusedSocketRig, socket *api.LiveSocketForTest) {
+		{"a queued frame", func(t *testing.T, rig *refusedSocketRig, socket *core.LiveSocketForTest) {
 			if !socket.Send(hubFrame) {
 				t.Fatal("the hub's queue took no frame")
 			}
 		}},
-		{"a stream frame", func(t *testing.T, rig *refusedSocketRig, socket *api.LiveSocketForTest) {
-			(*api.LiveSocketStreamForTest(socket)) <- *api.NewLiveStreamFrameForTest(api.LiveStreamFrameFieldsForTest{From: api.NewLiveSubscriptionStreamForTest(api.LiveSubscriptionStreamFieldsForTest{Socket: socket}), Frame: streamFrame})
+		{"a stream frame", func(t *testing.T, rig *refusedSocketRig, socket *core.LiveSocketForTest) {
+			(*core.LiveSocketStreamForTest(socket)) <- *core.NewLiveStreamFrameForTest(core.LiveStreamFrameFieldsForTest{From: core.NewLiveSubscriptionStreamForTest(core.LiveSubscriptionStreamFieldsForTest{Socket: socket}), Frame: streamFrame})
 		}},
-		{"the heartbeat frame", func(t *testing.T, rig *refusedSocketRig, socket *api.LiveSocketForTest) {
-			next := rig.pings.Now().Add(api.DefaultStreamHeartbeatForTest)
+		{"the heartbeat frame", func(t *testing.T, rig *refusedSocketRig, socket *core.LiveSocketForTest) {
+			next := rig.pings.Now().Add(core.DefaultStreamHeartbeatForTest)
 			rig.pings.AwaitArmedAt(t, "the socket's first heartbeat", next)
 			rig.pings.Set(next)
 		}},
@@ -118,7 +119,7 @@ func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 				t.Fatal("in 64 picks with a hub frame and a stream frame ready the writer never took the stream frame first")
 			}
 			socket.Send(hubFrame)
-			(*api.LiveSocketStreamForTest(socket)) <- *api.NewLiveStreamFrameForTest(api.LiveStreamFrameFieldsForTest{From: api.NewLiveSubscriptionStreamForTest(api.LiveSubscriptionStreamFieldsForTest{Socket: socket}), Frame: streamFrame})
+			(*core.LiveSocketStreamForTest(socket)) <- *core.NewLiveStreamFrameForTest(core.LiveStreamFrameFieldsForTest{From: core.NewLiveSubscriptionStreamForTest(core.LiveSubscriptionStreamFieldsForTest{Socket: socket}), Frame: streamFrame})
 			rig.writer.holdNext()
 			rig.writer.Release()
 			if rig.writer.WaitHeld(t) == pickTaken {
@@ -147,7 +148,7 @@ func TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused(t *testing.T) {
 	client.Send(t, testserver.LiveSubscribe("events", testserver.EventsView(), ""))
 	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: "events"})
 	client.SendText(t, []byte(`{"type":"marker","sub":"marker"}`))
-	apitest.WaitUntil(t, "the refusal of the frame sent after the subscribe on the hub's queue", func() bool { return len(api.LiveSocketQueueForTest(socket)) == 1 })
+	apitest.WaitUntil(t, "the refusal of the frame sent after the subscribe on the hub's queue", func() bool { return len(core.LiveSocketQueueForTest(socket)) == 1 })
 	rig.events.None(t, "a subscribe read once the socket's caller was refused")
 	rig.writer.Release()
 	if code, messages := client.CloseCode(t); code != gws.ClosePolicyViolation || messages != 0 {

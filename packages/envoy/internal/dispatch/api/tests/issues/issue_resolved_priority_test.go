@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,8 +52,8 @@ func TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove(t *testing.
 		seed.RequireReadsResolved(t, handler, project, want)
 	}
 
-	t.Run(fmt.Sprintf("a chain of %d links whose one priority is its root's", api.ParentDepthCapForTest+1), func(t *testing.T) {
-		deepest := api.ParentDepthCapForTest + 2
+	t.Run(fmt.Sprintf("a chain of %d links whose one priority is its root's", core.ParentDepthCapForTest+1), func(t *testing.T) {
+		deepest := core.ParentDepthCapForTest + 2
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into issues (key, project_key, number, title, parent_key, priority, repo, created_by, rank)
 			select 'DEEP-' || n, 'DEEP', n, 'Deep ' || n, case when n = 1 then null else 'DEEP-' || (n - 1) end,
@@ -66,8 +67,8 @@ func TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove(t *testing.
 		root, atCap, past := "DEEP-1", fmt.Sprintf("DEEP-%d", deepest-1), fmt.Sprintf("DEEP-%d", deepest)
 		chain := testserver.IssueNames{
 			root:  "the chain's root",
-			atCap: fmt.Sprintf("the issue %d links below the root", api.ParentDepthCapForTest),
-			past:  fmt.Sprintf("the issue %d links below the root", api.ParentDepthCapForTest+1),
+			atCap: fmt.Sprintf("the issue %d links below the root", core.ParentDepthCapForTest),
+			past:  fmt.Sprintf("the issue %d links below the root", core.ParentDepthCapForTest+1),
 		}
 		chain.RequireReadsResolved(t, handler, "DEEP", apitest.ResolvedWant{Key: atCap, Resolved: new(0), From: root})
 		chain.RequireReadsResolved(t, handler, "DEEP", apitest.ResolvedWant{Key: past})
@@ -319,10 +320,10 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		}
 		pr := timeline.PRs[index]
 		if pr.Priority == nil || *pr.Priority != "P0" {
-			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.Name(seed.M0c), cmp.Or(api.DerefForTest(pr.Priority), "none"))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.Name(seed.M0c), cmp.Or(core.DerefForTest(pr.Priority), "none"))
 		}
 		if pr.PriorityFrom == nil || *pr.PriorityFrom != seed.M0 {
-			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.Name(seed.M0c), seed.KeyName(api.DerefForTest(pr.PriorityFrom)), seed.Name(seed.M0))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.Name(seed.M0c), seed.KeyName(core.DerefForTest(pr.PriorityFrom)), seed.Name(seed.M0))
 		}
 		if counted := timeline.FacetCounts["priority"]["P0"]; counted != 1 {
 			t.Errorf("the delivery timeline's priority facet counts %d pull requests under P0 (%v), want acme/widgets#1, the pull request of %s", counted, timeline.FacetCounts["priority"], seed.Name(seed.M0c))

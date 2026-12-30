@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -260,7 +260,7 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 	if first.Answer == nil {
 		t.Fatal("first answer is missing")
 	}
-	firstAt := api.TimestampValueForTest(first.Answer.At)
+	firstAt := core.TimestampValueForTest(first.Answer.At)
 	apitest.AnswerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 
 	answers := testserver.GetMyAnswers(t, handler, "alice", "")

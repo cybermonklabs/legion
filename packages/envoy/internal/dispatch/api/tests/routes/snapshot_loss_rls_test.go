@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -214,14 +215,14 @@ func TestIssueListsStartAgainWithTheGrantsOfTheirSnapshot(t *testing.T) {
 		"/api/v2/issues", "/api/v2/issues?project=PUB", "/api/v2/issues?roots=true", "/api/v2/issues?priority=1", "/api/v2/issues?advances=none",
 		"/api/v2/issues?key=" + child.Key, "/api/v2/projects/PUB/issues",
 	} {
-		listed := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, afterTheLoss(path))
+		listed := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, afterTheLoss(path))
 		requireChild(path, listed.Items, listed.Total)
 	}
-	if listed := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, afterTheLoss("/api/v2/issues?advances=harbour")); len(listed.Items) != 0 || listed.Total != 0 {
+	if listed := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, afterTheLoss("/api/v2/issues?advances=harbour")); len(listed.Items) != 0 || listed.Total != 0 {
 		t.Errorf("advances=harbour finds %s and a total of %d by an entry that only the hidden parent states", apitest.JsonOf(listed.Items), listed.Total)
 	}
 	changed := "/api/v2/issues?changed_after=" + strconv.FormatInt(beforeAll, 10)
-	later := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, afterTheLoss(changed)).Items
+	later := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, afterTheLoss(changed)).Items
 	if len(later) != 1 || later[0].Key != child.Key {
 		t.Errorf("%s answers %s, want the change of %s, which stands behind one that the caller lost", changed, apitest.JsonOf(later), child.Key)
 	}
@@ -266,7 +267,7 @@ type beforeTheSnapshot struct {
 }
 
 func (h *beforeTheSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if _, carried := ctx.Value(api.RequestViewerKeyForTest{}).(*api.LazyViewerForTest); carried &&
+	if _, carried := ctx.Value(core.RequestViewerKeyForTest{}).(*core.LazyViewerForTest); carried &&
 		strings.HasPrefix(data.SQL, "begin isolation level repeatable read") && h.armed.CompareAndSwap(true, false) {
 		h.act()
 	}

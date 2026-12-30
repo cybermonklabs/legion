@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -61,7 +62,7 @@ func TestAStreamRetainsNoValuesOfTheBlocksItHasRead(t *testing.T) {
 	t.Parallel()
 	trace := &testserver.SpeedTrace{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: trace})
-	seedLongStreamIssues(t, database, "VALUES", api.DefaultIssueStreamBlockSizeForTest+3*api.IssueRunPartForTest)
+	seedLongStreamIssues(t, database, "VALUES", api.DefaultIssueStreamBlockSizeForTest+3*core.IssueRunPartForTest)
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=VALUES")
 	ctx, read, err := api.ServerOpenIssueListReadForTest(served, testserver.AsRequest(served), func(batch *pgx.Batch) {
 		store.QueueExec(batch, "declare the cursor", "declare "+api.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
@@ -77,9 +78,9 @@ func TestAStreamRetainsNoValuesOfTheBlocksItHasRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		for part := range api.IssueRunPartsForTest(api.IssueStreamKeyedForTest(&stream)) {
-			held := len(api.IssueFactRowsRowsForTest(&api.IssueRunPartsForTest(api.IssueStreamKeyedForTest(&stream))[part][api.IssueFactResolvedForTest]))
+			held := len(core.IssueFactRowsRowsForTest(&api.IssueRunPartsForTest(api.IssueStreamKeyedForTest(&stream))[part][api.IssueFactResolvedForTest]))
 			switch {
-			case part < (api.IssueStreamReadForTest(&stream)+1)/api.IssueRunPartForTest:
+			case part < (api.IssueStreamReadForTest(&stream)+1)/core.IssueRunPartForTest:
 				ended++
 				if held > 0 {
 					t.Errorf("after %d issues of a run, the stream holds the values of %d issues of part %d, all of them read", api.IssueStreamReadForTest(&stream), held, part)

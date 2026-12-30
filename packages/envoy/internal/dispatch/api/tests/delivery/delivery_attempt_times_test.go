@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -347,7 +348,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				} else {
 					want := fmt.Sprintf("not sent: the relay could not send it within %d hours of its write", row.hours)
 					if err != nil || !outcome.Settled || outcome.State != model.IntentFailed ||
-						stored.State != model.IntentFailed || api.DerefForTest(stored.LastError) != want {
+						stored.State != model.IntentFailed || core.DerefForTest(stored.LastError) != want {
 						t.Errorf("the unsent post answered %+v (%v), storing %+v, want it failed with %q", outcome, err, stored, want)
 					}
 				}
@@ -523,7 +524,7 @@ func TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds(t *testing.T) {
 		t.Run(fmt.Sprintf("taken by a later release %t", taken), func(t *testing.T) {
 			message := rig.issueMessage(t, t.Name(), "session:s-takes")
 			if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2 where post_id = $1`,
-				message, api.TaskFixFindingIntentPrefixForTest+"run:receipt:fix:1"); err != nil {
+				message, core.TaskFixFindingIntentPrefixForTest+"run:receipt:fix:1"); err != nil {
 				t.Fatalf("make the message a finding of a fix that nobody holds: %v", err)
 			}
 			intent := testserver.IntentsOf(t, rig.database, message)[0]
@@ -556,8 +557,8 @@ func TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds(t *testing.T) {
 				}
 				return
 			}
-			attempt, err := api.LoadMessageDeliveryAttemptForTest(t.Context(), rig.database.Pool, message, 1)
-			if err != nil || attempt.State != model.DeliveryStateFailed || api.DerefForTest(attempt.Error) != api.ErrStaleFixFindingForTest.Error() {
+			attempt, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), rig.database.Pool, message, 1)
+			if err != nil || attempt.State != model.DeliveryStateFailed || core.DerefForTest(attempt.Error) != api.ErrStaleFixFindingForTest.Error() {
 				t.Errorf("the stale finding's attempt reads %+v, %v; want it failed as stale", attempt, err)
 			}
 			if ended := testserver.IntentsOf(t, rig.database, message)[0]; ended.State != model.IntentRefused || ended.FirstTriedAt != nil {

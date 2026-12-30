@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -100,7 +101,7 @@ func TestIssueTreeContentSnapshotsRequireReadableRoots(t *testing.T) {
 		{name: "comment branch", query: url.Values{"branch": {comment.ID}}, want: reply.ID},
 		{name: "ask branch", query: url.Values{"branch": {ask.ID}}, want: askComment.ID},
 		{name: "conversation branch", query: url.Values{"branch": {message.ID}}, want: messageReply.ID},
-		{name: "older comments", query: url.Values{"comments_before": {marker.CreatedAt.UTC().Format(api.ThreadActivityTimeForTest) + "," + marker.ID}}, want: comment.ID},
+		{name: "older comments", query: url.Values{"comments_before": {marker.CreatedAt.UTC().Format(core.ThreadActivityTimeForTest) + "," + marker.ID}}, want: comment.ID},
 		{name: "plan", query: url.Values{"view": {"plan"}}, want: planTask},
 		{name: "child issues", query: url.Values{"kind": {"issue"}}, want: child},
 		{name: "child branch", query: url.Values{"kind": {"issue"}, "branch": {child}}, want: grandchild},
@@ -172,7 +173,7 @@ func TestEachFormOfAHiddenIssuesTreeAnswersAsAMissingIssues(t *testing.T) {
 		"a branch":               {"branch": {comment.ID}},
 		"its child issues":       {"kind": {"issue"}},
 		"the root as its branch": {"branch": {apitest.MissingIssue}},
-		"older comments":         {"comments_before": {comment.CreatedAt.UTC().Format(api.ThreadActivityTimeForTest) + "," + comment.ID}},
+		"older comments":         {"comments_before": {comment.CreatedAt.UTC().Format(core.ThreadActivityTimeForTest) + "," + comment.ID}},
 		"the plan":               {"view": {"plan"}},
 		"another issue's cursor": {"kind": {"issue"}, "branch": {child}, "cursor": {cursor}},
 	}
@@ -199,7 +200,7 @@ func TestIssueTreeChildHelperRequiresReadableRootWithoutSightGate(t *testing.T) 
 	who := model.BrowserActor(apitest.SnapshotReader)
 	census := &apitest.RouteViewerCensus{}
 	ctx := context.WithValue(t.Context(), apitest.RouteViewerCensusKey{}, census)
-	ctx = api.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, ctx), who)
+	ctx = core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, ctx), who)
 	if viewer, err := api.ServerRequestViewerForTest(rig.Served, ctx); err != nil || !slices.Contains(viewer.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("ordinary viewer did not read the root: %+v, %v", viewer, err)
 	}

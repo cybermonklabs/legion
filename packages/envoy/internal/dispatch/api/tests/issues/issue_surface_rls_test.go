@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -99,7 +100,7 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 				}
 				apitest.RequireTaken(t, "read issue details", response, http.StatusOK)
 				answer := apitest.DecodeBody[struct {
-					api.IssueDetailForTest
+					core.IssueDetailForTest
 					BlockerEvidence *api.IssueBlockerEvidenceForTest `json:"blocker_evidence"`
 				}](t, response)
 				checkFields(answer.Issue, authorized)
@@ -158,7 +159,7 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 					page := apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response)
 					return page.Issues, page.Total
 				}
-				page := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+				page := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 				return page.Items, page.Total
 			}
 			response := outside(path + "?limit=20")
@@ -224,7 +225,7 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 					t.Errorf("restricted member v1 list has hidden totals or omits visible issues: %s", response.Body)
 				}
 			} else {
-				answer := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+				answer := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 				if answer.Total != len(wantPublic) || len(answer.Items) != len(wantPublic) {
 					t.Errorf("restricted member v2 list has hidden totals or omits visible issues: %s", response.Body)
 				}
@@ -262,7 +263,7 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 		}
 		summary := outside("/api/v1/issues/" + focus + "/summary")
 		concealed(summary)
-		if read := apitest.DecodeBody[api.IssueSummaryForTest](t, summary); read.Key != focus || read.Title != "Visible issue with complete fields" || len(read.Documents) != 1 || !read.Documents[0].Primary {
+		if read := apitest.DecodeBody[core.IssueSummaryForTest](t, summary); read.Key != focus || read.Title != "Visible issue with complete fields" || len(read.Documents) != 1 || !read.Documents[0].Primary {
 			t.Errorf("visible summary incomplete: %s", summary.Body)
 		}
 		for _, suffix := range []string{"", "?kind=issue"} {
@@ -344,7 +345,7 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 			}
 			response := outside("/api/v2/issues?ref=" + url.QueryEscape(ref))
 			concealed(response)
-			if page := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response); len(page.Items) != 0 || page.Total != 0 {
+			if page := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response); len(page.Items) != 0 || page.Total != 0 {
 				t.Errorf("hidden v2 ref contributes rows: %s", response.Body)
 			}
 		}
@@ -357,7 +358,7 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 		if ambiguous.Code != http.StatusBadRequest || !strings.Contains(ambiguous.Body.String(), blocker) || !strings.Contains(ambiguous.Body.String(), focus) {
 			t.Errorf("authorized ambiguity changed: %d %s", ambiguous.Code, ambiguous.Body)
 		}
-		page := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, outside("/api/v2/issues?ref=example/rls%2311"))
+		page := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, outside("/api/v2/issues?ref=example/rls%2311"))
 		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].Key != focus {
 			t.Errorf("visible v2 ref page = %+v", page)
 		}
@@ -378,14 +379,14 @@ func TestIssueProjectionPreservesTheCallersRelationshipSlices(t *testing.T) {
 	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible blocker", nil)
 	rig.MakePrivate(t)
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database})
-	ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("bob"))
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(served, t.Context()), model.BrowserActor("bob"))
 	if _, err := api.ServerRequestViewerForTest(served, ctx); err != nil {
 		t.Fatal(err)
 	}
 	dependencies := []string{hidden, visible}
 	original := slices.Clone(dependencies)
 	issue := model.Issue{BlockedBy: dependencies, Needs: dependencies}
-	api.ProjectWrittenIssueForTest(ctx, api.ServerDepsForTest(served).Store.Pool, &issue)
+	core.ProjectWrittenIssueForTest(ctx, api.ServerDepsForTest(served).Store.Pool, &issue)
 	if !reflect.DeepEqual(dependencies, original) || !slices.Equal(issue.BlockedBy, []string{visible}) || !slices.Equal(issue.Needs, []string{visible}) {
 		t.Errorf("projection changed shared input or retained hidden target: input=%v issue=%+v", dependencies, issue)
 	}
@@ -439,7 +440,7 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 		var rows []displaymodel.IssueSummary
 		switch {
 		case strings.HasPrefix(path, "/api/v2/"):
-			page := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response)
+			page := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response)
 			rows, total = page.Items, page.Total
 		case strings.Contains(path, "limit="):
 			page := apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response)
@@ -551,7 +552,7 @@ func TestInheritedValuesBelowAHiddenAncestorAreWhatAMemberReads(t *testing.T) {
 		}
 		switch {
 		case strings.HasPrefix(path, "/api/v2/"):
-			return apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response).Items
+			return apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response).Items
 		case strings.Contains(path, "limit="):
 			return apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response).Issues
 		}

@@ -23,16 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var v2BrokerCalls = map[string][]api.BrokerCallForTest{
+var v2BrokerCalls = map[string][]core.BrokerCallForTest{
 	"GET /api/v2/credential-grants":              {api.BrokerGrantsCallForTest},
 	"DELETE /api/v2/credential-grants/{id}":      {api.BrokerRevokeGrantCallForTest},
 	"GET /api/v2/credential-requests":            {api.BrokerPendingCallForTest},
-	"PUT /api/v2/credential-requests/{id}/state": {api.BrokerDecisionCallForTest, api.BrokerDismissalCallForTest, api.BrokerLookupCallForTest},
-	"POST /api/v2/machine-login-lookups":         {api.BrokerLookupCallForTest},
+	"PUT /api/v2/credential-requests/{id}/state": {api.BrokerDecisionCallForTest, api.BrokerDismissalCallForTest, core.BrokerLookupCallForTest},
+	"POST /api/v2/machine-login-lookups":         {core.BrokerLookupCallForTest},
 	"GET /api/v2/machine-logins":                 {api.BrokerMachineLoginsCallForTest},
 	"DELETE /api/v2/machine-logins/{id}":         {api.BrokerRevokeMachineLoginCallForTest},
 	"GET /api/v2/me/signins":                     {api.BrokerSignInsCallForTest},
@@ -42,10 +43,10 @@ var v2BrokerCalls = map[string][]api.BrokerCallForTest{
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
-	var calls []api.BrokerCallForTest
+	var calls []core.BrokerCallForTest
 	for _, route := range slices.Sorted(maps.Keys(v2BrokerCalls)) {
 		for _, call := range v2BrokerCalls[route] {
-			if !slices.ContainsFunc(calls, func(listed api.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
+			if !slices.ContainsFunc(calls, func(listed core.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
 				calls = append(calls, call)
 			}
 		}
@@ -68,18 +69,18 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	}
 }
 
-func brokerCallMismatches(answered map[string]map[string]bool, calls []api.BrokerCallForTest) []string {
+func brokerCallMismatches(answered map[string]map[string]bool, calls []core.BrokerCallForTest) []string {
 	var mismatches []string
 	for _, call := range calls {
 		declared := map[string]bool{}
 		for _, refusal := range call.Refusals {
 			declared[fmt.Sprintf("%d %s", refusal.Code.Status(), refusal.Code.Name())] = true
 		}
-		for _, account := range api.BrokerAccountRefusalsForTest {
+		for _, account := range core.BrokerAccountRefusalsForTest {
 			declared[fmt.Sprintf("%d %s", account.BrokerStatus, account.Refusal.Code.Name())] = true
 		}
 		if !call.Missing.Code.IsZero() {
-			declared[fmt.Sprintf("%d %s", http.StatusNotFound, api.BrokerNotFoundCodeForTest)] = true
+			declared[fmt.Sprintf("%d %s", http.StatusNotFound, core.BrokerNotFoundCodeForTest)] = true
 		}
 		for _, route := range call.Routes {
 			refusals, served := answered[route]
@@ -102,7 +103,7 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []api.Broke
 	return mismatches
 }
 
-func brokerMemberMismatches(members map[string]map[string]bool, calls []api.BrokerCallForTest, kept map[string]bool) []string {
+func brokerMemberMismatches(members map[string]map[string]bool, calls []core.BrokerCallForTest, kept map[string]bool) []string {
 	var mismatches []string
 	for _, call := range calls {
 		for _, route := range call.Routes {
@@ -119,7 +120,7 @@ func brokerMemberMismatches(members map[string]map[string]bool, calls []api.Brok
 
 func brokerRefusalMembers() map[string]bool {
 	members := map[string]bool{}
-	typ := reflect.TypeFor[api.BrokerRefusalV2ForTest]()
+	typ := reflect.TypeFor[core.BrokerRefusalV2ForTest]()
 	for i := range typ.NumField() {
 		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
 		if name != "code" && name != "error" {
@@ -258,7 +259,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 		v2Path, v1Path string
 		v2Body, v1Body any
 		v1Method       string
-		call           api.BrokerCallForTest
+		call           core.BrokerCallForTest
 		status         int
 		body           string
 		retryAfter     string
@@ -308,7 +309,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 			name: "a deny whose code's lookup the broker refuses", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "denied", "code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/deny", v1Body: map[string]any{"code": code},
-			call: api.BrokerLookupCallForTest, status: http.StatusBadRequest,
+			call: core.BrokerLookupCallForTest, status: http.StatusBadRequest,
 			body: `{"code":"INVALID_LOOKUP","error":"body must be one valid JSON object","answer_id":"answer-6"}`,
 			want: apicode.InvalidLookup, message: "body must be one valid JSON object", members: map[string]any{"answer_id": "answer-6"},
 		},
@@ -324,7 +325,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 			name: "a code no machine login has", v2Route: "POST /api/v2/machine-login-lookups",
 			v2Path: "/api/v2/machine-login-lookups", v2Body: map[string]any{"code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/machine-lookup", v1Body: map[string]any{"code": code},
-			call: api.BrokerLookupCallForTest, status: http.StatusNotFound,
+			call: core.BrokerLookupCallForTest, status: http.StatusNotFound,
 			body: `{"code":"NO_SUCH_CODE","error":"no pending machine login has this code","answer_id":"answer-8"}`,
 			want: apicode.NoSuchCode, message: "no pending machine login has this code", members: map[string]any{"answer_id": "answer-8"},
 		},
@@ -376,7 +377,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 			name: "a refusal of Dispatch's token at a status the call does not declare", v2Route: "POST /api/v2/machine-login-lookups",
 			v2Path: "/api/v2/machine-login-lookups", v2Body: map[string]any{"code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/machine-lookup", v1Body: map[string]any{"code": code},
-			call: api.BrokerLookupCallForTest, status: http.StatusUnauthorized,
+			call: core.BrokerLookupCallForTest, status: http.StatusUnauthorized,
 			body:    `{"code":"ACCOUNT_NOT_LISTED","error":"this account is not in BROKER_API_ACCOUNTS","answer_id":"answer-14"}`,
 			want:    apicode.AgentSecretsRefusalUndeclared,
 			message: "the secrets broker answered 401 ACCOUNT_NOT_LISTED: this account is not in BROKER_API_ACCOUNTS",
@@ -432,7 +433,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	for _, test := range []struct {
 		name, v2Route, path string
 		body                any
-		call                api.BrokerCallForTest
+		call                core.BrokerCallForTest
 	}{
 		{"the grant list", "GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, api.BrokerGrantsCallForTest},
 		{"a grant's revoke", "DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/grant1", nil, api.BrokerRevokeGrantCallForTest},
@@ -443,13 +444,13 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 		},
 		{
 			"a deny whose code is looked up first", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
-			map[string]any{"state": "denied", "code": code}, api.BrokerLookupCallForTest,
+			map[string]any{"state": "denied", "code": code}, core.BrokerLookupCallForTest,
 		},
 		{
 			"a dismissal", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
 			map[string]any{"state": "dismissed"}, api.BrokerDismissalCallForTest,
 		},
-		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, api.BrokerLookupCallForTest},
+		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, core.BrokerLookupCallForTest},
 		{"the machine-login list", "GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, api.BrokerMachineLoginsCallForTest},
 		{"a machine login's revoke", "DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/cred1", nil, api.BrokerRevokeMachineLoginCallForTest},
 		{"the sign-in list", "GET /api/v2/me/signins", "/api/v2/me/signins", nil, api.BrokerSignInsCallForTest},

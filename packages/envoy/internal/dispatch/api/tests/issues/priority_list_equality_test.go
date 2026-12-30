@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -72,8 +73,8 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	}
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
-	mergeBase := testserver.DirectServer(api.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 4)})
-	generic := testserver.DirectServer(api.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 4)})
+	mergeBase := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 4)})
+	generic := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 4)})
 	for _, query := range []string{
 		"advances=access-01",
 		"advances=access-02",
@@ -115,8 +116,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T) {
 			t.Fatalf("%s sent a statement that is not %s", check.target, check.called)
 		}
 	}
-	mergeBase := testserver.DirectServer(api.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 1)})
-	generic := testserver.DirectServer(api.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 1)})
+	mergeBase := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 1)})
+	generic := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 1)})
 	compare := func(t *testing.T, target string) listAnswer {
 		t.Helper()
 		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
@@ -183,7 +184,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T) {
 		"/api/v1/issues?advances=any&own=true&parent=" + parent + "&limit=50",
 	} {
 		if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); !slices.Equal(want.keys, []string{deepest}) {
-			t.Errorf("%s answers %v in the merge base's text, want %s, which originates %s %d links below its root", target, want.keys, deepest, third, api.ParentDepthCapForTest+1)
+			t.Errorf("%s answers %v in the merge base's text, want %s, which originates %s %d links below its root", target, want.keys, deepest, third, core.ParentDepthCapForTest+1)
 		}
 	}
 
@@ -218,7 +219,7 @@ const valuesPastTheCapProject = "DEEPV"
 func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) []string {
 	t.Helper()
 	ctx := context.Background()
-	length := api.ParentDepthCapForTest + 2
+	length := core.ParentDepthCapForTest + 2
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(valuesPastTheCapProject, length, listGraphStart)})
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, repo, priority, created_by, rank)
@@ -247,7 +248,7 @@ func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []
 		if depth < 0 {
 			t.Fatalf("%s lists %s, which is not of the chain", target, issue.Key)
 		}
-		reaches := depth <= api.ParentDepthCapForTest
+		reaches := depth <= core.ParentDepthCapForTest
 		gotPriority := issue.ResolvedPriority != nil && *issue.ResolvedPriority == 1
 		gotRepo := issue.ResolvedRepo != nil && *issue.ResolvedRepo == "acme/deepv-root"
 		gotComponents := issue.Components.Mode == "none"
@@ -286,7 +287,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *testserver.
 		what string
 		s    *api.ServerForTest
 	}{{"its text", mergeBase}, {"its text under the generic plan", generic}} {
-		_, _, err := readKeyedListing(api.AsServerForTest(ctx), run.s, listings[0].Sql, listings[0].Arguments, nil)
+		_, _, err := readKeyedListing(core.AsServerForTest(ctx), run.s, listings[0].Sql, listings[0].Arguments, nil)
 		if mainErr == nil || err == nil || err.Error() != mainErr.Error() {
 			t.Errorf("%s: %s refuses with %v, and main's text with %v; want both to refuse alike", target, run.what, err, mainErr)
 		}
@@ -298,7 +299,7 @@ func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) 
 	t.Helper()
 	ctx := context.Background()
 	const project = "DEEP"
-	length := api.ParentDepthCapForTest + 2
+	length := core.ParentDepthCapForTest + 2
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(project, length, listGraphStart)})
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, repo, created_by, rank)
@@ -385,8 +386,8 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 
 	trace := &testserver.SpeedTrace{}
 	tracedHandler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
-	mergeBase := testserver.DirectServer(api.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 2)})
-	generic := testserver.DirectServer(api.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 2)})
+	mergeBase := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_custom_plan", 2)})
+	generic := testserver.DirectServer(core.Deps{Store: apitest.PlanCacheStore(t, database, "force_generic_plan", 2)})
 
 	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
 	for _, query := range []string{"", "advances=any", "advances=" + cicd + "&advances=" + ciFixes} {
@@ -535,7 +536,7 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 	case isMainListingText(statement):
 		issues, total, err = scanMainListing(t.Context(), s, statement, arguments, page != nil)
 	case keyed:
-		issues, total, err = readKeyedListing(api.AsServerForTest(context.Background()), s, statement, arguments, page)
+		issues, total, err = readKeyedListing(core.AsServerForTest(context.Background()), s, statement, arguments, page)
 	case page != nil:
 		issues, total, err = api.ServerScanIssuePageForTest(s, context.Background(), statement, arguments)
 	default:
@@ -550,7 +551,7 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 		t.Fatalf("resolve alice's projects: %v", err)
 	}
 	finished := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(api.WithHeldViewerForTest(context.Background(), viewer))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(core.WithHeldViewerForTest(context.Background(), viewer))
 	if !api.ServerFinishIssueListingForTest(s, finished, request, issues, page != nil, nil) {
 		t.Fatalf("finish the listing statement's rows as the listing handler does for alice: %d %s", finished.Code, finished.Body)
 	}
@@ -561,9 +562,9 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 		if nextAfter && api.IssuePageOffsetForTest(page)+len(issues) < total && len(issues) > 0 {
 			answer.NextAfter = api.PriorityPageCursorOfForTest(issues[len(issues)-1])
 		}
-		api.WriteJSON(response, http.StatusOK, answer)
+		core.WriteJSON(response, http.StatusOK, answer)
 	} else {
-		api.WriteJSON(response, http.StatusOK, issues)
+		core.WriteJSON(response, http.StatusOK, issues)
 	}
 	answer := listAnswer{body: response.Body.Bytes(), total: total}
 	for _, issue := range issues {

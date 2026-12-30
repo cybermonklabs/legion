@@ -14,9 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -55,7 +55,7 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 	case c.follow:
 		c.sql, c.args = data.SQL, data.Args
 	default:
-		c.follow = data.SQL == api.LocalSettingSQLForTest && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
+		c.follow = data.SQL == core.LocalSettingSQLForTest && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
 	}
 }
 

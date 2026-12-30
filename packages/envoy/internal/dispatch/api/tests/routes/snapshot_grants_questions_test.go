@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,7 +43,7 @@ func TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			ask := testwait.Until(t, "the settlement that opens the ask of "+apitest.PrivateTestProject+"'s handbook", func() (string, bool) {
 				read := rig.AsPerson(t, http.MethodGet, mapPath, nil)
 				apitest.RequireTaken(t, "read "+mapPath, read, http.StatusOK)
-				for _, question := range apitest.DecodeBody[api.ReferenceQuestionsForTest](t, read).Questions {
+				for _, question := range apitest.DecodeBody[core.ReferenceQuestionsForTest](t, read).Questions {
 					if question.BlockID == apitest.HandbookQuestion && question.Ask != "" {
 						return question.Ask, true
 					}

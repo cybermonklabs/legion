@@ -6,15 +6,15 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func DeclaredQueryOf(route api.ApiRouteForTest) []string {
-	if api.ApiRouteDecodedForTest(route) {
+func DeclaredQueryOf(route core.ApiRouteForTest) []string {
+	if core.ApiRouteDecodedForTest(route) {
 		return apitest.DeclaredQueryKeys(route.Query)
 	}
-	return apitest.QueryTagsOf(api.ApiRouteShapeForTest(route).Params)
+	return apitest.QueryTagsOf(core.ApiRouteShapeForTest(route).Params)
 }
 
 func FirstBlockOf(t *testing.T, handler http.Handler, artifactID string) string {

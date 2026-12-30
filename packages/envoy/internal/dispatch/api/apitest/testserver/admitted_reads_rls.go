@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func (rig CloseRig) HideFrom(t *testing.T, caller TourCaller) {
@@ -19,7 +20,7 @@ func (rig CloseRig) HideFrom(t *testing.T, caller TourCaller) {
 
 func (rig CloseRig) Send(t *testing.T, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.Serve(rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue + path}}), TourRequest{As: caller, Body: body}, ""))
+	return rig.Serve(rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue + path}}), TourRequest{As: caller, Body: body}, ""))
 }
 
 func (rig CloseRig) Worker(t *testing.T, session string) TourCaller {

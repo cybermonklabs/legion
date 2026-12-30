@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -91,14 +92,14 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	key := benchmarkColdFeedIssue(b, handler)
 	api.ServerDetachedForTest(server).Wait()
 	ctx := b.Context()
-	events, err := api.ServerReadEventsForTest(server, ctx, model.Actor{}, api.IssueOwnerForTest(key), *api.NewEventListOptionsForTest(api.EventListOptionsFieldsForTest{Descending: true, Limit: coldFeedComments}))
+	events, err := api.ServerReadEventsForTest(server, ctx, model.Actor{}, core.IssueOwnerForTest(key), *core.NewEventListOptionsForTest(core.EventListOptionsFieldsForTest{Descending: true, Limit: coldFeedComments}))
 	if err != nil {
 		b.Fatalf("read the feed of %s: %v", key, err)
 	}
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	entries := api.EventDisplayTextsForTest(nil, events...)
+	entries := core.EventDisplayTextsForTest(nil, events...)
 	keys := make([]texttrees.Key, 0, len(entries))
 	seen := make(map[texttrees.Key]struct{}, len(entries))
 	for _, entry := range entries {
@@ -125,10 +126,10 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the texts of the page", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			reader := api.BuiltDisplayTreesForTest(true)
-			api.AttachEventTreesForTest(events, reader)
-			if len(api.DisplayTreeReaderTextsForTest(reader)) != len(keys) {
-				b.Fatalf("the page registered %d texts, want %d", len(api.DisplayTreeReaderTextsForTest(reader)), len(keys))
+			reader := core.BuiltDisplayTreesForTest(true)
+			core.AttachEventTreesForTest(events, reader)
+			if len(core.DisplayTreeReaderTextsForTest(reader)) != len(keys) {
+				b.Fatalf("the page registered %d texts, want %d", len(core.DisplayTreeReaderTextsForTest(reader)), len(keys))
 			}
 		}
 	})
@@ -165,22 +166,22 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		}
 		for b.Loop() {
 			copy(shaped, events)
-			reader := api.BuiltDisplayTreesForTest(true)
-			api.AttachEventTreesForTest(shaped, reader)
-			api.DisplayTreeReaderResolveForTest(reader)
+			reader := core.BuiltDisplayTreesForTest(true)
+			core.AttachEventTreesForTest(shaped, reader)
+			core.DisplayTreeReaderResolveForTest(reader)
 		}
 	})
 
 	withTrees := make([]model.Event, len(events))
 	copy(withTrees, events)
-	shaping := api.BuiltDisplayTreesForTest(true)
-	api.AttachEventTreesForTest(withTrees, shaping)
-	api.DisplayTreeReaderResolveForTest(shaping)
-	plain, err := api.EncodeListAnswerForTest(events)
+	shaping := core.BuiltDisplayTreesForTest(true)
+	core.AttachEventTreesForTest(withTrees, shaping)
+	core.DisplayTreeReaderResolveForTest(shaping)
+	plain, err := core.EncodeListAnswerForTest(events)
 	if err != nil {
 		b.Fatalf("encode the feed without trees: %v", err)
 	}
-	treed, err := api.EncodeListAnswerForTest(withTrees)
+	treed, err := core.EncodeListAnswerForTest(withTrees)
 	if err != nil {
 		b.Fatalf("encode the feed with trees: %v", err)
 	}
@@ -188,7 +189,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	for _, answer := range []struct {
 		name    string
 		events  []model.Event
-		encoded api.ListAnswerBytesForTest
+		encoded core.ListAnswerBytesForTest
 	}{
 		{"with trees", withTrees, treed},
 		{"without trees", events, plain},
@@ -196,7 +197,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.Run("the JSON encode/"+answer.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := api.EncodeListAnswerForTest(answer.events); err != nil {
+				if _, err := core.EncodeListAnswerForTest(answer.events); err != nil {
 					b.Fatalf("encode the feed: %v", err)
 				}
 			}
@@ -204,12 +205,12 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		})
 		b.Run("the gzip/"+answer.name, func(b *testing.B) {
 			b.ReportAllocs()
-			compressed, err := api.GzipListAnswerForTest(answer.encoded)
+			compressed, err := core.GzipListAnswerForTest(answer.encoded)
 			if err != nil {
 				b.Fatalf("compress the feed: %v", err)
 			}
 			for b.Loop() {
-				if _, err := api.GzipListAnswerForTest(answer.encoded); err != nil {
+				if _, err := core.GzipListAnswerForTest(answer.encoded); err != nil {
 					b.Fatalf("compress the feed: %v", err)
 				}
 			}

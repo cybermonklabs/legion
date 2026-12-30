@@ -9,13 +9,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 type countedServiceVerifier struct {
-	api.ServiceTokenVerifier
+	core.ServiceTokenVerifier
 	Calls atomic.Int64
 }
 

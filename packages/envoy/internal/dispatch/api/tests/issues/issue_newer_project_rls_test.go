@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,7 +100,7 @@ func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
 						}
 						parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
 					case "v2 list":
-						rows := apitest.DecodeBody[api.PageForTest[displaymodel.IssueSummary]](t, response).Items
+						rows := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response).Items
 						if len(rows) != 1 {
 							t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
 						}

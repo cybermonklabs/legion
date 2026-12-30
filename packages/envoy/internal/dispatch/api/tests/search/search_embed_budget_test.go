@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -97,7 +98,7 @@ func newBudgetFixture(t *testing.T, tracer pgx.QueryTracer) budgetFixture {
 		clock:        fake, text: "sextant",
 		began: make(chan time.Time, queryEmbeddingCalls), answered: make(chan struct{}, queryEmbeddingCalls),
 	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Tracer: tracer, Clock: fake, EmbedBudget: api.SearchEmbedBudgetForTest})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Tracer: tracer, Clock: fake, EmbedBudget: core.SearchEmbedBudgetForTest})
 	apitest.CreateInteractionIssue(t, handler, "BUDGET", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.EndSearchStatementsAt(t, served, time.Hour)
 	testserver.AwaitBackgroundWrites(t, served)
@@ -131,7 +132,7 @@ func (f budgetFixture) start(t *testing.T, delay time.Duration, search func()) t
 
 func (f budgetFixture) awaitBudget(t *testing.T, began time.Time) time.Time {
 	t.Helper()
-	budget := began.Add(api.SearchEmbedBudgetForTest)
+	budget := began.Add(core.SearchEmbedBudgetForTest)
 	calls := 0
 	for _, at := range f.embedder.answering {
 		if at.Equal(budget) {
@@ -154,7 +155,7 @@ func requireByMeaning(t *testing.T, what string, answer displaymodel.SearchRespo
 	t.Helper()
 	if answer.Degraded != "" || len(answer.Results) == 0 || record.FallbackReason != nil || record.Embedder == nil {
 		t.Errorf("%s: the search answered %d hits degraded %q, its record's fallback %q and vector set %v, want its hits by meaning, unmarked",
-			what, len(answer.Results), answer.Degraded, api.DerefForTest(record.FallbackReason), record.Embedder)
+			what, len(answer.Results), answer.Degraded, core.DerefForTest(record.FallbackReason), record.Embedder)
 	}
 }
 
@@ -164,11 +165,11 @@ func requireKeywordsForTheBudget(t *testing.T, what string, answer displaymodel.
 		t.Errorf("%s: the search answered %d hits degraded %q, want its keyword hits marked %q",
 			what, len(answer.Results), answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
 	}
-	if record.Shape != api.SearchShapeKeywordDegradedForTest || api.DerefForTest(record.FallbackReason) != api.SearchFallbackEmbedTimeoutForTest || record.Embedder != nil {
+	if record.Shape != core.SearchShapeKeywordDegradedForTest || core.DerefForTest(record.FallbackReason) != core.SearchFallbackEmbedTimeoutForTest || record.Embedder != nil {
 		t.Errorf("%s: the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
-			what, record.Shape, api.DerefForTest(record.FallbackReason), record.Embedder, api.SearchShapeKeywordDegradedForTest, api.SearchFallbackEmbedTimeoutForTest)
+			what, record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, core.SearchShapeKeywordDegradedForTest, core.SearchFallbackEmbedTimeoutForTest)
 	}
-	if at := slices.Index(searchStepNames(record.Steps), api.SearchStepEmbedWaitForTest); at < 0 || record.Steps[at].Outcome != api.SearchOutcomeTimedOutForTest {
+	if at := slices.Index(searchStepNames(record.Steps), core.SearchStepEmbedWaitForTest); at < 0 || record.Steps[at].Outcome != core.SearchOutcomeTimedOutForTest {
 		t.Errorf("%s: the record's steps are %+v, want an embed_wait step that timed out", what, record.Steps)
 	}
 }
@@ -207,10 +208,10 @@ func TestSearchPathsAtDistinctQueryPairQuantiles(t *testing.T) {
 		}
 	}
 	searches := len(twoCallQueryEmbedMS)
-	t.Logf("a budget of %s answered %d of %d searches by keywords alone", api.SearchEmbedBudgetForTest, keywordOnly, searches)
+	t.Logf("a budget of %s answered %d of %d searches by keywords alone", core.SearchEmbedBudgetForTest, keywordOnly, searches)
 	if keywordOnly*100 > keywordOnlyPercentMax*searches {
 		t.Errorf("a budget of %s answered %d of %d sampled quantile searches by keywords alone, more than %d%%",
-			api.SearchEmbedBudgetForTest, keywordOnly, searches, keywordOnlyPercentMax)
+			core.SearchEmbedBudgetForTest, keywordOnly, searches, keywordOnlyPercentMax)
 	}
 }
 
@@ -232,11 +233,11 @@ func TestSearchEmbedBudgetAgainstAllDistinctQueryPairMinima(t *testing.T) {
 		if err != nil || us < 0 {
 			t.Fatalf("invalid sample duration %q", field)
 		}
-		if time.Duration(us)*time.Microsecond > api.SearchEmbedBudgetForTest {
+		if time.Duration(us)*time.Microsecond > core.SearchEmbedBudgetForTest {
 			over++
 		}
 	}
-	t.Logf("%d of %d historical pair minima exceed %s (%.2f%%)", over, len(fields), api.SearchEmbedBudgetForTest, 100*float64(over)/float64(len(fields)))
+	t.Logf("%d of %d historical pair minima exceed %s (%.2f%%)", over, len(fields), core.SearchEmbedBudgetForTest, 100*float64(over)/float64(len(fields)))
 	if over*100 > keywordOnlyPercentMax*len(fields) {
 		t.Errorf("historical sample exceeds %d%%", keywordOnlyPercentMax)
 	}
@@ -279,7 +280,7 @@ func TestASearchTakesAnEmbeddingThatAnsweredBeforeItsSlowReadPastTheBudget(t *te
 	t.Parallel()
 	trace := &apitest.StatementTrace{}
 	f := newBudgetFixture(t, trace)
-	const delay = api.SearchEmbedBudgetForTest + 300*time.Millisecond
+	const delay = core.SearchEmbedBudgetForTest + 300*time.Millisecond
 	began, answered, release := heldReadBudgetSearch(t, f, trace, delay)
 	f.clock.Set(began.Add(delay))
 	testwait.Receive(t, "the query embedding to answer while the read waits", f.embedder.answered)
@@ -297,7 +298,7 @@ func TestASearchWhoseReadOutlastsTheBudgetAnswersByKeywordsAtOnce(t *testing.T) 
 	trace := &apitest.StatementTrace{}
 	f := newBudgetFixture(t, trace)
 	began, answered, release := heldReadBudgetSearch(t, f, trace, neverAnswers)
-	f.clock.Set(began.Add(api.SearchEmbedBudgetForTest))
+	f.clock.Set(began.Add(core.SearchEmbedBudgetForTest))
 	release()
 	answer, record := f.Answer(t, answered)
 	requireKeywordsForTheBudget(t, "an embedding still running when a slow read answered past its budget", answer, record)
@@ -378,13 +379,13 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 		t.Fatalf("the answer run's viewer: %v", err)
 	}
 	began = f.start(t, delay, func() {
-		response, err := api.ServerRunSearchForTest(f.served, ctx, searchorigin.ForAnswerRun(asking), *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{
-			Text: "sextant", Limit: api.SearchDefaultLimitForTest, Who: alice, Viewer: viewer, WaitForMeaning: true,
+		response, err := api.ServerRunSearchForTest(f.served, ctx, searchorigin.ForAnswerRun(asking), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+			Text: "sextant", Limit: core.SearchDefaultLimitForTest, Who: alice, Viewer: viewer, WaitForMeaning: true,
 		}))
 		searched <- answerRunSearch{response, err}
 	})
 	testwait.Receive(t, "the answer run's capped count to answer while its embedding runs", reads.counted)
-	f.clock.Set(began.Add(api.SearchEmbedBudgetForTest))
+	f.clock.Set(began.Add(core.SearchEmbedBudgetForTest))
 	testwait.Quiet(t, "the answer run's search", searched, 250*time.Millisecond,
 		"a search that waits past the budget arms nothing on the server's clock, so no reading of it shows the wait; the span gives a search that armed the budget the time to end its embedding before the clock reaches the embedding's answer")
 	f.clock.Set(began.Add(delay))
@@ -395,7 +396,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	api.ServerDetachedForTest(f.served).Wait()
 	run := oneSearchRecord(t, f.database, "source = $1", searchorigin.AnswererSource)
 	requireByMeaning(t, "an answer run's search whose embedding answers after 1.5 s", got.response, run)
-	if at := slices.Index(searchStepNames(run.Steps), api.SearchStepEmbedWaitForTest); at < 0 || run.Steps[at].Outcome != api.SearchOutcomeOKForTest {
+	if at := slices.Index(searchStepNames(run.Steps), core.SearchStepEmbedWaitForTest); at < 0 || run.Steps[at].Outcome != core.SearchOutcomeOKForTest {
 		t.Errorf("the answer run's record's steps are %+v, want an embed_wait step that ended ok", run.Steps)
 	}
 }

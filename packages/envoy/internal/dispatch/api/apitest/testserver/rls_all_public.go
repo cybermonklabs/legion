@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,7 +20,7 @@ type AllPublicPair struct {
 	Owner, Request *RlsServer
 }
 
-func NewAllPublicPairOn(t *testing.T, shared api.Deps, system *store.Store) AllPublicPair {
+func NewAllPublicPairOn(t *testing.T, shared core.Deps, system *store.Store) AllPublicPair {
 	t.Helper()
 	build := func(request *store.Store) *RlsServer {
 		deps := shared

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -220,7 +220,7 @@ func TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed(t *testi
 			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
 		var ids []string
-		for _, item := range apitest.DecodeBody[api.PageForTest[model.Artifact]](t, response).Items {
+		for _, item := range apitest.DecodeBody[core.PageForTest[model.Artifact]](t, response).Items {
 			ids = append(ids, item.ID)
 		}
 		return ids

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -275,10 +276,10 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testserver.TestServerOptions{})
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
-	ctx := api.WithSearchTraceForTest(api.WithRequestViewerForTest(api.ServerRequestContextForTest(w.served, t.Context()), model.BrowserActor("alice")), api.NewSearchTraceForTest(api.SearchTraceFieldsForTest{Id: recordID}))
+	ctx := core.WithSearchTraceForTest(core.WithRequestViewerForTest(api.ServerRequestContextForTest(w.served, t.Context()), model.BrowserActor("alice")), core.NewSearchTraceForTest(core.SearchTraceFieldsForTest{Id: recordID}))
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: api.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
 		bound     time.Duration
@@ -293,12 +294,12 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 				t.Fatalf("begin the search's transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			read, err := api.ReadBM25ForTest(ctx, tx, parameters, row.bound)
+			read, err := core.ReadBM25ForTest(ctx, tx, parameters, row.bound)
 			if err != nil {
 				t.Fatalf("the read failed: %v; want the first read's answer, or the second's", err)
 			}
-			if api.SearchBM25ReadBroadenedForTest(&read) != row.broadened || (len(api.SearchBM25ReadIdsForTest(&read)) > 0) != row.broadened {
-				t.Fatalf("the read answered %v, broadened %t; want broadened %t, with candidates only where broadened", api.SearchBM25ReadIdsForTest(&read), api.SearchBM25ReadBroadenedForTest(&read), row.broadened)
+			if core.SearchBM25ReadBroadenedForTest(&read) != row.broadened || (len(core.SearchBM25ReadIdsForTest(&read)) > 0) != row.broadened {
+				t.Fatalf("the read answered %v, broadened %t; want broadened %t, with candidates only where broadened", core.SearchBM25ReadIdsForTest(&read), core.SearchBM25ReadBroadenedForTest(&read), row.broadened)
 			}
 			if _, err := tx.Exec(ctx, "set local statement_timeout = 0"); err != nil {
 				t.Fatalf("lift the statement timeout: %v", err)
@@ -307,16 +308,16 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 			if err := tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot); err != nil {
 				t.Fatalf("export the transaction's snapshot after the read: %v; want it exported, as in a transaction with no subtransaction open", err)
 			}
-			(*api.SearchBM25ReadDeadlineForTest(&read)) = time.Now().Add(time.Minute)
-			if read, err = api.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
+			(*core.SearchBM25ReadDeadlineForTest(&read)) = time.Now().Add(time.Minute)
+			if read, err = core.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
 				t.Fatalf("run the capped count after the read: %v", err)
 			}
-			rows, err := tx.Query(ctx, api.SearchStatementsKeywordForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters)))), api.SearchBM25StatementArgumentsForTest(api.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
+			rows, err := tx.Query(ctx, core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))), core.SearchBM25StatementArgumentsForTest(core.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
 			if err != nil {
 				t.Fatalf("run the page statement after the read: %v", err)
 			}
 			defer rows.Close()
-			body, err := api.ScanSearchRowsForTest(rows, (*api.SearchParametersTextForTest(&parameters)), (*api.SearchParametersLimitForTest(&parameters)), (*api.SearchParametersOffsetForTest(&parameters)), false)
+			body, err := core.ScanSearchRowsForTest(rows, (*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersLimitForTest(&parameters)), (*core.SearchParametersOffsetForTest(&parameters)), false)
 			if err != nil {
 				t.Fatalf("read the page: %v", err)
 			}

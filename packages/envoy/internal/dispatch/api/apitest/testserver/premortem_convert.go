@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -43,8 +44,8 @@ func NewPremortemRigOn(t *testing.T, options TestServerOptions) PremortemRig {
 	rig.OtherIssue = apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, other).Key
-	_, rig.CheckNode, _ = api.DecodeNodeAddressForTest(rig.Check)
-	_, rig.SecondCheckNode, _ = api.DecodeNodeAddressForTest(rig.SecondCheck)
+	_, rig.CheckNode, _ = core.DecodeNodeAddressForTest(rig.Check)
+	_, rig.SecondCheckNode, _ = core.DecodeNodeAddressForTest(rig.SecondCheck)
 	otherVerification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, "verification.md",
 		apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
 	rig.OtherIssueCheck = refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+otherVerification.Artifact.Slug, "k9")

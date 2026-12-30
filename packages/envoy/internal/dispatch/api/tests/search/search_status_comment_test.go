@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -134,7 +135,7 @@ func TestSearchStatusCommentSQLMatchesSharedProjection(t *testing.T) {
 			})
 			var got string
 			err := database.Pool.QueryRow(t.Context(), `select `+refs.StatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
-				body, api.ParentStatusRuleActorForTest, access.VisibilityArgument(viewer)).Scan(&got)
+				body, core.ParentStatusRuleActorForTest, access.VisibilityArgument(viewer)).Scan(&got)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +160,7 @@ func TestSearchStatusCommentHasABoundedVerbosePlan(t *testing.T) {
 	}
 	var plan []byte
 	if err := tx.QueryRow(ctx, `explain (verbose, format json)
-		select `+api.SearchStatusCommentVectorSQLForTest(refs.StatusCommentProjectedSQL("c.body", "$1"))+`
+		select `+core.SearchStatusCommentVectorSQLForTest(refs.StatusCommentProjectedSQL("c.body", "$1"))+`
 		  from public.comments c where `+refs.StatusCommentAuthorSQL("c.author"),
 		access.VisibilityArgument(model.Viewer{Sees: []string{"TEST"}})).Scan(&plan); err != nil {
 		t.Fatalf("explain the visible text of a generated comment: %v", err)
@@ -181,18 +182,18 @@ func TestStatusCommentSearchRanksVisibleTextWithAndWithoutCountIndex(t *testing.
 	rig.MakePrivate(t)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
 	kinds, _ := api.ParseSearchKindsForTest([]string{"comment"})
-	parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{
-		Project: apitest.BrokerTestProject, Kinds: kinds, Limit: api.SearchDefaultLimitForTest,
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+		Project: apitest.BrokerTestProject, Kinds: kinds, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}},
 	})
 	for _, form := range countForms(t) {
 		t.Run(form.name, func(t *testing.T) {
 			p := parameters
-			(*api.SearchParametersMissingIndexesForTest(&p)) = form.missing
+			(*core.SearchParametersMissingIndexesForTest(&p)) = form.missing
 			for _, term := range []string{"moved", "issue", "moved -triage", "triage"} {
-				(*api.SearchParametersTextForTest(&p)) = term
-				ctx := api.WithHeldViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), (*api.SearchParametersViewerForTest(&p)))
-				response, err := api.ServerRunKeywordSearchForTest(rig.Served, ctx, p, api.SearchStatementBoundForTest)
+				(*core.SearchParametersTextForTest(&p)) = term
+				ctx := core.WithHeldViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), (*core.SearchParametersViewerForTest(&p)))
+				response, err := api.ServerRunKeywordSearchForTest(rig.Served, ctx, p, core.SearchStatementBoundForTest)
 				if err != nil {
 					t.Fatalf("search for %q: %v", term, err)
 				}

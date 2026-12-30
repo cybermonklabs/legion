@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,11 +23,11 @@ func HoldGone(t *testing.T, rig ReasoningRig, name string, target api.StateTarge
 		t.Fatalf("begin the gone of %s: %v", api.StateTargetAddressForTest(&target), err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	held, found, err := graphstore.ReadAnyNode(ctx, tx, api.StoredEndKindForTest(api.StateTargetEndForTest(&target)), api.StoredEndIdForTest(api.StateTargetEndForTest(&target)))
+	held, found, err := graphstore.ReadAnyNode(ctx, tx, core.StoredEndKindForTest(api.StateTargetEndForTest(&target)), core.StoredEndIdForTest(api.StateTargetEndForTest(&target)))
 	if err != nil || !found {
 		t.Fatalf("read the %s %s: found %t, %v", api.StateTargetKindForTest(&target), api.StateTargetAddressForTest(&target), found, err)
 	}
-	at, err := api.TransactionNowForTest(ctx, tx)
+	at, err := core.TransactionNowForTest(ctx, tx)
 	if err != nil {
 		t.Fatalf("read the gone's time: %v", err)
 	}
@@ -78,5 +79,5 @@ func HoldGone(t *testing.T, rig ReasoningRig, name string, target api.StateTarge
 }
 
 func LensTarget(lens api.LensInvokedForTest) api.StateTargetForTest {
-	return *api.NewStateTargetForTest(api.StateTargetFieldsForTest{Kind: graphstore.KindLens, Address: lens.Address, End: *api.NewStoredEndForTest(api.StoredEndFieldsForTest{Kind: graphstore.KindLens, Id: lens.ID})})
+	return *api.NewStateTargetForTest(core.StateTargetFieldsForTest{Kind: graphstore.KindLens, Address: lens.Address, End: *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindLens, Id: lens.ID})})
 }

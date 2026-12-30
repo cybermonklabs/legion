@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -79,17 +79,17 @@ func TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads(t *testing.T
 		Results: []displaymodel.CheckResult{at("fail", "fail", 2), at("pass", "pass", 1)}}
 	const repo = "acme/widgets"
 	seventy, seventyOne := 70, 71
-	unreadHead := *api.NewHeadSubjectForTest(api.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: unread, PullRequest: &seventy}, Repo: repo})
-	bothHead := *api.NewHeadSubjectForTest(api.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: both, PullRequest: &seventyOne}, Repo: repo})
-	ci := map[api.CiHeadKeyForTest]*model.CheckCI{*api.NewCiHeadKeyForTest(api.CiHeadKeyFieldsForTest{Repo: repo, Commit: unread}): {Run: "go-checks", State: model.CIStateUnread}}
-	for _, order := range [][]api.HeadSubjectForTest{{unreadHead, bothHead}, {bothHead, unreadHead}} {
-		stands := api.PassStandsOfForTest(check, *api.NewComparisonForTest(api.ComparisonFieldsForTest{Bases: []model.CheckBasis{api.HeadSubjectBasisForTest(&order[0]), api.HeadSubjectBasisForTest(&order[1])}, Subjects: order, Ci: ci}))
-		if len(stands.Subjects) != 2 || stands.Subjects[0].Basis.Commit != api.HeadSubjectBasisForTest(&order[0]).Commit || stands.Subjects[0].Reason == stands.Subjects[1].Reason {
-			t.Fatalf("with the head at %s first, the subjects are %+v, want that head first of two, one read_failed and one pass_and_fail", api.HeadSubjectBasisForTest(&order[0]).Commit, stands.Subjects)
+	unreadHead := *core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: unread, PullRequest: &seventy}, Repo: repo})
+	bothHead := *core.NewHeadSubjectForTest(core.HeadSubjectFieldsForTest{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: both, PullRequest: &seventyOne}, Repo: repo})
+	ci := map[core.CiHeadKeyForTest]*model.CheckCI{*core.NewCiHeadKeyForTest(core.CiHeadKeyFieldsForTest{Repo: repo, Commit: unread}): {Run: "go-checks", State: model.CIStateUnread}}
+	for _, order := range [][]core.HeadSubjectForTest{{unreadHead, bothHead}, {bothHead, unreadHead}} {
+		stands := core.PassStandsOfForTest(check, *core.NewComparisonForTest(core.ComparisonFieldsForTest{Bases: []model.CheckBasis{core.HeadSubjectBasisForTest(&order[0]), core.HeadSubjectBasisForTest(&order[1])}, Subjects: order, Ci: ci}))
+		if len(stands.Subjects) != 2 || stands.Subjects[0].Basis.Commit != core.HeadSubjectBasisForTest(&order[0]).Commit || stands.Subjects[0].Reason == stands.Subjects[1].Reason {
+			t.Fatalf("with the head at %s first, the subjects are %+v, want that head first of two, one read_failed and one pass_and_fail", core.HeadSubjectBasisForTest(&order[0]).Commit, stands.Subjects)
 		}
 		if stands.Answer != model.PassStandsUnknown || stands.Reason != model.PassStandsReasonPassAndFail {
 			t.Fatalf("with the head at %s first, c1 reads %q (reason %q), want unknown for pass_and_fail: the head at %s holds a pass and a fail",
-				api.HeadSubjectBasisForTest(&order[0]).Commit, stands.Answer, stands.Reason, both)
+				core.HeadSubjectBasisForTest(&order[0]).Commit, stands.Answer, stands.Reason, both)
 		}
 	}
 }

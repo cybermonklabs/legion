@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func sqlstateSiteError(code string) error {
@@ -53,13 +54,13 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 		err  error
 		wrap error
 	}{
-		{"statement timeout", live, canceled, api.ErrSearchTimedOutForTest},
+		{"statement timeout", live, canceled, core.ErrSearchTimedOutForTest},
 		{"query canceled after caller left", ended, canceled, context.Canceled},
 		{"context error", ended, context.Canceled, nil},
 		{"different code", live, sqlstateSiteError(pgerrcode.UniqueViolation), nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := api.SearchFailedForTest(tt.ctx, tt.err)
+			got := core.SearchFailedForTest(tt.ctx, tt.err)
 			if tt.wrap == nil {
 				if got != tt.err {
 					t.Errorf("searchFailed = %v, want the original error %v", got, tt.err)
@@ -69,7 +70,7 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 			if !errors.Is(got, tt.wrap) || !errors.Is(got, tt.err) || !errors.Is(got, pgErr) {
 				t.Errorf("searchFailed = %v, want it to wrap %v and keep the original error and PgError", got, tt.wrap)
 			}
-			if errors.Is(got, api.ErrSearchTimedOutForTest) == errors.Is(got, context.Canceled) {
+			if errors.Is(got, core.ErrSearchTimedOutForTest) == errors.Is(got, context.Canceled) {
 				t.Errorf("searchFailed = %v, classified as both a timeout and a caller that left", got)
 			}
 		})
@@ -89,7 +90,7 @@ func TestSearchStatementEndedReadsA57014WhoeverCancelled(t *testing.T) {
 		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.SearchStatementEndedForTest(tt.err); got != tt.want {
+			if got := core.SearchStatementEndedForTest(tt.err); got != tt.want {
 				t.Errorf("searchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -110,7 +111,7 @@ func TestIsUniqueViolation(t *testing.T) {
 		{"no error", nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.IsUniqueViolationForTest(tt.err); got != tt.want {
+			if got := core.IsUniqueViolationForTest(tt.err); got != tt.want {
 				t.Errorf("isUniqueViolation(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -131,7 +132,7 @@ func TestUnaddressedReadsNoRowAndAMalformedUUID(t *testing.T) {
 		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.UnaddressedForTest(tt.err); got != tt.want {
+			if got := core.UnaddressedForTest(tt.err); got != tt.want {
 				t.Errorf("unaddressed(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -156,7 +157,7 @@ func TestRelatedRecordRetryableKeepsItsClasses(t *testing.T) {
 		{"context deadline", context.DeadlineExceeded, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.RelatedRecordRetryableForTest(tt.err); got != tt.want {
+			if got := core.RelatedRecordRetryableForTest(tt.err); got != tt.want {
 				t.Errorf("relatedRecordRetryable(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -170,14 +171,14 @@ func TestNearCopyNotMadeReasonReadsATimeoutAndALeftCallerAsTheBound(t *testing.T
 		err  error
 		want string
 	}{
-		{"query canceled, regardless of caller", sqlstateSiteError(pgerrcode.QueryCanceled), api.NearCopyNotMadeBoundForTest},
-		{"context deadline", context.DeadlineExceeded, api.NearCopyNotMadeBoundForTest},
-		{"context canceled", context.Canceled, api.NearCopyNotMadeBoundForTest},
-		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), api.NearCopyNotMadeFailedForTest},
+		{"query canceled, regardless of caller", sqlstateSiteError(pgerrcode.QueryCanceled), core.NearCopyNotMadeBoundForTest},
+		{"context deadline", context.DeadlineExceeded, core.NearCopyNotMadeBoundForTest},
+		{"context canceled", context.Canceled, core.NearCopyNotMadeBoundForTest},
+		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), core.NearCopyNotMadeFailedForTest},
 		{"no error", nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.NearCopyNotMadeReasonForTest(tt.err); got != tt.want {
+			if got := core.NearCopyNotMadeReasonForTest(tt.err); got != tt.want {
 				t.Errorf("nearCopyNotMadeReason(%v) = %q, want %q", tt.err, got, tt.want)
 			}
 		})

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,11 +28,11 @@ func NewFakeLiveKind(frames, pad int) *FakeLiveKind {
 	return &FakeLiveKind{frames: frames, pad: pad, started: make(chan *FakeLiveSubscription, 256)}
 }
 
-func (k *FakeLiveKind) Kind(resumes bool) api.LiveKindForTest {
-	return *api.NewLiveKindForTest(api.LiveKindFieldsForTest{Resumes: resumes, Start: k.start})
+func (k *FakeLiveKind) Kind(resumes bool) core.LiveKindForTest {
+	return *core.NewLiveKindForTest(core.LiveKindFieldsForTest{Resumes: resumes, Start: k.start})
 }
 
-func (k *FakeLiveKind) start(ctx context.Context, stream api.LiveStreamerForTest, sub string, view api.LiveView, resume *api.EventsLiveResume) (api.LiveSubscriptionForTest, *api.LiveError) {
+func (k *FakeLiveKind) start(ctx context.Context, stream core.LiveStreamerForTest, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscriptionForTest, *core.LiveError) {
 	ctx, cancel := context.WithCancel(ctx)
 	running := &FakeLiveSubscription{
 		Sub: sub, View: view, Resume: resume, HoldsPerson: stream.Holds(model.ScopePerson), cancel: cancel,
@@ -42,7 +43,7 @@ func (k *FakeLiveKind) start(ctx context.Context, stream api.LiveStreamerForTest
 		defer close(running.Done)
 		running.Goroutine <- goroutinetest.ID()
 		for n := 1; k.frames < 0 || n <= k.frames; n++ {
-			if err := stream.SendWait(ctx, api.LiveEventFrame{Type: "event", Sub: sub, ID: strconv.Itoa(n), Event: event}); err != nil {
+			if err := stream.SendWait(ctx, core.LiveEventFrame{Type: "event", Sub: sub, ID: strconv.Itoa(n), Event: event}); err != nil {
 				running.Err = err
 				return
 			}
@@ -73,8 +74,8 @@ func (k *FakeLiveKind) None(t *testing.T, what string) {
 
 type FakeLiveSubscription struct {
 	Sub         string
-	View        api.LiveView
-	Resume      *api.EventsLiveResume
+	View        core.LiveView
+	Resume      *core.EventsLiveResume
 	HoldsPerson bool
 	cancel      context.CancelFunc
 	Done        chan struct{}
@@ -97,7 +98,7 @@ func (f *FakeLiveSubscription) Ended(t *testing.T) error {
 	return f.Err
 }
 
-func LiveSubscribe(sub string, view api.LiveView, resume string) api.LiveSubscribe {
+func LiveSubscribe(sub string, view core.LiveView, resume string) api.LiveSubscribe {
 	frame := api.LiveSubscribe{Type: "subscribe", Sub: sub, View: view}
 	if resume != "" {
 		frame.Resume = json.RawMessage(resume)
@@ -105,10 +106,10 @@ func LiveSubscribe(sub string, view api.LiveView, resume string) api.LiveSubscri
 	return frame
 }
 
-func EventsView() api.LiveView {
-	return api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveEventsViewForTest}}
+func EventsView() core.LiveView {
+	return core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest}}
 }
 
-func AgentView(session string) api.LiveView {
-	return api.LiveView{DeliveryLiveView: api.DeliveryLiveView{Kind: api.LiveAgentViewForTest}, SessionID: &session}
+func AgentView(session string) core.LiveView {
+	return core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveAgentViewForTest}, SessionID: &session}
 }

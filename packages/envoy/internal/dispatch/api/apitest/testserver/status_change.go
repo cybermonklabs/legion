@@ -6,14 +6,14 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func (rig RuleRig) RequireIssue(t *testing.T, key, status, parent string) {
 	t.Helper()
 	gotStatus, gotParent := rig.Issue(t, key)
-	if got := api.DerefForTest(gotParent); gotStatus != status || got != parent {
+	if got := core.DerefForTest(gotParent); gotStatus != status || got != parent {
 		t.Errorf("%s is %s under %q, want %s under %q", key, gotStatus, got, status, parent)
 	}
 }

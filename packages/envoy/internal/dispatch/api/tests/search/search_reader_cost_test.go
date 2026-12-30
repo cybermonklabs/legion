@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -104,15 +105,15 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 
 	stages := []struct {
 		name  string
-		of    func(api.SearchParametersForTest) string
+		of    func(core.SearchParametersForTest) string
 		plans apitest.ReportedPlans
 	}{
-		{name: "the candidate read", of: func(p api.SearchParametersForTest) string {
+		{name: "the candidate read", of: func(p core.SearchParametersForTest) string {
 			read, _ := bm25ReadOf(t, deps.Store, p)
 			return read
 		}},
-		{name: "the count", of: api.SearchParametersBm25CountForTest},
-		{name: "the page", of: api.SearchParametersKeywordStatementForTest},
+		{name: "the count", of: core.SearchParametersBm25CountForTest},
+		{name: "the page", of: core.SearchParametersKeywordStatementForTest},
 	}
 	for i := range stages {
 		stages[i].plans.Sent = apitest.SentAs("")
@@ -124,9 +125,9 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	}, "set auto_explain.log_buffers = on")
 	served := testserver.DirectServer(deps)
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	costs := func(t *testing.T, who string, parameters api.SearchParametersForTest) []readerCost {
+	costs := func(t *testing.T, who string, parameters core.SearchParametersForTest) []readerCost {
 		t.Helper()
-		(*api.SearchParametersTextForTest(&parameters)), (*api.SearchParametersLimitForTest(&parameters)), (*api.SearchParametersWhoForTest(&parameters)) = readerCostWord, api.SearchDefaultLimitForTest, bob
+		(*core.SearchParametersTextForTest(&parameters)), (*core.SearchParametersLimitForTest(&parameters)), (*core.SearchParametersWhoForTest(&parameters)) = readerCostWord, core.SearchDefaultLimitForTest, bob
 		statements := make([]string, len(stages))
 		for i := range stages {
 			statements[i] = stages[i].of(parameters)
@@ -138,7 +139,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
 		for run := 1; run <= 9; run++ {
-			answer, err := api.ServerRunKeywordSearchForTest(served, api.WithHeldViewerForTest(ctx, (*api.SearchParametersViewerForTest(&parameters))), parameters, api.SearchStatementBoundForTest)
+			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, (*core.SearchParametersViewerForTest(&parameters))), parameters, core.SearchStatementBoundForTest)
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
@@ -168,7 +169,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	everyProject := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN", "VAULT"}}
 	restricted := model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"OPEN"}}
 	both := []string{"OPEN", "VAULT"}
-	alone := costs(t, "of OPEN by a reader of every project", *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Project: "OPEN", Viewer: everyProject}))
+	alone := costs(t, "of OPEN by a reader of every project", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN", Viewer: everyProject}))
 	for _, reader := range []struct {
 		name   string
 		viewer model.Viewer
@@ -178,14 +179,14 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	} {
 		for _, ask := range []struct {
 			name       string
-			parameters api.SearchParametersForTest
+			parameters core.SearchParametersForTest
 		}{
-			{"of OPEN", *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Project: "OPEN"})},
-			{"of OPEN and VAULT", *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Projects: both})},
+			{"of OPEN", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN"})},
+			{"of OPEN and VAULT", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Projects: both})},
 		} {
 			who := fmt.Sprintf("%s by %s who may read OPEN alone", ask.name, reader.name)
 			t.Run(who, func(t *testing.T) {
-				(*api.SearchParametersViewerForTest(&ask.parameters)) = reader.viewer
+				(*core.SearchParametersViewerForTest(&ask.parameters)) = reader.viewer
 				for i, cost := range costs(t, who, ask.parameters) {
 					requireReaderCost(t, stages[i].name+" of the search "+who, cost, alone[i])
 				}
@@ -193,15 +194,15 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		}
 	}
 
-	left := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: api.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject})
-	engine, err := api.ReadSearchEngineForTest(ctx, deps.Store.Pool, (*api.SearchParametersTextForTest(&left)))
+	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject})
+	engine, err := core.ReadSearchEngineForTest(ctx, deps.Store.Pool, (*core.SearchParametersTextForTest(&left)))
 	if err != nil {
-		t.Fatalf("read %q: %v", (*api.SearchParametersTextForTest(&left)), err)
+		t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&left)), err)
 	}
-	arguments := api.SearchBM25CountArgumentsForTest(left, engine)
+	arguments := core.SearchBM25CountArgumentsForTest(left, engine)
 	arguments[len(arguments)-1] = access.VisibilityArgument(restricted)
 	var raw json.RawMessage
-	if err := deps.Store.Pool.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+api.SearchParametersBm25CountForTest(left), arguments...).Scan(&raw); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+core.SearchParametersBm25CountForTest(left), arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the count with VAULT left in: %v", err)
 	}
 	plan := explaintest.OnePlan(t, raw)

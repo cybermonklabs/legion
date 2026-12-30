@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -198,7 +199,7 @@ func (world *compatibilityWorld) mintListedToken(t *testing.T, owner string, pro
 	return plaintext
 }
 
-func (world *compatibilityWorld) requireRestrictedViewer(t *testing.T, route api.ApiRouteForTest, sent testserver.TourRequest, projects []string, private, sessions bool) {
+func (world *compatibilityWorld) requireRestrictedViewer(t *testing.T, route core.ApiRouteForTest, sent testserver.TourRequest, projects []string, private, sessions bool) {
 	t.Helper()
 	actor, _, err := api.ServerOptionalActorForTest(world.tour.Served, world.tour.Request(t, route, sent, ""))
 	if err != nil {
@@ -286,7 +287,7 @@ func (world *compatibilityWorld) requireFixtureBehavior(t *testing.T, private, s
 	world.projects(t, private)
 }
 
-func requireCompatibleAnswer(t *testing.T, route api.ApiRouteForTest, baseline, request *httptest.ResponseRecorder) {
+func requireCompatibleAnswer(t *testing.T, route core.ApiRouteForTest, baseline, request *httptest.ResponseRecorder) {
 	t.Helper()
 	if request.Code != baseline.Code {
 		t.Fatalf("the request pool answers %d %s, and the owner pool %d %s",
@@ -316,7 +317,7 @@ func compatibilityFamily(pattern string) string {
 }
 
 type compatibilityDrive struct {
-	route  api.ApiRouteForTest
+	route  core.ApiRouteForTest
 	name   string
 	setup  func(*testing.T, *testserver.RouteTour) testserver.TourRequest
 	status int
@@ -341,7 +342,7 @@ func compatibilityBody(t *testing.T, body any) map[string]any {
 	return members
 }
 
-func compatibilityLegacyMatch(route api.ApiRouteForTest, step testserver.TourStep) bool {
+func compatibilityLegacyMatch(route core.ApiRouteForTest, step testserver.TourStep) bool {
 	if route.Successor.Method != step.Method || route.Successor.Pattern != step.Pattern {
 		return false
 	}
@@ -404,7 +405,7 @@ func compatibilityLegacyMatch(route api.ApiRouteForTest, step testserver.TourSte
 	return true
 }
 
-func compatibilityLegacyRequest(t *testing.T, route api.ApiRouteForTest, sent testserver.TourRequest) testserver.TourRequest {
+func compatibilityLegacyRequest(t *testing.T, route core.ApiRouteForTest, sent testserver.TourRequest) testserver.TourRequest {
 	t.Helper()
 	sent.Path = maps.Clone(sent.Path)
 	for target, value := range route.Successor.Path {
@@ -496,7 +497,7 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 	t.Helper()
 	steps := testserver.TourSteps()
 	families := map[string][]compatibilityDrive{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		if route.Method == http.MethodGet {
 			continue
 		}
@@ -511,11 +512,11 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 			if step.Method == http.MethodGet {
 				continue
 			}
-			if route.Version == api.ApiV1ForTest && route.Pattern == "/api/v1/asks/{id}" && step.Name == "a hand-on" {
+			if route.Version == core.ApiV1ForTest && route.Pattern == "/api/v1/asks/{id}" && step.Name == "a hand-on" {
 				continue
 			}
-			direct := step.Method == route.Method && api.VersionPrefixForTest(route.Version)+step.Pattern == route.Pattern
-			legacy := route.Version == api.ApiV1ForTest && !direct && compatibilityLegacyMatch(route, step)
+			direct := step.Method == route.Method && core.VersionPrefixForTest(route.Version)+step.Pattern == route.Pattern
+			legacy := route.Version == core.ApiV1ForTest && !direct && compatibilityLegacyMatch(route, step)
 			if !direct && !legacy {
 				continue
 			}
@@ -524,8 +525,8 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 			if step.Name != "" {
 				drive.name += ": " + step.Name
 			}
-			if route.Version == api.ApiV1ForTest && step.Status >= 200 && step.Status < 300 &&
-				!slices.ContainsFunc(route.Shape.Also, func(answer api.RouteAnswerForTest) bool { return answer.Status == step.Status }) {
+			if route.Version == core.ApiV1ForTest && step.Status >= 200 && step.Status < 300 &&
+				!slices.ContainsFunc(route.Shape.Also, func(answer core.RouteAnswerForTest) bool { return answer.Status == step.Status }) {
 				drive.status = route.Shape.Status
 			}
 			if legacy {
@@ -561,7 +562,7 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 	return families
 }
 
-func compatibilityExtraSetup(route api.ApiRouteForTest) func(*testing.T, *testserver.RouteTour) testserver.TourRequest {
+func compatibilityExtraSetup(route core.ApiRouteForTest) func(*testing.T, *testserver.RouteTour) testserver.TourRequest {
 	switch route.Method + " " + route.Pattern {
 	case api.PremortemConvertRouteForTest:
 		return compatibilityPremortemRequest
@@ -571,7 +572,7 @@ func compatibilityExtraSetup(route api.ApiRouteForTest) func(*testing.T, *testse
 	if setup := compatibilityLegacyExtraSetup(route); setup != nil {
 		return setup
 	}
-	if route.Version != api.ApiV1ForTest {
+	if route.Version != core.ApiV1ForTest {
 		return nil
 	}
 	path := strings.TrimPrefix(route.Pattern, "/api/v1")
@@ -670,9 +671,9 @@ func compatibilityExtraSetup(route api.ApiRouteForTest) func(*testing.T, *testse
 func compatibilityNoticeRequest(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
 	t.Helper()
 	issue, blocker := tour.Issue(t), tour.Issue(t)
-	sent := testserver.OutageByItsDaemon(t, tour, api.LegionProjectOfForTest(issue.Key), map[string]any{
+	sent := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), map[string]any{
 		"body":  "Blocked by " + blocker.Key + " and " + compatibilityUnrelated + "-1.\n\n<!-- legion-outbox:7 -->",
-		"actor": map[string]any{"kind": "session", "id": api.LegionDaemonSessionOfForTest(issue.Key)},
+		"actor": map[string]any{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 	})
 	sent.Path = map[string]string{"key": issue.Key}
 	return sent
@@ -697,7 +698,7 @@ func compatibilityHasActor(typ reflect.Type) bool {
 	return false
 }
 
-func compatibilitySessionRequest(t *testing.T, tour *testserver.RouteTour, route api.ApiRouteForTest, sent testserver.TourRequest, caller testserver.TourCaller) testserver.TourRequest {
+func compatibilitySessionRequest(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, sent testserver.TourRequest, caller testserver.TourCaller) testserver.TourRequest {
 	t.Helper()
 	actor := apitest.SessionActor()
 	if session := sent.Path["session_id"]; session != "" {
@@ -723,7 +724,7 @@ func compatibilitySessionRequest(t *testing.T, tour *testserver.RouteTour, route
 		sent.Body = upload
 		return sent
 	}
-	shape := api.ApiRouteShapeForTest(route).Request
+	shape := core.ApiRouteShapeForTest(route).Request
 	if route.Body.Type != nil {
 		shape = route.Body.Type
 	}
@@ -885,7 +886,7 @@ func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	}
 }
 
-func (world *compatibilityWorld) Serve(t *testing.T, route api.ApiRouteForTest, sent testserver.TourRequest) *httptest.ResponseRecorder {
+func (world *compatibilityWorld) Serve(t *testing.T, route core.ApiRouteForTest, sent testserver.TourRequest) *httptest.ResponseRecorder {
 	t.Helper()
 	if sent.As.Cookie != nil {
 		restore := compatibilityCommandSignIn(world.tour)
@@ -1026,8 +1027,8 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 									t.Fatalf("pool %d failed rather than exercising compatibility: %s", index, answer.Body)
 								}
 							}
-							if caller == "restricted-member" && (drive.route.Sight == api.SightProjectSettingsForTest ||
-								(drive.route.Sight == api.SightOpenOnlyForTest || drive.route.Sight == api.SightUntilPrivateForTest) &&
+							if caller == "restricted-member" && (drive.route.Sight == core.SightProjectSettingsForTest ||
+								(drive.route.Sight == core.SightOpenOnlyForTest || drive.route.Sight == core.SightUntilPrivateForTest) &&
 									(!sessions || len(api.CallerRuleScopesForTest(drive.route.Caller)) == 0)) {
 								if answers[0].Code != http.StatusForbidden || apitest.GateRefusalOf(answers[0]).Code != apicode.RestrictedMember.Name() {
 									t.Fatalf("the restricted drive answers %d %s, want 403 RESTRICTED_MEMBER", answers[0].Code, answers[0].Body)

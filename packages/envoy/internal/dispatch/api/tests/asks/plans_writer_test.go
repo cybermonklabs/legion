@@ -10,7 +10,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -28,7 +29,7 @@ func TestARatingIsTheDaemonsAlone(t *testing.T) {
 		path := "/api/v1/issues/" + issue + "/steps/" + id + "/rating"
 		person := apitest.DispatchRequest(t, handler, http.MethodPut, path, apitest.WithFields(apitest.RetroIdentity(nil, 1), rating), "alice")
 		apitest.ExpectRefusal(t, "a person's rating of "+id, person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
-		for _, session := range []string{api.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
+		for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 			refused := apitest.PutRating(t, handler, issue, id, apitest.WithFields(apitest.RetroIdentity(map[string]any{"kind": "session", "id": session}, 1), rating))
 			apitest.ExpectRefusal(t, "a rating of "+id+" as "+session, refused, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
 		}
@@ -56,7 +57,7 @@ func TestTheDaemonsIDIsNoWriterButAsASession(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Identity: exactLogin{}})
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
-	writer := api.LegionDaemonSessionPrefixForTest + "LEG"
+	writer := core.LegionDaemonSessionPrefixForTest + "LEG"
 	plan, retro, run := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	rating := apitest.WithFields(apitest.RetroIdentity(nil, 1), map[string]any{"rating": 2, "rating_reason": "The plan was thin."})
 	variant := apitest.WithFields(apitest.StepIdentity(nil), map[string]any{"experiment": "planning", "variant": "b"})
@@ -90,7 +91,7 @@ func TestAPlanWriteIsTheDaemonsAlone(t *testing.T) {
 
 	person := apitest.DispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), apitest.DefaultPlanBody(nil, 1), "alice")
 	apitest.ExpectRefusal(t, "a person's plan", person, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG", issue)
-	other := apitest.PutPlanRecord(t, handler, issue, uuid.NewString(), apitest.DefaultPlanBody(map[string]any{"kind": "session", "id": api.LegionDaemonSessionPrefixForTest + "OTHER"}, 1))
+	other := apitest.PutPlanRecord(t, handler, issue, uuid.NewString(), apitest.DefaultPlanBody(map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}, 1))
 	apitest.ExpectRefusal(t, "another daemon's plan", other, http.StatusForbidden, contracts.StepWriterCode, "legion-daemon:LEG")
 	missing := apitest.PutPlanRecord(t, handler, "LEG-999", uuid.NewString(), apitest.DefaultPlanBody(apitest.DaemonSessionOf("LEG"), 1))
 	apitest.ExpectRefusal(t, "a plan of LEG-999", missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")

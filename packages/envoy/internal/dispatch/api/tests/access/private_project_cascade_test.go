@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -138,7 +139,7 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx := api.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), caller)
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), caller)
 		if _, err := api.ServerRequestViewerForTest(rig.Served, ctx); err != nil {
 			t.Fatal(err)
 		}

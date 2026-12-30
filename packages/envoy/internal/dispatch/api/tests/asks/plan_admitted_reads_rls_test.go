@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,21 +27,21 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 		testserver.ActivateTaskTeam(t, rig)
 		attempt := rig.PlanCustody(t).Attempt
 		apitest.WantStatus(t, "select the plan while its project is public", rig.SelectPlan(t, rig.Daemon, attempt, work), http.StatusOK)
-		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, api.LegionProjectOfForTest(rig.Issue.Key), "bob")
+		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(rig.Issue.Key), "bob")
 		apitest.WantStatus(t, "select the next plan of the private project", rig.SelectPlan(t, rig.Daemon, attempt, work, next), http.StatusOK)
 		apitest.WantStatus(t, "refuse an attempt that does not hold the plan", rig.SelectPlan(t, rig.Daemon, uuid.NewString(), work), http.StatusConflict)
 	})
 	t.Run("the daemon of the team that took the plan", func(t *testing.T) {
 		t.Parallel()
 		source := testserver.NewTaskWorkflowRig(t)
-		testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+		testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 		source.SetPlan(t, work)
 		holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 		other, _ := testserver.ActiveTaskTeam(t, source.RouteTour)
 		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the source's plan task", source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
 			apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.PlanCustody(t).ReadinessRevision, "acme/source", "planner")), http.StatusOK))
 		apitest.WantStatus(t, "select the source's plan while the team's project is public", source.SelectPlan(t, holder.Daemon, grant.Attempt, work), http.StatusOK)
-		apitest.MakeProjectPrivateTo(t, source.Database, api.ServerDepsForTest(source.Served).Events, api.LegionProjectOfForTest(holder.Issue.Key), "bob")
+		apitest.MakeProjectPrivateTo(t, source.Database, api.ServerDepsForTest(source.Served).Events, core.LegionProjectOfForTest(holder.Issue.Key), "bob")
 		apitest.WantStatus(t, "select the source's next plan from the team's private project", source.SelectPlan(t, holder.Daemon, grant.Attempt, work, next), http.StatusOK)
 		apitest.WantStatus(t, "refuse a daemon that does not hold the plan", source.SelectPlan(t, other.Daemon, grant.Attempt, work), http.StatusForbidden)
 	})
@@ -61,7 +62,7 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 				"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-retained-implementer").Token, "binding_id": uuid.NewString(),
 					"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
 		}), importID, planID, 1)
-		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, api.LegionProjectOfForTest(rig.Issue.Key), "bob")
+		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(rig.Issue.Key), "bob")
 		selectText := func(attempt string) *httptest.ResponseRecorder {
 			return rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
 				"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{}, "artifact_id": document.ID, "previous_version": 1, "version": 2,
@@ -108,7 +109,7 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 	t.Run("a pull request bound in the same private project names its task", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
-		project := api.LegionProjectOfForTest(rig.Issue.Key)
+		project := core.LegionProjectOfForTest(rig.Issue.Key)
 		rig.ServeRepositoryRead(repo)
 		testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 		testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
@@ -122,7 +123,7 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 		project func(*testing.T, testserver.TaskWorkflowRig) string
 	}{
 		{"a pull request that names an issue of the same private project", func(_ *testing.T, rig testserver.TaskWorkflowRig) string {
-			return api.LegionProjectOfForTest(rig.Issue.Key)
+			return core.LegionProjectOfForTest(rig.Issue.Key)
 		}},
 		{"a pull request that names an issue of a hidden project", func(t *testing.T, rig testserver.TaskWorkflowRig) string { return rig.Project(t) }},
 	} {
@@ -131,7 +132,7 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.ServeRepositoryRead(repo)
 			project := test.project(t, rig)
-			for _, each := range []string{api.LegionProjectOfForTest(rig.Issue.Key), project} {
+			for _, each := range []string{core.LegionProjectOfForTest(rig.Issue.Key), project} {
 				testserver.SetDefaultRepository(t, rig.Handler, each, repo)
 			}
 			other := second(t, rig, project).Issue.Key
@@ -149,7 +150,7 @@ func TestATerminalPullRequestBoundByAPlanTellsAHiddenDependentOfItsInput(t *test
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.ServeRepositoryRead(apitest.CloseRepo)
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), apitest.CloseRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.CloseRepo)
 	input, dependent := rig.RouteTour.Issue(t).Key, rig.RouteTour.Issue(t).Key
 	apitest.WantStatus(t, "block the dependent by the input alone", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+dependent,
 		map[string]any{"status": "todo", "blocked_by": []string{input}}, "alice"), http.StatusOK)
@@ -159,8 +160,8 @@ func TestATerminalPullRequestBoundByAPlanTellsAHiddenDependentOfItsInput(t *test
 	apitest.SeedJoinedPulls(t, rig.Database, input, nil, true)
 	apitest.FinishJoinedPull(t, rig.Database)
 	for _, hidden := range []string{input, dependent} {
-		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, api.LegionProjectOfForTest(hidden), "bob")
-		apitest.WantStatus(t, "hide "+hidden+" from the daemon that writes the plan", rig.Serve(rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{
+		apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, core.LegionProjectOfForTest(hidden), "bob")
+		apitest.WantStatus(t, "hide "+hidden+" from the daemon that writes the plan", rig.Serve(rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
 			Method: http.MethodGet, Pattern: "/api/v2/issues/" + hidden}}), testserver.TourRequest{As: rig.Daemon}, "")), http.StatusNotFound)
 	}
 	after := apitest.EventHead(t, rig.Database)

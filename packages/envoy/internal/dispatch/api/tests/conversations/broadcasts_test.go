@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -418,7 +419,7 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	expired := api.NewServerForTest(api.ServerFieldsForTest{Deps: deps, Lifetime: t.Context(), BroadcastResolveBudget: time.Nanosecond})
+	expired := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: t.Context(), BroadcastResolveBudget: time.Nanosecond})
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.PostBroadcastKeyed(t, handler, map[string]any{

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,15 +77,15 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 	who := model.Actor{Kind: "user", ID: apitest.SightOutsider}
 	resolve := func(viewer *model.Viewer, address string) error {
-		ctx, reader := api.WithHeldViewerForTest(context.Background(), *viewer), who
+		ctx, reader := core.WithHeldViewerForTest(context.Background(), *viewer), who
 		reader.Viewer = viewer
 		_, _, err := api.PointerEndForTest(ctx, f.Rig.Database.Pool, reader, f.Seen.Issue, graphstore.TuplePreventedBy, address)
 		return err
 	}
 	outsider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}
 	hidden, missing := resolve(outsider, hiddenCheck), resolve(outsider, missingCheck)
-	if hidden == nil || missing == nil || hidden.Error() != api.NodeNotFoundForTest(f.Seen.Issue, hiddenCheck).Error() ||
-		missing.Error() != api.NodeNotFoundForTest(f.Seen.Issue, missingCheck).Error() {
+	if hidden == nil || missing == nil || hidden.Error() != core.NodeNotFoundForTest(f.Seen.Issue, hiddenCheck).Error() ||
+		missing.Error() != core.NodeNotFoundForTest(f.Seen.Issue, missingCheck).Error() {
 		t.Fatalf("HIDDEN's check as a far end for a viewer that sees SEEN alone: %v; an address nobody holds: %v; want each the 404 of an address nobody holds", hidden, missing)
 	}
 	insider := &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen, apitest.SightHidden}}
@@ -95,7 +96,7 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 		t.Fatalf("HIDDEN's check as a far end for the server's own read: %v, want the check", err)
 	}
 	convert := func(viewer *model.Viewer) (map[string]api.PremortemCheckForTest, map[string]error) {
-		ctx, reader := api.WithHeldViewerForTest(context.Background(), *viewer), who
+		ctx, reader := core.WithHeldViewerForTest(context.Background(), *viewer), who
 		reader.Viewer = viewer
 		checks, owed, err := api.PremortemChecksForTest(ctx, f.Rig.Database.Pool, reader, []api.PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
 		if err != nil {
@@ -188,9 +189,9 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		{"a viewer that sees HIDDEN", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen, apitest.SightHidden}}, 2, 2},
 		{"a viewer that sees SEEN alone", &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}, 1, 1},
 	} {
-		state := &api.LegionIssueStateForTest{WaitingLine: &api.LegionIssueWaitingLineForTest{Place: 2, Length: 2}}
-		ctx := api.WithHeldViewerForTest(context.Background(), *held.viewer)
-		if err := api.HoldLegionIssueToSightForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, []string{f.Hidden.Issue, f.Seen.Issue}, state); err != nil {
+		state := &core.LegionIssueStateForTest{WaitingLine: &core.LegionIssueWaitingLineForTest{Place: 2, Length: 2}}
+		ctx := core.WithHeldViewerForTest(context.Background(), *held.viewer)
+		if err := core.HoldLegionIssueToSightForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, []string{f.Hidden.Issue, f.Seen.Issue}, state); err != nil {
 			t.Fatalf("hold the Legion state for %s: %v", held.what, err)
 		}
 		if state.WaitingLine == nil || state.WaitingLine.Place != held.place || state.WaitingLine.Length != held.length {
@@ -212,9 +213,9 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 		{"HIDDEN's ask for a viewer that sees SEEN alone", hiddenAsk, &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}, false},
 		{"an ask id no ask holds, for a viewer that sees SEEN alone", uuid.NewString(), &model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}, false},
 	} {
-		state := &api.LegionIssueStateForTest{WaitingOn: &api.LegionIssueWaitingOnForTest{Ask: wait.ask}}
-		ctx := api.WithHeldViewerForTest(context.Background(), *wait.viewer)
-		if err := api.HoldLegionIssueToSightForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, nil, state); err != nil {
+		state := &core.LegionIssueStateForTest{WaitingOn: &core.LegionIssueWaitingOnForTest{Ask: wait.ask}}
+		ctx := core.WithHeldViewerForTest(context.Background(), *wait.viewer)
+		if err := core.HoldLegionIssueToSightForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, nil, state); err != nil {
 			t.Fatalf("hold the Legion state for %s: %v", wait.what, err)
 		}
 		if (state.WaitingOn != nil) != wait.kept {
@@ -313,7 +314,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 			t.Errorf("the spec form of %s as %s names HIDDEN: %s", document, login, body)
 		}
 		if !told.RefusesApproval || told.FindingsTotal != control.FindingsTotal ||
-			!slices.ContainsFunc(told.Findings, func(finding api.SpecFormFindingForTest) bool { return finding.Finding == withheld }) {
+			!slices.ContainsFunc(told.Findings, func(finding core.SpecFormFindingForTest) bool { return finding.Finding == withheld }) {
 			t.Errorf("the spec form of %s as %s: refuses %t, %d findings %+v; want the refusal and %d findings, one of them %+v",
 				document, login, told.RefusesApproval, told.FindingsTotal, told.Findings, control.FindingsTotal, withheld)
 		}
@@ -345,20 +346,20 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
 		}
 	}
-	form, err := api.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, api.AsServerForTest(context.Background()), f.Rig.Database.Pool,
+	form, err := core.SpecFormSpecFormOfForTest(api.ServerDepsForTest(f.Rig.Served).SpecForm, core.AsServerForTest(context.Background()), f.Rig.Database.Pool,
 		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
 	if err != nil {
 		t.Fatalf("judge %s: %v", document, err)
 	}
-	refusal := api.SpecFormResultRefusalForTest(form, specform.ActRequest)
+	refusal := core.SpecFormResultRefusalForTest(form, specform.ActRequest)
 	if refusal == nil {
 		t.Fatalf("the judgment of %s refuses nothing, want its second definition of gale refused", document)
 	}
-	if !slices.ContainsFunc(api.SpecFormRefusalFindingsForTest(refusal), func(finding api.SpecFormFindingForTest) bool { return finding.Issue == root }) {
-		t.Fatalf("no finding of the judgment of %s carries the issue %s of the definition it names: %+v", document, root, api.SpecFormRefusalFindingsForTest(refusal))
+	if !slices.ContainsFunc(core.SpecFormRefusalFindingsForTest(refusal), func(finding core.SpecFormFindingForTest) bool { return finding.Issue == root }) {
+		t.Fatalf("no finding of the judgment of %s carries the issue %s of the definition it names: %+v", document, root, core.SpecFormRefusalFindingsForTest(refusal))
 	}
-	quiet := func(issue string) api.SpecFormFindingForTest {
-		return api.SpecFormFindingForTest{Document: "spec.md", ArtifactID: document, Version: 1, Finding: specform.Finding{
+	quiet := func(issue string) core.SpecFormFindingForTest {
+		return core.SpecFormFindingForTest{Document: "spec.md", ArtifactID: document, Version: 1, Finding: specform.Finding{
 			Node: "gale", Kind: specform.KindDefinition, Where: "spec.md version 1",
 			Detail: "another approved document already defines this term", Issue: issue,
 		}}
@@ -371,17 +372,17 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		{"a viewer that sees HIDDEN", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen, apitest.SightHidden}}, true},
 		{"a viewer that sees SEEN alone", model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}}, false},
 	} {
-		ctx := api.WithHeldViewerForTest(context.Background(), held.viewer)
-		summary, err := api.SpecFormResultSummaryForForTest(form, ctx, f.Rig.Database.Pool, document)
+		ctx := core.WithHeldViewerForTest(context.Background(), held.viewer)
+		summary, err := core.SpecFormResultSummaryForForTest(form, ctx, f.Rig.Database.Pool, document)
 		if err != nil || summary == nil {
 			t.Fatalf("the summary of %s for %s: %+v, %v", document, held.what, summary, err)
 		}
-		told, err := api.SpecFormRefusalHeldToForTest(refusal, ctx, f.Rig.Database.Pool)
+		told, err := core.SpecFormRefusalHeldToForTest(refusal, ctx, f.Rig.Database.Pool)
 		if err != nil {
 			t.Fatalf("hold the refusal of %s for %s: %v", document, held.what, err)
 		}
 		naming := 0
-		for _, finding := range api.SpecFormRefusalFindingsForTest(told) {
+		for _, finding := range core.SpecFormRefusalFindingsForTest(told) {
 			if strings.Contains(finding.Where+finding.Detail, root) {
 				naming++
 			}
@@ -393,15 +394,15 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 					held.what, summary.Root, summary.Terms, naming, root, told.Error(), index, says, held.sees)
 			}
 		}
-		if len(api.SpecFormRefusalFindingsForTest(told)) != len(api.SpecFormRefusalFindingsForTest(refusal)) || held.sees == strings.Contains(told.Error(), withheld.Detail) {
+		if len(core.SpecFormRefusalFindingsForTest(told)) != len(core.SpecFormRefusalFindingsForTest(refusal)) || held.sees == strings.Contains(told.Error(), withheld.Detail) {
 			t.Errorf("for %s, the refusal holds %d of %d findings: %q; want each, the withheld words %t", held.what,
-				len(api.SpecFormRefusalFindingsForTest(told)), len(api.SpecFormRefusalFindingsForTest(refusal)), told.Error(), !held.sees)
+				len(core.SpecFormRefusalFindingsForTest(told)), len(core.SpecFormRefusalFindingsForTest(refusal)), told.Error(), !held.sees)
 		}
-		_, kept, _, err := api.SpecFormAnswerForForTest(ctx, f.Rig.Database.Pool, document, nil, []api.SpecFormFindingForTest{quiet(root), quiet(under)}, api.SpecFormListForTest{})
+		_, kept, _, err := core.SpecFormAnswerForForTest(ctx, f.Rig.Database.Pool, document, nil, []core.SpecFormFindingForTest{quiet(root), quiet(under)}, core.SpecFormListForTest{})
 		if err != nil {
 			t.Fatalf("hold two findings of %s for %s: %v", document, held.what, err)
 		}
-		want := []api.SpecFormFindingForTest{quiet(root), quiet(under)}
+		want := []core.SpecFormFindingForTest{quiet(root), quiet(under)}
 		if !held.sees {
 			want[0].Finding = want[0].WithheldFrom("you")
 		}
@@ -437,7 +438,7 @@ func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
 	}
 	if reason := got.Resolution.Reason; strings.Contains(reason, apitest.SightHidden) || strings.Contains(reason, "you may not read") ||
-		!strings.Contains(reason, "that "+api.AskReadersForTest+" may not read already defines this term") {
+		!strings.Contains(reason, "that "+core.AskReadersForTest+" may not read already defines this term") {
 		t.Errorf("request %s's stored reason names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, reason)
 	}
 }
@@ -477,7 +478,7 @@ func TestAScopedReopenStoresAReasonNamingNothingOfItsTokensProject(t *testing.T)
 		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
 	}
 	if reason := got.Resolution.Reason; strings.Contains(reason, apitest.SightHidden) || strings.Contains(reason, "you may not read") ||
-		!strings.Contains(reason, "that "+api.AskReadersForTest+" may not read already defines this term") {
+		!strings.Contains(reason, "that "+core.AskReadersForTest+" may not read already defines this term") {
 		t.Errorf("request %s's stored reason, after %s's reopen, names HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, token, reason)
 	}
 }
@@ -536,7 +537,7 @@ func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
 		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
 	}
 	if reason := got.Resolution.Reason; strings.Contains(reason, name) || strings.Contains(reason, apitest.SightHidden) ||
-		strings.Contains(reason, "you may not read") || !strings.Contains(reason, "that "+api.AskReadersForTest+" may not read") {
+		strings.Contains(reason, "you may not read") || !strings.Contains(reason, "that "+core.AskReadersForTest+" may not read") {
 		t.Errorf("request %s's stored reason names %s or HIDDEN, tells its reader \"you may not read\", or does not say that a document some of its readers may not read is the cause:\n%s", ask, name, reason)
 	}
 }
@@ -591,12 +592,12 @@ func TestTheIssueWalkStopsBelowAHiddenIssue(t *testing.T) {
 	whole := []string{f.HiddenChild, hiddenChild, seenChild, seenGrandchild}
 	slices.Sort(whole)
 	walk := func(viewer *model.Viewer) []string {
-		ctx := api.WithHeldViewerForTest(context.Background(), *viewer)
+		ctx := core.WithHeldViewerForTest(context.Background(), *viewer)
 		under, err := refs.IssueDescendants(ctx, f.Rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}, f.Seen.Issue)
 		if err != nil {
 			t.Fatalf("read the issues under %s: %v", f.Seen.Issue, err)
 		}
-		held, err := api.SeenDescendantsForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, under)
+		held, err := core.SeenDescendantsForTest(ctx, f.Rig.Database.Pool, f.Seen.Issue, under)
 		if err != nil {
 			t.Fatalf("hold the issues under %s to the viewer: %v", f.Seen.Issue, err)
 		}
@@ -839,7 +840,7 @@ func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.
 		hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 		point := func(token, to string) *httptest.ResponseRecorder {
 			return send(token, http.MethodPost, issuePath+apitest.NodePath(risk.Address, "pointers"),
-				map[string]any{"kind": graphstore.TuplePreventedBy, "action": api.PointerAppendForTest, "to": to})
+				map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": to})
 		}
 		hidden, missing := point(outsider, hiddenCheck), point(outsider, missingCheck)
 		if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code ||

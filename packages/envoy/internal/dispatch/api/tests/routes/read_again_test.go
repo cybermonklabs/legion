@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -45,7 +46,7 @@ func TestAReadStartsAgainOnlyBeforeItAnswersAndNotForEver(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			s := &api.ServerForTest{}
+			s := &api.ServerForTest{Server: &core.Server{}}
 			var late atomic.Int64
 			attempts := 0
 			read := func(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +57,7 @@ func TestAReadStartsAgainOnlyBeforeItAnswersAndNotForEver(t *testing.T) {
 					t.Errorf("attempt %d reads the id %q, want the one of the request", attempts, id)
 				}
 				r.SetPathValue("id", "whole")
-				api.SuccessorValueForTest(r, "id", strconv.Itoa(attempts))
+				core.SuccessorValueForTest(r, "id", strconv.Itoa(attempts))
 				w.Header().Set("ETag", `"held"`)
 				if test.begins {
 					_, _ = w.Write([]byte("began"))
@@ -65,7 +66,7 @@ func TestAReadStartsAgainOnlyBeforeItAnswersAndNotForEver(t *testing.T) {
 				if attempts <= test.changes {
 					gates = before
 				}
-				if err := api.RefuseChangedGrantsForTest(r.Context(), gates, after); err != nil && !test.ignores {
+				if err := core.RefuseChangedGrantsForTest(r.Context(), gates, after); err != nil && !test.ignores {
 					api.ServerWriteHandlerErrorForTest(s, w, r, err)
 					return
 				}
@@ -78,8 +79,8 @@ func TestAReadStartsAgainOnlyBeforeItAnswersAndNotForEver(t *testing.T) {
 				attempts++
 				read(w, r)
 			})
-			var recorded api.SuccessorValuesForTest
-			ctx := context.WithValue(context.WithValue(t.Context(), apitest.ExpectsLateSnapshots{}, &late), api.SuccessorValuesKeyForTest{}, &recorded)
+			var recorded core.SuccessorValuesForTest
+			ctx := context.WithValue(context.WithValue(t.Context(), apitest.ExpectsLateSnapshots{}, &late), core.SuccessorValuesKeyForTest{}, &recorded)
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
 			request.SetPathValue("id", "short")
 			response := httptest.NewRecorder()
@@ -96,8 +97,8 @@ func TestAReadStartsAgainOnlyBeforeItAnswersAndNotForEver(t *testing.T) {
 				}
 				body = ""
 			}
-			if !slices.Equal(api.SuccessorValuesValuesForTest(&recorded)["id"], successor) {
-				t.Errorf("after %d attempts the successor's id is %q, want %q", attempts, api.SuccessorValuesValuesForTest(&recorded)["id"], successor)
+			if !slices.Equal(core.SuccessorValuesValuesForTest(&recorded)["id"], successor) {
+				t.Errorf("after %d attempts the successor's id is %q, want %q", attempts, core.SuccessorValuesValuesForTest(&recorded)["id"], successor)
 			}
 			if attempts != test.attempts || response.Code != test.status || body != test.body || response.Header().Get("Vary") != "Accept-Encoding" {
 				t.Errorf("%d attempts answer %d %q with Vary %q; want %d attempts and %d %q", attempts, response.Code, response.Body, response.Header().Get("Vary"), test.attempts, test.status, test.body)
@@ -109,7 +110,7 @@ func TestAReadStartsAgainOnlyBeforeItAnswersAndNotForEver(t *testing.T) {
 func TestALiveStreamSendsItsFirstFrameBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	first := make(chan struct{})
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	served := httptest.NewServer(api.ServerReadAgainWhereGrantsChangedForTest(s, "/items/{id}", func(w http.ResponseWriter, r *http.Request) {
 		reads := 0
 		draftstream.Serve(w, r, draftstream.Options{Poll: time.Millisecond, Bound: time.Minute, Clock: clock.Real()}, func(ctx context.Context) (json.RawMessage, bool, error) {

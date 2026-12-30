@@ -22,18 +22,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func hubConnCount(hub *api.DeliveryHubForTest) int {
-	api.DeliveryHubMuForTest(hub).Lock()
-	defer api.DeliveryHubMuForTest(hub).Unlock()
-	if api.DeliveryHubGenerationForTest(hub) == nil {
+func hubConnCount(hub *core.DeliveryHubForTest) int {
+	core.DeliveryHubMuForTest(hub).Lock()
+	defer core.DeliveryHubMuForTest(hub).Unlock()
+	if core.DeliveryHubGenerationForTest(hub) == nil {
 		return 0
 	}
-	return len(api.HubGenerationConnsForTest(api.DeliveryHubGenerationForTest(hub)))
+	return len(core.HubGenerationConnsForTest(core.DeliveryHubGenerationForTest(hub)))
 }
 
 type servedCloseFrames struct {
@@ -105,7 +106,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	client.Send(t, testserver.DeliverySubscribe("t", testserver.TimelineRange(now.Add(-48*time.Hour), now, "")))
 	snapshot := client.Snapshot(t, "t")
-	apitest.RequireSameBody(t, "the socket's snapshot", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, rig.Database, api.DeliveryLiveTimelineForTest, snapshot.Body, ""))
+	apitest.RequireSameBody(t, "the socket's snapshot", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, rig.Database, core.DeliveryLiveTimelineForTest, snapshot.Body, ""))
 	if _, ok := snapshot.Revs.Items["prs"]["acme/widgets#1"]; !ok {
 		t.Fatalf("the snapshot's revisions %v hold no revision of acme/widgets#1", snapshot.Revs.Items)
 	}
@@ -125,7 +126,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	if got := testserver.LiveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the merge's delta upserts %v, want acme/widgets#2", got)
 	}
-	testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, api.DeliveryLiveTimelineForTest, snapshot.Body, delta, "")
+	testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.DeliveryLiveTimelineForTest, snapshot.Body, delta, "")
 }
 
 func TestAnUnauthenticatedUpgradeIsRefused(t *testing.T) {
@@ -139,7 +140,7 @@ func TestAnUnauthenticatedUpgradeIsRefused(t *testing.T) {
 			t.Errorf("%s: the upgrade answered %d, want 401", name, status)
 		}
 	}
-	if open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
+	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
 		t.Fatalf("%d sockets open after refused upgrades", len(open))
 	}
 }
@@ -168,7 +169,7 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 	for name, token := range map[string]string{"the shared token": "agent-token", "a personal token": minted.Token} {
 		t.Run(name, func(t *testing.T) {
 			client := rig.Dial(t, apitest.WithBearer(token))
-			client.Send(t, testserver.DeliverySubscribe("p", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
+			client.Send(t, testserver.DeliverySubscribe("p", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 			client.Snapshot(t, "p")
 		})
 	}
@@ -257,13 +258,13 @@ func TestAMalformedFrameIsAnErrorFrameNotAClose(t *testing.T) {
 		}
 	}
 
-	client.Send(t, testserver.DeliverySubscribe("h", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
+	client.Send(t, testserver.DeliverySubscribe("h", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	client.Refusal(t, "h", "DELIVERY_NOT_CONFIGURED")
 }
 
 func readLimitDeadlines() (deadlines *clocktest.Fake, drain time.Time) {
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
-	return clocktest.New(start), start.Add(api.LiveSocketCloseWaitForTest)
+	return clocktest.New(start), start.Add(core.LiveSocketCloseWaitForTest)
 }
 
 func readLimitDrained(t *testing.T, rig *testserver.LiveSocketRig, deadlines *clocktest.Fake, drain time.Time) {
@@ -329,12 +330,12 @@ func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	to := time.Now().UTC().Truncate(time.Second)
 
-	client.Send(t, testserver.DeliverySubscribe("wide", testserver.TimelineRange(to.Add(-api.MaxDeliveryWindowForTest-time.Second), to, "")))
+	client.Send(t, testserver.DeliverySubscribe("wide", testserver.TimelineRange(to.Add(-core.MaxDeliveryWindowForTest-time.Second), to, "")))
 	if refusal := client.Refusal(t, "wide", "INVALID_QUERY"); refusal.Message != "from..to must not span more than 84 days" {
 		t.Fatalf("refusal %q, want the GET route's", refusal.Message)
 	}
 
-	client.Send(t, testserver.DeliverySubscribe("widest", testserver.TimelineRange(to.Add(-api.MaxDeliveryWindowForTest), to, "")))
+	client.Send(t, testserver.DeliverySubscribe("widest", testserver.TimelineRange(to.Add(-core.MaxDeliveryWindowForTest), to, "")))
 	client.Snapshot(t, "widest")
 }
 
@@ -366,7 +367,7 @@ func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 	for n := range sent {
 		client.SendText(t, []byte(`{"type":"resubscribe","sub":"`+sub+strconv.Itoa(n)+`"}`))
 	}
-	apitest.WaitUntil(t, fmt.Sprintf("the socket's %d-frame queue to overflow", api.LiveSocketQueueForTest2), api.LiveSocketOverflowedFuncForTest(socket))
+	apitest.WaitUntil(t, fmt.Sprintf("the socket's %d-frame queue to overflow", core.LiveSocketQueueForTest2), core.LiveSocketOverflowedFuncForTest(socket))
 
 	held.Release()
 	code, messages := client.Read().CloseCode(t)
@@ -382,11 +383,11 @@ func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: events.Kind(true)}}, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	person := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	agent := rig.Dial(t, apitest.WithBearer("agent-token"))
-	person.Send(t, testserver.DeliverySubscribe("t", testserver.PresetView(api.DeliveryLiveTimelineForTest, 7, "")))
+	person.Send(t, testserver.DeliverySubscribe("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	person.Snapshot(t, "t")
 	agent.Send(t, testserver.LiveSubscribe("e", testserver.EventsView(), ""))
 	running := events.Next(t, "the agent's events subscription")
@@ -397,8 +398,8 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 			t.Errorf("%s socket closed with %d, want 1012", name, code)
 		}
 	}
-	testwait.Returns(t, "every live socket's handler, and the subscriptions it ran, to return once the server stopped", api.LiveSocketSetWaitFuncForTest(api.ServerLiveSocketsForTest(rig.Served)))
-	testwait.Returns(t, "the delivery hub's generation to return once the server stopped", api.DeliveryHubWaitFuncForTest(api.ServerDeliveryHubForTest(rig.Served)))
+	testwait.Returns(t, "every live socket's handler, and the subscriptions it ran, to return once the server stopped", core.LiveSocketSetWaitFuncForTest(api.ServerLiveSocketsForTest(rig.Served)))
+	testwait.Returns(t, "the delivery hub's generation to return once the server stopped", core.DeliveryHubWaitFuncForTest(api.ServerDeliveryHubForTest(rig.Served)))
 	if held := hubConnCount(api.ServerDeliveryHubForTest(rig.Served)); held != 0 {
 		t.Fatalf("the hub holds subscriptions of %d closed sockets", held)
 	}
@@ -438,7 +439,7 @@ func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 
 func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	t.Parallel()
-	served := &api.ServerForTest{}
+	served := &api.ServerForTest{Server: &core.Server{}}
 	drawn := map[time.Duration]struct{}{}
 	for range 1000 {
 		age := api.ServerLiveSocketAgeForTest(served)
@@ -461,7 +462,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	held := &testserver.HeldWrites{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-		LiveKinds: map[string]api.LiveKindForTest{api.LiveEventsViewForTest: busy.Kind(true)},
+		LiveKinds: map[string]core.LiveKindForTest{api.LiveEventsViewForTest: busy.Kind(true)},
 	}, held.Listen)
 	recomputes := observeHubRecomputes(api.ServerDeliveryHubForTest(rig.Served))
 	client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
@@ -478,16 +479,16 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 		client.Send(t, testserver.DeliverySubscribe(subs[n], testserver.LivePipelineView(nil)))
 	}
 	recomputes.awaitQueued(t, "the hub answers every delivery view", socket, answers)
-	if api.LiveSocketOverflowedForTest(socket) {
+	if core.LiveSocketOverflowedForTest(socket) {
 		t.Fatal("the hub's queue overflowed beside a full stream queue")
 	}
 
 	held.Release()
 	client.Read()
-	var first api.LiveError
+	var first core.LiveError
 	for {
 		frame := testserver.DecodeSocketFrame(t, client.Take(t, "the first hub frame"))
-		if refusal, ok := frame.(api.LiveError); ok {
+		if refusal, ok := frame.(core.LiveError); ok {
 			first = refusal
 			break
 		}
@@ -519,7 +520,7 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
 	heartbeats := clocktest.New(start)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: heartbeats, LiveSocketPingClock: heartbeats}, nil)
-	heartbeat := api.DefaultStreamHeartbeatForTest
+	heartbeat := core.DefaultStreamHeartbeatForTest
 	answering := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice"))
 	var pings atomic.Int32
 	answering.Conn.SetPingHandler(func(data string) error {
@@ -564,7 +565,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	pings, deadlines := clocktest.New(start), clocktest.New(start)
 	frames := &servedCloseFrames{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: deadlines, LiveSocketPingClock: pings}, frames.Listen)
-	heartbeat := api.DefaultStreamHeartbeatForTest
+	heartbeat := core.DefaultStreamHeartbeatForTest
 	const silentPages = 8
 	silent := make([]*testserver.SocketClient, silentPages)
 	pinged := make([]atomic.Int32, silentPages)
@@ -582,7 +583,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	pings.AwaitArmedCountAt(t, "every socket's first heartbeat", start.Add(heartbeat), silentPages)
 	pings.Set(start.Add(heartbeat))
 	pings.AwaitArmedCountAt(t, "every socket's heartbeat after its unanswered ping", start.Add(2*heartbeat), silentPages)
-	if open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != silentPages {
+	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != silentPages {
 		t.Errorf("%d sockets open on the server short of the pong deadline, want every silent page's %d", len(open), silentPages)
 	}
 	for i, page := range silent {
@@ -619,7 +620,7 @@ func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	pings := clocktest.New(start)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held(), LiveSocketPingClock: pings}, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	first := start.Add(api.DefaultStreamHeartbeatForTest)
+	first := start.Add(core.DefaultStreamHeartbeatForTest)
 	pings.AwaitArmedAt(t, "the socket's first heartbeat", first)
 	pings.Set(first)
 	if data := client.Take(t, "the heartbeat"); string(data) != `{"type":"heartbeat"}` {
@@ -640,7 +641,7 @@ func TestLiveHeartbeatReportsOnlyMatchingPongs(t *testing.T) {
 		return nil
 	})
 	client.Read()
-	interval := api.DefaultStreamHeartbeatForTest
+	interval := core.DefaultStreamHeartbeatForTest
 	tick := func(at time.Time, want string) string {
 		t.Helper()
 		pings.AwaitArmedAt(t, "the next heartbeat", at)

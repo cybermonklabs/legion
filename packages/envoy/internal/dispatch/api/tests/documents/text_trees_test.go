@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -290,7 +291,7 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	write := func(target string, body any, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodPost, target, body, "alice")
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != status {
@@ -363,7 +364,7 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 		var answers [2]*httptest.ResponseRecorder
 		for index, target := range []string{read.target, missing} {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")
-			request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 			answers[index] = apitest.ServeAnswer(t, handler, request)
 		}
 		if answers[0].Code != http.StatusNotFound || answers[1].Code != http.StatusNotFound || !bytes.Equal(answers[0].Body.Bytes(), answers[1].Body.Bytes()) {

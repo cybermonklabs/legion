@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -79,7 +79,7 @@ func AppendIssueEvent(t *testing.T, f RepairFixture, issue, eventType, status st
 		t.Fatalf("begin the %s event: %v", eventType, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := f.Deps.Events.Append(ctx, tx, api.OwnerEventForTest(api.IssueOwnerForTest(issue), eventType, actor, map[string]any{"key": issue, "status": status})); err != nil {
+	if _, err := f.Deps.Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue), eventType, actor, map[string]any{"key": issue, "status": status})); err != nil {
 		t.Fatalf("append the %s event of %s: %v", eventType, issue, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

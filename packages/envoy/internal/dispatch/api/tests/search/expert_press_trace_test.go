@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -339,7 +340,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	var deps api.Deps
+	var deps core.Deps
 	var served *api.ServerForTest
 	rig.handler, _, deps, served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    database,
@@ -349,7 +350,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 		Settle:   xidFixtureSettlesNothing,
 		Relay:    true,
 	})
-	(*api.ServerAfterDeliveryCommitForTest(served)) = func(_ context.Context, write api.DeliveryWriteForTest) {
+	(*api.ServerAfterDeliveryCommitForTest(served)) = func(_ context.Context, write core.DeliveryWriteForTest) {
 		if write.PostKind != model.IntentPostMessage {
 			return
 		}
@@ -411,7 +412,7 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	} else {
 		request.AddCookie(rig.cookie)
 		if !tc.withoutTrees {
-			request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		if tc.method == http.MethodPost {
 			request.Header.Set(contracts.DispatchLoginHeader, apitest.SignedInLogin)

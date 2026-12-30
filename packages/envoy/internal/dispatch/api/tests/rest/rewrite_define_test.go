@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -121,7 +122,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	edits := rig.Edits(id)
 	if len(edits) != 1 || edits[0].Rewrite == nil || edits[0].Rewrite.By != model.RewriteByPerson ||
 		edits[0].Rewrite.AskedBy.ID != "alice" || edits[0].Rewrite.AgentAnswer || edits[0].Rewrite.Original != nil ||
-		!edits[0].Quiet || edits[0].Previous.Question != apitest.RewriteQuestion || edits[0].EditedBy != api.ReviewerActorForTest {
+		!edits[0].Quiet || edits[0].Previous.Question != apitest.RewriteQuestion || edits[0].EditedBy != core.ReviewerActorForTest {
 		t.Fatalf("the ask's edits once the rewrite applied = %+v, want one quiet rewrite of alice's that read no answer", edits)
 	}
 	if requests := rig.RewriteRequests(); len(requests) != 1 || strings.Contains(requests[0].Text, "<writer_answer>") {
@@ -137,7 +138,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	if issueKey != nil || !strings.Contains(body, "dispatch://"+rig.Issue+"/ask/"+id) {
 		t.Fatalf("the side question is on issue %v and reads %q, want no issue and the ask's address", issueKey, body)
 	}
-	if frames := rig.Listener.Frames(); len(frames) != 1 || frames[0].Mode != "btw" || frames[0].Actor != api.ReviewerActorForTest || frames[0].Id != question {
+	if frames := rig.Listener.Frames(); len(frames) != 1 || frames[0].Mode != "btw" || frames[0].Actor != core.ReviewerActorForTest || frames[0].Id != question {
 		t.Fatalf("the listener's frames = %+v, want the one side question in btw mode from Dispatch", frames)
 	}
 	rig.AnswerSideQuestion(question, apitest.AgentAnswer)
@@ -155,7 +156,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	if refined.Rewrite == nil || !refined.Rewrite.AgentAnswer || refined.Rewrite.QuestionMessage != question ||
 		refined.Rewrite.AskedBy.ID != "alice" || refined.Rewrite.Original == nil ||
 		refined.Rewrite.Original.Body != apitest.RewriteQuestion || len(refined.Rewrite.Original.Options) != 2 ||
-		!refined.Quiet || refined.Previous.Question != apitest.RewriteBody || refined.EditedBy != api.ReviewerActorForTest {
+		!refined.Quiet || refined.Previous.Question != apitest.RewriteBody || refined.EditedBy != core.ReviewerActorForTest {
 		t.Fatalf("the refine's ask.edited = rewrite %+v quiet %v previous %q edited by %+v", refined.Rewrite, refined.Quiet, refined.Previous.Question, refined.EditedBy)
 	}
 	var actor []byte
@@ -164,7 +165,7 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var from model.Actor
-	if err := json.Unmarshal(actor, &from); err != nil || from != api.ReviewerActorForTest {
+	if err := json.Unmarshal(actor, &from); err != nil || from != core.ReviewerActorForTest {
 		t.Fatalf("the refine's ask.edited is from %s, want Dispatch", actor)
 	}
 	if loud := apitest.CountRows(t, rig.Database, `
@@ -218,7 +219,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 			t.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 		}
 		return apitest.DecodeBody[api.AskRewriteAnswerForTest](t, response), apitest.DecodeBody[struct {
-			api.WriteRecipientFieldsForTest
+			core.WriteRecipientFieldsForTest
 		}](t, response).Recipients
 	}
 	first, recipients := press()
@@ -293,7 +294,7 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	rig.Rewrite(after)
 	question := rig.SideQuestionOf(after)
 	fake.AwaitArmedAt(t, "the second rewrite's wait before its next read of the answer", asked.Add(api.SideQuestionPollForTest))
-	fake.Set(asked.Add(api.SideQuestionWaitForTest))
+	fake.Set(asked.Add(core.SideQuestionWaitForTest))
 	if record := apitest.AwaitRunRecord(t, logged, rig.RunRow(after).Run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
 		t.Fatalf("the second run's record is %v, want a rewrite with no refine", record)
 	}
@@ -382,8 +383,8 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	}
 	testwait.Until(t, "the new run's rewrite, keeping the side question "+question+" already out", func() (string, bool) {
 		row := rig.RunRow(id)
-		return fmt.Sprintf("run %s, %s, side question %q", row.Run, row.State, api.DerefForTest(row.QuestionMessage)),
-			row.Run != firstRun && row.State == model.RewriteRewritten && api.DerefForTest(row.QuestionMessage) == question
+		return fmt.Sprintf("run %s, %s, side question %q", row.Run, row.State, core.DerefForTest(row.QuestionMessage)),
+			row.Run != firstRun && row.State == model.RewriteRewritten && core.DerefForTest(row.QuestionMessage) == question
 	})
 	secondRun := rig.RunRow(id).Run
 
@@ -464,9 +465,9 @@ func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 	if asked := apitest.CountRows(t, rig.Database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 1 {
 		t.Fatalf("%d side question messages, want the first run's alone", asked)
 	}
-	if row := rig.RunRow(id); row.Run != thirdRun || api.DerefForTest(row.QuestionMessage) != question {
+	if row := rig.RunRow(id); row.Run != thirdRun || core.DerefForTest(row.QuestionMessage) != question {
 		t.Fatalf("the ask's row is run %s naming the side question %q, want the third run %s naming %s",
-			row.Run, api.DerefForTest(row.QuestionMessage), thirdRun, question)
+			row.Run, core.DerefForTest(row.QuestionMessage), thirdRun, question)
 	}
 }
 
@@ -496,9 +497,9 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
 	}
 	apitest.WaitForDatabaseLocks(t, reading, 1)
-	if started := rig.RunRow(id); started.Run == firstRun || api.DerefForTest(started.QuestionMessage) != question {
+	if started := rig.RunRow(id); started.Run == firstRun || core.DerefForTest(started.QuestionMessage) != question {
 		t.Fatalf("the joining run's row as its start committed it is run %s naming the side question %q, want a new run naming %s",
-			started.Run, api.DerefForTest(started.QuestionMessage), question)
+			started.Run, core.DerefForTest(started.QuestionMessage), question)
 	}
 	if err := reading.Rollback(ctx); err != nil {
 		t.Fatalf("release word_questions: %v", err)
@@ -800,7 +801,7 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 		if trees {
-			request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		response := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(response, request)
@@ -855,7 +856,7 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 		requireRewriteOriginalTrees(t, "the event log's "+event.Type, "payload.rewrite.original.", event.Trees, want)
 		live := event
 		live.Trees = nil
-		requireRewriteOriginalTrees(t, "a live frame of "+event.Type, "payload.rewrite.original.", api.EventDisplayTreesForTest(live), want)
+		requireRewriteOriginalTrees(t, "a live frame of "+event.Type, "payload.rewrite.original.", core.EventDisplayTreesForTest(live), want)
 	}
 	if counts["ask.rewriting"] != 2 || counts["ask.rewrite_failed"] != 2 {
 		t.Fatalf("the event log carried %v, want two ask.rewriting and two ask.rewrite_failed", counts)
@@ -1192,14 +1193,14 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	anchorGone := fmt.Errorf("edit the block: %w", docs.ErrAnchorMissing)
 	unrepresentable := fmt.Errorf("edit the block: %w", &docs.ErrAskBlockUnrepresentable{Field: "question", Reason: "it drops the picture"})
 	invalid := fmt.Errorf("edit the block: %w", &docs.ErrInvalidAskBlock{Reason: errors.New("the block holds no question")})
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	for name, test := range map[string]struct {
 		err    error
 		code   string
 		reason string
 	}{
 		"no error":                     {nil, "", ""},
-		"the handler's refusal":        {api.ErrorfForTest(apicode.AskNotOpen, "the ask is answered"), apicode.AskNotOpen.V1Name(), "the ask is answered"},
+		"the handler's refusal":        {core.ErrorfForTest(apicode.AskNotOpen, "the ask is answered"), apicode.AskNotOpen.V1Name(), "the ask is answered"},
 		"a document too large":         {tooLarge, apicode.CapExceededTooLarge.V1Name(), tooLarge.Error()},
 		"a block gone":                 {anchorGone, "", anchorGone.Error()},
 		"a block that cannot hold it":  {unrepresentable, "", "the decision block cannot hold the rewrite: it drops the picture"},
@@ -1207,7 +1208,7 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a full queue of edits":        {busy, apicode.EditQueueFull.V1Name(), docs.ErrPreconditionBusy.Error()},
 		"a newer build's document":     {newer, apicode.DocNewerContent.V1Name(), docs.ErrDocNewerContent.Error()},
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},
-		"the handler's own 500":        {api.ErrorfForTest(apicode.InternalError, "internal server error"), "", ""},
+		"the handler's own 500":        {core.ErrorfForTest(apicode.InternalError, "internal server error"), "", ""},
 		"a server fault":               {errors.New("connection reset by peer"), "", ""},
 	} {
 		if test.code != "" {
@@ -1478,10 +1479,10 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	if kept := rig.RunRow(id).Calls; kept != "[]" {
 		t.Fatalf("the second run, before its model call, reads calls %s, want [] and not the first run's", kept)
 	}
-	rig.AgeHeartbeat(id, api.RunHeartbeatLapseForTest+time.Second)
+	rig.AgeHeartbeat(id, core.RunHeartbeatLapseForTest+time.Second)
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
-		rewrite.State != model.RewriteFailed || rewrite.Reason != api.AskRewriteStoppedForTest {
-		t.Fatalf("the ask's read of the stopped run carries %+v, want failed with %q", rewrite, api.AskRewriteStoppedForTest)
+		rewrite.State != model.RewriteFailed || rewrite.Reason != core.AskRewriteStoppedForTest {
+		t.Fatalf("the ask's read of the stopped run carries %+v, want failed with %q", rewrite, core.AskRewriteStoppedForTest)
 	}
 	if kept := rig.RunRow(id).Calls; kept != "[]" {
 		t.Fatalf("the stopped run reads calls %s, want []", kept)
@@ -1504,7 +1505,7 @@ func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 	}
-	definition := apitest.DecodeBody[api.DefinitionReadForTest](t, created)
+	definition := apitest.DecodeBody[core.DefinitionReadForTest](t, created)
 	target := "/api/v1/definitions/" + definition.ID + "/stream"
 	other := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "bob")
 	if other.Code != http.StatusNotFound || !strings.Contains(other.Body.String(), "DEFINITION_NOT_FOUND") {
@@ -1536,7 +1537,7 @@ func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 		t.Fatalf("frames = %q, want a partial meaning before the end", frames)
 	}
 	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+definition.ID, nil, "alice")
-	if got := apitest.DecodeBody[api.DefinitionReadForTest](t, read); read.Code != http.StatusOK ||
+	if got := apitest.DecodeBody[core.DefinitionReadForTest](t, read); read.Code != http.StatusOK ||
 		len(got.Definitions) != 1 || got.Definitions[0].Meaning != meaning {
 		t.Fatalf("completed read = %d %s, want %q", read.Code, read.Body, meaning)
 	}
@@ -1595,7 +1596,7 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
 	}
 	apitest.PollUntil(t, 10*time.Second, "the first process calls the held model", func() bool { return rig.DefineCalls() == 1 })
-	id := apitest.DecodeBody[api.DefinitionReadForTest](t, created).ID
+	id := apitest.DecodeBody[core.DefinitionReadForTest](t, created).ID
 	if _, err := rig.Database.Pool.Exec(t.Context(),
 		`update definitions set heartbeat_at = now() - interval '20 seconds',
 			started_at = now() - interval '20 seconds' where id = $1`, id); err != nil {
@@ -1607,16 +1608,16 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 	successor := api.RegisterForTest(mux, t.Context(), deps)
 	t.Cleanup(func() { testserver.WaitBackgroundOf(t, successor) })
 	resent := apitest.KeyedRequest(t, mux, http.MethodPost, route, body, "alice", key)
-	if resent.Code != http.StatusCreated || !apitest.Replayed(resent) || apitest.DecodeBody[api.DefinitionReadForTest](t, resent).ID != id {
+	if resent.Code != http.StatusCreated || !apitest.Replayed(resent) || apitest.DecodeBody[core.DefinitionReadForTest](t, resent).ID != id {
 		t.Fatalf("the successor answered %d %s, want the same definition %s", resent.Code, resent.Body, id)
 	}
 	apitest.PollUntil(t, 10*time.Second, "the successor saves the definition", func() bool {
 		read := apitest.DispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice")
-		return read.Code == http.StatusOK && len(apitest.DecodeBody[api.DefinitionReadForTest](t, read).Definitions) == 1
+		return read.Code == http.StatusOK && len(apitest.DecodeBody[core.DefinitionReadForTest](t, read).Definitions) == 1
 	})
 	release()
 	api.ServerDetachedForTest(rig.Served).Wait()
-	final := apitest.DecodeBody[api.DefinitionReadForTest](t, apitest.DispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice"))
+	final := apitest.DecodeBody[core.DefinitionReadForTest](t, apitest.DispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice"))
 	if len(final.Definitions) != 1 || final.Definitions[0].Meaning == "The stale answer." {
 		t.Fatalf("the old attempt changed the saved definition: %+v", final)
 	}
@@ -1639,12 +1640,12 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	messagesBefore := apitest.CountRows(t, rig.Database, `select count(*) from messages`)
 	eventsBefore := apitest.CountRows(t, rig.Database, `select coalesce(max(id), 0) from events`)
 	defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
-	if len(defined.Definitions) != 1 || defined.Definitions[0].Words != "store" || defined.Agent.State != api.DefinitionAgentWaitingForTest ||
+	if len(defined.Definitions) != 1 || defined.Definitions[0].Words != "store" || defined.Agent.State != core.DefinitionAgentWaitingForTest ||
 		defined.Agent.Session != apitest.AskWriter || defined.Person != "alice" || defined.AskID == nil || *defined.AskID != askID {
 		t.Fatalf("the definition = %+v, want the record's meaning and a side question waiting on the writer", defined)
 	}
 	frames := rig.Listener.Frames()
-	if len(frames) != 1 || frames[0].Id != defined.ID || frames[0].Mode != "btw" || frames[0].Actor != api.ReviewerActorForTest || !strings.Contains(frames[0].Body, "store") {
+	if len(frames) != 1 || frames[0].Id != defined.ID || frames[0].Mode != "btw" || frames[0].Actor != core.ReviewerActorForTest || !strings.Contains(frames[0].Body, "store") {
 		t.Fatalf("the listener's frames = %+v, want one side question carrying the definition's id", frames)
 	}
 	if !contracts.DispatchPayloadIsEvent([]byte(frames[0].Payload)) {
@@ -1667,20 +1668,20 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 		}
 		return apitest.DecodeBody[api.DefinitionAnswerReadForTest](t, answered)
 	}
-	if got := reply(map[string]any{"error": "the host could not deliver"}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: api.DefinitionAgentWaitingForTest, Body: ""}) {
+	if got := reply(map[string]any{"error": "the host could not deliver"}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentWaitingForTest, Body: ""}) {
 		t.Fatalf("the writer's error report = %+v, want waiting with an empty body", got)
 	}
-	if got := reply(map[string]any{"body": apitest.AgentAnswer}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: api.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
+	if got := reply(map[string]any{"body": apitest.AgentAnswer}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
 		t.Fatalf("the writer's answer = %+v, want the definition answered with it", got)
 	}
-	if got := reply(map[string]any{"body": "A second answer."}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: api.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
+	if got := reply(map[string]any{"body": "A second answer."}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
 		t.Fatalf("the writer's second answer = %+v, want the first answer the definition keeps", got)
 	}
 	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+defined.ID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("alice's read of her definition: %d %s", read.Code, read.Body.String())
 	}
-	if got := apitest.DecodeBody[api.DefinitionReadForTest](t, read); got.Agent.State != api.DefinitionAgentAnsweredForTest || got.Agent.Answer != apitest.AgentAnswer {
+	if got := apitest.DecodeBody[core.DefinitionReadForTest](t, read); got.Agent.State != core.DefinitionAgentAnsweredForTest || got.Agent.Answer != apitest.AgentAnswer {
 		t.Fatalf("the definition's agent = %+v, want the writer's answer", got.Agent)
 	}
 	if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages`); messages != messagesBefore {
@@ -1712,7 +1713,7 @@ func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 		{Purpose: reviewer.PurposeRewrite, Queued: 250 * time.Millisecond, Elapsed: 3_100 * time.Millisecond,
 			FirstPiece: started.Add(6_000 * time.Millisecond)},
 	}
-	encoded, err := json.Marshal(api.CallsOfForTest(calls))
+	encoded, err := json.Marshal(core.CallsOfForTest(calls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1728,14 +1729,14 @@ func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 			t.Errorf("call %d's record %s, want queued_ms %d and elapsed_ms %d", i+1, encoded, want[0], want[1])
 		}
 	}
-	record := api.ServerModelAidRecordForTest((&api.ServerForTest{}), "rewrite", "run-1", started, calls)
+	record := api.ServerModelAidRecordForTest((&api.ServerForTest{Server: &core.Server{}}), "rewrite", "run-1", started, calls)
 	if record.Queued == nil || *record.Queued != calls[0].Queued+calls[1].Queued {
 		t.Errorf("the run record's queue time is %v, want the calls' %s", record.Queued, calls[0].Queued+calls[1].Queued)
 	}
 	if record.FirstPiece == nil || *record.FirstPiece != 1_700*time.Millisecond {
 		t.Errorf("the run record's first piece is %v, want the first call's 1.7s", record.FirstPiece)
 	}
-	empty := api.ServerModelAidRecordForTest((&api.ServerForTest{}), "define", "run-2", started, nil)
+	empty := api.ServerModelAidRecordForTest((&api.ServerForTest{Server: &core.Server{}}), "define", "run-2", started, nil)
 	if empty.Queued == nil || *empty.Queued != 0 || empty.FirstPiece == nil || *empty.FirstPiece != 0 {
 		t.Errorf("a run with no call has the queue time %v and first piece %v, want both measured as zero", empty.Queued, empty.FirstPiece)
 	}
@@ -1799,25 +1800,25 @@ func TestADefinitionThatSendsASideQuestionAnswersAnUnknownAudience(t *testing.T)
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
-	define := func(words string) (api.DefinitionReadForTest, *model.WriteRecipients) {
+	define := func(words string) (core.DefinitionReadForTest, *model.WriteRecipients) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{words}}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("alice's Define of %q: %d %s", words, response.Code, response.Body.String())
 		}
-		return rig.CompletedDefinition("alice", apitest.DecodeBody[api.DefinitionReadForTest](t, response)), apitest.DecodeBody[struct {
-			api.WriteRecipientFieldsForTest
+		return rig.CompletedDefinition("alice", apitest.DecodeBody[core.DefinitionReadForTest](t, response)), apitest.DecodeBody[struct {
+			core.WriteRecipientFieldsForTest
 		}](t, response).Recipients
 	}
 	asked, recipients := define("store")
-	if asked.Agent.State != api.DefinitionAgentWaitingForTest || len(rig.DefinitionFrames(asked.ID)) != 1 {
+	if asked.Agent.State != core.DefinitionAgentWaitingForTest || len(rig.DefinitionFrames(asked.ID)) != 1 {
 		t.Fatalf("the Define of words the ask holds left the agent %+v and frames %+v, want one side question sent", asked.Agent, rig.DefinitionFrames(asked.ID))
 	}
 	if recipients == nil || recipients.Known {
 		t.Errorf("the Define that sent a side question answered the recipients %+v, want an unknown audience", recipients)
 	}
 	unasked, recipients := define("Rewrite issue")
-	if unasked.Agent.State != api.DefinitionAgentNoneForTest || len(rig.DefinitionFrames(unasked.ID)) != 0 {
+	if unasked.Agent.State != core.DefinitionAgentNoneForTest || len(rig.DefinitionFrames(unasked.ID)) != 0 {
 		t.Fatalf("the Define of words the ask does not hold left the agent %+v and frames %+v, want no side question", unasked.Agent, rig.DefinitionFrames(unasked.ID))
 	}
 	if recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
@@ -1880,7 +1881,7 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 			if body := response.Body.String(); strings.Contains(body, "private words") || strings.Contains(body, "provider.invalid") {
 				t.Fatalf("the Define's answer holds what the provider wrote: %s", body)
 			}
-			defined := rig.CompletedDefinition("alice", apitest.DecodeBody[api.DefinitionReadForTest](t, response))
+			defined := rig.CompletedDefinition("alice", apitest.DecodeBody[core.DefinitionReadForTest](t, response))
 			if strings.Contains(defined.Failure, "private words") || strings.Contains(defined.Failure, "provider.invalid") {
 				t.Fatalf("the Define's failure exposes the provider's words: %q", defined.Failure)
 			}
@@ -1952,10 +1953,10 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 							step, calls, definitions, uses, want)
 					}
 				}
-				saved := func(step string, response *httptest.ResponseRecorder) api.DefinitionReadForTest {
+				saved := func(step string, response *httptest.ResponseRecorder) core.DefinitionReadForTest {
 					t.Helper()
 					t.Logf("%s answered %d %s", step, response.Code, response.Body.String())
-					defined := rig.CompletedDefinition("alice", apitest.DecodeBody[api.DefinitionReadForTest](t, response))
+					defined := rig.CompletedDefinition("alice", apitest.DecodeBody[core.DefinitionReadForTest](t, response))
 					if !reflect.DeepEqual(defined.Definitions, variant.definitions) || (defined.Failure == "") != (variant.fault == "") ||
 						!slices.Equal(defined.Words, []string{"store"}) || defined.Person != "alice" || defined.AskID == nil || *defined.AskID != askID {
 						t.Fatalf("%s answered %+v, want alice's definition of [store] on the ask %s with definitions %+v and a failure only for a fault %q",
@@ -1971,7 +1972,7 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 					if read.Code != http.StatusOK {
 						t.Fatalf("alice's read of %s: %d %s", step, read.Code, read.Body.String())
 					}
-					if got := apitest.DecodeBody[api.DefinitionReadForTest](t, read); !reflect.DeepEqual(got, defined) {
+					if got := apitest.DecodeBody[core.DefinitionReadForTest](t, read); !reflect.DeepEqual(got, defined) {
 						t.Fatalf("alice's read of %s = %+v, want the answer %+v", step, got, defined)
 					}
 					var words []string
@@ -1984,7 +1985,7 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 					}
 					t.Logf("the row of %s holds words %q, definitions %s, failure %q and calls %s", step, words, definitions, failure, calls)
 					var storedDefinitions []reviewer.Definition
-					var storedCalls []api.ReviewerCallForTest
+					var storedCalls []core.ReviewerCallForTest
 					if err := json.Unmarshal(definitions, &storedDefinitions); err != nil {
 						t.Fatalf("decode the definitions of %s: %v", step, err)
 					}
@@ -2005,7 +2006,7 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 				}
 				completed := saved("alice's keyed Define", kept)
 				counted("alice's keyed Define", 1)
-				if again := send("define-kept"); again.Code != http.StatusCreated || !apitest.Replayed(again) || !reflect.DeepEqual(apitest.DecodeBody[api.DefinitionReadForTest](t, again), completed) {
+				if again := send("define-kept"); again.Code != http.StatusCreated || !apitest.Replayed(again) || !reflect.DeepEqual(apitest.DecodeBody[core.DefinitionReadForTest](t, again), completed) {
 					t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its completed read %+v", again.Code, again.Body.String(), apitest.Replayed(again), completed)
 				}
 				counted("the repeat of the answered Define", 1)
@@ -2046,7 +2047,7 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 					t.Fatalf("the repeat of the Define whose answer was lost: %d %s (replayed %v), want 201 replayed",
 						repeat.Code, repeat.Body.String(), apitest.Replayed(repeat))
 				}
-				if got := apitest.DecodeBody[api.DefinitionReadForTest](t, repeat); !reflect.DeepEqual(got, lost) {
+				if got := apitest.DecodeBody[core.DefinitionReadForTest](t, repeat); !reflect.DeepEqual(got, lost) {
 					t.Fatalf("the repeat answered %+v, want alice's definition %+v", got, lost)
 				}
 				counted("the repeat of the Define whose answer was lost", 2)
@@ -2097,7 +2098,7 @@ func TestAKeyedDefineWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 			if again.Code != http.StatusCreated || apitest.Replayed(again) {
 				t.Fatalf("the same Define sent again under its key: %d %s (replayed %t), want 201 run", again.Code, again.Body, apitest.Replayed(again))
 			}
-			if defined := rig.CompletedDefinition("alice", apitest.DecodeBody[api.DefinitionReadForTest](t, again)); defined.State != api.DefinitionDefinedForTest {
+			if defined := rig.CompletedDefinition("alice", apitest.DecodeBody[core.DefinitionReadForTest](t, again)); defined.State != core.DefinitionDefinedForTest {
 				t.Fatalf("the retry's definition = %+v, want it defined", defined)
 			}
 			counted("the failed Define and its retry", 1)
@@ -2258,8 +2259,8 @@ func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 			t.Fatalf("the writer's reply %v under %s = %+v, want %+v", extra, key, got, want)
 		}
 	}
-	waiting := api.DefinitionAnswerReadForTest{ID: defined.ID, State: api.DefinitionAgentWaitingForTest}
-	answered := api.DefinitionAnswerReadForTest{ID: defined.ID, State: api.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}
+	waiting := api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentWaitingForTest}
+	answered := api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}
 	errorReport := map[string]any{"error": "the host could not deliver"}
 	answer := map[string]any{"body": apitest.AgentAnswer}
 	reply("definition-error-report", errorReport, waiting, false)
@@ -2298,11 +2299,11 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 			t.Fatalf("record definition %s's side question as not sent: %v", api.SideQuestionClaimIdForTest(&claim), err)
 		}
 	}
-	if agent := rig.AgentOf(answeredFirst.ID); agent.State != api.DefinitionAgentAnsweredForTest || agent.Answer != apitest.AgentAnswer ||
+	if agent := rig.AgentOf(answeredFirst.ID); agent.State != core.DefinitionAgentAnsweredForTest || agent.Answer != apitest.AgentAnswer ||
 		agent.Question == "" || agent.Session != apitest.AskWriter {
 		t.Fatalf("the answered definition's agent = %+v, want the answer with its question", agent)
 	}
-	if agent := rig.AgentOf(unanswered.ID); agent.State != api.DefinitionAgentNoneForTest || agent.Question != "" || agent.Session != "" {
+	if agent := rig.AgentOf(unanswered.ID); agent.State != core.DefinitionAgentNoneForTest || agent.Question != "" || agent.Session != "" {
 		t.Fatalf("the unanswered definition's agent = %+v, want no side question", agent)
 	}
 }
@@ -2534,14 +2535,14 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 	})
 	apitest.StoreUnreadableVersion(t, rig.Database, document, newest)
 
-	defineAsks := func(t *testing.T, body map[string]any) (api.DefinitionReadForTest, bool) {
+	defineAsks := func(t *testing.T, body map[string]any) (core.DefinitionReadForTest, bool) {
 		t.Helper()
 		defined := rig.Define("alice", body)
 		frames := rig.DefinitionFrames(defined.ID)
 		switch agent := defined.Agent; {
-		case agent.State == api.DefinitionAgentWaitingForTest && agent.Session == apitest.AskWriter && agent.Question != "" && len(frames) == 1:
+		case agent.State == core.DefinitionAgentWaitingForTest && agent.Session == apitest.AskWriter && agent.Question != "" && len(frames) == 1:
 			return defined, true
-		case agent.State == api.DefinitionAgentNoneForTest && agent.Session == "" && agent.Question == "" && len(frames) == 0:
+		case agent.State == core.DefinitionAgentNoneForTest && agent.Session == "" && agent.Question == "" && len(frames) == 0:
 			return defined, false
 		}
 		t.Fatalf("alice's Define of %v: agent %+v and frames %+v, want a side question sent or none at all", body, defined.Agent, frames)
@@ -2552,7 +2553,7 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 		defined, asked := defineAsks(t, map[string]any{
 			"ask_id": blockID, "version": newest, "words": []string{"We spin up the node."},
 		})
-		if asked || defined.Agent.State != api.DefinitionAgentNoneForTest {
+		if asked || defined.Agent.State != core.DefinitionAgentNoneForTest {
 			t.Fatalf("a Define at unreadable version %d: agent=%+v asked=%v, want agent.state=none and no side question",
 				newest, defined.Agent, asked)
 		}
@@ -2562,13 +2563,13 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 		outside, asked := defineAsks(t, map[string]any{
 			"ask_id": blockID, "words": []string{"The plan for the rollout."},
 		})
-		if asked || outside.Agent.State != api.DefinitionAgentNoneForTest {
+		if asked || outside.Agent.State != core.DefinitionAgentNoneForTest {
 			t.Fatalf("a Define of words outside the ask row: agent=%+v asked=%v, want agent.state=none", outside.Agent, asked)
 		}
 		inside, asked := defineAsks(t, map[string]any{
 			"ask_id": blockID, "words": []string{"Ship the reviewer today?"},
 		})
-		if !asked || inside.Agent.State != api.DefinitionAgentWaitingForTest {
+		if !asked || inside.Agent.State != core.DefinitionAgentWaitingForTest {
 			t.Fatalf("a Define of words of the ask row: agent=%+v asked=%v, want agent.state=waiting from the ask row's wording",
 				inside.Agent, asked)
 		}
@@ -2592,7 +2593,7 @@ func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
 	logtest.SetDefault(t, records)
 
 	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		for _, version := range []int{0, -1, api.MaxIntegerColumnForTest + 1} {
+		for _, version := range []int{0, -1, core.MaxIntegerColumnForTest + 1} {
 			for _, body := range []map[string]any{
 				{"ask_id": blockID, "version": version, "words": []string{"node"}},
 				{"document": document, "version": version, "words": []string{"store"}},
@@ -2749,7 +2750,7 @@ func TestAFailedDefinitionRecordsItsRunWithNoWordsTime(t *testing.T) {
 				}
 				return
 			}
-			defined := rig.CompletedDefinition("alice", apitest.DecodeBody[api.DefinitionReadForTest](t, response))
+			defined := rig.CompletedDefinition("alice", apitest.DecodeBody[core.DefinitionReadForTest](t, response))
 			if got := apitest.AwaitRunRecord(t, logged, defined.ID); got["outcome"] != "failed" || got["whole_ms"] != "0" || got["first_text_ms"] != "0" {
 				t.Fatalf("the Define's run record is %v, want failed with no words' time", got)
 			}
@@ -2768,7 +2769,7 @@ func TestTheDefinitionsRoutesServeNoOtherPerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	defined := rig.Define("alice", map[string]any{"document": document, "words": []string{"store"}})
-	if defined.Agent.State != api.DefinitionAgentNoneForTest || defined.ArtifactID == nil || defined.Version == nil {
+	if defined.Agent.State != core.DefinitionAgentNoneForTest || defined.ArtifactID == nil || defined.Version == nil {
 		t.Fatalf("a document's definition = %+v, want the record's alone at a version", defined)
 	}
 	if frames := rig.Listener.Frames(); len(frames) != 0 {
@@ -2778,11 +2779,11 @@ func TestTheDefinitionsRoutesServeNoOtherPerson(t *testing.T) {
 		t.Fatalf("bob's read of alice's definition: %d %s, want 404", response.Code, response.Body.String())
 	}
 	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/definitions", nil, "bob"); response.Code != http.StatusOK ||
-		len(apitest.DecodeBody[api.PageForTest[api.DefinitionReadForTest]](t, response).Items) != 0 {
+		len(apitest.DecodeBody[core.PageForTest[core.DefinitionReadForTest]](t, response).Items) != 0 {
 		t.Fatalf("bob's definitions: %d %s, want none", response.Code, response.Body.String())
 	}
 	mine := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/definitions", nil, "alice")
-	if list := apitest.DecodeBody[api.PageForTest[api.DefinitionReadForTest]](t, mine); len(list.Items) != 1 || list.Items[0].ID != defined.ID || list.Total != 1 {
+	if list := apitest.DecodeBody[core.PageForTest[core.DefinitionReadForTest]](t, mine); len(list.Items) != 1 || list.Items[0].ID != defined.ID || list.Total != 1 {
 		t.Fatalf("alice's definitions = %+v, want hers", list)
 	}
 	if response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/definitions", nil, "agent-token"); response.Code != http.StatusForbidden {
@@ -2803,15 +2804,15 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	for _, words := range []string{"store", "held", "texts"} {
 		newestFirst = append([]string{rig.Define("alice", map[string]any{"document": document, "words": []string{words}}).ID}, newestFirst...)
 	}
-	list := func(query string) api.PageForTest[api.DefinitionReadForTest] {
+	list := func(query string) core.PageForTest[core.DefinitionReadForTest] {
 		t.Helper()
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/definitions?"+query, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("alice's definitions ?%s: %d %s", query, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.PageForTest[api.DefinitionReadForTest]](t, response)
+		return apitest.DecodeBody[core.PageForTest[core.DefinitionReadForTest]](t, response)
 	}
-	ids := func(p api.PageForTest[api.DefinitionReadForTest]) []string {
+	ids := func(p core.PageForTest[core.DefinitionReadForTest]) []string {
 		var listed []string
 		for _, read := range p.Items {
 			listed = append(listed, read.ID)

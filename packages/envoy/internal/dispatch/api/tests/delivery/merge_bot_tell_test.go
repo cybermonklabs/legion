@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -70,7 +71,7 @@ func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.Stagin
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	return api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker}), database, left
+	return api.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker}), database, left
 }
 
 func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T) {
