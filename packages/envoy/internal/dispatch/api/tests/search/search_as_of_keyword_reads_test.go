@@ -47,7 +47,6 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		t.Helper()
 		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
 		tree := apitest.NewSearchPlanTree(t, plan)
-		readsArtifacts := func(at int) bool { return tree.Nodes[at].Relation == "artifacts" }
 		arms := map[int]struct{}{}
 		for at, node := range tree.Nodes {
 			if node.Relation != "document_search" {
@@ -55,14 +54,13 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			}
 			for arm, input := at, at; tree.Nodes[arm].Parent >= 0 && tree.Nodes[arm].SubplanName == ""; arm, input = tree.Nodes[arm].Parent, arm {
 				parent := tree.Nodes[tree.Nodes[arm].Parent].Type
-				if parent != "Append" && parent != "Merge Append" || !slices.ContainsFunc(explaintest.Subtree(tree.Nodes, arm), readsArtifacts) {
-					continue
+				if parent == "Append" || parent == "Merge Append" {
+					if tree.Nodes[arm].Type == "Subquery Scan" {
+						arm = input
+					}
+					arms[arm] = struct{}{}
+					break
 				}
-				if tree.Nodes[arm].Type == "Subquery Scan" {
-					arm = input
-				}
-				arms[arm] = struct{}{}
-				break
 			}
 		}
 		var artifacts float64

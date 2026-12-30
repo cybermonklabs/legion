@@ -546,7 +546,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		end $$;
 		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
 		create view public.search_text_versions_fill as
-			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
+			select f.id, f.rules, f.reach, f.ends_written, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
 		requireEnded(path+plain, &cut)
 	}

@@ -311,23 +311,26 @@ type searchMemory struct {
 	given []string
 }
 
-func (m *searchMemory) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	for _, statement := range []struct{ name, part string }{{"the words", "'standing', (select"}, {"the page", "::json->'standing'"}} {
-		if !strings.Contains(data.SQL, statement.part) {
-			continue
-		}
-		given := statement.name + " with "
-		results, err := conn.PgConn().Exec(ctx, "show work_mem").ReadAll()
-		if err != nil {
-			given += err.Error()
-		} else {
-			given += string(results[0].Rows[0][0])
-		}
-		m.mu.Lock()
-		m.given = append(m.given, given)
-		m.mu.Unlock()
+func (m *searchMemory) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	var given string
+	if results, err := conn.PgConn().Exec(ctx, "show work_mem").ReadAll(); err != nil {
+		given = err.Error()
+	} else {
+		given = string(results[0].Rows[0][0])
 	}
-	return m.StatementCounter.TraceQueryStart(ctx, conn, data)
+	for _, queued := range data.Batch.QueuedQueries {
+		if set, found := strings.CutPrefix(queued.SQL, "set local work_mem = "); found {
+			given = strings.Trim(set, "'")
+		}
+		for _, statement := range []struct{ name, part string }{{"the words", "'standing', (select"}, {"the page", "::json->'standing'"}} {
+			if strings.Contains(queued.SQL, statement.part) {
+				m.mu.Lock()
+				m.given = append(m.given, statement.name+" with "+given)
+				m.mu.Unlock()
+			}
+		}
+	}
+	return m.StatementCounter.TraceBatchStart(ctx, conn, data)
 }
 
 func TestASearchAtACutGivesItsLargerMemoryToItsWordsAlone(t *testing.T) {

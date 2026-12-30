@@ -514,7 +514,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
 	}
 	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWaitForTest, core.SearchStepStatementForTest, core.SearchStepKeywordFallbackForTest,
-		core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
+		core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest} {
 		switch step {
 		case core.SearchStepIndexesForTest:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
@@ -1343,17 +1343,17 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {cut.String()}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, core.SearchStepWordsReadForTest, core.SearchStepEmbedWaitForTest,
-				core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+				core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"documents and comments alone at a cut", "dispatch/1.4.0 (steps-documents-comments-at-a-cut)",
 			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, core.AsOfParameterForTest: {cut.String()}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest}},
 	} {
@@ -1395,10 +1395,10 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	}
 }
 
-// A search that fails in a read after its page's items records that read's step last and as failed,
+// A search that fails in a read after its page's statement records that read's step last and as failed,
 // after steps that each answered: display, which reads the answers of a resolved ask, and at a past
-// time asks_at_cut, which reads what to leave out of the page's asks. Each fails as its connection is
-// ended right before its statement.
+// time post_marks, which also reads what to leave out of the page's asks. Each fails as its
+// connection is ended right before its statement.
 func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 	t.Parallel()
 	hook := &endsTheConnectionOf{}
@@ -1416,7 +1416,7 @@ func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 		asOf                   []string
 	}{
 		{api.SearchStepDisplayForTest, "sextant", "with answer_events as materialized", nil},
-		{api.SearchStepAsksAtCutForTest, "mirror", "is distinct from (select max(p.number) from public.artifact_versions p", []string{cut.String()}},
+		{core.SearchStepPostMarksForTest, "mirror", "is distinct from (select max(p.number) from public.artifact_versions p", []string{cut.String()}},
 	} {
 		t.Run(row.step, func(t *testing.T) {
 			query := apitest.Keywords(row.words)

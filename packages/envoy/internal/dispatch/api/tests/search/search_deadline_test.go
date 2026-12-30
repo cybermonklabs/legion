@@ -333,7 +333,8 @@ func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
 }
 
-func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+func (p *readBounds) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.pageEndsPastTheDeadline.TraceBatchQuery(ctx, conn, data)
 	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
 	if timeout == nil {
 		return

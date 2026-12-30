@@ -612,8 +612,6 @@ const SearchTermModeStepForTest = searchTermModeStep
 
 const SearchTimeoutFallbackBudgetForTest = SearchTimeoutFallbackBudget
 
-const SearchStepAsksAtCutForTest = searchStepAsksAtCut
-
 const SearchStepDisplayForTest = searchStepDisplay
 
 func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results []displaymodel.SearchResult, asks []string, trees bool) error {

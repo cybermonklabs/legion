@@ -53,9 +53,7 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 		return nil
 	}
 	if items.atTheCut != nil {
-		step = trace.start(searchStepAsksAtCut)
 		items.atTheCut.leaveOut(ctx, results, items.asksRead, parameters.Trees)
-		step.end(SearchOutcomeOK)
 	}
 	step = trace.start(searchStepDisplay)
 	err = s.attachResolvedAnswers(ctx, items, trees)

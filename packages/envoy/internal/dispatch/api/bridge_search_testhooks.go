@@ -82,8 +82,6 @@ var SearchPipelineVersionForTest = searchPipelineVersion
 
 const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
-const SearchStepAsksAtCutForTest = core.SearchStepAsksAtCutForTest
-
 const SearchStepDisplayForTest = core.SearchStepDisplayForTest
 
 const SearchWordCountsFillLeaseForTest = searchWordCountsFillLease

@@ -35,7 +35,6 @@ const (
 	searchStepStatement       = "statement"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
-	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
 )
 
