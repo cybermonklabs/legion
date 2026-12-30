@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		WritesContent: true,
 		IDs:           v2DocumentIDs(),
 		Refusals: core.MarkdownWriteRefusals(
-			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal, core.OwnerBusyRefusal,
 			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},

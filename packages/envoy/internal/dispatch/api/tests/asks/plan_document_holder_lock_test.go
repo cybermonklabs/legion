@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,122 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// The plan holder's architect uploads the source issue's plan document while another request
-// holds the owner lock of the holder's own issue, as the daemon's launch confirmation of the
-// holder's planner does. The upload waits for that lock up to planHolderIssueLockWait: a holder
-// that lets go within the bound costs the upload nothing, and one that holds on past it gets the
-// refusal that a retry answers, with nothing written.
-func TestAPlanHoldersUploadWaitsBrieflyForTheHoldersIssue(t *testing.T) {
-	t.Parallel()
-	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
-	const original = "The original plan paragraph."
-	official := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "plan.md", original)
-	selected := testserver.UploadIssueDocument(t, source.Handler, source.Issue.Key, "workflow.md", original+"\n\n:::plan_task{#work}\nCarry out the work.\n:::\n")
-	apitest.WantStatus(t, "select the workflow document by version", source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon,
-		map[string]any{"source": "owner", "artifact_id": selected.ID, "version": 1, "generation": 1,
-			"tasks": []map[string]any{apitest.GraphTask("work")}}), http.StatusOK)
-	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
-		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
-	if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
-		t.Fatalf("no plan task in the source workflow: %+v", workflow)
-	}
-	apitest.WantStatus(t, "take the source plan", source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
-		apitest.OutsideTaskTakeBody(holder.Issue.Key, team, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)
-	architect := holder.Worker(t, "session-architect")
-
-	upload := func(t *testing.T, text string) *http.Request {
-		t.Helper()
-		return source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/issues/" + source.Issue.Key + "/artifacts"}}),
-			testserver.TourRequest{As: architect, Body: map[string]any{
-				"name": "plan.md", "content": original + "\n\n" + text + "\n", "precondition": apitest.UploadBase(t, source.Handler, official.ID),
-			}}, "")
-	}
-	holdTheHoldersIssue := func(t *testing.T) (pgx.Tx, int) {
-		t.Helper()
-		held, err := source.Database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatalf("begin the transaction that holds the holder's issue: %v", err)
-		}
-		t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-		if err := store.LockOwners(t.Context(), held, store.IssueOwner(holder.Issue.Key)); err != nil {
-			t.Fatalf("take the owner lock of the holder's issue %s: %v", holder.Issue.Key, err)
-		}
-		var backend int
-		if err := held.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
-			t.Fatalf("read the backend that holds the holder's issue: %v", err)
-		}
-		return held, backend
-	}
-	send := func(request *http.Request) <-chan *httptest.ResponseRecorder {
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- source.Serve(request) }()
-		return answered
-	}
-	// waitedOrAnswered reads until the upload waits on the owner lock that backend holds, or
-	// answers, and says whether it was seen waiting.
-	waitedOrAnswered := func(t *testing.T, backend int, answered <-chan *httptest.ResponseRecorder) bool {
-		t.Helper()
-		return testwait.Until(t, "the holder's upload to wait on the owner lock of the holder's issue, or to answer", func() (bool, bool) {
-			var waiting int
-			if err := source.Database.Pool.QueryRow(t.Context(), `
-				select count(*) from pg_stat_activity
-				where datname = current_database() and $1::int = any(pg_blocking_pids(pid)) and query = $2`,
-				backend, store.OwnerLockStatement).Scan(&waiting); err != nil {
-				t.Fatalf("read the requests that wait on the holder's issue: %v", err)
-			}
-			return waiting > 0, waiting > 0 || len(answered) > 0
-		})
-	}
-
-	t.Run("a holder that lets go within the bound costs the upload nothing", func(t *testing.T) {
-		const text = "The holder revises the plan while its own issue is busy."
-		request := upload(t, text)
-		held, backend := holdTheHoldersIssue(t)
-		answered := send(request)
-		waited := waitedOrAnswered(t, backend, answered)
-		if err := held.Rollback(t.Context()); err != nil {
-			t.Fatalf("let go of the holder's issue: %v", err)
-		}
-		response := testwait.Receive(t, "the holder's upload to answer once the holder's issue is free", answered)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("the holder's upload while another request held the holder's issue for less than %s got %d, want 201 (seen waiting on the lock: %t): %s",
-				core.PlanHolderIssueLockWaitForTest, response.Code, waited, response.Body.String())
-		}
-		if stored := apitest.StoredDocumentText(t, source.Database, official.ID); !strings.Contains(stored, text) {
-			t.Fatalf("the stored plan after the holder's upload = %q, want it to hold %q", stored, text)
-		}
-	})
-
-	t.Run("a holder past the bound gets the refusal and nothing is written", func(t *testing.T) {
-		const text = "The holder revises the plan while its own issue stays busy."
-		before := apitest.UploadedVersionCount(t, source.Database, official.ID)
-		request := upload(t, text)
-		held, backend := holdTheHoldersIssue(t)
-		answered := send(request)
-		waited := waitedOrAnswered(t, backend, answered)
-		response := testwait.Receive(t, "the holder's upload to give up at its bound while the holder's issue stays held", answered)
-		if err := held.Rollback(t.Context()); err != nil {
-			t.Fatalf("let go of the holder's issue: %v", err)
-		}
-		if !waited {
-			t.Errorf("the holder's upload answered %d before it was seen waiting on the owner lock of the holder's issue: %s", response.Code, response.Body.String())
-		}
-		refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
-		if response.Code != http.StatusConflict || refusal.Code != "STATE_STALE" || refusal.Error != "the plan holder's issue is changing" {
-			t.Fatalf("the holder's upload while the holder's issue stayed held past %s got %d %+v, want 409 STATE_STALE %q",
-				core.PlanHolderIssueLockWaitForTest, response.Code, refusal, "the plan holder's issue is changing")
-		}
-		if after := apitest.UploadedVersionCount(t, source.Database, official.ID); after != before {
-			t.Fatalf("the refused upload left %d versions of the plan, want the %d before it", after, before)
-		}
-		if stored := apitest.StoredDocumentText(t, source.Database, official.ID); strings.Contains(stored, text) {
-			t.Fatalf("the stored plan after the refused upload = %q, want it without %q", stored, text)
-		}
-	})
-}
 
 type planHolder struct{ issue, run string }
 
@@ -170,6 +56,26 @@ func (rig planHolderRig) activate(t *testing.T, issue string) planHolder {
 	return planHolder{issue: issue, run: testserver.ActivateTaskTeam(t, testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: apitest.TourIssue{Key: issue}, Daemon: rig.Daemon})}
 }
 
+func (rig planHolderRig) teamThatATakeLocksFirst(t *testing.T) planHolder {
+	t.Helper()
+	for _, title := range []string{
+		"Weathered copper kettle", "Migrating geese at dusk", "Bicycle pump repair", "Volcanic soil sample", "Orchestra seating chart",
+		"Lighthouse paint order", "Frozen dumpling recipe", "Satellite antenna bolts", "Origami crane lesson", "Harbour tide tables",
+	} {
+		issue := testserver.CreateProjectIssue(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), title, "Team scope")
+		var first bool
+		if err := rig.Database.Pool.QueryRow(testwait.Context(t), `select hashtext($1) < hashtext($2)`,
+			store.IssueOwner(issue).LockKey(), store.IssueOwner(rig.Issue.Key).LockKey()).Scan(&first); err != nil {
+			t.Fatalf("read the order in which owner_lock takes %s and %s: %v", issue, rig.Issue.Key, err)
+		}
+		if first {
+			return rig.activate(t, issue)
+		}
+	}
+	t.Fatalf("owner_lock takes %s before each issue that this test made: give it more titles", rig.Issue.Key)
+	return planHolder{}
+}
+
 func (rig planHolderRig) take(t *testing.T, holder planHolder) string {
 	t.Helper()
 	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
@@ -179,6 +85,16 @@ func (rig planHolderRig) take(t *testing.T, holder planHolder) string {
 	}
 	return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the source plan for "+holder.issue, rig.Call(t, http.MethodPost, "/tasks/@plan/take", rig.Daemon,
 		apitest.OutsideTaskTakeBody(holder.issue, holder.run, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)).Attempt
+}
+
+func (rig planHolderRig) giveBack(t *testing.T, holder planHolder, attempt string) {
+	t.Helper()
+	release := apitest.DecodeBody[struct {
+		ID string `json:"release_id"`
+	}](t, apitest.WantStatus(t, "close the plan attempt of "+holder.issue, rig.Call(t, http.MethodPost, "/tasks/@plan/release/close", testserver.TourPerson("alice"),
+		map[string]any{"team_run": holder.run, "attempt": attempt}), http.StatusOK))
+	apitest.WantStatus(t, "give the plan of "+holder.issue+" back", rig.Call(t, http.MethodPost, "/tasks/@plan/release/open", testserver.TourPerson("alice"),
+		map[string]any{"team_run": holder.run, "release_id": release.ID, "ended": []any{}, "verified_team_stop": true}), http.StatusOK)
 }
 
 func (rig planHolderRig) hold(t *testing.T, issue string) pgx.Tx {
@@ -208,6 +124,13 @@ func (rig planHolderRig) send(t *testing.T, method, path string, body any) <-cha
 	return answered
 }
 
+func (rig planHolderRig) upload(t *testing.T, text string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return rig.send(t, http.MethodPost, "/api/v1/issues/"+rig.Issue.Key+"/artifacts", map[string]any{
+		"name": "plan.md", "content": text + "\n", "precondition": apitest.UploadBase(t, rig.Handler, rig.plan.ID),
+	})
+}
+
 func (rig planHolderRig) awaitInMemory(t *testing.T, what string, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	if response, early := storetest.AwaitWriterInMemory(t, rig.Database, what, answered); early {
@@ -215,7 +138,15 @@ func (rig planHolderRig) awaitInMemory(t *testing.T, what string, answered <-cha
 	}
 }
 
-func TestAPlanHoldersSuggestionsWaitForTheHoldersIssueWithNoConnection(t *testing.T) {
+func (rig planHolderRig) requireUploaded(t *testing.T, text string, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.WantStatus(t, "upload the plan as its holder", testwait.Receive(t, "the upload of the plan to answer", answered), http.StatusCreated)
+	if stored := apitest.StoredDocumentText(t, rig.Database, rig.plan.ID); !strings.Contains(stored, text) {
+		t.Errorf("the stored plan after the upload = %q, want it to hold %q", stored, text)
+	}
+}
+
+func TestAPlanHoldersWritesWaitForTheHoldersIssueWithNoConnection(t *testing.T) {
 	t.Parallel()
 	const replaced, rejected, deleted = "The paragraph to replace.", "Words to reject.", "Words to delete."
 	rig := newPlanHolderRig(t, strings.Join([]string{"The original plan.", replaced, rejected, deleted}, "\n\n"))
@@ -240,31 +171,174 @@ func TestAPlanHoldersSuggestionsWaitForTheHoldersIssueWithNoConnection(t *testin
 	holder := rig.team(t, "The plan's holder")
 	rig.take(t, holder)
 
+	document := "/api/v1/artifacts/" + rig.plan.ID
 	for _, test := range []struct {
 		name, method, path string
+		body               map[string]any
+		status             int
 		stored, gone       string
 	}{
-		{"the accept of a suggestion", http.MethodPost, "/api/v1/comments/" + replacement + "/accept", "The suggested paragraph.", replaced},
-		{"the reject of an insertion", http.MethodPost, "/api/v1/comments/" + toReject + "/reject", "", rejected},
-		{"the delete of an insertion", http.MethodDelete, "/api/v1/comments/" + toDelete, "", deleted},
+		{"the accept of a suggestion", http.MethodPost, "/api/v1/comments/" + replacement + "/accept", nil, http.StatusOK, "The suggested paragraph.", replaced},
+		{"the reject of an insertion", http.MethodPost, "/api/v1/comments/" + toReject + "/reject", nil, http.StatusOK, "", rejected},
+		{"the delete of an insertion", http.MethodDelete, "/api/v1/comments/" + toDelete, nil, http.StatusOK, "", deleted},
+		{"an edit", http.MethodPost, document + "/edits", map[string]any{
+			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "An edit."}},
+		}, http.StatusOK, "An edit.", ""},
+		{"a named version", http.MethodPost, document + "/versions", map[string]any{"summary": "A version"}, http.StatusCreated, "", ""},
+		{"an upload", http.MethodPost, "/api/v1/issues/" + rig.Issue.Key + "/artifacts", map[string]any{
+			"name": "plan.md", "content": "An uploaded plan.\n",
+		}, http.StatusCreated, "An uploaded plan.", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			body := test.body
+			if test.name == "an upload" {
+				body = apitest.WithFields(body, map[string]any{"precondition": apitest.UploadBase(t, rig.Handler, rig.plan.ID)})
+			}
 			held := rig.hold(t, holder.issue)
-			answered := rig.send(t, test.method, test.path, nil)
+			answered := rig.send(t, test.method, test.path, body)
 			rig.awaitInMemory(t, test.name, answered)
 			testwait.Until(t, "only the transaction that holds the holder's issue to use a connection", func() (int32, bool) {
 				used := rig.Database.Pool.Stat().AcquiredConns()
 				return used, used == 1
 			})
 			commitHeld(t, held)
-			apitest.WantStatus(t, test.name, testwait.Receive(t, test.name+" to answer once the holder's issue is free", answered), http.StatusOK)
+			apitest.WantStatus(t, test.name, testwait.Receive(t, test.name+" to answer once the holder's issue is free", answered), test.status)
 			stored := apitest.StoredDocumentText(t, rig.Database, rig.plan.ID)
 			if test.stored != "" && strings.Count(stored, test.stored) != 1 {
 				t.Errorf("the stored plan after %s = %q, want %q in it once", test.name, stored, test.stored)
 			}
-			if strings.Contains(stored, test.gone) {
+			if test.gone != "" && strings.Contains(stored, test.gone) {
 				t.Errorf("the stored plan after %s = %q, want it without %q", test.name, stored, test.gone)
 			}
 		})
 	}
+}
+
+func TestWritesThatLockAPlanAndItsHolderInCrossedOrderBothEnd(t *testing.T) {
+	t.Parallel()
+	rig := newPlanHolderRig(t, "The original plan.")
+	holder := rig.teamThatATakeLocksFirst(t)
+	rig.take(t, holder)
+	for _, test := range []struct {
+		name  string
+		other bool
+	}{{"in one process", false}, {"in two processes, where the other write waits with its lock", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			begin := rig.Database.Pool.BeginInTurn
+			if test.other {
+				pool := storetest.Reopened(t, rig.Database, func(*pgxpool.Config) {}).Pool
+				begin = func(ctx context.Context, locks func(context.Context, pgx.Tx) error) (pgx.Tx, error) {
+					tx, err := pool.Begin(ctx)
+					if err != nil {
+						return nil, err
+					}
+					if err := locks(ctx, tx); err != nil {
+						_ = tx.Rollback(ctx)
+						return nil, err
+					}
+					return tx, nil
+				}
+			}
+			holds, proceed := make(chan struct{}), make(chan struct{})
+			reach, let := sync.OnceFunc(func() { close(holds) }), sync.OnceFunc(func() { close(proceed) })
+			testcleanup.Add(t, let)
+			reverse := make(chan error, 1)
+			ctx := testwait.Context(t)
+			go func() {
+				reverse <- func() error {
+					tx, err := begin(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						if err := store.LockOwner(ctx, tx, store.IssueOwner(holder.issue)); err != nil {
+							return err
+						}
+						reach()
+						<-proceed
+						return store.LockOwner(ctx, tx, store.IssueOwner(rig.Issue.Key))
+					})
+					if err != nil {
+						return err
+					}
+					return tx.Commit(ctx)
+				}()
+			}()
+			testwait.Receive(t, "the reverse write to hold the holder's issue", holds)
+			text := "The holder revises the plan " + test.name + "."
+			answered := rig.upload(t, text)
+			if test.other {
+				if response, early, _ := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the upload", answered); early {
+					t.Fatalf("the upload answered while the holder's issue was busy: %d %s", response.Code, response.Body.String())
+				}
+			} else {
+				rig.awaitInMemory(t, "the upload", answered)
+			}
+			let()
+			if err := testwait.Receive(t, "the write that locks the holder's issue first to end", reverse); err != nil {
+				t.Errorf("the write that locks the holder's issue first and the plan's issue second: %v", err)
+			}
+			rig.requireUploaded(t, text, answered)
+		})
+	}
+}
+
+func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
+	t.Parallel()
+	rig := newPlanHolderRig(t, "The original plan.")
+	first, next := rig.team(t, "Weathered copper kettle"), rig.team(t, "Migrating geese at dusk")
+	attempt := rig.take(t, first)
+
+	t.Run("to the issue of a new holder", func(t *testing.T) {
+		const text = "Written for the new holder."
+		heldFirst := rig.hold(t, first.issue)
+		answered := rig.upload(t, text)
+		rig.awaitInMemory(t, "the upload", answered)
+		rig.giveBack(t, first, attempt)
+		attempt = rig.take(t, next)
+		heldNext := rig.hold(t, next.issue)
+		commitHeld(t, heldFirst)
+		rig.awaitInMemory(t, "the upload", answered)
+		commitHeld(t, heldNext)
+		rig.requireUploaded(t, text, answered)
+	})
+
+	refused := func(t *testing.T, text, code string, status int, change func(t *testing.T, held pgx.Tx)) {
+		t.Helper()
+		before := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID)
+		held := rig.hold(t, next.issue)
+		answered := rig.upload(t, text)
+		rig.awaitInMemory(t, "the upload", answered)
+		change(t, held)
+		commitHeld(t, held)
+		response := testwait.Receive(t, "the upload to answer once the holder's issue is free", answered)
+		if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); response.Code != status || refusal.Code != code {
+			t.Errorf("the upload got %d %+v, want %d %s", response.Code, refusal, status, code)
+		}
+		if after := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID); after != before {
+			t.Errorf("the refused upload left %d versions of the plan, want the %d before it", after, before)
+		}
+		if stored := apitest.StoredDocumentText(t, rig.Database, rig.plan.ID); strings.Contains(stored, text) {
+			t.Errorf("the stored plan after the refused upload = %q, want it without %q", stored, text)
+		}
+	}
+
+	t.Run("and is refused where the plan's own issue closed", func(t *testing.T) {
+		refused(t, "Written after the plan's issue closed.", "ISSUE_CLOSED", http.StatusConflict, func(t *testing.T, _ pgx.Tx) {
+			apitest.SeedExec(t, rig.Database, "close the plan's issue", `update issues set status = 'done', closed_at = now() where key = $1`, rig.Issue.Key)
+		})
+		apitest.SeedExec(t, rig.Database, "open the plan's issue again", `update issues set status = 'in_progress', closed_at = null where key = $1`, rig.Issue.Key)
+	})
+
+	t.Run("and is refused where the holder gave the plan back", func(t *testing.T) {
+		refused(t, "Written after the plan went back.", "STATE_STALE", http.StatusConflict, func(t *testing.T, _ pgx.Tx) {
+			rig.giveBack(t, next, attempt)
+		})
+	})
+
+	t.Run("and is refused where another session became the holder's architect", func(t *testing.T) {
+		rig.take(t, next)
+		refused(t, "Written by an architect who was replaced.", "ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, func(t *testing.T, held pgx.Tx) {
+			if _, err := held.Exec(testwait.Context(t), `update issue_role_session_holders set session = 'session-architect-new'
+				where issue_key = $1 and role = 'architect'`, next.issue); err != nil {
+				t.Fatalf("replace the architect of the plan's holder: %v", err)
+			}
+		})
+	})
 }

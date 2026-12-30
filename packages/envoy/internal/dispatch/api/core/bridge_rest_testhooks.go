@@ -72,8 +72,6 @@ var LensAddressForTest = LensAddress
 
 var LensKindNamedForTest = LensKindNamed
 
-var LimitToTransactionBoundForTest = limitToTransactionBound
-
 var ListAnswerCacheKeepForTest = (*ListAnswerCache).keep
 
 const ListAnswerEntryBytesForTest = listAnswerEntryBytes
