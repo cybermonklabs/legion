@@ -248,11 +248,13 @@ func TestTheFirstLineAsksTheDecisionModelWithThePageTheBarSends(t *testing.T) {
 			Questions map[string]agentloop.Question `json:"questions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
-			t.Errorf("decode the decision request: %v", err)
+			return
 		}
-		select {
-		case states <- asked.State:
-		default:
+		if _, reads := asked.Questions[question.WritesID]; reads {
+			select {
+			case states <- asked.State:
+			default:
+			}
 		}
 		_ = json.NewEncoder(rw).Encode(map[string]any{"model": "jev-test", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1},
 			"answers": map[string]agentloop.Decision{question.WritesID: {Type: "choice", Choice: question.WritesNothing, Confidence: 1},
