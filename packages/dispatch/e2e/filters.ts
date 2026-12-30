@@ -21,17 +21,22 @@ export async function showStatusColumns(page: Page) {
   const button = control(controlRow(page.getByTestId("main-content")), CONTROL.columnsMenu);
   await button.click();
   const panel = page.getByRole("dialog", { name: "Columns" });
+  const words = (name: string) => panel.getByText(name, { exact: true });
   const hidden: string[] = [];
   for (const box of await panel.getByRole("checkbox").all()) {
     const name = await box.evaluate((input) => input.closest("label")?.textContent?.trim());
     if (!name || name === "Key" || name === "Status" || !(await box.isChecked())) continue;
-    await box.uncheck();
+    await words(name).click();
+    await expect(box).not.toBeChecked();
     hidden.push(name);
   }
   await page.keyboard.press("Escape");
   return async () => {
     await button.click();
-    for (const name of hidden) await panel.getByRole("checkbox", { name, exact: true }).check();
+    for (const name of hidden) {
+      await words(name).click();
+      await expect(panel.getByRole("checkbox", { name, exact: true })).toBeChecked();
+    }
     await page.keyboard.press("Escape");
   };
 }

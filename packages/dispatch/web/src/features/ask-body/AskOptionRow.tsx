@@ -136,13 +136,12 @@ export function AskChoiceRow({
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />
       {showHotkey && hotkey !== undefined ? (
-        // biome-ignore lint/a11y/noAriaHiddenOnFocusable: a kbd takes no focus; aria-hidden keeps the hotkey's digit out of the name the label gives its radio or checkbox.
-        <kbd
+        <span
           aria-hidden="true"
           className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option-key]:focus)_&]:visible" : ""}`}
         >
-          {hotkey}
-        </kbd>
+          <kbd>{hotkey}</kbd>
+        </span>
       ) : null}
     </label>
   );
