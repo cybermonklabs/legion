@@ -33,10 +33,5 @@ begin
 end $$;
 revoke execute on function public.search_upkeep_record_switch() from public;
 
-create trigger search_upkeep_state_switched
-  after insert or update of activated_at on public.search_upkeep_state
-  for each row when (new.activated_at is not null)
-  execute function public.search_upkeep_record_switch();
-
 insert into public.search_upkeep_switched (id)
 select true from public.search_upkeep_state where activated_at is not null;
