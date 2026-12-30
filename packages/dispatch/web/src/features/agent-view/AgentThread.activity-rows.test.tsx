@@ -43,7 +43,7 @@ function Harness({ live = [], messages, open }: Around & { messages: KeyedMessag
   });
   return (
     <SubagentOpener.Provider value={open ?? null}>
-      <LiveSubagents.Provider value={live}>
+      <LiveSubagents.Provider value={{ kind: "subagents", seq: 10, subagents: live, v: 1 }}>
         <AssistantRuntimeProvider runtime={runtime}>
           <AgentThread
             commands={undefined}
@@ -289,6 +289,7 @@ type Child = Extract<NonNullable<Result["view"]>, { kind: "subagent" }>["childre
 const READER: Child = {
   agent: "explorer",
   id: "reader",
+  seq: 1,
   state: "completed",
   title: "Read the notes",
   transcriptCursor: "cursor-reader",
@@ -296,6 +297,7 @@ const READER: Child = {
 
 const COUNTER: Child = {
   id: "counter",
+  seq: 1,
   state: "running",
   title: "Count the files",
   transcriptCursor: "cursor-counter",
@@ -353,7 +355,7 @@ describe("a subagent start's line", () => {
     draw(
       [agentCall("call-1")],
       [
-        started("call-1", [{ id: "reader", state: "running", title: "Read the notes" }], {
+        started("call-1", [{ id: "reader", seq: 1, state: "running", title: "Read the notes" }], {
           output: "",
         }),
       ],
@@ -385,7 +387,7 @@ describe("a subagent start's line", () => {
         { isError: true, output: "The child stopped: no model", status: "failed" },
         () => {},
       ],
-      [{ id: "reader", state: "completed", title: "Read the notes" }, {}, () => {}],
+      [{ id: "reader", seq: 1, state: "completed", title: "Read the notes" }, {}, () => {}],
     ] as const) {
       const { unmount } = draw([agentCall("call-1")], [started("call-1", [child], fields)], {
         ...(open === undefined ? {} : { open }),

@@ -1,4 +1,4 @@
-import type { AgentStreamSubagent } from "@legion/contracts";
+import type { AgentStreamSubagent, AgentStreamSubagentsFrame } from "@legion/contracts";
 import type {
   AgentStreamPlanChange,
   AgentStreamToolChild,
@@ -75,15 +75,15 @@ export function PlanLine({
 
 export function joinedChildren(
   sent: readonly AgentStreamToolChild[],
-  live: readonly AgentStreamSubagent[],
+  list: AgentStreamSubagentsFrame | undefined,
   toolCallId: string
 ): AgentStreamSubagent[] {
-  const joined = live.filter((subagent) => subagent.toolCallId === toolCallId);
-  const newer = new Map(joined.map((subagent) => [subagent.id, subagent]));
+  const listed = (list?.subagents ?? []).filter((subagent) => subagent.toolCallId === toolCallId);
+  const byId = new Map(listed.map((subagent) => [subagent.id, subagent]));
   const known = new Set(sent.map(({ id }) => id));
   return [
-    ...sent.map((child) => newer.get(child.id) ?? child),
-    ...joined.filter(({ id }) => !known.has(id)),
+    ...sent.map((child) => (child.seq > (list?.seq ?? 0) ? child : (byId.get(child.id) ?? child))),
+    ...listed.filter(({ id }) => !known.has(id)),
   ];
 }
 

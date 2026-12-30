@@ -1357,7 +1357,10 @@ describe("the subagents a call's line remembers from the session's list", () => 
       output: "",
       toolCallId: "c1",
       toolName: "task",
-      view: { children: rows.map(([id, state]) => ({ id, state, title: id })), kind: "subagent" },
+      view: {
+        children: rows.map(([id, state]) => ({ id, seq, state, title: id })),
+        kind: "subagent",
+      },
     },
     seq,
     v: 1,
@@ -1469,7 +1472,16 @@ describe("the subagents a call's line remembers from the session's list", () => 
     expect(shown(reset)).toEqual(["completed"]);
   });
 
-  test("a failed result an earlier page puts in place of a live one is read as the page's", () => {
+  test("an earlier page's newer child states take the place of a loaded result's, and older ones do not", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [call, result(5, [["Scout", "running"]])]);
+    const held = state.results.c1;
+    const newer = mergeHistory(state, [result(7, [["Scout", "completed"]])]);
+    expect(shown(newer)).toEqual(["completed"]);
+    expect(newer.results.c1).toEqual({ ...held, view: newer.results.c1?.view });
+    expect(mergeHistory(state, [result(4, [["Scout", "completed"]])])).toBe(state);
+  });
+
+  test("a failed result an earlier page puts in place of a live one says its children as the newest of page and list", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       call,
       result(2, [["Scout", "running"]]),
@@ -1477,8 +1489,11 @@ describe("the subagents a call's line remembers from the session's list", () => 
       listed(4, []),
     ]);
     expect(shown(state)).toEqual(["completed"]);
-    expect(shown(mergeHistory(state, [result(1, [["Scout", "failed"]], true)]))).toEqual([
+    expect(shown(mergeHistory(state, [result(6, [["Scout", "failed"]], true)]))).toEqual([
       "failed",
+    ]);
+    expect(shown(mergeHistory(state, [result(1, [["Scout", "running"]], true)]))).toEqual([
+      "completed",
     ]);
   });
 });

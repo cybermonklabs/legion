@@ -17,7 +17,6 @@ import {
   type AgentStreamEventKind,
   type AgentStreamImage,
   agentStreamDeliveredHeading,
-  agentStreamSubagentEnded,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
   dispatchEventBody,
@@ -488,6 +487,18 @@ export function mergeReplay(
   };
 }
 
+function childrenSeq({ view }: AgentStreamToolResult): number {
+  const read = readAgentStreamToolResultView(view);
+  return read?.kind === "subagent" ? Math.max(0, ...read.children.map(({ seq }) => seq)) : 0;
+}
+
+function withNewerChildren(
+  held: AgentStreamToolResult,
+  read: AgentStreamToolResult
+): AgentStreamToolResult {
+  return childrenSeq(read) > childrenSeq(held) ? { ...held, view: read.view } : held;
+}
+
 function pageResultShows(state: AgentConversation, result: AgentStreamToolResult): boolean {
   if (!Object.hasOwn(state.results, result.toolCallId)) return true;
   return result.isError && state.results[result.toolCallId]?.isError !== true;
@@ -524,7 +535,7 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      const next = withNewImages(result, frame.result);
+      const next = withNewImages(withNewerChildren(result, frame.result), frame.result);
       if (next !== result) {
         pictured ??= {};
         pictured[frame.result.toolCallId] = next;
@@ -544,16 +555,9 @@ export function mergeHistory(
     for (const message of older.messages) ids.add(message.id);
     historyMessages = ids;
   }
-  const replaced = Object.keys(older.results).flatMap((id) => {
-    const seq = state.applied[`t:${id}`];
-    return seq === undefined ? [] : [[`page:${id}`, seq] as const];
-  });
   return {
     ...state,
     ...(historyMessages === undefined ? {} : { historyMessages }),
-    ...(replaced.length > 0 && {
-      applied: { ...state.applied, ...Object.fromEntries(replaced) },
-    }),
     messages:
       older.messages.length === 0 ? kept : [...older.messages, ...kept].sort(compareMessages),
     results:
@@ -583,30 +587,16 @@ export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
 
 type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
 
-type ThreadState = Pick<
-  AgentConversation,
-  "applied" | "messages" | "results" | "rememberedSubagents"
->;
-
-function endRank({ state }: Pick<AgentStreamSubagent, "state">): number {
-  if (state === "completed" || state === "failed") return 2;
-  return state === "incomplete" ? 1 : 0;
-}
+type ThreadState = Pick<AgentConversation, "messages" | "results" | "rememberedSubagents">;
 
 function lineChild(
   child: AgentStreamToolChild,
   toolCallId: string,
-  { applied, rememberedSubagents }: ThreadState
+  { rememberedSubagents }: ThreadState
 ): AgentStreamToolChild {
   const remembered = rememberedSubagents?.get(rememberedKey(toolCallId, child.id));
-  if (remembered === undefined || !agentStreamSubagentEnded(remembered.subagent)) return child;
-  const seq = applied[`t:${toolCallId}`];
-  const resultSeq = seq === applied[`page:${toolCallId}`] ? undefined : seq;
-  const newer =
-    resultSeq === undefined
-      ? endRank(remembered.subagent) > endRank(child)
-      : remembered.seq > resultSeq;
-  return newer ? remembered.subagent : child;
+  if (remembered === undefined || remembered.seq <= child.seq) return child;
+  return { ...remembered.subagent, seq: remembered.seq };
 }
 
 function shownResult(

@@ -2,6 +2,7 @@
  *  laid-out page shows whether each tool call's row reads as one line until a press opens it, and
  *  whether an open question shows its words without a press */
 import { type AgentStreamFrame, DELIVERY_CAPABILITIES } from "@legion/contracts";
+import type { AgentStreamToolChild } from "@legion/contracts/agent-stream-tools";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
@@ -540,7 +541,12 @@ function subagentFrames(at: number): AgentStreamFrame[] {
     type: "tool-call" as const,
     view: { kind: "subagent" as const, tasks: [{ title: "Read the notes" }] },
   });
-  const ended = (toolCallId: string, toolName: string, seq: number, children: unknown[]) =>
+  const ended = (
+    toolCallId: string,
+    toolName: string,
+    seq: number,
+    children: AgentStreamToolChild[]
+  ) =>
     ({
       kind: "tool-result",
       result: {
@@ -577,14 +583,15 @@ function subagentFrames(at: number): AgentStreamFrame[] {
       {
         agent: "general-purpose",
         id: "reader",
+        seq: 2,
         state: "failed",
         title: LONG_TITLE,
         transcriptCursor: "cursor-reader",
       },
     ]),
     ended("task-1", "task", 3, [
-      { agent: "explorer", id: "parser", state: "completed", title: "Check the parser" },
-      { id: "tests", state: "incomplete", title: "Run the tests" },
+      { agent: "explorer", id: "parser", seq: 3, state: "completed", title: "Check the parser" },
+      { id: "tests", seq: 3, state: "incomplete", title: "Run the tests" },
     ]),
   ];
 }

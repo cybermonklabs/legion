@@ -920,10 +920,11 @@ function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
   };
 }
 
-function toolChild(subagent: AgentStreamSubagent): AgentStreamToolChild {
+function toolChild(subagent: AgentStreamSubagent, seq: number): AgentStreamToolChild {
   const { agent, id, state, title, transcriptCursor } = workSubagent(subagent);
   return {
     id,
+    seq,
     title,
     state,
     ...(agent !== undefined && { agent }),
@@ -1344,10 +1345,15 @@ export class AgentStreamPublisher {
     for (const subagent of subagents) {
       const { toolCallId } = subagent;
       if (toolCallId === undefined || toolCallId === "") continue;
-      const child = toolChild(subagent);
+      const child = toolChild(subagent, this.#seq + 1);
       let children = this.#children.get(toolCallId);
       const known = children?.listed.get(child.id);
-      if (known !== undefined && JSON.stringify(known) === JSON.stringify(child)) continue;
+      if (
+        known !== undefined &&
+        JSON.stringify(known) === JSON.stringify({ ...child, seq: known.seq })
+      ) {
+        continue;
+      }
       if (children === undefined) {
         children = { listed: new Map(), omitted: 0 };
         this.#children.set(toolCallId, children);
@@ -1361,6 +1367,7 @@ export class AgentStreamPublisher {
         extra.set(toolCallId, (extra.get(toolCallId) ?? 0) + 1);
         continue;
       }
+      this.#seq += 1;
       children.listed.set(child.id, child);
       this.#childrenDue.add(toolCallId);
     }

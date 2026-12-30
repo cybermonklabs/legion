@@ -613,7 +613,7 @@ test("each Claude Code TaskCreate and TaskUpdate result of a recorded session ca
 })
 
 const AGENT_CHILD = (id: string, title: string, state: string, agent: string) => ({
-  children: [{ agent, id, state, title }],
+  children: [{ agent, id, seq: expect.any(Number), state, title }],
   kind: "subagent",
 })
 
@@ -793,7 +793,12 @@ test("a subagent that a Codex script started is named by the result of its own c
     expect(views).toEqual([
       {
         children: [
-          { id: "01a2be8e-d4f9-78c3-b3e0-0cbf095a7ef2", state: "running", title: "code_child" },
+          {
+            id: "01a2be8e-d4f9-78c3-b3e0-0cbf095a7ef2",
+            seq: expect.any(Number),
+            state: "running",
+            title: "code_child",
+          },
         ],
         kind: "subagent",
       },

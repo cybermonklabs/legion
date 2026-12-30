@@ -141,7 +141,7 @@ function taskResult(
       status: "completed",
       toolCallId,
       toolName: "task",
-      view: { children: [{ agent: "task", id: "Scout", state, title }], kind: "subagent" },
+      view: { children: [{ agent: "task", id: "Scout", seq, state, title }], kind: "subagent" },
     },
     seq,
     v: 1,
@@ -465,28 +465,45 @@ describe("a subagent's transcript", () => {
     await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · failed"));
   });
 
+  test("a result newer than the list says its child's state, live and in a replay, until a newer list comes", async () => {
+    const view = openLiveView(() => page([]));
+    view.frame(TASK_CALL);
+    view.frame(taskResult(3, "running"));
+    view.frame(subagents(4, scout({ toolCallId: "call-task" })));
+    await screen.findByTestId("agent-thread");
+    const line = () =>
+      within(screen.getByTestId("agent-thread")).getByTestId("agent-subagent-line");
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · running"));
+
+    view.frame(taskResult(5, "completed"));
+    expect(line()).toHaveTextContent("Map the relay · task · done");
+    view.frame(subagents(6, scout({ toolCallId: "call-task" })));
+    expect(line()).toHaveTextContent("Map the relay · task · running");
+
+    view.reconnect([PARENT_TURN, TASK_CALL, taskResult(7, "failed")]);
+    await waitFor(() => expect(line()).toHaveTextContent("Map the relay · task · failed"));
+  });
+
   test.each([
-    ["completed", "failed", "failed"],
-    ["failed", "completed", "done"],
-    ["incomplete", "completed", "done"],
-    ["completed", "running", "done"],
-    ["failed", "pending", "failed"],
-    ["incomplete", "running", "incomplete"],
+    ["completed", 4, "running", 3, "done"],
+    ["completed", 4, "running", 7, "running"],
+    ["running", 4, "completed", 7, "done"],
+    ["failed", 4, "completed", 7, "done"],
+    ["incomplete", 4, "completed", 3, "incomplete"],
   ] as const)(
-    "an earlier page's result has no seq to compare: a child the list ended %s and the page says %s reads %s",
-    async (listed, paged, shown) => {
+    "a child that the list last showed %s at %i and an earlier page says is %s since %i reads %s",
+    async (listed, listSeq, paged, pageSeq, shown) => {
       const view = openLiveView(
         (before) =>
           before === "older"
-            ? page([taskCall("a-task", "call-task", 400, 1), taskResult(1, paged)])
+            ? page([taskCall("a-task", "call-task", 400, 1), taskResult(pageSeq, paged)])
             : page([]),
         ENTRIES,
         [SESSION],
         0,
         "older"
       );
-      view.frame(subagents(3, scout({ toolCallId: "call-task" })));
-      view.frame(subagents(4, scout({ state: listed, toolCallId: "call-task" })));
+      view.frame(subagents(listSeq, scout({ state: listed, toolCallId: "call-task" })));
       view.frame(subagents(5));
       await userEvent.click(await screen.findByRole("button", { name: "Load earlier turns" }));
       expect(view.reads()).toEqual(["older"]);
