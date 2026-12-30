@@ -446,6 +446,9 @@ func (s *server) background() Background {
 			(&github.Server{Server: s.Server}).RunGitHubSnippetEvictions(store.WithSystemWork(ctx), wake)
 		},
 		PrepareOpenAPI: s.openAPI.load,
+		RunChangePlanner: func(ctx context.Context) {
+			s.Detached.Go(func() { s.RunChangePlanner(store.WithSystemWork(ctx)) })
+		},
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
@@ -527,6 +530,9 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
+	// ones, until ctx ends (core.Server.RunChangePlanner). Wait joins it.
+	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()

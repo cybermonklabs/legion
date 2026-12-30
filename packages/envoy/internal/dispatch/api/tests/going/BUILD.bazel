@@ -22,6 +22,7 @@ go_test(
         "going_catalogue_hooks_test.go",
         "going_catalogue_test.go",
         "going_catalogue_v2_test.go",
+        "going_change_planner_test.go",
         "going_command_apply_undo_test.go",
         "going_command_document_test.go",
         "going_command_review_controls_hooks_test.go",
@@ -36,6 +37,7 @@ go_test(
         "going_interaction_test.go",
         "going_items_test.go",
         "going_link_words_test.go",
+        "going_plan_caller_test.go",
         "going_plan_membership_age_test.go",
         "going_plan_priority_rls_test.go",
         "going_plan_questions_test.go",
@@ -89,7 +91,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
@@ -100,6 +104,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -119,10 +124,8 @@ go_test(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
     ],
 )
 
-test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
-)
+test_parts()

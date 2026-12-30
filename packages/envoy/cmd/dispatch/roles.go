@@ -101,6 +101,7 @@ const (
 	jobEventStoreMigrations
 	jobBootRepairs
 	jobCIIntake
+	jobChangePlanner
 )
 
 const (
@@ -192,6 +193,7 @@ var jobs = [...]struct {
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
