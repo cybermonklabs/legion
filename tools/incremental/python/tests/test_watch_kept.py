@@ -1284,6 +1284,24 @@ def test_the_names_that_an_earlier_stage_had_are_said_too(
         (root / "data/own").unlink()
 
 
+def test_the_names_that_an_earlier_stage_had_too_are_said_whatever_this_one_does(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    kept = load("names = None", "kept")
+    (root / "data").mkdir()
+    stage(lambda: setattr(kept, "names", os.listdir("data")))
+    time.sleep(0.05)  # so that nobody changed the directory since the next one began
+    for asks, lists in ((lambda: kept.names, ["data"]), (lambda: None, [])):
+        watch.begin(str(root), str(root / ".scratch"), dirs=[str(root / "data")])
+        asks()
+        os.listdir("data")
+        (root / "data/own").touch()
+        watch.pause()
+        assert watch.finish_stage()["own_lists"] == lists
+        (root / "data/own").unlink()
+        time.sleep(0.05)
+
+
 @pytest.mark.usefixtures("installed")
 def test_a_library_keeps_of_what_was_declared_only_what_it_read(
     root: pathlib.Path, stage: Finish

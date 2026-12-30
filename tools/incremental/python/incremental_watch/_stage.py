@@ -118,8 +118,9 @@ class Record(TypedDict):
     """The directories that it made and then listed."""
     own_lists: list[str] | None
     """Where the stage changed names in a directory that it declared, or below one: each directory
-    of which it had the names at any time, declared or not, by its real name. None where nobody can
-    say that these are all, and where it changed no names there."""
+    of which it had the names at any time, declared or not, by its real name. But not one of which it
+    had them only before its first own change there, where they are those of now without its own.
+    None where nobody can say that these are all, and where it changed no names there."""
 
 
 # They are other ones in each session, and say where the user is, not what the project does.
@@ -224,6 +225,9 @@ class Seen:
         # it again: then it is no look at a file with nothing in it, as one is that locks others out.
         self.own_seen: dict[str, bool] = {}
         self.own_listed: set[str] = set()  # directories that it listed after a change of its own
+        # The names of those that were listed before its own first change there and not since, where
+        # nobody else had changed one from the begin to that change.
+        self.calm: dict[str, dict[str, str]] = {}
         self.one_file: dict[str, set[str]] = {}  # each name of a file to which it gave another one
         # What the lists of a directory gave, where they differ, and how many lists gave nothing.
         self.given: dict[str, list[Names | None]] = {}
@@ -325,9 +329,11 @@ class Seen:
 
     def host_lists(self, path: str) -> None:
         self.by_host.add(path)
+        self.calm.pop(path, None)
 
     def list(self, path: str) -> None:
         self.lists[path] = None
+        self.calm.pop(path, None)
         if self.wrote or self.folders or self.removed:
             self.own_listed.add(path)
         self.untold[path] += 1
@@ -481,13 +487,18 @@ class Seen:
     def _changes(self, path: str) -> None:
         folder = path.rpartition("/")[0] or "/"
         if folder not in self.names:
+            is_listed = folder in self.lists or folder in self.by_host
             found = None if folder == tempfile.tempdir else there(folder)
             is_known = (
                 found is not None
                 and found.st_mtime_ns < self.began - _TICK_NS
-                and found.st_size < _LARGE_DIRECTORY
+                and (is_listed or found.st_size < _LARGE_DIRECTORY)
             )
-            self.names[folder] = _names(folder) if is_known else None
+            self.names[folder] = names = _names(folder) if is_known else None
+            # Where a list is untold, somebody still waits for its names.
+            if is_listed and names is not None and not self.untold[folder]:
+                if not _is_newer(folder, self.began):  # after the names, which it can have missed
+                    self.calm[folder] = names
 
     def had(self, folder: str, names: dict[str, str]) -> None:
         """What a program found there before it changed it. The stage's own process, where it
@@ -1108,6 +1119,7 @@ def _hear_change(seen: Seen, kind: str, path: str) -> None:
         # D: a started Python's own code listed it, which counts as the stage's own listing does,
         # also above the project
         seen.lists.setdefault(path)
+        seen.calm.pop(path, None)
         if seen.wrote or seen.folders or seen.removed:
             seen.own_listed.add(path)
         seen.untold[path] += 1
@@ -1478,7 +1490,16 @@ def _own_lists(
     if not _dirs or not any(map(is_declared, {_folder(path) for path in changed})):
         return None
     # What an earlier stage saw there, a module can have kept for this one.
-    lists = {*seen.lists, *_earlier.lists, *seen.by_host, *seen.before_python}
+    kept = {*_earlier.lists, *seen.before_python}
+    lists = {*seen.lists, *seen.by_host, *kept}
+    own = seen.changed()
+    for folder, names in seen.calm.items():
+        now = _names(folder).items()
+        others = {
+            name: kind for name, kind in now if name in names or f"{folder}/{name}" not in own
+        }
+        if folder not in kept and others == names:
+            lists.discard(folder)
     if len(lists) > _MOST_LISTS:
         return None
     return sorted((real(path) + "/").removeprefix(root).rstrip("/") or "." for path in lists)

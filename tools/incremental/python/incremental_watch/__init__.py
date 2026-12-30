@@ -11,8 +11,9 @@ engine. It knows nothing of the host.
 
 What a stage looks at after it changed that itself, it takes for its own, and its lists leave it out.
 Another stage that runs at the same time can have changed the same place in between. So the record
-says where that was (`own_changed`, `own_seen`, `own_listed`), and from when to when the stage ran,
-for whoever has the records of all stages of a run.
+says where that was (`own_changed`, `own_seen`, `own_listed`, and `own_lists` for a name that is
+there no more), and from when to when the stage ran, for whoever has the records of all stages of a
+run.
 
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
 the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
@@ -42,6 +43,11 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
 
 Nothing names these:
 
+- what an earlier stage of the same process read and found to be what a module has already:
+  `if tables.level != level: tables.level = level`, and then `tables.level` in a later one. An
+  assignment counts whatever came out, but not one that did not run;
+- the same where one line assigns it to more than ten things, for those after the tenth:
+  `for row in tables.rows: row.level = level`;
 - a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
   is that too, also where it lies in the project;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
@@ -76,6 +82,10 @@ Nothing names these:
 - a module that is added to an archive on `sys.path`, and the archive from which the host itself
   imports the project: `code.zip`;
 - what a load read before another one began in another thread, as there is one load at a time;
+- what a process used that was forked while the project loads:
+  `multiprocessing.get_context("fork").Pool(1).map(os.path.getsize, ["words.txt"])` in a module;
+- what a started program asks of the C library by a handle of its own:
+  `ctypes.CDLL("libc.so.6").access(b"words.txt", 0)` in a script. In the stage itself it is heard;
 - which library read a file, where a function of the host called it for the project:
   `asked_by_libraries` has it only where the project, or a library that the project called, did.
   Not tried: a pickled object of a library that itself reads and keeps a file while it is unpickled;

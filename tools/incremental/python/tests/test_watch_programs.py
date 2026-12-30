@@ -655,6 +655,26 @@ def test_what_a_program_and_those_that_it_starts_use(stages: Stages, starts: str
     assert one["missed"] + one["unheard"] == []
 
 
+@pytest.mark.parametrize(("lists", "said"), [("", []), ("subprocess.run(['ls', 'notes'])", ["notes"])])
+def test_the_names_that_a_program_had_are_said_whenever_it_had_them(
+    lists: str, said: list[str], root: pathlib.Path, stages: Stages
+) -> None:
+    time.sleep(0.05)  # so that nobody changed the directory since the stage began
+    (record,) = stages(
+        f"""
+        import os, subprocess
+        os.listdir("notes")
+        open("notes/own", "w").close()
+        {lists}
+        """,
+        before="""
+        begin = watch.begin
+        watch.begin = lambda *given, **more: begin(*given, dirs=[root + "/notes"], **more)
+        """,
+    )
+    assert record["own_lists"] == said
+
+
 def test_a_program_that_lists_a_directory_above_the_project(
     root: pathlib.Path, stages: Stages
 ) -> None:
