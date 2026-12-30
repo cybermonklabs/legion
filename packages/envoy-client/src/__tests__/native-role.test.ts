@@ -647,8 +647,8 @@ describe("answers that end a hold", () => {
     test(`rule 12: a read that is told to wait does not hold back the claim after ${kind}`, () => {
       const rig = new Rig().holds().on({ kind: "who", ask: 1 }).answer("read", NO_ANSWER);
       rig.since();
-      const mode = kind === "take" ? "hard" : "soft";
-      expect(rig.on({ kind }).since()).toContain(`claim ${mode}`);
+      rig.on(kind === "take" ? { kind, seen: 9n } : { kind });
+      expect(rig.since()).toContain(`claim ${kind === "take" ? "hard" : "soft"}`);
       rig.answer("claim", HELD).since();
       expect(
         rig
@@ -680,7 +680,7 @@ describe("answers that end a hold", () => {
 
   test("a question of the host is asked again once a claim has passed its read", () => {
     const rig = new Rig().holds().on({ kind: "who", ask: 1 });
-    rig.answer("read", { ...NO_ANSWER, retry_after_ms: SECOND }).on({ kind: "take" });
+    rig.answer("read", { ...NO_ANSWER, retry_after_ms: SECOND }).on({ kind: "take", seen: 9n });
     expect(rig.since()).toEqual(["read", "claim hard"]);
     rig.answer("claim", HELD).since();
     expect(rig.wait(SECOND).since()).toEqual(["read"]);
@@ -908,14 +908,10 @@ describe("the lease, one rule at a time", () => {
   });
 
   test("K4: a read from before a claim by force does not end that wish", () => {
-    const rig = new Rig()
-      .holds()
-      .on({ kind: "beat" })
-      .on({ kind: "take" })
-      .wait(5 * SECOND);
-    expect(rig.since()).toContain("claim hard");
-    rig.answer("read", MINE(7n));
-    expect(rig.since()).not.toContain("claim soft");
+    const rig = new Rig().holds().on({ kind: "beat" }).on({ kind: "take" });
+    expect(rig.since()).toEqual(["read"]);
+    expect(rig.answer("read", MINE(7n)).since()).toEqual(["read"]);
+    expect(rig.answer("read", MINE(7n)).since()).toEqual(["told held", "claim soft"]);
   });
 
   test("A3: a claim by force that won unheard is followed by a soft one on the new connection", () => {
@@ -1236,12 +1232,10 @@ describe("a role that the host lets go", () => {
     const rig = new Rig().holds(1).word("m1", "handled");
     rig.answer("receipt", { result: "claim_again" }).since();
     for (const pause of [5, 10, 20]) {
-      expect(
-        rig
-          .answer("claim", HELD)
-          .wait(pause * SECOND)
-          .since()
-      ).toEqual(["claim soft"]);
+      expect(rig.answer("claim", HELD).since()).toEqual(["release 7"]);
+      rig.answer("release", DONE).wait(pause * SECOND - 1);
+      expect(rig.since()).toEqual([]);
+      expect(rig.wait(1).since()).toEqual(["claim soft"]);
     }
   });
 
@@ -1284,13 +1278,11 @@ describe("a role that the host lets go", () => {
     expect(late.wait(4 * SECOND).since()).toEqual(["holder not-known", "release 7"]);
   });
 
-  test("a role that is taken before its release went out is claimed by force", () => {
+  test("a role that is taken before its release went out is looked for before a claim by force", () => {
     const rig = new Rig().holds(1).on({ kind: "let-go", mode: "hand_back" });
-    expect(rig.on({ kind: "take" }).since()).toEqual([
-      "told held",
-      "claim hard",
-      "catchup 7 after 0",
-    ]);
+    expect(rig.on({ kind: "take" }).since()).toEqual(["told held", "read", "catchup 7 after 0"]);
+    rig.answer("catchup", page([])).answer("read", { result: "no_lease" });
+    expect(rig.since()).toContain("claim hard");
   });
 
   test("E3: a lease that is gone needs no release, also while a call is open", () => {
@@ -1990,7 +1982,9 @@ describe("an answer that comes late or out of order", () => {
 
   const contradicted = (isForced: boolean, read: Answer) => {
     const rig = new Rig().start().answer("claim", lostTo("s2")).wait(SECOND);
-    rig.on({ kind: isForced ? "take" : "want" }).wait(2 * SECOND);
+    rig.on({ kind: isForced ? "take" : "want" });
+    if (isForced) rig.answer("read", { result: "lease", holder: null, holder_epoch: 7n });
+    rig.wait(2 * SECOND);
     rig.on({ kind: "who", ask: 1 }).wait(3_200);
     rig.since();
     rig.answer("read", read).wait(50);

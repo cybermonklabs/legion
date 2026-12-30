@@ -38,6 +38,7 @@ const OTHER_EVENTS = [
   "other takes",
   "other releases",
   "leases are lost",
+  "an old lease comes back",
   "earlier process holds",
   "earlier process ends",
   "rights go",
@@ -349,6 +350,12 @@ export class OrderWorld {
         if (hold === undefined) return false;
         service.loseLeases();
         return true;
+      case "an old lease comes back": {
+        const { lastOfOurs } = service;
+        if (lastOfOurs === undefined || service.ours !== undefined) return false;
+        service.restore({ ...lastOfOurs, handedBack: false, isLate: true });
+        return true;
+      }
       case "earlier process holds":
         if (hold !== undefined || service.isEarlierProcessLive) return false;
         service.grant(ME.session, "p0", this.#now);
@@ -376,6 +383,7 @@ export class OrderWorld {
       case "connection breaks":
         if (this.#isDown) return false;
         calls.connection += 1;
+        judge.breaks();
         judge.upAt = Number.POSITIVE_INFINITY;
         this.#actor.on({ kind: "down" });
         return true;
@@ -497,7 +505,9 @@ export class OrderWorld {
         at: this.#now,
         mustWin: false,
         isEnded: false,
+        isLeftToKnown: false,
         claims: 0,
+        looks: 0,
       };
     }
     this.#connects();
@@ -511,6 +521,7 @@ export class OrderWorld {
 
   #connects(): void {
     this.judge.moves += 1;
+    this.judge.breaks();
     this.calls.connection += 1;
     this.judge.upAt = this.#now;
   }
@@ -654,6 +665,7 @@ export class OrderWorld {
       this.#inside,
       this.#until,
       this.#arePagesSlow,
+      service.lastOfOurs?.epoch,
       grain === 1 ? service.past : undefined,
     ];
     return JSON.stringify([...state, this.#overAt, calls.busyUntil()], (name, value) =>
