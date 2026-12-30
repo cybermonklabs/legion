@@ -431,7 +431,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 			if withRow > most+1 || text > 2<<20 || forgotten > 512<<10 {
 				t.Errorf("the view kept the rows of %d calls for %d records, and %d bytes of what the calls said, %d of them of forgotten ones", withRow, most, text, forgotten)
 			}
-			if messages := len(f.replies); messages > rowsInAReply {
+			if messages := len(f.replies); messages > 50 {
 				t.Errorf("the view kept %d messages that could go on", messages)
 			}
 			if page := f.page(row.rows, 1<<19); !page.full || page.start {
@@ -462,7 +462,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 				count()
 			}
 			ended("after the later turns")
-			if limit := 2*row.rows + 2*rowsInAReply; most > limit {
+			if limit := 2*row.rows + 100; most > limit {
 				t.Errorf("the view kept %d records, want at most %d", most, limit)
 			}
 			if limit := 3 << 19; mostBytes > limit {
@@ -549,7 +549,7 @@ func TestARowThatIsStillWrittenStaysInTheView(t *testing.T) {
 	if frames := add(said("m1", "two.")); !strings.Contains(frames, "One, two.") {
 		t.Errorf("a message that goes on after 20 others is sent as %s", frames)
 	}
-	for i := range rowsInAReply {
+	for i := range 50 {
 		add(person(fmt.Sprint("e", i), "And that."))
 	}
 	for i := range 9 {
@@ -618,7 +618,7 @@ func TestACommandThatEndsAgainInTheBackground(t *testing.T) {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"make","status":"completed","rawOutput":%q}`, output)
 	}
 	l.say(programSession, turnStarted("t1"), asked("make"), ends("It goes on in the background."))
-	for i := range rowsInAReply + 10 {
+	for i := range 60 {
 		l.say(programSession, person(fmt.Sprint("d", i), "And this."))
 	}
 	l.say(programSession, ends("Made."), person("last", "Thanks."), turnEnded("t1", "end_turn"))
@@ -649,10 +649,10 @@ func TestACommandThatPrintsAndEndsAgainWhileThePageIsOpen(t *testing.T) {
 				call := fmt.Sprint("other", i)
 				l.say(programSession, asked(call), printed(call, strings.Repeat("x", 7000)), strings.Replace(ends, "make", call, 1))
 			}
-			for i := range rowsInAReply + 10 {
+			for i := range 60 {
 				l.say(programSession, person(fmt.Sprint("d", i), "And this."))
 			}
-			viewer.waitFor("the rows after the first end", shown, func() bool { return strings.Contains(shown.text(), fmt.Sprintf("(message d%d)", rowsInAReply+9)) })
+			viewer.waitFor("the rows after the first end", shown, func() bool { return strings.Contains(shown.text(), "(message d59)") })
 			l.say(programSession, row.more, person("between", "Is it done?"))
 			viewer.waitFor("what it says after its first end", shown, func() bool { return strings.Contains(shown.text(), "(message between)") })
 			l.say(programSession, ends, person("last", "Thanks."))

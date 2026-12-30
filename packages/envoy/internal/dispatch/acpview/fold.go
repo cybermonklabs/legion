@@ -48,6 +48,7 @@ type fold struct {
 	began     int64
 	turnEnds  []int64
 	before    int64
+	keptFrom  int64
 	given     int
 	turnID    string
 	model     string
@@ -725,19 +726,18 @@ func (f *fold) forget(rows int) {
 		oldest--
 		size += records[oldest].size()
 	}
-	var place int64
 	if oldest > 0 {
-		place = records[oldest].place
-	}
-	for _, r := range f.replies {
-		if f.goesOn(r) {
-			place = min(place, r.first)
+		f.keptFrom = records[oldest].place
+		for _, r := range f.replies {
+			if f.goesOn(r) {
+				f.keptFrom = min(f.keptFrom, r.first)
+			}
+		}
+		if f.open != nil {
+			f.keptFrom = min(f.keptFrom, f.open.first)
 		}
 	}
-	if f.open != nil {
-		place = min(place, f.open.first)
-	}
-	shown := func(number int64) bool { return number >= place && (f.before == 0 || number < f.before) }
+	shown := func(number int64) bool { return number >= f.keptFrom && (f.before == 0 || number < f.before) }
 	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return !shown(r.first) })
 	maps.DeleteFunc(f.sent, func(_ string, r *row) bool { return !shown(r.first) })
 	maps.DeleteFunc(f.replies, func(_ string, r *row) bool { return !f.goesOn(r) })
@@ -757,6 +757,6 @@ func (f *fold) forget(rows int) {
 			c.output, c.streamed, c.cut = "", capped{}, true
 		}
 	}
-	f.turnEnds = slices.DeleteFunc(f.turnEnds, func(end int64) bool { return end < place })
-	f.whole = f.whole && (oldest == 0 || place <= records[0].place)
+	f.turnEnds = slices.DeleteFunc(f.turnEnds, func(end int64) bool { return end < f.keptFrom })
+	f.whole = f.whole && (oldest == 0 || f.keptFrom <= records[0].place)
 }
