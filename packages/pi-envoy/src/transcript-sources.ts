@@ -281,12 +281,8 @@ function headerOf(manager: Manager): Header | undefined {
 
 function wholeList(manager: Manager): HostList | undefined {
   if (manager.loadedMalformedRecords) return undefined;
-  try {
-    const entries = manager.getEntries();
-    return { carried: carriedBy(entries), entries };
-  } catch {
-    return undefined;
-  }
+  const entries = manager.getEntries();
+  return { carried: carriedBy(entries), entries };
 }
 
 function ownLink({ file, id, manager }: Held): SessionLink | undefined {

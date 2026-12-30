@@ -315,7 +315,6 @@ import {
   STARTUP_TURN_CAP_MS,
   startupTurnCap,
 } from "../src/card-wake";
-import { declareNoCarry } from "../src/carry-rules";
 import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
@@ -381,7 +380,7 @@ import {
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
 import { sideTurn } from "../src/side-turn";
-import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-asks-stop";
+import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
@@ -641,31 +640,6 @@ const OPEN_ASKS_TIMEOUT_MS = 3_000;
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
-
-const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
-
-const ENVOY_ENTRY_KINDS = [
-  ENVOY_MESSAGE,
-  ASK_REMINDER_MESSAGE,
-  ANSWERS_SENT_ENTRY,
-  AGENT_STREAM_BRANCH_ENTRY,
-  CARD_DELIVERED_ENTRY,
-  COMMAND_RECEIPT_ENTRY,
-  CONSUMER_STATE_ENTRY,
-  DISPATCH_FIRST_ENTRY,
-  ENDED_SUBAGENT_MAIL_ENTRY,
-  HANDLED_ATTEMPT_ENTRY,
-  LEGION_MANAGED_ENTRY,
-  MESSAGE_TAKEN_ENTRY,
-  REPLAY_DELIVERED_ENTRY,
-  REPLAY_NOTICE_ENTRY,
-  REPLAY_STATE_ENTRY,
-  ROLE_CLAIM_ENTRY,
-  RUNTIME_CONTEXT_ENTRY,
-  STALE_ASKS_PROMPTED_ENTRY,
-  STOP_WITHDRAWN_ENTRY,
-  USER_TURN_ORIGIN_ENTRY,
-];
 
 const ASK_SELF_CHECK_PROMPT = (
   asks: readonly Pick<OpenAsk, "question" | "age_seconds">[]
@@ -1789,7 +1763,6 @@ function installInboundDial(
   const renewRelayEpoch: EnvoyExtensionLater["renewRelayEpoch"] = (...args) =>
     later.renewRelayEpoch(...args);
   registerEnvoyMessageRenderer(pi);
-  declareNoCarry(pi, ENVOY_ENTRY_KINDS, (message, detail) => logger.warn(message, detail));
 
   const requireInbound = () => {
     const { inbound } = requireEnvoy().settings;

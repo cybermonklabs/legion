@@ -29,11 +29,6 @@ claude-envoy is the same design for Claude Code.
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
 
-- Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
-  The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.
-  So the extension declares, where the host offers `registerCarryRule`, that the record carries none of each kind the plugin writes or once wrote (`extensions/envoy.ts`, `src/carry-rules.ts`), and a new kind joins that list.
-  If the plugin registers a session reducer, or a host stops reading the whole session for it, these rules must be decided again from what each reader takes back.
-
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
@@ -91,7 +86,7 @@ claude-envoy is the same design for Claude Code.
   Each of the other three signs makes the statement `incomplete` without the session that was left, since those words do not come from it.
 
 - The session's own part of that chain comes from the host's manager (`getHeader`, `getEntries`), since a host that keeps its sessions in a database, as in a Legion pod, has no file of them.
-  The host's list proves nothing where the host left out a record that it could not parse, has not yet read the entries before the newest compaction, or has closed the session and emptied the list.
+  The host's list proves nothing where the host left out a record that it could not parse, or has closed the session and emptied the list.
   A host that does not count the records it left out has its session's file read instead.
 
 - The parents' part comes from their session files, which the plugin reads itself.
