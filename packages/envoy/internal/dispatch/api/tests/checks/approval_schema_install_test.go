@@ -3,7 +3,6 @@
 package checks_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,15 +19,6 @@ import (
 )
 
 const calloutListSpecTail = "\n:::callout{#c1}\n- An item.\n:::\n"
-
-func useServedBlockSchema(t *testing.T) {
-	t.Helper()
-	var schema pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
-		t.Fatalf("decode the served block schema: %v", err)
-	}
-	pmdoctest.UseBlockSchema(t, schema)
-}
 
 func installParagraphsOnlyCalloutsAtFirstWriteCheck(t *testing.T, service *docs.Service) *bool {
 	t.Helper()
@@ -60,7 +50,7 @@ func requireApprovalRefusedUnderTheInstall(t *testing.T, handler http.Handler, r
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAPersonsApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSchema(t *testing.T) {
-	useServedBlockSchema(t)
+	apitest.UseServedBlockSchema(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", Settle: time.Hour})
 	tree := testserver.SeedSpecFormTree(t, handler, database, deps)
 	issue := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "A spec judged across an install",
@@ -72,7 +62,7 @@ func TestAPersonsApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSch
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAParentApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSchema(t *testing.T) {
-	useServedBlockSchema(t)
+	apitest.UseServedBlockSchema(t)
 	f := testserver.NewParentApprovalFixture(t)
 	child := apitest.AsOfIssue(t, f.Rig.Handler, map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Read the archive title",
@@ -89,7 +79,7 @@ func TestAParentApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSche
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAnApprovalRequestATighteningInstallOvertakesIsJudgedAgainBeforeOpeningAnAsk(t *testing.T) {
-	useServedBlockSchema(t)
+	apitest.UseServedBlockSchema(t)
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", Settle: time.Hour})
 	tree := testserver.SeedSpecFormTree(t, handler, database, deps)
 	spec := "# Spec\n\n" + apitest.FormRequirement("clean", "Dispatch shows each record.") + calloutListSpecTail

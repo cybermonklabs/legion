@@ -728,6 +728,12 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerMessageDelivery(w, r, input, followUp, followUpErr)
+		})
+		return
+	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
