@@ -15,7 +15,7 @@ Write the spec as a conversation with the person in the issue's conversation tre
 | Reply | `dispatch comment --issue KEY --under REF --responds-to REF --body B` |
 | Propose a requirement, with its first check | `dispatch requirement --issue KEY --under REF --text T [--informed-by REF]... [--check-text T (--check-run R \| --check-ci-check JOB) --check-surface S --check-negative-control T [--check-when W]]` |
 | Propose a further check | `dispatch check --issue KEY --serves REF [--under REF] --text T (--run R \| --ci-check JOB) --surface S --negative-control T [--when W]` |
-| Change your requirement or check, or take back one that still waits for the person | `dispatch requirement --issue KEY --node REF --revision N` with the new `--text`, `--informed-by` list or `--under`, or with `--delete`; `dispatch check` the same way, also with a new field such as `--negative-control`. Any change but a new `--informed-by` list puts an accepted one back to waiting for the person |
+| Change your requirement or check, or take back one that still waits for the person | `dispatch requirement --issue KEY --node REF --revision N` with the new `--text`, `--informed-by` list or `--under`, or with `--delete`; `dispatch check` the same way but with no `--informed-by`, also with a new field such as `--negative-control`. Any change but a new `--informed-by` list puts an accepted one back to waiting for the person |
 | Close your own open question | `dispatch resolve-ask --ask <id> --kind resolved --reason R` |
 | Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones, and an answered or closed question refuses it |
 
