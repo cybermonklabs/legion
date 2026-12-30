@@ -1,9 +1,12 @@
 package delivery
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -583,13 +586,83 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 	}
 }
 
+// A push marker takes the force flag, the push time and a deleted branch's zero tip from its
+// envelope's fields only where those fields are the same push's: the same repository, branch, and
+// old and new tips. The listener's marker keeps no zero tip, so a deletion matches the zero tip of
+// its fields, and its force flag counts only as true or false.
+//
+// Fails where the window takes the flag from the fields of another push, or drops a deletion's zero
+// tip and so leaves the deleted branch's file lists current.
+func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
+	t.Parallel()
+	zero := strings.Repeat("0", 40)
+	for _, row := range []struct {
+		name, after, forced, wantAfter, wantForced string
+		edit                                       func(map[string]string)
+		wantPushedAt, wantMoved                    bool
+	}{
+		{name: "an ordinary push", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: true},
+		{name: "a branch deletion", after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: true, wantMoved: true},
+		{name: "the fields of a push to another tip", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = "base-3" }},
+		{name: "the fields of another repository", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
+			edit: func(p map[string]string) { p["repo"] = "acme/gadgets" }},
+		{name: "a force flag that is neither true nor false", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: true, wantMoved: true,
+			edit: func(p map[string]string) { p[contracts.GithubPushForcedField] = "yes" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			marker := windowTestPushMarker(t, "release", "base", row.after, row.forced)
+			var payload map[string]string
+			if err := json.Unmarshal([]byte(marker.Payload), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if row.edit != nil {
+				row.edit(payload)
+			}
+			source, err := windowSourceOf([]string{"acme/widgets"}, &marker, payload, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, moved := windowPushMovesBase(source.p)
+			if source.p["after"] != row.wantAfter || source.p[contracts.GithubPushForcedField] != row.wantForced ||
+				(source.p["pushed_at"] != "") != row.wantPushedAt || moved != row.wantMoved {
+				t.Errorf("the marker's push has new tip %q, force flag %q and push time %q, and moves the base %t; want %q, %q, a push time %t, and %t",
+					source.p["after"], source.p[contracts.GithubPushForcedField], source.p["pushed_at"], moved, row.wantAfter, row.wantForced, row.wantPushedAt, row.wantMoved)
+			}
+		})
+	}
+}
+
 func windowTestPushMarker(t *testing.T, branch, before, after, forced string) contracts.Envelope {
 	t.Helper()
-	envelope := windowTestPushEnvelope(t, branch, before, after, forced)
-	envelope.GithubEvent, envelope.GithubBody = "push", ""
-	envelope.GithubBodyOmitted = &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "push",
-		Delivery: envelope.SourceEventID, Repository: "acme/widgets", ObjectName: "refs/heads/" + branch, Before: before, HeadSha: after}
-	return envelope
+	raw, err := os.ReadFile(pushFixture)
+	if err != nil {
+		t.Fatalf("read the push fixture: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode the push fixture: %v", err)
+	}
+	body["ref"], body["before"], body["after"] = "refs/heads/"+branch, before, after
+	delete(body, contracts.GithubPushForcedField)
+	if forced != "" {
+		body[contracts.GithubPushForcedField] = forced == "true"
+	}
+	body["repository"] = map[string]any{
+		"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": float64(time.Now().Unix()),
+	}
+	delivery := testID(t)
+	input := contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery}
+	items := contracts.GithubEnvelopes(input, "@legion")
+	if len(items) != 1 {
+		t.Fatalf("a push to %s makes %d envelopes, want 1", branch, len(items))
+	}
+	marker := contracts.GithubBodyMarker(items[0], input, 2<<20, "past max_payload")
+	if err := marker.Validate(); err != nil {
+		t.Fatalf("the marker of a push to %s: %v", branch, err)
+	}
+	return marker
 }
 
 func moveSevenTo(t *testing.T, r *WindowReconcile, g *codeOwnersGitHub, head string) {
