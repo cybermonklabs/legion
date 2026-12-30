@@ -3,9 +3,10 @@
 package api
 
 import (
+	"sync/atomic"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"sync/atomic"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it

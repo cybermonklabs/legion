@@ -3,10 +3,12 @@
 package api
 
 import (
+	"time"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/listenerwire"
-	"time"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it

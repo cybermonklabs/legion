@@ -4,11 +4,15 @@ package core
 
 import (
 	"container/list"
+
+	"sync"
+
+	"time"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+
 	"github.com/sjawhar/envoy/internal/metrics"
-	"sync"
-	"time"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it

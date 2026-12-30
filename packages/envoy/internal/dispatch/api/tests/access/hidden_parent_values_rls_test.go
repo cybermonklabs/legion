@@ -210,8 +210,6 @@ func TestInboxMarksFollowAPriorityFromAHiddenParent(t *testing.T) {
 	}
 }
 
-// PostgreSQL expects ten rows of a page and may join them by a loop. A few rows hash, so these settings
-// leave a small test the plan that a large page can get.
 var joinsByLoopsAlone = []string{"set local enable_hashjoin = off", "set local enable_mergejoin = off", "set local enable_material = off"}
 
 func tracedRead(t *testing.T, mounted *testserver.RlsServer, person, path string) *httptest.ResponseRecorder {

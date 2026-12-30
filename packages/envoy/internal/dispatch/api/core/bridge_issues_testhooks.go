@@ -5,13 +5,16 @@ package core
 import (
 	"context"
 	"encoding/json"
+
+	"sync/atomic"
+	"time"
+
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"sync/atomic"
-	"time"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it

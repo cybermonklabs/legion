@@ -99,9 +99,7 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 type Deps struct {
 	ProcessRoles roles.Set
 
-	// Store executes caller SQL under row security.
-	Store *store.Store
-	// System resolves grants and runs owner-authorized server work. Nil defaults to Store.
+	Store    *store.Store
 	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are

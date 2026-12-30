@@ -5,10 +5,13 @@ package core
 import (
 	"bytes"
 	"context"
+
+	"net/http"
+
+	pgx "github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"net/http"
-	pgx "github.com/jackc/pgx/v5"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it

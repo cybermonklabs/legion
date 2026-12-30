@@ -4,10 +4,12 @@ package api
 
 import (
 	"context"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/swaggest/openapi-go/openapi31"
 	"io"
 	"net/http"
+
+	"github.com/swaggest/openapi-go/openapi31"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it

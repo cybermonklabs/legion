@@ -4,11 +4,13 @@ package core
 
 import (
 	"context"
+	"time"
+
+	"golang.org/x/sync/semaphore"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"golang.org/x/sync/semaphore"
-	"time"
 )
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it

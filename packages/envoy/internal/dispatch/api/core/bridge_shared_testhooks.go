@@ -5,6 +5,13 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	pgx "github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
@@ -15,11 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"net/http"
-	"net/url"
-	"sync"
-	"time"
-	pgx "github.com/jackc/pgx/v5"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it

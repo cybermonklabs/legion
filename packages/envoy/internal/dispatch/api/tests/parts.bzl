@@ -443,7 +443,6 @@ _PARTS = {
     ),
 }
 
-# The write comparisons read their own source for the entry function of each part.
 _REQUEST_ROLE_SOURCES = [
     "rls_listed_writes_test.go",
     "rls_write_compatibility_test.go",
