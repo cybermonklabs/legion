@@ -537,7 +537,7 @@ func (r *EventStreamRelay) firstRelayPosition(ctx context.Context, read func()) 
 			break
 		}
 		began := log
-		if log, err = eventLogIdentity(ctx, r.deps.Pool); err == nil && log == began {
+		if log, err = eventLogIdentity(ctx, r.deps.Pool); err == nil && began != "none" {
 			return log, cursor, cursorAt, nil
 		}
 	}
