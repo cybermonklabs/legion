@@ -305,7 +305,7 @@ func (h *holder) hears(number uint64, verb string, over *link, raw []byte, err e
 		h.named = named
 	}
 	h.takes(out, now)
-	if h.unheardAt.IsZero() && len(out.words) == 0 && h.isUnheld() {
+	if h.isUnheld() && (h.isStillPending(answer) || h.unheardAt.IsZero() && len(out.words) == 0) {
 		h.unheardAt = now
 	}
 }
@@ -348,7 +348,9 @@ func (h *holder) tell(n leaseNotice) {
 	case heardHeld:
 		w.Kind = WordHeld
 	case heardPending:
-		w.Kind = WordPending
+		if w.Kind = WordPending; n.holder.session != h.lease.me.session && n.holder.session != "" {
+			w.Holder = h.named
+		}
 	case heardNotAllowed:
 		w.Kind, w.Reason = WordNotAllowed, "the session's rights do not reach the role's project"
 	default:

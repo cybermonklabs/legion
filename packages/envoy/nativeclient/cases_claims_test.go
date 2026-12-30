@@ -1013,6 +1013,44 @@ func TestCase_K14_TheOtherSessionChangesWhileTheClaimWaits(t *testing.T) {
 	}
 }
 
+func TestCase_K10_APendingRoleIsRefusedInTheOwnNameThen(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		refuses := false
+		r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-0") })
+		r.svc.treat = func(q request, _ int) *treatment {
+			if !refuses || q.Verb != native.RoleCallVerbClaim {
+				return nil
+			}
+			return &treatment{answer: claimAnswer(native.RoleClaimAnswer{
+				Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther,
+				Holder: &native.RoleLeaseHolder{Session: mySession, ClientInstanceID: myProcess, HolderState: native.HolderLive},
+			})}
+		}
+		r.start(t)
+		after(10 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordPending)
+
+		asked := slices.Concat(r.svc.sent(native.RoleCallVerbClaim, reviewer), r.svc.sent(native.RoleCallVerbRead, reviewer))
+		last := slices.MaxFunc(asked, func(a, b request) int { return a.At.Compare(b.At) }).At.Add(2 * lag)
+		r.svc.with(func() {
+			refuses = true
+			delete(r.svc.leases, reviewer)
+		})
+		after(10 * time.Minute)
+		still := wordsOf(r, reviewer, nativeclient.WordStill, nativeclient.WordMoves)
+		if len(still) != 1 || still[0].Kind != nativeclient.WordStill {
+			t.Fatalf("in ten minutes of refusals the host heard %+v, want once that the role stands still", still)
+		}
+		pushWithin(t, "the role stands still since", still[0].Since.Sub(last), 0, 0)
+		pushWithin(t, "the host hears it", still[0].At.Sub(last), 2*time.Minute, 2*time.Minute)
+		r.svc.with(func() { refuses = false })
+		after(2 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordPending, nativeclient.WordStill, nativeclient.WordHeld, nativeclient.WordMoves)
+	})
+}
+
 func TestCase_K14(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {

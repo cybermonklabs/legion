@@ -161,7 +161,18 @@ func (h *holder) longest(now, due time.Time) (oldest wait) {
 
 func (h *holder) isUnheld() bool {
 	l := &h.lease
-	return l.isWanted() && !l.isBarred() && l.epoch() == 0 && !(l.heard.kind == heardPending && l.heard.order > l.word.order)
+	return l.isWanted() && !l.isBarred() && l.epoch() == 0
+}
+
+func (h *holder) isStillPending(a leaseAnswer) bool {
+	l := &h.lease
+	if l.heard.kind != heardPending || l.heard.order < l.word.order {
+		return false
+	}
+	if a.holder.session == l.me.session {
+		return a.holder.process != l.me.process
+	}
+	return a.handedBack && a.holder.session == l.heard.holder.session
 }
 
 func (h *holder) unheard(now time.Time) (w wait) {

@@ -107,8 +107,9 @@ type WordKind string
 const (
 	// WordHeld says that the session holds the role.
 	WordHeld WordKind = "held"
-	// WordPending says that another process of the session still counts as the role's holder. The
-	// session claims the role again by itself.
+	// WordPending says that the role is not free yet: another process of the session still counts as its holder, or
+	// another session has handed it back, which Word.Holder then names. The session claims the role again by
+	// itself.
 	WordPending WordKind = "pending"
 	// WordLost says that the session does not hold the role, and claims it again only where the host asks,
 	// or has asked and has no answer yet.
@@ -134,8 +135,9 @@ const (
 )
 
 // Word is one thing that a host is told, once for each time that it becomes true. A word about the session
-// itself has the zero Role. Holder comes with WordLost, Since with WordStill, and Reason with WordNotAllowed
-// and WordHeartbeatRefused.
+// itself has the zero Role. Holder is the other session that has the role: it comes with WordLost where the session
+// may know it, and with WordPending where that session has handed the role back. Since comes with WordStill, and
+// Reason with WordNotAllowed and WordHeartbeatRefused.
 type Word struct {
 	Kind   WordKind
 	Role   Role
