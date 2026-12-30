@@ -93,3 +93,5 @@ place-before-look	rsNoPlaceBeforeLookCaseTest	red
 place-before-look	rsPlaceBeforeLookFaultControl	green
 sign-ends-in-silence	rsLossDealtToldOnceCaseTest	red
 sign-ends-in-silence	rsSignEndsInSilenceFaultControl	green
+place-without-look	rsLossDealtReadAgainCaseTest	red
+sign-ends-in-silence	rsLossDealtReadAgainCaseTest	red

@@ -229,7 +229,7 @@ whys() { fault_why restored-mailbox-id-kept $d/way_a.qnt wayAReadService rsOldMa
 conj_of() { m="$1" conjuncts "$2"; }
 form_one() { local src main init mode sess inv seed x out e bad names; IFS=$'\t' read -r src main init mode sess inv seed <<< "$1"
   mkdir -p "$work/form/$src"; x=$(work="$work/form/$src.$main.$mode.$seed"; mkdir -p "$work"; m="$d/$src.qnt" copy_of none "$mode" "$sess") || { echo "BAD $1"; return; }
-  case $inv in core) names=$(conj_of "$d/$src.qnt" wayAChecks | tr '\n' ' ');; marks) names="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; esac
+  case $inv in core) names=$({ conj_of "$d/$src.qnt" wayAChecks | grep -v wayAOtherChecks; conj_of "$d/$src.qnt" wayAOtherChecks; } | tr '\n' ' ');; marks) names="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; esac
   out="$work/form/$src.$main.$mode.$seed.out"
   timeout -k 10 "$LIMIT" "$q" run "$x" --main "$main" --init "$init" --invariants $names --max-samples 20000 --max-steps 60 --seed "$seed" --mbt --out-itf "$out.json" --verbosity 2 > "$out" 2>&1; e=$?
   bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$names" | grep .)" | tr '\n' ' '); [ $e = 0 ] && bad=""
@@ -244,7 +244,7 @@ forms() { local src s; for src in way_a base working; do for s in 0x51a7 0xb1 0x
   cat "$work"/form/*.brief 2>/dev/null | head -1200; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
-new='^rs(LookAfterBatch|PlaceShowsLoss|LookFindsLoss|NoPlaceBeforeLook|LossDealtToldOnce|NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
+new='^rs(LookAfterBatch|PlaceShowsLoss|LookFindsLoss|NoPlaceBeforeLook|LossDealtToldOnce|LossDealtReadAgain|NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
 for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
