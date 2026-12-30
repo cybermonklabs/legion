@@ -631,9 +631,11 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.bazelversion
+            /.bun-version
             /.github/actions/install-changie/
             /.github/actions/remote-cache-drain/
             /.github/actions/setup-bazel/
+            /.github/actions/setup-bun/
             /.github/actions/worker-notice-sources/
             /.github/ci-tools.yaml
             /.github/release-version-args.json
@@ -668,6 +670,8 @@ jobs:
           raw=$(jq -er --arg family legion -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
           mapfile -t args <<< "$raw"
           "$GITHUB_WORKSPACE/.github/scripts/release-plan.sh" legion-v packages/daemon "$RUNNER_TEMP/release-notes.md" "${args[@]}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-bun
+        if: github.event_name == 'workflow_dispatch'
       - name: Plan the test image's plugin versions
         id: plugins
         if: github.event_name == 'workflow_dispatch'
