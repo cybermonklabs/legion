@@ -37,6 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
+			"no_github_reader (Dispatch holds no GitHub reader: no GitHub App key and no broker-backed reader, so it read nothing), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no attributed or linked merge into a default branch), " +
 			"or no_pull_request_on_branches (no pull request of the issue is on a branch a before_merge check applies to: " +

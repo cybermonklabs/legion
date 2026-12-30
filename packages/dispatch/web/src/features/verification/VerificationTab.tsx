@@ -46,6 +46,7 @@ const REASON_WORDS: Record<
   NonNullable<CheckBlock["compared_nothing"]>,
   (repo: string | undefined) => string
 > = {
+  no_github_reader: () => "Dispatch has no GitHub reader configured, so it read no repository.",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "Dispatch knows of no merge into a default branch.",

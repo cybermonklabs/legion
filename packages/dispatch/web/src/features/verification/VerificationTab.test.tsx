@@ -560,6 +560,36 @@ test("an after-merge check with no default-branch merge says so", async () => {
   );
 });
 
+test("a check Dispatch read no repository for, holding no GitHub reader, says so", async () => {
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-no-reader",
+      [
+        result({
+          commit_stands: { answer: "unknown", reason: "no_github_reader" },
+          id: "result-1",
+        }),
+      ],
+      {
+        compared_nothing: "no_github_reader",
+        compared_with: [],
+        pass_stands: { answer: "unknown" },
+      }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+  await screen.findByTestId("verification-checks");
+  expect(screen.getByTestId("verification-check-compared-with").textContent).toBe(
+    "Dispatch has no GitHub reader configured, so it read no repository."
+  );
+  expect(screen.getByTestId("verification-result-commit-stands").textContent).toBe(
+    "Not known. Dispatch has no GitHub reader configured, so it read no repository."
+  );
+});
+
 test("a basis in a linked repository names that repository", async () => {
   const linkedHead: CheckBasis = {
     commit,

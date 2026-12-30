@@ -41,6 +41,7 @@ const COMPARISON_REASONS: Readonly<
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
+  no_github_reader: () => "Dispatch has no GitHub reader configured, so it read no repository",
   read_failed: (repo) =>
     repo === undefined
       ? "a read Dispatch made did not answer"

@@ -10888,6 +10888,52 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("dispatch_results says a check compared nothing because Dispatch holds no GitHub reader", async () => {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42/results") {
+        return response({
+          issue: "DSP-42",
+          verification_artifact_id: "artifact-9",
+          checks: [
+            {
+              ...threeResults.checks[0],
+              block_id: "k1",
+              when: "before_merge",
+              text: "Run the scratch branch and see it pass.",
+              compared_with: [],
+              compared_nothing: "no_github_reader",
+              pass_stands: { answer: "unknown" },
+              results: [],
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const read = await executeDispatchTool({
+      tool: "dispatch_results",
+      args: { issue: "DSP-42" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(read.text).toBe(
+      [
+        "Checks of DSP-42:",
+        "",
+        "- k1 (before_merge). Compared with nothing: Dispatch has no GitHub reader configured, so it read no repository. A pass stands: not known.",
+        "  The check's words: Run the scratch branch and see it pass.",
+        "  No result is recorded for this check.",
+      ].join("\n")
+    );
+  });
+
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {

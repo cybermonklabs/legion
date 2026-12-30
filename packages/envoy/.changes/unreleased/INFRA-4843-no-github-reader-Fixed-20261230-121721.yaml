@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Dispatch that holds no GitHub reader, neither a GitHub App key nor a broker-backed reader, now
+  answers `no_github_reader` where it read nothing: as a check's `compared_nothing` and as a result's
+  `commit_stands.reason`, on `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`.
+  Before, it answered `repository_unreadable`, which says that GitHub refused a reader the repository,
+  and so sent the reader to fix the App's installation and not the deployment's GitHub credentials.
+  A reader that GitHub refuses still answers `repository_unreadable`. `pass_stands` answers as it did
+  for `repository_unreadable`.
+time: 2026-12-30T12:17:21Z
+custom:
+  Issue: INFRA-4843
