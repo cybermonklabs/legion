@@ -147,7 +147,7 @@ func sharedViewAcrossAPrivateTurn(t *testing.T, kind string, noticeLost bool) {
 	answer := privacyAnswerOn(t, server, fake)
 	writes, notices := &heldWrites{}, newNoticeHub(database)
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, clock: fake, privacyAnswer: answer,
+		store: database, notices: notices.hub, clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, writes.listen)
 	resumed := make(chan struct{})
@@ -1048,7 +1048,7 @@ func testOpenSocketsKeepTheirViewer(t *testing.T, notice func(*testing.T, *notic
 	source := agentstream.NewMemory()
 	source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"replay"}`))
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: tracePublicSocketStore(t, database, reads), notices: notices.hub, clock: fake, privacyAnswer: answer,
+		store: tracePublicSocketStore(t, database, reads), notices: notices.hub, clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		agentStream: source, documentSocket: true, credentialCheck: time.Hour,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
@@ -1153,7 +1153,7 @@ func testARestrictionDuringAHeldReadEndsTheKeptViewer(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	answer := newPrivacyAnswer(t, fake)
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: tracePublicSocketStore(t, database, reads), clock: fake, privacyAnswer: answer,
+		store: tracePublicSocketStore(t, database, reads), clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	rig.served.socketCheckBound = 200 * time.Millisecond
@@ -1182,7 +1182,7 @@ func testAnOpenDocumentSocketReadsItsRoomAtTheOpenPace(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	answer := newPrivacyAnswer(t, fake)
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check, privacyAnswer: answer})
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check, privacyAnswer: answer, privacyHubConfigured: true})
 	seedExec(t, rig.database, "leave no project private", `update projects set visibility = 'public'`)
 	requireHeldOpen(t, answer, rig.database)
 	server := httptest.NewServer(rig.handler)
@@ -1253,7 +1253,7 @@ func testAnOpenLiveSocketReadsNoViewer(t *testing.T, newAnswer func(*testing.T, 
 	answer, lose := newAnswer(t, fake)
 	checked := database
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: tracePublicSocketStore(t, database, gate), clock: fake, privacyAnswer: answer,
+		store: tracePublicSocketStore(t, database, gate), clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
@@ -1308,7 +1308,7 @@ func TestAnOpenSocketFindsANewProjectAtOnce(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	answer := newPrivacyAnswer(t, fake)
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, notices: notices.hub, clock: fake, privacyAnswer: answer,
+		store: database, notices: notices.hub, clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	createPlainIssue(t, rig.handler, "OPEN")
@@ -1344,7 +1344,7 @@ func TestABoardOfAProjectThatNoNoticeNamedIsServed(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	answer := newPrivacyAnswer(t, fake)
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, clock: fake, privacyAnswer: answer,
+		store: database, clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	createPlainIssue(t, rig.handler, "OPEN")
@@ -1378,7 +1378,7 @@ func TestARestrictionThatACheckFindsEndsTheKeptAccess(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	answer := newPrivacyAnswer(t, fake)
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, clock: fake, privacyAnswer: answer,
+		store: database, clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	public := createPlainIssue(t, rig.handler, "OPEN")
@@ -1854,7 +1854,7 @@ func TestAnOpenRunStreamReadsNoViewerWhileNothingIsPrivate(t *testing.T) {
 	reads := &failedViewerReads{person: "bob@example.com"}
 	fake := clocktest.New(time.Now())
 	answer := newPrivacyAnswer(t, fake)
-	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, clock: fake, tracer: reads, privacyAnswer: answer}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, clock: fake, tracer: reads, privacyAnswer: answer, privacyHubConfigured: true}, nil)
 	issue := createPlainIssue(t, rig.handler, "VAULT")
 	requireHeldOpen(t, answer, database)
 	notices.run(t)

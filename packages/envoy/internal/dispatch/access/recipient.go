@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -97,6 +98,15 @@ func RecipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error)
 // nothing about the writer. A session that an answer names can have no credential yet, because it has
 // not registered. Its writer's sight alone decides then, and the listener judges the session when it
 // delivers the copy.
+//
+// An entry that waits for a session's private-project use is envoybus.ErrItemUndecided for a receiver that nothing else
+// refuses: not the row's known projects, home and parties, and not its writer's sight. Two such entries are read at once,
+// and only by a credential that proves its session: an old entry that a stored accept, answer or error of that session
+// shows it had reached, and a new entry that names that session while nothing but the origin of a transcript is unknown.
+// The mark of a person as the writer decides no delivery, since each session of the person has it.
+//
+// An entry that still waited for a session when a restore closed it is never decided, so it is refused and its item ends.
+// An old entry that had reached its session waits for nothing and stays readable to it.
 func RecipientMayReadStored(ctx context.Context, q store.Queryer, credential model.Actor, table, id, target string) (bool, error) {
 	identity, err := recipientRowIdentity(table)
 	if err != nil {
@@ -113,20 +123,92 @@ func RecipientMayReadStored(ctx context.Context, q store.Queryer, credential mod
 	if err != nil {
 		return false, err
 	}
-	predicate := StoredRowReadable(table, "item", "recipient.viewer")
 	arguments := []any{id, argument}
-	if target != "" {
-		var sees string
-		sees, arguments = bindWriterSeesSession(table, target, credential.ID, arguments)
-		predicate = `(` + predicate + `) and ` + sees
+	reached, addressed := "false", "false"
+	if credential.Kind == "session" && credential.ID != "" && credential.Credential.Session == credential.ID && slices.Contains(waitingEntryTables, table) {
+		arguments = append(arguments, credential.ID)
+		reached, addressed = waitingEntryNames(table, fmt.Sprintf("$%d::text", len(arguments)))
 	}
-	var allowed bool
+	waiting, err := waitingEntryAnswer(table, "recipient.viewer", reached, addressed)
+	if err != nil {
+		return false, err
+	}
+	sees := "true"
+	if target != "" {
+		sees, arguments = bindWriterSeesSession(table, target, credential.ID, arguments)
+	}
+	answer := recipientRefused
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `with recipient as (select `+ResolveArgumentSQL("$2")+` as viewer)
-			select exists(select from public.`+table+` item cross join recipient
-				where `+identity+` and (`+predicate+`))`, arguments...).Scan(&allowed)
+			select coalesce((select case when not `+sees+` then '`+recipientRefused+`'
+				when `+storedRowReadable(table, "item", "recipient.viewer", provenSessionMarks("recipient.viewer"))+` then '`+recipientAllowed+`'
+				else `+waiting+` end
+				from public.`+table+` item cross join recipient where `+identity+`), '`+recipientRefused+`')`, arguments...).Scan(&answer)
 	})
-	return allowed, err
+	if err != nil {
+		return false, err
+	}
+	if answer == recipientUndecided {
+		return false, envoybus.ErrItemUndecided
+	}
+	return answer == recipientAllowed, nil
+}
+
+const (
+	recipientAllowed   = "allowed"
+	recipientRefused   = "refused"
+	recipientUndecided = "undecided"
+)
+
+var waitingEntryTables = []string{"messages", "comments", "definitions"}
+
+func waitingEntryNames(table, session string) (reached, addressed string) {
+	proves := func(actor string) string {
+		return actor + ` @> jsonb_build_object('kind', 'session', 'id', ` + session + `, 'proven', true)`
+	}
+	switch table {
+	case "messages":
+		return `exists(select from public.message_deliveries delivery
+				left join public.messages reply on reply.id = delivery.reply_id
+				where delivery.message_id = item.id and (` + proves("reply.author") + ` or ` + proves("delivery.error_author") + `
+					or delivery.accepted_at is not null and delivery.session_id = ` + session + ` and exists(select from public.events receipt
+						where receipt.type like 'message.%' and receipt.type = 'message.accepted'
+							and coalesce(receipt.payload->>'message_id', receipt.payload->>'id') = item.id::text
+							and receipt.payload->>'attempt' = delivery.attempt::text
+							and receipt.payload->>'session_id' = ` + session + ` and ` + proves("receipt.actor") + `)))`,
+			`item.target = 'session:' || ` + session
+	case "comments":
+		return `exists(select from public.comment_deliveries delivery
+				left join public.comments reply on reply.id = delivery.reply_id
+				where delivery.comment_id = item.id and (` + proves("reply.author") + ` or ` + proves("delivery.error_author") + `))`,
+			`exists(select from public.comment_mentions mention
+				where mention.comment_id = item.id and mention.target = 'session:' || ` + session + `)`
+	default:
+		return "false", `item.agent_question is not null and item.writer = ` + session
+	}
+}
+
+func waitingEntryAnswer(table, viewerParam, reached, addressed string) (string, error) {
+	wait, err := store.SessionUseWaitSQL(table, "item")
+	if err != nil {
+		return "", err
+	}
+	known, err := store.SessionUseKnownTargetsSQL(table, "item")
+	if err != nil {
+		return "", err
+	}
+	closed, err := store.SessionUseClosedSQL(table, "item")
+	if err != nil {
+		return "", err
+	}
+	return `(select case when waiting.cause is null then '` + recipientRefused + `'
+			when not exists(select from jsonb_populate_record(item, jsonb_build_object('` + store.RowSecurityClasses[table].TargetColumn() + `', ` + known + `)) known
+				where ` + storedRowReadable(table, "known", viewerParam, provenSessionMarks(viewerParam)) + `) then '` + recipientRefused + `'
+			when waiting.cause = 'old' and ` + reached + ` then '` + recipientAllowed + `'
+			when ` + closed + ` then '` + recipientRefused + `'
+			when waiting.cause = 'origin' and ` + addressed + ` then '` + recipientAllowed + `'
+			else '` + recipientUndecided + `' end
+		from (select ` + wait + ` as cause offset 0) waiting)`, nil
 }
 
 // WriterSeesSession reads what WriterSeesSQL says. The queryer must be the system pool or a transaction of it.

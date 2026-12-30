@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestARewriteAsksTheWriterWhileAProjectIsPrivate(t *testing.T) {
@@ -28,7 +28,7 @@ func TestARewriteAsksTheWriterWhileAProjectIsPrivate(t *testing.T) {
 			seedExec(t, rig.database, "a project beside the ask's", `insert into projects (key, name, default_assignee)
 				values ('ELSEWHERE', 'Elsewhere', 'alice')`)
 			id := rig.ask(rewriteQuestion)
-			rig.listener.register(listenerwire.SessionCredential{Person: row.person, Projects: []string{"RWD"}, Broker: true})
+			rig.listener.register(envoybus.SessionCredential{Person: row.person, Projects: []string{"RWD"}, Broker: true})
 			seedExec(t, rig.database, "one private project", `update projects set visibility = 'private', owner = 'alice' where key = $1`, row.hide)
 			seedExec(t, rig.database, "carol's membership", `insert into project_access (project_key, principal_kind, principal, added_by)
 				values ('RWD', 'person', 'carol', '{"kind":"user","id":"alice"}')`)

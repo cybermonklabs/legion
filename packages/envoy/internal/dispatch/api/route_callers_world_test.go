@@ -24,7 +24,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -176,7 +175,7 @@ type callerWorld struct {
 	database                       *store.Store
 	deps                           Deps
 	served                         *server
-	broker                         *ciphertokentest.StubBroker
+	broker                         *canonicalUseBroker
 	key                            *brokerCaller
 	cookies                        map[string]*http.Cookie
 	personalTokens                 map[string]string
@@ -304,7 +303,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)
-	brokerTokens := ciphertokentest.NewStubBroker(t)
+	brokerTokens := newCanonicalUseBroker(t)
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},

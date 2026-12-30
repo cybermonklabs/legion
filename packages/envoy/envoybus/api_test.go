@@ -20,6 +20,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	want := []string{
 		"BucketMissing", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
 		"ConnectPrivacyAnswer", "ConnectSessionAccess", "ParseDispatchPostEventID",
+		"ErrAuthorizationAnswerMissing", "ErrItemUndecided",
 		"PrivacyAnswer", "PrivacyAnswer.Close", "PrivacyAnswer.Connected", "PrivacyAnswer.Read", "PrivacyAnswer.Write",
 		"PrivacyAnswerAbsent", "PrivacyAnswerEntry", "PrivacyAnswerEntry.Kind", "PrivacyAnswerEntry.Revision", "PrivacyAnswerEntry.Value",
 		"PrivacyAnswerKind", "PrivacyAnswerMarker", "PrivacyAnswerMoved", "PrivacyAnswerOpen", "PrivacyAnswerPut", "PrivacyAnswerRestricted", "PrivacyAnswerServerWritten",
@@ -37,13 +38,23 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"SessionAccessAnswer", "SessionAccessAnswer.Allowed", "SessionAccessAnswer.OmitInReplyTo", "SessionAccessAnswer.Payload",
 		"SessionAccessAnswer.PayloadSummary", "SessionAccessAnswer.Settled",
 		"SessionAccessRequest", "SessionAccessRequest.AtEdge", "SessionAccessRequest.Credential", "SessionAccessRequest.Item", "SessionAccessRequest.Session",
+		"SessionAccessRegistration", "SessionAccessRegistration.Credential", "SessionAccessRegistration.RegisteredAt",
+		"SessionAccessRegistration.Registration", "SessionAccessRegistration.SessionID", "SessionAccessRegistration.TranscriptSources", "SessionAccessRegistration.TranscriptSourcesAt",
+		"SessionCredential", "SessionCredential.Broker", "SessionCredential.Clone", "SessionCredential.Equal",
+		"SessionCredential.HeldTo", "SessionCredential.Person", "SessionCredential.Projects", "SessionCredential.SessionUse",
+		"ConnectSessionUseFloor",
+		"SessionUseFloor", "SessionUseFloor.Close", "SessionUseFloor.Read", "SessionUseFloor.Write",
+		"SessionUseFloorEntry", "SessionUseFloorEntry.Kind", "SessionUseFloorEntry.Revision", "SessionUseFloorEntry.Value", "SessionUseFloorMoved",
 		"WithLockHeld",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")
 
 	_, leaks = readRoomAPI(t, "testdata/rawapi")
-	require.Equal(t, []string{"AliasLeak", "CallbackLeak", "EmbeddedLeak.Conn", "FieldLeak.Raw", "ParameterLeak", "ResultLeak"}, leaks)
+	require.Equal(t, []string{
+		"AliasLeak", "CallbackLeak", "CanonicalFieldLeak.SessionUse", "EmbeddedLeak.Conn", "FieldLeak.Raw",
+		"ParameterLeak", "ResultLeak", "SessionCredential.Other", "SessionCredential.SessionUse",
+	}, leaks)
 }
 
 func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
@@ -100,7 +111,11 @@ func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 					return false
 				case *ast.SelectorExpr:
 					if alias, ok := node.X.(*ast.Ident); ok && rawRoomImport(imports[alias.Name]) {
-						leaked = true
+						canonical := name == "SessionCredential.SessionUse" &&
+							imports[alias.Name] == "github.com/sjawhar/envoy/internal/cipher/oauthwire" && node.Sel.Name == "NumberedUse"
+						if !canonical {
+							leaked = true
+						}
 					}
 				}
 				return true

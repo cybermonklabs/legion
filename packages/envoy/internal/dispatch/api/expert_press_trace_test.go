@@ -343,7 +343,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	var deps Deps
 	var served *server
 	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
-		privacyAnswer: answer,
+		privacyAnswer: answer, privacyHubConfigured: true,
 		store:         database,
 		tracer:        tracer,
 		identity:      identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},

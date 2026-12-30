@@ -82,7 +82,7 @@ func seededCallers() []seededCaller {
 		{"a service-account token naming PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}},
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
-			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+			model.Viewer{Person: newbie, Session: "ses_newbie", SessionProven: true, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"alice's token naming no project", personalToken(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"alice's token naming PRIV and OTHER", personalToken(alice, "PRIV", "OTHER"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV", "OTHER"}}},
 		{"carol's token naming OTHER and PRIV", personalToken(carol, "OTHER", "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"OTHER", "PRIV"}}},

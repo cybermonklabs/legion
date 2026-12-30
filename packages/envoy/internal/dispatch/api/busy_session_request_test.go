@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -92,7 +91,7 @@ type busySessionRig struct {
 func newBusySessionRig(t *testing.T, filled storetest.Filled, options testServerOptions) *busySessionRig {
 	t.Helper()
 	options.store = storetest.OpenFilled(t, filled)
-	broker, caller := ciphertokentest.NewStubBroker(t), newBrokerCaller(t)
+	broker, caller := newCanonicalUseBroker(t), newBrokerCaller(t)
 	options.brokerTokens = stubBrokerTokens(t, broker)
 	options.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	options.liveSocketPingClock, options.liveSocketClock = clocktest.Held(), clocktest.Held()

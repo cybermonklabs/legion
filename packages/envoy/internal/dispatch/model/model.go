@@ -286,7 +286,8 @@ type Member struct {
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
-// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
+// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity. SessionProven is whether the
+// credential itself proves Session, which a personal token only names; access.Resolve alone sets it.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -299,6 +300,7 @@ type Viewer struct {
 	HeldTo          string
 
 	SessionTuplesMarked bool `json:"-"`
+	SessionProven       bool `json:"-"`
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its

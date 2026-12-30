@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -50,9 +51,9 @@ func TestDefinitionTransportUsesCurrentReceivingCredential(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+			WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 				SessionID: askWriter, Registration: generation,
-				Credential: &listenerwire.SessionCredential{Person: "bob", Projects: projects, Broker: true},
+				Credential: &envoybus.SessionCredential{Person: "bob", Projects: projects, Broker: true},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var send listenerwire.SendRequest

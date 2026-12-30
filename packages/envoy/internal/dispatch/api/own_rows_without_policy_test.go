@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,7 +27,7 @@ func TestEachCallersOwnRowsStayItsOwnWithoutAPolicy(t *testing.T) {
 	for _, released := range []bool{true, false} {
 		t.Run(fmt.Sprintf("as released=%t", released), func(t *testing.T) {
 			t.Parallel()
-			broker := ciphertokentest.NewStubBroker(t)
+			broker := newCanonicalUseBroker(t)
 			options := testServerOptions{pushPublicKey: pushTestPublicKey, brokerTokens: stubBrokerTokens(t, broker)}
 			var mounted *rlsServer
 			if released {
@@ -239,7 +238,7 @@ func requireStoredAnswersStayTheirCallers(t *testing.T, mounted *rlsServer, issu
 	}
 }
 
-func requireTokensStayInTheirProject(t *testing.T, mounted *rlsServer, broker *ciphertokentest.StubBroker, issue string) {
+func requireTokensStayInTheirProject(t *testing.T, mounted *rlsServer, broker *canonicalUseBroker, issue string) {
 	createTestProject(t, mounted.handler, "OTH")
 	caller := newBrokerCaller(t)
 	const held, results = "a-token-held-to-one-project", "a-results-token-of-one-project"

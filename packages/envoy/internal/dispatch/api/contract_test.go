@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -87,7 +86,7 @@ type contractRig struct {
 	clock          *clocktest.Fake
 }
 
-func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) *contractRig {
+func newContractRig(t *testing.T, introspection ...*canonicalUseBroker) *contractRig {
 	t.Helper()
 	brokerStore := brokerstoretest.Open(t)
 	stamps := clocktest.New(databaseNow(t, brokerStore.Pool).Truncate(time.Second).Add(-time.Second))
@@ -1140,7 +1139,7 @@ func (rig *contractRig) openBoxApprove(t *testing.T, machineAccount string) (sto
 
 func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	t.Parallel()
-	introspection := ciphertokentest.NewStubBroker(t)
+	introspection := newCanonicalUseBroker(t)
 	rig := newContractRig(t, introspection)
 	caller := newBrokerCaller(t)
 	const proxyToken, boxToken = "proxy-approve", "confirmed-box"

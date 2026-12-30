@@ -170,7 +170,8 @@ func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.
 }
 
 const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
-	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
+	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open(), ` +
+	`coalesce(current_setting('dispatch.viewer_session_proven', true) = 'true', false)`
 
 func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
 	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
@@ -179,7 +180,7 @@ func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestV
 
 func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest, error) {
 	state := RequestViewerStateForTest{SQL: sql}
-	if err := row.Scan(&state.Role, &state.Viewer.Sees, &state.Viewer.Person, &state.Viewer.Session, &state.Viewer.HeldTo, &state.Viewer.Open); err != nil {
+	if err := row.Scan(&state.Role, &state.Viewer.Sees, &state.Viewer.Person, &state.Viewer.Session, &state.Viewer.HeldTo, &state.Viewer.Open, &state.Viewer.SessionProven); err != nil {
 		return RequestViewerStateForTest{}, fmt.Errorf("store: read the request viewer state: %w", err)
 	}
 	if sees := state.Viewer.Sees; len(sees) != 0 && sees[0] == EveryProjectTarget {

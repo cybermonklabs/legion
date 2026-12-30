@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -93,7 +94,7 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 			state = "unresponsive"
 		}
 		return map[string]any{"session_id": session, "title": session, "capabilities": []string{"btw", "steer", "aside"}, "state": state,
-			"registration": "current", "credential": listenerwire.SessionCredential{Person: brokerTestPerson, Projects: slices.Clone(l.projects[session]), Broker: true}}
+			"registration": "current", "credential": envoybus.SessionCredential{Person: brokerTestPerson, Projects: slices.Clone(l.projects[session]), Broker: true}}
 	}
 	successorsOf, readsSuccessors := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors")
 	readsSuccessors = readsSuccessors && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions/")

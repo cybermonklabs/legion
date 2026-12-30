@@ -244,10 +244,12 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/policy_switch.go":  {"LockRestriction"},
-	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
-	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/store/session_use.go":    {"firstUseLock", "lockFirstUse", "recordSessionUseIn", "sessionRowLock"},
+	"internal/dispatch/store/policy_switch.go": {"LockRestriction"},
+	"internal/dispatch/store/pool.go":          {"TakeGraphQLSlot"},
+	"internal/dispatch/store/search_items.go":  {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/store/session_use.go":   {"firstUseLock", "lockFirstUse", "recordSessionUseIn", "sessionRowLock"},
+	"internal/dispatch/store/session_use_evidence.go": {
+		"IngestBrokerUses", "StepSessionUseCensus", "lockEvidenceSessions", "lockSessionUseState"},
 	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
 }
 
@@ -478,6 +480,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"placeSessionsIn":    {{"with held as materialized ( select session.id, named.project from public.agent_sessions session", lockInsideALargerStatement}}},
 	"internal/dispatch/store/session_tuples.go": {
 		"StepSessionTuples": {{"from public.session_tuple_marks where session_id = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/session_use_evidence.go": {
+		"StepSessionUseRestore": {{"from public.session_use_restore_jobs where restore_id=$1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/text_tree_partitions.go": {
 		"guardedDropTextTreePartition": {{"in access exclusive mode", lockUnderABoundOfItsOwn}},
 		"withTextTreePartitionKey":     {{"select pg_advisory_xact_lock($1)", lockUnderABoundOfItsOwn}}},

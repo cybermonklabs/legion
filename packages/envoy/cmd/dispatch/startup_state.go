@@ -126,6 +126,7 @@ type startupState struct {
 	ciPollingActive        atomic.Bool
 	windowRecords          delivery.CIRecords
 	windowReconcileRecords delivery.CIRecords
+	sessionUses           *api.SessionUseService
 	reconcile              *delivery.Reconcile
 
 	waitIntakes      func()

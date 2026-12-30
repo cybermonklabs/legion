@@ -44,7 +44,7 @@ var systemUses = map[string]systemUse{
 	"server.documentSocketViewer":         {1, "whether there is a database to resolve the caller's viewer on"},
 	"server.brokerTokenActor":             {2, "reads a person pod's Sandbox assignment during broker authentication, before any viewer exists"},
 	"server.recordSessionToken":           {2, "records the session-person tie proved by a broker token during authentication, before any viewer exists"},
-	"server.recordSessionUse":             {1, "records a proven or writer-named session's immutable project and users before the request writes content"},
+	"server.recordSessionUse":             {2, "records a proven or writer-named session's immutable project and users before the request writes content, and tries a use again that a known-public request went on without"},
 	"server.followSessionTuples":          {1, "reads whether an open tuple mark of a session must be worked off before the request reads or writes content"},
 	"server.drainSessionTuples":           {1, "gives a marked session's graph tuples their present keys before the request reads or writes content"},
 	"settleSessionTuples":                 {1, "runs the canonical tuple steps as the owner, each in a transaction of its own"},
@@ -75,6 +75,8 @@ var systemUses = map[string]systemUse{
 	"server.recordWritingCheck":           {2, "stores detached writing-check telemetry on the system store; it returns no stored row to the request"},
 	"server.recoverDefinitionRecord":      {1, "resolves the saved requesting person's current grants before rechecking the definition subject under the request pool"},
 	"server.backgroundModelRecord":        {2, "reads whether anything is restricted and the project of the subject's issue or document; the record itself is read under that project without a person or session exception"},
+	"SessionUseService.Ingest":            {1, "stores the secrets broker's numbered uses of every session before it confirms them, for no caller's view"},
+	"SessionUseService.Publish":           {1, "reads and writes the hub's list of own session-use records, which holds numbers and session hashes and no content"},
 }
 
 func TestTheAPIsSystemCallsAreTheListedOnes(t *testing.T) {

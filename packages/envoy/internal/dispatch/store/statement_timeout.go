@@ -61,17 +61,28 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 const defaultStatementTimeout = "dispatch.default_statement_timeout"
 
 // RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
-// defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it. A
-// test that counts what a request sends on the wire (storetest.SentStore) sees it as the first
-// statement of each connection a pool opens (storetest.SentStatement.ConnectionFirst), whichever
-// request opens it, and leaves that one out of the request's count.
-const RecordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
+// defaultStatementTimeout, session-level (set_config(…, false)), as current_setting shows it, and
+// answers beside it which database the session opened on: when its server started and the
+// database's oid, one of which differs once another server or database takes its place
+// (Pool.SessionUseGeneration). A test that counts what a request sends on the wire
+// (storetest.SentStore) sees it as the first statement of each connection a pool opens
+// (storetest.SentStatement.ConnectionFirst), whichever request opens it, and leaves that one out of
+// the request's count.
+const RecordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false), ` +
+	`(select extract(epoch from pg_catalog.pg_postmaster_start_time())::text || '/' || oid::text ` +
+	`from pg_catalog.pg_database where datname = pg_catalog.current_database())`
 
 func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) error {
-	if _, err := conn.Exec(ctx, RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
-		return fmt.Errorf("record the session's default statement_timeout: %w", err)
+	_, err := recordSessionStart(ctx, conn)
+	return err
+}
+
+func recordSessionStart(ctx context.Context, conn *pgconn.PgConn) (database string, err error) {
+	results, err := conn.Exec(ctx, RecordDefaultStatementTimeoutQuery).ReadAll()
+	if err != nil {
+		return "", fmt.Errorf("record the session's default statement_timeout: %w", err)
 	}
-	return nil
+	return string(results[0].Rows[0][1]), nil
 }
 
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before

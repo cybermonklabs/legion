@@ -74,6 +74,8 @@ type SessionEntry struct {
 	Receiving        *ReceivingCredential `json:"receiving_credential,omitempty"`
 	RepositoryGap    string               `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint     `json:"told_resume_gap,omitempty"`
+	TranscriptSources json.RawMessage `json:"transcript_sources,omitempty"`
+	TranscriptSourcesAt int64 `json:"transcript_sources_at,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -104,6 +106,9 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	entry.unknown = unknown
 	if entry.Receiving != nil && entry.Receiving.RecordedAt != entry.UpdatedAt {
 		entry.Receiving = nil
+	}
+	if entry.TranscriptSourcesAt == 0 || entry.TranscriptSourcesAt != entry.UpdatedAt {
+		entry.TranscriptSources, entry.TranscriptSourcesAt = nil, 0
 	}
 	if stored.Projects != nil {
 		if err := json.Unmarshal(stored.Projects, &entry.Projects); err != nil {
@@ -960,6 +965,7 @@ func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry Ses
 	entry.UpdatedAt = r.now().UnixMilli()
 	entry.CredentialAt = entry.UpdatedAt
 	entry.stampReceiving()
+	entry.stampTranscriptSources()
 	kv, epoch := r.watcher.Handle()
 	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, countedOnce(sent))
 	if err != nil {
@@ -1149,10 +1155,14 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		}
 		entry.SessionID = sessionID
 		recorded := own && entry.CredentialRecorded()
+		sourcesRecorded := entry.TranscriptSourcesAt > 0 && entry.TranscriptSourcesAt == entry.UpdatedAt
 		entry.UpdatedAt = r.now().UnixMilli()
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
 			entry.stampReceiving()
+		}
+		if sourcesRecorded {
+			entry.stampTranscriptSources()
 		}
 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, nil)
 		if err != nil {
@@ -1318,10 +1328,14 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 			return false
 		}
 		recorded := entry.CredentialRecorded()
+		sourcesRecorded := entry.TranscriptSourcesAt > 0 && entry.TranscriptSourcesAt == entry.UpdatedAt
 		entry.UpdatedAt = r.now().UnixMilli()
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
 			entry.stampReceiving()
+		}
+		if sourcesRecorded {
+			entry.stampTranscriptSources()
 		}
 		return true
 	}, sent)

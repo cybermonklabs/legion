@@ -22,7 +22,8 @@ func sessionGroupContext(ctx context.Context) context.Context {
 		if reader.Viewer != nil {
 			viewer = store.Viewer{
 				Person: reader.Viewer.Person, Session: reader.Viewer.Session, Sees: reader.Viewer.Sees,
-				HeldTo: reader.Viewer.HeldTo, Open: reader.Viewer.Open, EveryProject: reader.Viewer.EveryProject,
+				SessionProven: reader.Viewer.SessionProven,
+				HeldTo:        reader.Viewer.HeldTo, Open: reader.Viewer.Open, EveryProject: reader.Viewer.EveryProject,
 			}
 		}
 		return store.WithViewer(ctx, viewer)

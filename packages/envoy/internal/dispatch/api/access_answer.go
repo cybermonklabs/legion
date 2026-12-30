@@ -21,6 +21,7 @@ var accessAnswerRoutes = []string{
 	http.MethodGet + " /api/v2/projects/{key}/membership",
 	http.MethodGet + " /api/v1/access/person",
 	http.MethodGet + " /api/v2/access/person",
+	http.MethodPost + " /api/v2/access/session-uses",
 }
 
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {

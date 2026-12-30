@@ -260,7 +260,7 @@ type brokerTokenRig struct {
 	handler  http.Handler
 	deps     Deps
 	database *store.Store
-	broker   *ciphertokentest.StubBroker
+	broker   *canonicalUseBroker
 	served   *server
 }
 
@@ -271,13 +271,13 @@ func newBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *bro
 
 func newBrokerTokenRigOn(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *brokerTokenRig {
 	t.Helper()
-	broker := ciphertokentest.NewStubBroker(t)
+	broker := newCanonicalUseBroker(t)
 	serving.brokerTokens = stubBrokerTokens(t, broker, options...)
 	handler, database, deps, served := newRegisteredTestServer(t, serving)
 	return &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
 }
 
-func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+func stubBrokerTokens(t *testing.T, broker *canonicalUseBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
 			BrokerURL:         broker.Server.URL,

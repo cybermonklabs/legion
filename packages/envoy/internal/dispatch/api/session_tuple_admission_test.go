@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAPublicRecordedSessionAddsNoStatementWithoutATupleMark(t *testing.T) {
@@ -182,10 +181,11 @@ func TestAListenerReportOfABusySessionSettlesOnlyOnceItsTuplesFollow(t *testing.
 					return observe(state)
 				}), rig.database, nil, envoybus.SessionAccessRequest{
 					Session: busySession,
-					Credential: &listenerwire.SessionCredential{
+					Credential: &envoybus.SessionCredential{
 						Person: brokerTestPerson, Projects: []string{brokerTestProject}, Broker: true, HeldTo: brokerTestProject,
+						SessionUse: edgeFixtureSessionUse(busySession, envoybus.SessionCredential{Person: brokerTestPerson, Projects: []string{brokerTestProject}, Broker: true, HeldTo: brokerTestProject}),
 					},
-				})
+				}, nil)
 				if err != nil || !answer.Allowed {
 					t.Fatalf("report the busy session: %+v, %v", answer, err)
 				}

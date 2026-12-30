@@ -226,8 +226,8 @@ func TestAnUnrecordedSessionUseIsRefusedUnlessTheDeploymentIsKnownPublic(t *test
 			seedExec(t, rig.database, "begin "+mode.name, mode.begin)
 			refused := fmt.Sprintf("ses_refused_%d", index)
 			response := rig.serve(request(t, refused))
-			if response.Code != http.StatusInternalServerError {
-				t.Errorf("with %s an unrecorded use answered %d %s, want 500", mode.name, response.Code, response.Body.String())
+			if response.Code != http.StatusServiceUnavailable {
+				t.Errorf("with %s an unrecorded use answered %d %s, want retryable 503", mode.name, response.Code, response.Body.String())
 			}
 			if rows := countRows(t, rig.database, written, refused); rows != 0 {
 				t.Errorf("with %s a refused use left %d rows, want none", mode.name, rows)

@@ -8,7 +8,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -106,7 +105,7 @@ func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 			return rig, withBearer(personalTokenHolding(t, rig.database, model.ScopePerson))
 		}},
 		{"broker session", func(t *testing.T) (*liveSocketRig, http.Header) {
-			broker := ciphertokentest.NewStubBroker(t)
+			broker := newCanonicalUseBroker(t)
 			caller := newBrokerCaller(t)
 			const token = "a-live-socket-session-token"
 			broker.Says(token, liveNamedToken(caller.jkt))

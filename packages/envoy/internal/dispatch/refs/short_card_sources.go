@@ -150,7 +150,7 @@ func inShortCardSnapshot(ctx context.Context, q store.Queryer, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	if err := store.SetViewer(ctx, tx, store.Viewer{Person: viewer.Person, Session: viewer.Session,
+	if err := store.SetViewer(ctx, tx, store.Viewer{Person: viewer.Person, Session: viewer.Session, SessionProven: viewer.SessionProven,
 		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Open: viewer.Open, HeldTo: viewer.HeldTo}); err != nil {
 		return err
 	}

@@ -94,7 +94,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 		return nil, err
 	}
 	request := (&Pool{
-		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
+		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName, generation: system.generation,
 		request: &requestPart{system: system, form: form, itemClaims: itemClaims, observe: observeRequestStatement},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {

@@ -1967,7 +1967,7 @@ func TestAStopAndAHistoryPageAnswerAsOnMainWhileNothingIsPrivate(t *testing.T) {
 		// The sight gate reads the caller before either handler runs, so a fault that is armed from the
 		// start of the request never reaches them, and one that lets that read pass reaches both places.
 		agentStream: relayCalling(stream, func() { fault.armed.Store(true) }),
-		envoyURL:    withdrawalListenerURL(t), tracer: fault, privacyAnswer: answer,
+		envoyURL:    withdrawalListenerURL(t), tracer: fault, privacyAnswer: answer, privacyHubConfigured: true,
 	})
 	seedRelayedSession(t, handler, database, visible, "OPEN")
 	seedRelayedSession(t, handler, database, hidden, "VAULT")
@@ -2065,7 +2065,7 @@ func TestAFirstRestrictionDuringAStopOrAHistoryPageIsJudgedBeforeTheAnswer(t *te
 			asked <- struct{}{}
 			<-release
 		}),
-		clock: fake, privacyAnswer: answer,
+		clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 	})
 	seedRelayedSession(t, handler, database, interruptTestSession, "VAULT")
 	seedMember(t, database, deps, reader, "full", "")

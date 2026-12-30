@@ -11,7 +11,7 @@ func beforeMarkEnd(sql string) string { return strings.ReplaceAll(sql, undeliver
 // RowSecurityMarkEndMigration installs the message stamp that accepts the end of a mark. The trigger that calls it
 // stands already, so the migration locks no row and no table.
 func RowSecurityMarkEndMigration() (RowSecurityMigration, error) {
-	stamp, err := RowSecurityClasses.stampSQL("messages")
+	stamp, err := beforeSessionUseRegistry.stampSQL("messages")
 	if err != nil {
 		return RowSecurityMigration{}, err
 	}

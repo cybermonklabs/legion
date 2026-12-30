@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1329,7 +1328,7 @@ type storeWriterRig struct {
 	handler   http.Handler
 	database  *store.Store
 	served    *server
-	broker    *ciphertokentest.StubBroker
+	broker    *canonicalUseBroker
 	call      http.Handler
 	direct    *server
 	callStore *store.Store
@@ -1359,7 +1358,7 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	broker := ciphertokentest.NewStubBroker(t)
+	broker := newCanonicalUseBroker(t)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, documentClock: clocktest.New(time.Now()), brokerTokens: stubBrokerTokens(t, broker),
 	})

@@ -68,6 +68,26 @@ type RowSecurityParent struct {
 	Awaited string
 }
 
+// RowSecuritySessionOriginKind says how a session gave a row its words.
+type RowSecuritySessionOriginKind string
+
+const (
+	RowSecuritySessionWriter       RowSecuritySessionOriginKind = "writer"
+	RowSecuritySessionRecipient    RowSecuritySessionOriginKind = "recipient"
+	RowSecuritySessionConversation RowSecuritySessionOriginKind = "conversation"
+)
+
+// RowSecuritySessionOrigin is a session whose transcript a row, t, holds words of, whichever project the row has by now.
+type RowSecuritySessionOrigin struct {
+	// Session is the SQL of the session's id.
+	Session string
+	// WrittenAt is the SQL of the time at which the words were written. A null counts as after every use of the session.
+	WrittenAt string
+	// When is the SQL condition under which the origin holds. An empty one always holds.
+	When string
+	Kind RowSecuritySessionOriginKind
+}
+
 // RowSecurityTable is one relation's entry in RowSecurityClasses.
 type RowSecurityTable struct {
 	Class RowSecurityClass
@@ -162,6 +182,18 @@ type RowSecurityTable struct {
 	// Recipient is a person or session address whose eligible project and person are stamped when the row is written or
 	// the address changes. A session's count only where that write's viewer may read it.
 	Recipient string
+	// SessionOrigins are the sessions whose words the row holds. The row's project does not replace them, and a session that
+	// wrote an entry of an issue or of a project's document is none of them.
+	SessionOrigins []RowSecuritySessionOrigin
+	// Undecided says that a second project of a row can be a mark of a session whose uses are not decided yet
+	// (undecidedMark): the row holds words of a session, or takes the second projects of a row that does.
+	Undecided bool
+	// NeverUnfilled says that the columns of the second projects came with a default and may not be null, so no fill
+	// reaches them and a row whose source has no keys yet holds what is known.
+	NeverUnfilled bool
+	// WordColumns are the columns that hold the words of a row whose writer can change them, where the change is no
+	// replacement of the row. New words count as written after every use of the session that wrote them.
+	WordColumns []string
 	// Changes names reverse dependencies refreshed after an insert or replacement of this row.
 	Changes []RowSecurityParent
 	// CustomKeyColumns are the stored keys of a specialized policy and stamper.
@@ -293,6 +325,23 @@ func (l RowSecurityList) HoldsOwner(name string) bool {
 	return table.Owner != "" || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool {
 		return parent.Table != name && l.HoldsOwner(parent.Table)
 	})
+}
+
+// OwnedBySession says whether a row of the table can belong to a session, which its owner then names as session:<id>: by
+// the table's own rule, or because the row takes its owner from a row that can. A row that only names such a row as a
+// second item takes its persons, never its owner. It reads tables and no conditions, so it can also name a table that takes
+// only rows with a project from such a one, and it misses none.
+func (l RowSecurityList) OwnedBySession(name string) bool {
+	seen := map[string]bool{}
+	var owned func(string) bool
+	owned = func(name string) bool {
+		if seen[name] || !l.HoldsOwner(name) {
+			return false
+		}
+		seen[name] = true
+		return strings.Contains(l[name].Owner, "'session:'") || slices.ContainsFunc(l[name].Parents, func(parent RowSecurityParent) bool { return owned(parent.Table) })
+	}
+	return owned(name)
 }
 
 // KeyColumns are the columns that hold what a row of the table belongs to, by its class: its
@@ -929,6 +978,18 @@ var RowSecurityClasses = RowSecurityList{
 	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
 	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
+	"session_use_broker_records":           {Class: RowSecurityServer, Holds: "a use of a session's credential that the secrets broker reported"},
+	"session_use_census":                   {Class: RowSecurityServer, Holds: "which sessions a preparation has entered"},
+	"session_use_closures":                 {Class: RowSecurityServer, Holds: "a session that a restore closed, and the projects of its retained uses"},
+	"session_use_floor_losses":             {Class: RowSecurityServer, Holds: "a session's uses below the retained numbers"},
+	"session_use_historical_accounts":      {Class: RowSecurityServer, Holds: "a person whose old uses a session took"},
+	"session_use_own_records":              {Class: RowSecurityServer, Holds: "a use or an origin that Dispatch itself recorded for a session"},
+	"session_use_propagation":              {Class: RowSecurityServer, Holds: "a row whose followers still take its projects, and the last follower that took them"},
+	"session_use_restore_jobs":             {Class: RowSecurityServer, Holds: "a restore of the session-use records and its progress"},
+	"session_use_sessions":                 {Class: RowSecurityServer, Holds: "a session, its origin and whether its uses are sealed"},
+	"session_use_state":                    {Class: RowSecurityServer, Holds: "the numbers that the session-use records have reached"},
+	"session_use_waiting":                  {Class: RowSecurityServer, Holds: "a row and an undecided session that it waits for"},
+	"session_use_work":                     {Class: RowSecurityServer, Holds: "a table, a new project and the row that its rewrite reached"},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},
 	"text_trees":                           {Class: RowSecurityServer, Holds: "parsed text; requests read only authorized hashes through dispatch_read_display_trees", Requests: true},

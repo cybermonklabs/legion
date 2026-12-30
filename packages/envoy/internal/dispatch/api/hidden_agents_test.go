@@ -351,8 +351,9 @@ func TestAnAgentThatGetsAHiddenHomeLeavesTheListsThatNamedIt(t *testing.T) {
 	}
 }
 
-// TestASharedCommentListLeavesTheNameOfItsBuilderOut: an agent reads its own name although its project is hidden from its
-// person. The list that it builds is not the one that others with the same projects read.
+// TestASharedCommentListLeavesTheNameOfItsBuilderOut: an agent whose credential proves its session reads its own name,
+// although its project is hidden from its person, and the person does not find the list that it builds. The person's token
+// that only names an agent builds the list that their browser goes on from, and neither of the two reads an agent's name.
 func TestASharedCommentListLeavesTheNameOfItsBuilderOut(t *testing.T) {
 	t.Parallel()
 	rig := newAgentAuthorRig(t)
@@ -360,20 +361,41 @@ func TestASharedCommentListLeavesTheNameOfItsBuilderOut(t *testing.T) {
 	seedExec(t, rig.database, "an agent of the public project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, agentOfTwo, brokerTestProject)
 	rig.commentBy(t, `{"kind":"session","id":"`+agentOfHidden+`"}`)
 	rig.commentBy(t, `{"kind":"session","id":"`+agentOfTwo+`","project":"`+privateTestProject+`"}`)
+	personal := mintPersonalToken(t, rig.handler, "bob", "architect", nil).Token
 	rig.makePrivate(t)
 	list := "/api/v1/issues/" + rig.issue + "/comments"
-	for range 2 {
+	agents := []string{agentOfHidden, agentOfTwo}
+	for _, builder := range agents {
+		rig.served.commentLists, rig.served.listAnswers = newCommentListCache(commentListCacheBytes), newListAnswerCache(listAnswerCacheBytes)
 		own := rig.send(t, rig.token(agentOfHidden, "bob"), http.MethodGet, list, nil)
 		requireTaken(t, "the hidden agent reads its comment", own, http.StatusOK)
 		if !strings.Contains(own.Body.String(), agentOfHidden) {
 			t.Errorf("the hidden agent does not read its own name: %s", own.Body)
 		}
 		requireTaken(t, "the other agent reads the comments", rig.send(t, rig.token(agentOfTwo, "bob"), http.MethodGet, list, nil), http.StatusOK)
-		person := listRead(t, rig.handler, list, listReadOptions{login: "bob"})
-		requireTaken(t, "their person reads the comments", person, http.StatusOK)
-		for _, agent := range []string{agentOfHidden, agentOfTwo} {
-			if strings.Contains(person.Body.String(), agent) {
-				t.Errorf("their person reads the name of %s in a list that an agent built: %s", agent, person.Body)
+		key := commentListKeyFor(t, rig.served, rig.issue, "bob")
+		key.trees = false
+		if rig.served.commentLists.get(key) != nil {
+			t.Fatal("their person finds a list that an agent built with a credential that proves its session")
+		}
+
+		naming := agentRequest(t, rig.handler, http.MethodGet, list+"?session="+builder, nil, personal)
+		built := rig.served.commentLists.get(key)
+		_, held, _ := commentListCacheHolds(rig.served.commentLists)
+		browser := listRead(t, rig.handler, list, listReadOptions{login: "bob"})
+		read := rig.served.commentLists.get(key)
+		_, holds, _ := commentListCacheHolds(rig.served.commentLists)
+		requireTaken(t, "the person's token that names "+builder+" reads the comments", naming, http.StatusOK)
+		requireTaken(t, "the person's browser reads the comments", browser, http.StatusOK)
+		if built == nil || read == nil || len(built.rows) != len(agents) || !slices.Equal(built.rows, read.rows) || holds != held {
+			t.Fatalf("the person's browser did not go on from the list that their token naming %s built, so the names prove nothing about a shared list", builder)
+		}
+		for _, agent := range agents {
+			if strings.Contains(naming.Body.String(), agent) {
+				t.Errorf("the person's token that only names %s reads the name of %s: %s", builder, agent, naming.Body)
+			}
+			if strings.Contains(browser.Body.String(), agent) {
+				t.Errorf("the person's browser reads the name of %s in the list that their token naming %s built: %s", agent, builder, browser.Body)
 			}
 		}
 	}

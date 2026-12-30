@@ -73,7 +73,7 @@ func liveRowSecurityKeyFills(existing []keyFill) []keyFill {
 		{table: "messages", progress: "messages_undelivered_identities", run: fillUndeliveredIdentities},
 	}
 	for _, name := range order {
-		table := RowSecurityClasses[name]
+		table := beforeSessionUseRegistry[name]
 		if name == "outbox_role_undelivered_notes" || table.Unkeyed || table.View || table.PartitionOf != "" || table.Surface != "" && !table.Activated || !table.HasTargets() || len(table.CustomKeyColumns) != 0 {
 			continue
 		}
@@ -160,8 +160,8 @@ func undeliveredLineage(name, alias string, path []string) string {
 	}
 	path = append(slices.Clone(path), name)
 	conditions := []string{"false"}
-	for index, parent := range slices.Concat(RowSecurityClasses[name].Parents, RowSecurityClasses[name].Targets) {
-		if !slices.Contains(liveRowSecurityReached, parent.Table) || RowSecurityClasses[parent.Table].Unkeyed {
+	for index, parent := range beforeSessionUseRegistry[name].edges() {
+		if !slices.Contains(liveRowSecurityReached, parent.Table) || beforeSessionUseRegistry[parent.Table].Unkeyed {
 			continue
 		}
 		above := fmt.Sprintf("above_%d_%d", len(path), index)

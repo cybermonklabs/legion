@@ -76,12 +76,14 @@ var walkAccessAnswerRoutes = []string{
 	"GET /api/v2/projects/{key}/membership",
 	"GET /api/v1/access/person",
 	"GET /api/v2/access/person",
+	"POST /api/v2/access/session-uses",
 }
 
 // While DISPATCH_PROJECT_REPOSITORY_READERS lists a subject, a verified service-account token is
 // accepted only where its settings list it, each entry a subject of its issuer: a reader's on the
 // project repositories route, an access account's (DISPATCH_ACCESS_ACCOUNTS) on the two access
-// answers at both versions, a subject both list on all five, and an unlisted subject's nowhere.
+// answers at both versions and on the session-use receiver, a subject both list on all six, and an
+// unlisted subject's nowhere.
 // Each reads a stored project through the routes it is admitted to, 200, and is 401 UNAUTHORIZED on
 // the others. Sent to every other route the table mounts, test hooks and public routes included,
 // and to the live socket, each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not

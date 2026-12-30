@@ -82,11 +82,11 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 	if hold == nil || !transaction {
 		return read(raw)
 	}
-	var role, sees, person, session, project, open string
+	var role, sees, person, session, project, open, proven string
 	if err := tx.QueryRow(ctx, `select current_user::text,
 		current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_person'),
 		current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'),
-		current_setting('dispatch.viewer_open')`).Scan(&role, &sees, &person, &session, &project, &open); err != nil {
+		current_setting('dispatch.viewer_open'), current_setting('dispatch.viewer_session_proven')`).Scan(&role, &sees, &person, &session, &project, &open, &proven); err != nil {
 		return err
 	}
 	matches := func(viewer model.Viewer) bool {
@@ -95,7 +95,8 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 			keys = slices.Concat([]string{store.EveryProjectTarget}, keys)
 		}
 		return sees == strings.Join(keys, ",") && person == viewer.Person &&
-			session == viewer.Session && project == viewer.HeldTo && open == strconv.FormatBool(viewer.Open)
+			session == viewer.Session && proven == strconv.FormatBool(viewer.SessionProven) &&
+			project == viewer.HeldTo && open == strconv.FormatBool(viewer.Open)
 	}
 	if !store.IsRequestRole(role) {
 		// The schema of a later release lets this build work as the tables' owner while everybody may see everything.

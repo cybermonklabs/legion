@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestSessionTransportLegacySessionReplayIsNotSoleUserContent(t *testing.T) {
@@ -132,8 +131,11 @@ func TestSessionTransportPreservesPreexistingSessionProtection(t *testing.T) {
 	}
 	answer, err := listenerSessionAccess(t.Context(), database, nil, envoybus.SessionAccessRequest{
 		Session:    protectedSession,
-		Credential: &listenerwire.SessionCredential{Person: "alice", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"},
-	})
+		Credential: &envoybus.SessionCredential{
+			Person: "alice", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN",
+			SessionUse: edgeFixtureSessionUse(protectedSession, envoybus.SessionCredential{Person: "alice", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"}),
+		},
+	}, nil)
 	if err != nil || !answer.Allowed || !answer.Settled {
 		t.Fatalf("report the current holder: %+v, %v", answer, err)
 	}

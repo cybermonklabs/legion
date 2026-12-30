@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -18,7 +17,7 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 		path       = "/api/v1/agents/" + recipientInOpen + "/messages"
 		parentText = "The vault's build passed."
 	)
-	broker := ciphertokentest.NewStubBroker(t)
+	broker := newCanonicalUseBroker(t)
 	rig := newMessageRecipientRig(t, messageRecipientOptions{broker: broker, relay: true})
 	caller := newBrokerCaller(t)
 	worker := liveNamedToken(caller.jkt)

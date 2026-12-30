@@ -19,6 +19,9 @@ import (
 func (startup *startupState) buildAppContext() bool {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
+	startup.sessionUses.Store = database
+	startup.sessionUses.DatabaseGeneration = database.Pool.SessionUseGeneration
+	startup.sessionUses.BrokerConfigured = boot.AgentSecretsURL != ""
 	appCfg, natsClient := startup.appCfg, startup.natsClient
 	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
@@ -50,6 +53,8 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	built.Notices = listenerHub
 	built.PrivacyAnswer = startup.privacyAnswer
+	built.PrivacyHubAbsent = startup.sessionUses.PrivacyHubAbsent
+	built.SessionUses = startup.sessionUses
 	startup.listenerHub = listenerHub
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {

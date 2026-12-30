@@ -1,18 +1,18 @@
 package session
 
-import "github.com/sjawhar/envoy/listenerwire"
+import "github.com/sjawhar/envoy/internal/bus"
 
 // ReceivingCredential is the credential a registration receives under. RecordedAt is the
 // registration time of the write that recorded it: a listener that does not know the field keeps
 // it while moving the registration time, which leaves it unrecorded.
 type ReceivingCredential struct {
-	Credential listenerwire.SessionCredential `json:"credential"`
-	RecordedAt int64                          `json:"recorded_at"`
-	Settled    bool                           `json:"settled"`
+	Credential bus.SessionCredential `json:"credential"`
+	RecordedAt int64                 `json:"recorded_at"`
+	Settled    bool                  `json:"settled"`
 }
 
 // ReceivingCredential answers the registration's receiving credential, false where none is recorded.
-func (e SessionEntry) ReceivingCredential() (*listenerwire.SessionCredential, bool) {
+func (e SessionEntry) ReceivingCredential() (*bus.SessionCredential, bool) {
 	if e.Receiving == nil || e.Receiving.RecordedAt == 0 || e.Receiving.RecordedAt != e.UpdatedAt {
 		return nil, false
 	}

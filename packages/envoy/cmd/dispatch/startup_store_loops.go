@@ -2,9 +2,11 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -44,6 +46,10 @@ func (startup *startupState) startStoreLoops() {
 		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.KeyFillPacing, boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database, boot.KeyFillPacing) })
+	runner.startJob(jobSessionUseWaiting, func() {
+		database.RunSessionUseWaitingInBackground(ctx, slog.Default(), clock.Real(), startup.sessionUses.BrokerConfigured,
+			func(ctx context.Context) (bool, error) { return startup.sessionUses.Complete(ctx, database.Pool) })
+	})
 	runner.startJob(jobItemClaimMarks, func() { api.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)

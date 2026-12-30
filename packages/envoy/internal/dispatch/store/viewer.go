@@ -40,10 +40,12 @@ var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no con
 // Viewer is the transaction-local identity used by the database's viewer functions.
 // Sees contains every admitted project; EveryProject says that those are every project, which the settings carry as
 // EveryProjectTarget before them; Open admits unscoped rows; HeldTo is the credential's single-project scope.
+// SessionProven says that the credential itself proves Session, which a personal token only names.
 type Viewer struct {
 	Sees            []string
 	EveryProject    bool
 	Person, Session string
+	SessionProven   bool
 	HeldTo          string
 	Open            bool
 }
@@ -54,7 +56,7 @@ type PreparedViewer struct {
 	args     []any
 }
 
-// Prepare validates viewer and prepares its five settings for reuse. It refuses a viewer whose projects name a reserved
+// Prepare validates viewer and prepares its settings for reuse. It refuses a viewer whose projects name a reserved
 // target: Viewer.EveryProject alone gives EveryProjectTarget, and nothing gives NobodyTarget.
 func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
@@ -72,6 +74,7 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	prepared := &PreparedViewer{settings: [settingCount]string{
 		settingSees: strings.Join(sees, ","), settingPerson: viewer.Person,
 		settingSession: viewer.Session, settingHeldTo: viewer.HeldTo, settingOpen: strconv.FormatBool(viewer.Open),
+		settingSessionProven: strconv.FormatBool(viewer.SessionProven && viewer.Session != ""),
 	}}
 	prepared.args = make([]any, settingCount)
 	for index, value := range prepared.settings {
@@ -158,7 +161,7 @@ func ViewerPerson(ctx context.Context) (person string, carried bool, err error) 
 	return prepared.settings[settingPerson], true, nil
 }
 
-// SetViewer replaces all five transaction-local settings without changing the transaction's role.
+// SetViewer replaces every transaction-local setting of the viewer without changing the transaction's role.
 func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	prepared, err := Prepare(viewer)
 	if err != nil {
@@ -178,12 +181,13 @@ const (
 	settingSession
 	settingHeldTo
 	settingOpen
+	settingSessionProven
 	settingCount
 )
 
 const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), ` +
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
-	`set_config('dispatch.viewer_open', $5, true)`
+	`set_config('dispatch.viewer_open', $5, true), set_config('dispatch.viewer_session_proven', $6, true)`
 
 const buildStep = "3"
 

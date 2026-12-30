@@ -328,6 +328,10 @@ type Deps struct {
 	// with it where the read after that notice fails (server.keptViewer). Nil is a server that ends
 	// every socket's kept access at each refresh.
 	PrivacyAnswer *privacyanswer.Guard
+	// PrivacyHubAbsent is true only when startup explicitly configured no message hub.
+	PrivacyHubAbsent bool
+	// SessionUses records and replicates immutable session-use evidence for this process.
+	SessionUses *SessionUseService
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -743,6 +747,8 @@ type DepsInput struct {
 	Notices *pglisten.Hub
 	// PrivacyAnswer is the process's check of whether anything is restricted; see Deps.PrivacyAnswer.
 	PrivacyAnswer *privacyanswer.Guard
+	PrivacyHubAbsent bool
+	SessionUses *SessionUseService
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -902,6 +908,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CIStamps:                     input.CIStamps,
 		Admins:                       input.Admins,
 		AccessAccounts:               input.AccessAccounts,
+		PrivacyHubAbsent:              input.PrivacyHubAbsent,
+		SessionUses:                   input.SessionUses,
 		PrivacyStores:                input.PrivacyStores,
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
@@ -1740,6 +1748,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
+	}
+	if route.Method == http.MethodGet && !route.NoSession {
+		handler = s.recordNamedRead(handler)
 	}
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)

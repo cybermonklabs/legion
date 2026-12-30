@@ -138,6 +138,8 @@ type AppContextOptions struct {
 	Events                       *events.Broker
 	Notices                      *pglisten.Hub
 	PrivacyAnswer                *privacyanswer.Guard
+	PrivacyHubAbsent             bool
+	SessionUses                  *api.SessionUseService
 	ResolveWriteDestinations     api.WriteDestinationResolver
 	App                          *auth.AppConfig
 	GitHubAPIBase                string
@@ -276,6 +278,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                       opts.Events,
 		Notices:                      opts.Notices,
 		PrivacyAnswer:                opts.PrivacyAnswer,
+		PrivacyHubAbsent:             opts.PrivacyHubAbsent,
+		SessionUses:                  opts.SessionUses,
 		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
 		MergeWindowRepos:             opts.MergeWindowRepos,
 		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,

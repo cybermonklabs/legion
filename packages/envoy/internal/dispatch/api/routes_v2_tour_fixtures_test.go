@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +37,7 @@ type routeTour struct {
 	agentStream                 *agentstream.Memory
 	github                      *tourGitHub
 	secrets                     *tourSecretsBroker
-	brokerTokens                *ciphertokentest.StubBroker
+	brokerTokens                *canonicalUseBroker
 	brokerAnswersMu             sync.Mutex
 	brokerAnswers               map[string]ciphertoken.Introspection
 	serviceTokens               *serviceTokenIssuer
@@ -89,7 +88,7 @@ func newRouteTourOn(t *testing.T, options testServerOptions) *routeTour {
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
-	brokerTokens := ciphertokentest.NewStubBroker(t)
+	brokerTokens := newCanonicalUseBroker(t)
 	pemText := fixtureAppPEM(t)
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: tourContentWriteInstructions, Reply: modeltest.Reply{Text: `{

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -216,7 +215,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry, verifier ...func(*ciphertoken.Options)) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &documentSocketTokenRig{sessions: peoplestore.NewPgSessionStore(database.Pool), broker: ciphertokentest.NewStubBroker(t)}
+	rig := &documentSocketTokenRig{sessions: peoplestore.NewPgSessionStore(database.Pool), broker: newCanonicalUseBroker(t)}
 	rig.verifier = stubBrokerTokens(t, rig.broker, append([]func(*ciphertoken.Options){func(o *ciphertoken.Options) { o.Now = fake.Now }}, verifier...)...)(database)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}

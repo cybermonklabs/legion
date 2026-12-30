@@ -601,7 +601,10 @@ A field that holds such an agent's id as text, such as the `session` of a step o
 A message's `in_reply_to` and `broadcast_id` and a node's `parent` are null where the caller may not see what they name.
 A text, a route or a target that somebody typed stays as it was typed, also where it names a hidden agent or issue.
 An event feed that is kept is keyed by the projects its caller sees.
-A kept comment list is shared by the full members who see the same projects, and a limited member has a list of their own.
+While no project is private, every reader but a limited member shares one kept comment list.
+While a project is private, a kept comment list is shared only by credentials of the same person that see the same projects and prove no session, also where that person sees every project.
+A session that its credential proves has a list of its own then.
+A limited member never shares a kept comment list with another person.
 A limited member's event feed includes a person in `thread_logins` only if that person is visible on a readable item in the event's project now.
 This also applies to older pages: adding or removing the naming evidence can change the people listed on a stored event.
 Limited feeds are not cached.

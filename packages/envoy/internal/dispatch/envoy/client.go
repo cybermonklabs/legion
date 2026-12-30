@@ -1,6 +1,5 @@
 // Package envoy is Dispatch's client for the Envoy listener's HTTP control API
-// (cmd/listener/api.go). Every body it sends and every answer it reads is the listener's own
-// type (listenerwire), never a copy of one.
+// (cmd/listener/api.go). Its requests and answers use the listener's public listenerwire and envoybus types.
 package envoy
 
 import (
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -859,7 +859,7 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 }
 
 // SessionAccess reads the current receiving registration on Dispatch's identity, never the roster.
-func (c *Client) SessionAccess(ctx context.Context, sessionID string) (listenerwire.SessionAccessRegistration, error) {
+func (c *Client) SessionAccess(ctx context.Context, sessionID string) (envoybus.SessionAccessRegistration, error) {
 	route := "/v1/registry/" + url.PathEscape(sessionID)
 	response, err := c.do(ctx, "GET "+route, true, func() (*http.Request, error) {
 		return http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+route+"?view="+listenerwire.SessionAccessView, nil)
@@ -867,21 +867,24 @@ func (c *Client) SessionAccess(ctx context.Context, sessionID string) (listenerw
 		return unreachable(fmt.Errorf("%w: GET %s: %v", ErrUnavailable, route, err))
 	})
 	if err != nil {
-		return listenerwire.SessionAccessRegistration{}, err
+		return envoybus.SessionAccessRegistration{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
-		return listenerwire.SessionAccessRegistration{}, ErrNotFound
+		return envoybus.SessionAccessRegistration{}, ErrNotFound
 	}
 	if response.StatusCode != http.StatusOK {
-		return listenerwire.SessionAccessRegistration{}, unavailableGetStatus(response, route)
+		return envoybus.SessionAccessRegistration{}, unavailableGetStatus(response, route)
 	}
-	var registration listenerwire.SessionAccessRegistration
+	var registration envoybus.SessionAccessRegistration
 	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
-		return listenerwire.SessionAccessRegistration{}, fmt.Errorf("%w: decode receiving registration: %v", ErrUnavailable, err)
+		return envoybus.SessionAccessRegistration{}, fmt.Errorf("%w: decode receiving registration: %v", ErrUnavailable, err)
 	}
 	if registration.SessionID != sessionID || registration.Credential != nil && registration.Registration == "" {
-		return listenerwire.SessionAccessRegistration{}, fmt.Errorf("%w: unproved receiving registration", ErrUnavailable)
+		return envoybus.SessionAccessRegistration{}, fmt.Errorf("%w: unproved receiving registration", ErrUnavailable)
+	}
+	if registration.TranscriptSourcesAt == 0 || registration.TranscriptSourcesAt != registration.RegisteredAt {
+		registration.TranscriptSources, registration.TranscriptSourcesAt = nil, 0
 	}
 	return registration, nil
 }

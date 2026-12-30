@@ -239,7 +239,12 @@ func (l RowSecurityList) accumulatedCopies(name string) ([]accumulatedCopy, erro
 		if err != nil {
 			return nil, err
 		}
-		projects := "select unnest(t.copied_project_keys) as project union all select project from (" + targets + ") source where project is not null" +
+		given := "project is not null"
+		if l[name].Undecided {
+			// Only the stamp gives a row a mark of an undecided session. A source's mark that the row lacks is not stale.
+			given += " and not public.session_use_undecided(project)"
+		}
+		projects := "select unnest(t.copied_project_keys) as project union all select project from (" + targets + ") source where " + given +
 			" union all select null::text where not (" + l.copiedSourcesReady(name) + ")"
 		parties := owners + " union all select t.copied_parties as parties where t.copied_owner_required"
 		copies = []accumulatedCopy{

@@ -197,7 +197,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 	answer := privacyAnswerOn(t, server, fake)
 	gate, writes, notices := storetest.NewStatementGate(), &heldWrites{}, newNoticeHub(database)
 	rig := newLiveSocketRig(t, testServerOptions{
-		store: tracePublicSocketStore(t, database, gate), notices: notices.hub, clock: fake, privacyAnswer: answer,
+		store: tracePublicSocketStore(t, database, gate), notices: notices.hub, clock: fake, privacyAnswer: answer, privacyHubConfigured: true,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, writes.listen)
 	public, turning := createPlainIssue(t, rig.handler, "OPEN"), createPlainIssue(t, rig.handler, "VAULT")

@@ -296,6 +296,7 @@ type sessionRecord struct {
 	session string
 	person  string
 	use     store.SessionUse
+	proven  *oauthwire.NumberedUse
 }
 
 type sessionRecords struct {

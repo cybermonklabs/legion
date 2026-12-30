@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"reflect"
 	"slices"
 	"time"
 
@@ -9,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -38,7 +43,7 @@ func (s *server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
-	return s.recordSessionUse(asof.WithoutCut(ctx), use, false)
+	return s.recordSessionUse(asof.WithoutCut(ctx), use, false, caller.SessionUse)
 }
 
 func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
@@ -53,36 +58,67 @@ func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 	if caller.Credential != nil {
 		use.Projects = caller.Credential.Projects
 	}
-	return s.recordSessionUse(ctx, use, true)
+	return s.recordSessionUse(ctx, use, true, nil)
+}
+
+func (s *server) recordNamedRead(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, admitted := admittedCallerOf(r)
+		if admitted && !human && !credentialProvesSession(caller) {
+			if session := requestSession(r); session != "" {
+				if err := s.recordNamedSession(r.Context(), caller, session); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
+		}
+		next(w, r)
+	}
 }
 
 type sessionUseState struct {
 	settled bool
 	marked  bool
+	own     int64
+	proven  *oauthwire.NumberedUse
 }
 
-func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, named bool) error {
-	if s.deps.Store == nil || use.Session == "" || s.sessionRecords.recorded(use) {
+func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, named bool, proven *oauthwire.NumberedUse) error {
+	if s.deps.Store == nil || use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.sessionRecords.recorded(use, proven) {
 		return nil
 	}
 	if _, err := s.readyPool(); err != nil {
 		return err
 	}
 	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
-	state, unrecorded := s.writeSessionUseBriefly(ctx, use, named)
+	if !named && proven == nil && !s.knownPublic(ctx, s.deps.Store.Pool) {
+		return errorf(apicode.DatabaseUnavailable, "the broker credential has no exact session-use record; retry when its use can be recorded")
+	}
+	state, unrecorded := s.writeSessionUseBriefly(ctx, use, named, proven)
 	if unrecorded == nil {
 		return s.finishSessionUse(ctx, use, state)
 	}
 	if s.knownPublic(ctx, s.deps.Store.Pool) {
 		s.log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 			"session", use.Session, "error", unrecorded)
+		if s.deps.SessionUses != nil {
+			key, _ := json.Marshal(struct {
+				Use store.SessionUse
+				Proven *oauthwire.NumberedUse
+			}{use, proven})
+			s.deps.SessionUses.rememberUnrecorded(string(key), use.Session, func(ctx context.Context) error {
+				state, err := s.writeSessionUseBriefly(store.WithSystemWork(ctx), use, named, proven)
+				if err != nil { return err }
+				return s.finishSessionUse(ctx, use, state)
+			})
+		}
 		return nil
 	}
 	ctx, cancel := boundedTransaction(ctx)
 	defer cancel()
 	tx, err := s.begin(ctx)
 	if err == nil {
-		state, err = s.writeSessionUse(ctx, tx, use, named)
+		state, err = s.writeSessionUse(ctx, tx, use, named, proven)
 	}
 	if stoppedBeforeCommit(ctx, err) {
 		return errorf(apicode.TransactionTimeout,
@@ -90,12 +126,17 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, nam
 			serverTransactionBound)
 	}
 	if err != nil {
-		return err
+		return errorf(apicode.DatabaseUnavailable, "the session's use could not be recorded, so the request was not applied; retry the request")
 	}
 	return s.finishSessionUse(ctx, use, state)
 }
 
 func (s *server) finishSessionUse(ctx context.Context, use store.SessionUse, state sessionUseState) error {
+	if state.own != 0 && s.deps.SessionUses != nil {
+		if err := s.deps.SessionUses.Publish(ctx); err != nil {
+			s.log().Warn("dispatch: publish a committed session use", "session", use.Session, "error", err)
+		}
+	}
 	if state.marked {
 		if err := s.followSessionTuples(ctx, use.Session); err != nil {
 			return err
@@ -103,7 +144,8 @@ func (s *server) finishSessionUse(ctx context.Context, use store.SessionUse, sta
 	}
 	if state.settled {
 		s.sessionRecords.mu.Lock()
-		s.sessionRecords.remember(use.Session).use = use
+		record := s.sessionRecords.remember(use.Session)
+		record.use, record.proven = use, state.proven
 		s.sessionRecords.mu.Unlock()
 	}
 	return nil
@@ -165,26 +207,48 @@ func settleSessionTuples(ctx context.Context, system *store.Store, c clock.Clock
 func (s *server) knownPublic(ctx context.Context, q store.Queryer) bool {
 	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	required, err := privacyanswer.Required(ctx, q)
-	return err == nil && !required
+	var required bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select turned_on_at is not null or (`+privacyanswer.RequiredSQL+`) from public.row_security_switch where singleton`).Scan(&required)
+	})
+	if err != nil || required { return false }
+	if s.deps.PrivacyHubAbsent { return true }
+	on := storedSessionUseOn(ctx, s.deps.PrivacyAnswer, s.deps.PrivacyHubAbsent)
+	return on != nil && !*on
 }
 
-func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse, named bool) (sessionUseState, error) {
+func (s *server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse, named bool, proven *oauthwire.NumberedUse) (sessionUseState, error) {
 	ctx, cancel := s.clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: sessionUseBegin})
 	if err != nil {
 		return sessionUseState{}, err
 	}
-	return s.writeSessionUse(ctx, tx, use, named)
+	return s.writeSessionUse(ctx, tx, use, named, proven)
 }
 
-func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse, named bool) (sessionUseState, error) {
+func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse, named bool, proven *oauthwire.NumberedUse) (sessionUseState, error) {
 	defer tx.Rollback(ctx)
-	var state sessionUseState
+	state := sessionUseState{proven: proven}
 	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
+		if !named && proven != nil && (proven.Kind != oauthwire.UseRecord || proven.Session != use.Session) {
+			return errors.New("the broker credential has no exact original session-use evidence")
+		}
 		var err error
-		state.settled, err = store.RecordSessionUse(ctx, tx, use)
+		if named {
+			projects := slices.Clone(use.Projects)
+			if projects == nil { projects = []string{} }
+			state.own, err = store.RecordOwnSessionUse(ctx, tx, oauthwire.OwnSessionUse{
+				Kind: oauthwire.OwnUseRecord, Session: use.Session, Person: new(use.Person),
+				Projects: &projects, TranscriptSources: json.RawMessage("null"),
+			}, s.deps.SessionUses != nil && s.deps.SessionUses.BrokerConfigured)
+		} else if proven != nil {
+			state.own, err = store.RecordProvenSessionUse(ctx, tx, *proven, s.deps.SessionUses != nil && s.deps.SessionUses.BrokerConfigured)
+		}
+		if err == nil {
+			state.settled, err = store.RecordSessionUse(ctx, tx, use)
+			state.settled = state.settled && (named || proven != nil)
+		}
 		if err == nil && named {
 			state.marked, err = sessionTuplesMarked(ctx, tx, use.Session)
 		}
@@ -240,7 +304,7 @@ func writeSessionTie(ctx context.Context, pool *store.Pool, options pgx.TxOption
 	return tx.Commit(ctx)
 }
 
-func (records *sessionRecords) recorded(use store.SessionUse) bool {
+func (records *sessionRecords) recorded(use store.SessionUse, proven *oauthwire.NumberedUse) bool {
 	records.mu.Lock()
 	defer records.mu.Unlock()
 	element, held := records.items[use.Session]
@@ -248,7 +312,8 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 		return false
 	}
 	records.order.MoveToFront(element)
-	last := element.Value.(*sessionRecord).use
+	record := element.Value.(*sessionRecord)
+	last := record.use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects) && reflect.DeepEqual(record.proven, proven)
 }

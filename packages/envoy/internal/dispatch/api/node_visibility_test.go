@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -36,7 +35,7 @@ type privateNodeFixture struct {
 	first, private, last          string
 	comment                       string
 	privateComment, publicComment string
-	broker                        *ciphertokentest.StubBroker
+	broker                        *canonicalUseBroker
 }
 
 func privateNodeAuthor() model.Actor { return model.Actor{Kind: "user", ID: "alice"} }

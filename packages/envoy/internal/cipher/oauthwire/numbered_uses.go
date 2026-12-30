@@ -1,0 +1,479 @@
+package oauthwire
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+)
+
+// MaxNumberedUses bounds each page of either immutable log and each exact-identity list.
+const MaxNumberedUses = 500
+
+// NumberedUsesPath is Dispatch's authenticated broker-use receiver.
+const NumberedUsesPath = "/api/v2/access/session-uses"
+
+// Immutable broker and Dispatch-own record kinds share no mutable seal or issuance flag.
+const (
+	UseRecord            = "use"
+	BeforeRecords        = "before_records"
+	SealedRecord         = "sealed"
+	IssuedWithYes        = "issued_with_yes"
+	IssuedWithCoverage   = "issued_with_coverage"
+	IssuedWithoutYes     = "issued_without_yes"
+	DispatchOwnRecord    = "dispatch_own"
+	RestoreClosedRecord  = "restore_closed"
+	OwnUseRecord         = "use"
+	OwnTranscriptSources = "transcript_sources"
+	OwnRestoreClosed     = "restore_closed"
+)
+
+// OwnSessionUse retains Dispatch's original number, nullable identity and original origin proof.
+// RestoreClosed rows retain the projects at closure and have no person or origin fields.
+type OwnSessionUse struct {
+	Number              int64           `json:"number"`
+	Kind                string          `json:"kind"`
+	Session             string          `json:"session"`
+	SessionSHA256       *string         `json:"session_sha256"`
+	Person              *string         `json:"person"`
+	Projects            *[]string       `json:"projects"`
+	Unresolved          bool            `json:"unresolved"`
+	TranscriptSources   json.RawMessage `json:"transcript_sources"`
+	Registration        *string         `json:"registration"`
+	RegisteredAt        *int64          `json:"registered_at"`
+	TranscriptSourcesAt *int64          `json:"transcript_sources_at"`
+}
+
+// NamesProject distinguishes own-any evidence from evidence whose loss can hide a project.
+func (u OwnSessionUse) NamesProject() bool {
+	if u.Projects != nil && len(*u.Projects) != 0 {
+		return true
+	}
+	var source struct {
+		Sessions []string `json:"sessions"`
+	}
+	if u.Kind != OwnTranscriptSources || json.Unmarshal(u.TranscriptSources, &source) != nil {
+		return false
+	}
+	return slices.ContainsFunc(source.Sessions, func(s string) bool { return s != "" && s != u.Session })
+}
+
+// NumberedUse is an immutable broker record. Numbers become readable in commit order. A coverage
+// attestation names already-issued evidence, never an unissued raw tuple or a future record.
+type NumberedUse struct {
+	Number    int64   `json:"number"`
+	Kind      string  `json:"kind"`
+	Session   string  `json:"session"`
+	Principal *string `json:"principal"`
+	TokenUse
+	Principals []string       `json:"principals"`
+	UseNumber  *int64         `json:"use_number"`
+	Own        *OwnSessionUse `json:"own"`
+	CoveredBy  []int64        `json:"covered_by"`
+}
+
+// HistoricalAccount is current account-entry evidence, not historical coverage authorization.
+// Null projects means an absent entry. An empty list means a known entry without projects.
+type HistoricalAccount struct {
+	Principal string    `json:"principal"`
+	Projects  *[]string `json:"projects"`
+}
+
+// NumberedUses carries a committed broker prefix and exact own retention/proof records. OwnUses
+// answers only Dispatch's outstanding exact identities; it advances no broker or own prefix.
+type NumberedUses struct {
+	After              int64               `json:"after"`
+	Uses               []NumberedUse       `json:"uses"`
+	BrokerNewest       int64               `json:"broker_newest"`
+	OwnNewest          int64               `json:"own_newest"`
+	KnewRowRulesSince  *string             `json:"knew_row_rules_since"`
+	KnewEffectiveOn    *bool               `json:"knew_effective_on"`
+	SealCursor         string              `json:"seal_cursor"`
+	MissingOwn         []int64             `json:"missing_own"`
+	HeldOwn            []int64             `json:"held_own"`
+	NotHeldOwn         []int64             `json:"not_held_own"`
+	OwnUses            []OwnSessionUse     `json:"own_uses"`
+	HistoricalAccounts []HistoricalAccount `json:"historical_accounts"`
+}
+
+// UseConfirmation acknowledges only the last carried broker row. Null EffectiveOn preserves the
+// last known state. MissingOwn requests exact broker-held own rows, independent of stream heads.
+type UseConfirmation struct {
+	Confirmed        int64            `json:"confirmed"`
+	Reset            bool             `json:"reset"`
+	EffectiveOn      *bool            `json:"effective_on"`
+	RowRulesSince    *string          `json:"row_rules_since"`
+	OwnUses          []OwnSessionUse  `json:"own_uses"`
+	OwnNewest        int64            `json:"own_newest"`
+	OwnProjectNewest int64            `json:"own_project_newest"`
+	BrokerUses       []NumberedUse    `json:"broker_uses"`
+	BrokerNewest     int64            `json:"broker_newest"`
+	SessionsToSeal   []string         `json:"sessions_to_seal"`
+	SealCursor       string           `json:"seal_cursor"`
+	BrokerComplete   bool             `json:"broker_complete"`
+	OwnComplete      bool             `json:"own_complete"`
+	SealsComplete    bool             `json:"seals_complete"`
+	NotHeldOwn       []int64          `json:"not_held_own"`
+	ConfirmedOwn     []int64          `json:"confirmed_own"`
+	MissingOwn       []int64          `json:"missing_own"`
+}
+
+// SessionUseRestore is supplied while every broker process is stopped. Sessions is the caller's
+// complete Dispatch and Envoy known-session union. All additionally includes broker-only names.
+type SessionUseRestore struct {
+	ID            string   `json:"id"`
+	Sessions      []string `json:"sessions"`
+	Projects      []string `json:"projects"`
+	RulesWereOff  bool     `json:"rules_were_off"`
+	All           bool     `json:"all"`
+	RowRulesSince string   `json:"row_rules_since"`
+	BrokerNewest  int64    `json:"broker_newest"`
+}
+
+func (s *SessionUseRestore) UnmarshalJSON(raw []byte) error {
+	type restore SessionUseRestore
+	var input restore
+	if _, err := wholeObject(raw, &input, []string{"id", "sessions", "projects", "rules_were_off", "all", "row_rules_since", "broker_newest"}, nil); err != nil {
+		return err
+	}
+	if input.BrokerNewest < 0 {
+		return errors.New("session uses: restore broker_newest cannot be negative")
+	}
+	*s = SessionUseRestore(input)
+	return nil
+}
+
+var brokerFields = []string{"number", "kind", "session", "principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "principals", "use_number", "own", "covered_by"}
+var brokerNullable = []string{"principal", "person", "service", "held_for", "project_scope", "projects", "first_token_at", "use_number", "own"}
+var ownFields = []string{"number", "kind", "session", "session_sha256", "person", "projects", "unresolved", "transcript_sources", "registration", "registered_at", "transcript_sources_at"}
+
+func wholeObject(raw []byte, into any, required, nullable []string) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, errors.New("session uses: expected one JSON object")
+	}
+	members := make(map[string]json.RawMessage, len(required))
+	for decoder.More() {
+		token, err = decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := token.(string)
+		if !ok || !slices.Contains(required, name) {
+			return nil, fmt.Errorf("session uses: unknown member %q", name)
+		}
+		if _, exists := members[name]; exists {
+			return nil, fmt.Errorf("session uses: repeated member %q", name)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if bytes.Equal(value, []byte("null")) && !slices.Contains(nullable, name) {
+			return nil, fmt.Errorf("session uses: %s cannot be null", name)
+		}
+		members[name] = value
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("session uses: trailing JSON")
+	}
+	for _, field := range required {
+		if _, ok := members[field]; !ok {
+			return nil, fmt.Errorf("session uses: required member %s is missing", field)
+		}
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return nil, fmt.Errorf("session uses: decode: %w", err)
+	}
+	return members, nil
+}
+
+func decodeOwn(raw []byte) (OwnSessionUse, error) {
+	var own OwnSessionUse
+	if _, err := wholeObject(raw, &own, ownFields, []string{"person", "projects", "transcript_sources", "registration", "registered_at", "transcript_sources_at", "session_sha256"}); err != nil {
+		return own, err
+	}
+	if own.Number <= 0 || own.Kind != OwnRestoreClosed && (own.Session == "" || own.SessionSHA256 != nil) {
+		return own, errors.New("session uses: own row needs a positive number and a valid identity")
+	}
+	origin := !bytes.Equal(own.TranscriptSources, []byte("null")) || own.Registration != nil || own.RegisteredAt != nil || own.TranscriptSourcesAt != nil
+	switch own.Kind {
+	case OwnUseRecord:
+		if origin {
+			return own, errors.New("session uses: credential use cannot carry origin evidence")
+		}
+	case OwnRestoreClosed:
+		if origin || own.Person != nil || own.Unresolved || own.Projects == nil || (own.Session == "") == (own.SessionSHA256 == nil) || own.SessionSHA256 != nil && !validSessionSHA256(*own.SessionSHA256) {
+			return own, errors.New("session uses: closure requires projects and no person or origin evidence")
+		}
+	case OwnTranscriptSources:
+		var source struct {
+			Kind     string   `json:"kind"`
+			Sessions []string `json:"sessions"`
+		}
+		if json.Unmarshal(own.TranscriptSources, &source) != nil || source.Kind != "none" && source.Kind != "sessions" && source.Kind != "incomplete" || source.Kind == "none" && len(source.Sessions) != 0 || source.Kind == "sessions" && len(source.Sessions) == 0 {
+			return own, errors.New("session uses: invalid transcript sources")
+		}
+	default:
+		return own, errors.New("session uses: unknown own row kind")
+	}
+	return own, nil
+}
+
+func decodeBroker(raw []byte) (NumberedUse, error) {
+	var use NumberedUse
+	members, err := wholeObject(raw, &use, brokerFields, brokerNullable)
+	if err != nil {
+		return use, err
+	}
+	if use.Number <= 0 || use.Session == "" && (use.Kind != DispatchOwnRecord || use.Own == nil || use.Own.SessionSHA256 == nil) {
+		return use, errors.New("session uses: broker row needs a positive number and a valid identity")
+	}
+	if use.Own != nil {
+		own, err := decodeOwn(members["own"])
+		if err != nil {
+			return use, err
+		}
+		use.Own = &own
+	}
+	if use.Kind != IssuedWithCoverage && len(use.CoveredBy) != 0 {
+		return use, errors.New("session uses: unexpected coverage references")
+	}
+	switch use.Kind {
+	case UseRecord, BeforeRecords, SealedRecord, IssuedWithoutYes, RestoreClosedRecord:
+		if use.UseNumber != nil || use.Own != nil {
+			return use, errors.New("session uses: unexpected evidence reference")
+		}
+	case IssuedWithYes, IssuedWithCoverage:
+		if use.UseNumber == nil || *use.UseNumber <= 0 || *use.UseNumber >= use.Number || use.Own != nil {
+			return use, errors.New("session uses: invalid issuance attestation")
+		}
+		if use.Kind == IssuedWithCoverage {
+			if len(use.CoveredBy) == 0 || numberList(use.CoveredBy) != nil {
+				return use, errors.New("session uses: coverage needs ordered earlier references")
+			}
+			for _, number := range use.CoveredBy {
+				if number >= use.Number || number == *use.UseNumber {
+					return use, errors.New("session uses: coverage reference is future or circular")
+				}
+			}
+		}
+	case DispatchOwnRecord:
+		if use.Own == nil || use.Own.Session != use.Session || use.UseNumber != nil {
+			return use, errors.New("session uses: invalid own replay record")
+		}
+	default:
+		return use, errors.New("session uses: unknown broker row kind")
+	}
+	return use, nil
+}
+
+func brokerPage(raw json.RawMessage) ([]NumberedUse, error) {
+	var rows []json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	if len(rows) > MaxNumberedUses {
+		return nil, errors.New("session uses: broker page exceeds 500 records")
+	}
+	uses := make([]NumberedUse, 0, len(rows))
+	var previous int64
+	for _, row := range rows {
+		use, err := decodeBroker(row)
+		if err != nil {
+			return nil, err
+		}
+		if use.Number <= previous {
+			return nil, errors.New("session uses: broker page is not ordered")
+		}
+		previous = use.Number
+		uses = append(uses, use)
+	}
+	return uses, nil
+}
+
+func ownPage(raw json.RawMessage) ([]OwnSessionUse, error) {
+	var rows []json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	if len(rows) > MaxNumberedUses {
+		return nil, errors.New("session uses: own page exceeds 500 records")
+	}
+	uses := make([]OwnSessionUse, 0, len(rows))
+	var previous int64
+	for _, row := range rows {
+		own, err := decodeOwn(row)
+		if err != nil {
+			return nil, err
+		}
+		if own.Number <= previous {
+			return nil, errors.New("session uses: own page is not ordered")
+		}
+		previous = own.Number
+		uses = append(uses, own)
+	}
+	return uses, nil
+}
+
+// DecodeNumberedUses rejects omitted nullable fields, unknown members and incomplete pages.
+func DecodeNumberedUses(raw []byte) (NumberedUses, error) {
+	var batch NumberedUses
+	members, err := wholeObject(raw, &batch, []string{"after", "uses", "broker_newest", "own_newest", "knew_row_rules_since", "knew_effective_on", "seal_cursor", "missing_own", "held_own", "not_held_own", "own_uses", "historical_accounts"}, []string{"knew_row_rules_since", "knew_effective_on"})
+	if err != nil {
+		return batch, err
+	}
+	batch.Uses, err = brokerPage(members["uses"])
+	if err != nil {
+		return batch, err
+	}
+	batch.OwnUses, err = ownPage(members["own_uses"])
+	if err != nil {
+		return batch, err
+	}
+	var accounts []json.RawMessage
+	if err := json.Unmarshal(members["historical_accounts"], &accounts); err != nil {
+		return batch, err
+	}
+	if len(accounts) > MaxNumberedUses {
+		return batch, errors.New("session uses: historical account page exceeds 500 mappings")
+	}
+	batch.HistoricalAccounts = make([]HistoricalAccount, 0, len(accounts))
+	for _, raw := range accounts {
+		var account HistoricalAccount
+		if _, err := wholeObject(raw, &account, []string{"principal", "projects"}, []string{"projects"}); err != nil {
+			return batch, err
+		}
+		if account.Principal == "" {
+			return batch, errors.New("session uses: historical account principal is empty")
+		}
+		batch.HistoricalAccounts = append(batch.HistoricalAccounts, account)
+	}
+	if batch.After < 0 || batch.OwnNewest < 0 || batch.BrokerNewest < batch.After {
+		return batch, errors.New("session uses: invalid request prefix")
+	}
+	for _, numbers := range [][]int64{batch.MissingOwn, batch.HeldOwn, batch.NotHeldOwn} {
+		if err := numberList(numbers); err != nil {
+			return batch, err
+		}
+	}
+	previous := batch.After
+	for _, use := range batch.Uses {
+		if use.Number <= previous || use.Number > batch.BrokerNewest {
+			return batch, errors.New("session uses: row outside request prefix")
+		}
+		previous = use.Number
+	}
+	return batch, nil
+}
+
+// DecodeUseConfirmation accepts only one complete typed answer, including explicit unknown state.
+func DecodeUseConfirmation(raw []byte) (UseConfirmation, error) {
+	var answer UseConfirmation
+	members, err := wholeObject(raw, &answer, []string{"confirmed", "reset", "effective_on", "row_rules_since", "own_uses", "own_newest", "own_project_newest", "broker_uses", "broker_newest", "sessions_to_seal", "seal_cursor", "broker_complete", "own_complete", "seals_complete", "not_held_own", "confirmed_own", "missing_own"}, []string{"effective_on", "row_rules_since"})
+	if err != nil {
+		return answer, err
+	}
+	answer.BrokerUses, err = brokerPage(members["broker_uses"])
+	if err != nil {
+		return answer, err
+	}
+	answer.OwnUses, err = ownPage(members["own_uses"])
+	if err != nil {
+		return answer, err
+	}
+	if len(answer.SessionsToSeal) > MaxNumberedUses || answer.Confirmed < 0 || answer.OwnNewest < 0 || answer.OwnProjectNewest < 0 || answer.OwnProjectNewest > answer.OwnNewest || answer.BrokerNewest < 0 {
+		return answer, errors.New("session uses: invalid answer bounds")
+	}
+	for _, numbers := range [][]int64{answer.NotHeldOwn, answer.ConfirmedOwn, answer.MissingOwn} {
+		if err := numberList(numbers); err != nil {
+			return answer, err
+		}
+	}
+	for _, session := range answer.SessionsToSeal {
+		if session == "" {
+			return answer, errors.New("session uses: empty session to seal")
+		}
+	}
+	return answer, nil
+}
+
+// ValidateFor binds acknowledgements and both original-number replay streams to their request.
+func (a UseConfirmation) ValidateFor(request NumberedUses) error {
+	last := request.After
+	if n := len(request.Uses); n != 0 {
+		last = request.Uses[n-1].Number
+	}
+	if a.Confirmed < 0 || a.Reset && a.Confirmed > request.After || !a.Reset && a.Confirmed != last {
+		return errors.New("session uses: answer does not confirm the last carried record")
+	}
+	for _, number := range a.ConfirmedOwn {
+		if !slices.Contains(request.HeldOwn, number) {
+			return errors.New("session uses: own acknowledgement was not carried")
+		}
+	}
+	broker := request.BrokerNewest
+	for _, use := range a.BrokerUses {
+		if use.Number <= broker || use.Number > a.BrokerNewest {
+			return errors.New("session uses: broker replay is outside the requested prefix")
+		}
+		broker = use.Number
+	}
+	if a.BrokerComplete && broker < a.BrokerNewest {
+		return errors.New("session uses: incomplete broker replay called complete")
+	}
+	own := request.OwnNewest
+	for _, use := range a.OwnUses {
+		if use.Number <= request.OwnNewest {
+			if !slices.Contains(request.MissingOwn, use.Number) {
+				return errors.New("session uses: unrequested own hole replay")
+			}
+			continue
+		}
+		if use.Number <= own || use.Number > a.OwnNewest {
+			return errors.New("session uses: own replay is outside the requested prefix")
+		}
+		own = use.Number
+	}
+	if a.OwnComplete && own < a.OwnNewest {
+		return errors.New("session uses: incomplete own replay called complete")
+	}
+	for _, number := range a.NotHeldOwn {
+		if !a.BrokerComplete || !a.OwnComplete || !slices.Contains(request.MissingOwn, number) || slices.ContainsFunc(a.OwnUses, func(u OwnSessionUse) bool { return u.Number == number }) {
+			return errors.New("session uses: exact own absence lacks a complete snapshot")
+		}
+	}
+	return nil
+}
+
+func numberList(numbers []int64) error {
+	if len(numbers) > MaxNumberedUses {
+		return errors.New("session uses: identity page exceeds 500 records")
+	}
+	var previous int64
+	for _, number := range numbers {
+		if number <= previous {
+			return errors.New("session uses: identity page is not positive sorted unique")
+		}
+		previous = number
+	}
+	return nil
+}
+
+func validSessionSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for _, c := range value {
+		if c < '0' || c > '9' && c < 'a' || c > 'f' {
+			return false
+		}
+	}
+	return true
+}

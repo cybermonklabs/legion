@@ -65,6 +65,7 @@ type Pool struct {
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
+	generation  *databaseGeneration
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
 	// one's creation and this pool's close take one lock and a caller that loses the race is told
@@ -140,7 +141,9 @@ type Decorator func(Conn) Conn
 func NewPool(pool *pgxpool.Pool, decorators ...Decorator) *Pool {
 	wrapped := &Pool{pool: pool, roles: roles.All, poolSizes: PoolSizes{}.effective(roles.All)}
 	if pool != nil {
-		wrapped.baseAppName = pool.Config().ConnConfig.RuntimeParams["application_name"]
+		config := pool.Config().ConnConfig
+		wrapped.baseAppName = config.RuntimeParams["application_name"]
+		wrapped.generation = generationOf(config)
 	}
 	return wrapped.under(decorators)
 }
@@ -1522,7 +1525,9 @@ func (p *Pool) Horizon() (*pgxpool.Pool, error) {
 }
 
 func (p *Pool) wrapSeparate(pool *pgxpool.Pool) *Pool {
-	return (&Pool{pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName}).under(p.decorators)
+	return (&Pool{
+		pool: pool, roles: p.roles, poolSizes: p.poolSizes, baseAppName: p.baseAppName, generation: p.generation,
+	}).under(p.decorators)
 }
 
 // githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.

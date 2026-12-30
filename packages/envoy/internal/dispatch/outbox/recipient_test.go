@@ -135,7 +135,7 @@ func recipientRegistration(person, registration string, projects ...string) sess
 		AdmissionToken: registration,
 		Delivery:       session.DeliveryConsumer,
 		Receiving: &session.ReceivingCredential{
-			Credential: listenerwire.SessionCredential{Person: person, Projects: projects, Broker: true},
+			Credential: bus.SessionCredential{Person: person, Projects: projects, Broker: true},
 			Settled:    true,
 		},
 	}

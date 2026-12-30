@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -99,7 +101,18 @@ func TestAFailedSessionUseReportKeepsItsCredentialAndRetries(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			rig := newPrivateRig(t)
 			var reports atomic.Int32
-			listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+			use := oauthwire.NumberedUse{
+				Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("account:original"),
+				TokenUse: oauthwire.TokenUse{
+					Person: new("Outside@Example.com"), Service: new(""), HeldFor: new("Original Holder"),
+					ProjectScope: new(ciphertoken.ProjectScopeConsented),
+				},
+				Principals: []string{}, CoveredBy: []int64{},
+			}
+			listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+				if request.Session != privIntruder || !reflect.DeepEqual(request.Credential.SessionUse, &use) {
+					t.Errorf("reported session-use evidence = %+v for %s, want the exact authenticated record %+v", request.Credential.SessionUse, request.Session, use)
+				}
 				reports.Add(1)
 				switch outcome {
 				case "failed":
@@ -112,7 +125,16 @@ func TestAFailedSessionUseReportKeepsItsCredentialAndRetries(t *testing.T) {
 					return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 				}
 			})
-			token := rig.namedToken(privIntruder, "INFRA")
+			const token = "exact-receiving-credential"
+			claims := sessionAnswer(privIntruder, "Outside@Example.com", rig.caller.JKT())
+			claims.ProjectScope, claims.Scope = ciphertoken.ProjectScopeConsented, oauthwire.ScopePerson
+			claims.SignIn, claims.SessionUse = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11", &use
+			rig.broker.Says(token, claims)
+			requireStatus(t, rig.subscribe(t, token, "another-session"), http.StatusForbidden, "a registration outside the authenticated session")
+			requireStatus(t, rig.claimAs(t, token, "another-session", "another-sessions-role"), http.StatusForbidden, "a claim outside the authenticated session")
+			if reports.Load() != 0 {
+				t.Fatal("a refused registration or claim reported another session's use")
+			}
 			requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the first registration")
 			awaitReceivingReports(t, rig)
 			requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the identical heartbeat")
@@ -126,7 +148,9 @@ func TestAFailedSessionUseReportKeepsItsCredentialAndRetries(t *testing.T) {
 			}
 			entry, state := rig.deps.sessions.Lookup(privIntruder)
 			credential, known := entry.ReceivingCredential()
-			if state != session.Live || !known || !credential.Equal(listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
+			if state != session.Live || !known || !credential.Equal(bus.SessionCredential{
+				Person: "outside@example.com", Projects: []string{}, Broker: true, SessionUse: &use,
+			}) {
 				t.Fatalf("the report outcome lost the live receiving credential: %+v state=%s", entry, state)
 			}
 			if entry.Receiving.Settled != (outcome == "settled") {
@@ -181,7 +205,7 @@ func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 	if state != session.Live || !known {
 		t.Fatalf("the registration supplied no receiving credential: %+v state=%s", entry, state)
 	}
-	arrived := make(chan listenerwire.SessionCredential, 2)
+	arrived := make(chan bus.SessionCredential, 2)
 	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		arrived <- request.Credential.Clone()
 		return bus.DispatchSessionAccessAnswer{Allowed: true}, nil
@@ -207,6 +231,37 @@ func TestReceivingReportsReadOnlyTheCachedPriorCredential(t *testing.T) {
 	testwait.Receive(t, "the changed credential's use report", arrived)
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("use reporting read the session bucket %d times, want none", got)
+	}
+}
+
+func TestReceivingCredentialCopiesTheAuthenticatedRawEvidence(t *testing.T) {
+	t.Parallel()
+	projects := []string{"INFRA"}
+	raw := &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("account:original"),
+		TokenUse: oauthwire.TokenUse{
+			Person: new("Outside@Example.com"), Service: new(""), HeldFor: new("Original Holder"),
+			ProjectScope: new(oauthwire.ProjectScopeReadNamed), Projects: &projects,
+		},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", nil)
+	request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{
+		Session: privIntruder, Person: "Outside@Example.com", Projects: []string{"INFRA"},
+		ProjectScope: ciphertoken.ProjectScopeNamed, SessionUse: raw,
+	}))
+	first := receivingCredential(request)
+	want := first.Clone()
+	if first.Person != "outside@example.com" || first.HeldTo != "INFRA" || !reflect.DeepEqual(first.SessionUse, raw) {
+		t.Fatalf("captured credential = %+v, want normalized registration facts and exact raw evidence %+v", first, raw)
+	}
+	*raw.HeldFor = "Later Holder"
+	(*raw.Projects)[0] = "NEXT"
+	current := receivingCredential(request)
+	*current.SessionUse.Person = "current@example.com"
+	*current.SessionUse.ProjectScope = "person"
+	if !reflect.DeepEqual(first, want) || *raw.Person != "Outside@Example.com" ||
+		*raw.ProjectScope != oauthwire.ProjectScopeReadNamed || *current.SessionUse.HeldFor != "Later Holder" {
+		t.Fatal("a later capture or caller mutation rewrote earlier authenticated evidence")
 	}
 }
 
@@ -239,7 +294,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 			rig.handler = apiAuth(listenerAPIAuth{
 				brokers: rig.brokers, edgeProjects: []string{"INFRA", "PRIV"}, logger: rig.harness.config.logger,
 			}, rig.mux)
-			arrived := make(chan listenerwire.SessionCredential, 1)
+			arrived := make(chan bus.SessionCredential, 1)
 			release := make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()
@@ -357,7 +412,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 			}()
 			if row.status != http.StatusForbidden {
 				reported := testwait.Receive(t, "the replacement credential's delayed use report", arrived)
-				want := listenerwire.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
+				want := bus.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
 				if !reported.Equal(want) {
 					t.Fatalf("the replacement use report = %+v, want %+v", reported, want)
 				}
@@ -391,7 +446,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 			}
 			current, found, err := rig.deps.sessions.StoredByWriter(ctx, privIntruder)
 			credential, knownCredential := current.ReceivingCredential()
-			want := listenerwire.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
+			want := bus.SessionCredential{Person: row.person, Projects: []string{"INFRA"}, Broker: true}
 			if err != nil || !found || !knownCredential || !credential.Equal(want) || current.AdmissionToken == beforeEntry.AdmissionToken {
 				t.Errorf("the committed registration did not install its receiving credential: %+v, found=%t err=%v", current, found, err)
 			}
@@ -415,7 +470,7 @@ func TestAReceivingUseReportDoesNotDelayRegistrationSideEffects(t *testing.T) {
 func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	arrived := make(chan listenerwire.SessionCredential, 8)
+	arrived := make(chan bus.SessionCredential, 8)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -434,24 +489,37 @@ func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testi
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	first := listenerwire.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
-	second := listenerwire.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
-	third := listenerwire.SessionCredential{Person: "third@example.com", Projects: []string{"NEXT"}}
+	first := bus.SessionCredential{
+		Person: "same@example.com", Projects: []string{"INFRA"}, Broker: true,
+		SessionUse: &oauthwire.NumberedUse{
+			Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("account:original"),
+			TokenUse: oauthwire.TokenUse{HeldFor: new("first"), ProjectScope: new("person")},
+			Principals: []string{}, CoveredBy: []int64{},
+		},
+	}
+	second := first.Clone()
+	second.SessionUse.HeldFor = new("second")
+	third := second.Clone()
+	third.SessionUse.Projects = new([]string{})
 	reported := rig.deps.reportReceiving(ctx, privIntruder, first)
-	if got := testwait.Receive(t, "the first report despite the canceled operation", arrived); !got.Equal(first) {
+	if got := testwait.Receive(t, "the first report despite the canceled operation", arrived); !reflect.DeepEqual(got, first) {
 		t.Fatalf("first report = %+v, want %+v", got, first)
 	}
-	for _, credential := range []listenerwire.SessionCredential{first, second, second, first, third} {
+	for _, credential := range []bus.SessionCredential{first, second, second, first, third} {
 		rig.deps.reportReceiving(ctx, privIntruder, credential)
 	}
+	wantFirst, wantSecond, wantThird := first.Clone(), second.Clone(), third.Clone()
+	*first.SessionUse.HeldFor = "changed after capture"
+	*second.SessionUse.HeldFor = "changed after queuing"
+	*third.SessionUse.ProjectScope = "changed after queuing"
 	select {
 	case got := <-arrived:
 		t.Fatalf("later credential overtook the first report: %+v", got)
 	default:
 	}
 	unblock()
-	for _, want := range []listenerwire.SessionCredential{second, first, third} {
-		if got := testwait.Receive(t, "the next ordered report", arrived); !got.Equal(want) {
+	for _, want := range []bus.SessionCredential{wantSecond, wantFirst, wantThird} {
+		if got := testwait.Receive(t, "the next ordered report", arrived); !reflect.DeepEqual(got, want) {
 			t.Errorf("report = %+v, want %+v", got, want)
 		}
 	}
@@ -459,7 +527,10 @@ func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testi
 	if receivingFromContext(reported).Settled {
 		t.Fatal("background completion mutated the operation's credential")
 	}
-	next := rig.deps.reportReceiving(t.Context(), privIntruder, third)
+	if !reflect.DeepEqual(receivingFromContext(reported).Credential, wantFirst) {
+		t.Fatal("later source changes rewrote the operation's original evidence")
+	}
+	next := rig.deps.reportReceiving(t.Context(), privIntruder, wantThird)
 	if !receivingFromContext(next).Settled {
 		t.Fatal("the next matching use did not consume its successful report")
 	}
@@ -473,9 +544,16 @@ func TestReceivingReportsKeepCredentialOrderWithoutTheOperationDeadline(t *testi
 func TestAStaleReportSuccessDoesNotSettleALaterFailedCredential(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	first := listenerwire.SessionCredential{Person: "first@example.com", Projects: []string{"INFRA"}}
-	second := listenerwire.SessionCredential{Person: "second@example.com", Projects: []string{"PRIV"}}
-	arrived, release := make(chan listenerwire.SessionCredential, 4), make(chan struct{})
+	first := bus.SessionCredential{
+		Person: "same@example.com", Projects: []string{"INFRA"}, Broker: true,
+		SessionUse: &oauthwire.NumberedUse{
+			Kind: oauthwire.UseRecord, Session: privIntruder,
+			TokenUse: oauthwire.TokenUse{HeldFor: new("first")},
+		},
+	}
+	second := first.Clone()
+	second.SessionUse.HeldFor = new("second")
+	arrived, release := make(chan bus.SessionCredential, 4), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	listenerAccessService(t, rig, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
@@ -525,18 +603,18 @@ func TestReceivingReportsBoundPendingWorkAndStopWithTheListener(t *testing.T) {
 		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 	})
 	for index := range receivingReportWorkers {
-		rig.deps.reportReceiving(t.Context(), fmt.Sprintf("bounded-%d", index), listenerwire.SessionCredential{Person: "alice"})
+		rig.deps.reportReceiving(t.Context(), fmt.Sprintf("bounded-%d", index), bus.SessionCredential{Person: "alice"})
 	}
 	for range receivingReportWorkers {
 		testwait.Receive(t, "an occupied listener report worker", arrived)
 	}
 	for index := range receivingReportLimit + 1 {
-		ctx := rig.deps.reportReceiving(t.Context(), "bounded-0", listenerwire.SessionCredential{Person: fmt.Sprintf("queued-%d", index)})
+		ctx := rig.deps.reportReceiving(t.Context(), "bounded-0", bus.SessionCredential{Person: fmt.Sprintf("queued-%d", index)})
 		if receivingFromContext(ctx).Settled {
 			t.Fatal("queued work was marked settled")
 		}
 	}
-	overflow := rig.deps.reportReceiving(t.Context(), "overflow", listenerwire.SessionCredential{Person: "overflow"})
+	overflow := rig.deps.reportReceiving(t.Context(), "overflow", bus.SessionCredential{Person: "overflow"})
 	if receivingFromContext(overflow).Settled {
 		t.Fatal("work refused by the listener bound was marked settled")
 	}
@@ -550,7 +628,7 @@ func TestReceivingReportsBoundPendingWorkAndStopWithTheListener(t *testing.T) {
 	reports.stop()
 	awaitReceivingReports(t, rig)
 	unblock()
-	rig.deps.reportReceiving(t.Context(), "after-stop", listenerwire.SessionCredential{Person: "after-stop"})
+	rig.deps.reportReceiving(t.Context(), "after-stop", bus.SessionCredential{Person: "after-stop"})
 	reports.mu.Lock()
 	defer reports.mu.Unlock()
 	if len(reports.pending) != 0 || reports.queued != 0 {
@@ -561,19 +639,34 @@ func TestReceivingReportsBoundPendingWorkAndStopWithTheListener(t *testing.T) {
 func TestReceivingRegistrationKeepsCredentialWithoutDispatch(t *testing.T) {
 	t.Parallel()
 	for _, configured := range []bool{false, true} {
-		t.Run(fmt.Sprintf("configured=%t", configured), func(t *testing.T) {
-			rig := newPrivateRig(t)
-			if configured {
-				rig.deps.sessionAccess = bus.NewDispatchSessionAccess(rig.harness.client)
-			}
-			token := rig.namedToken(privIntruder, "INFRA")
-			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the standalone registration")
-			entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
-			credential, known := entry.ReceivingCredential()
-			if err != nil || !found || !known || credential.Person != "outside@example.com" || entry.Receiving.Settled {
-				t.Fatalf("standalone registration lost or settled its credential: %+v found=%t err=%v", entry, found, err)
-			}
-		})
+		for _, evidence := range []string{"absent", "another session"} {
+			t.Run(fmt.Sprintf("configured=%t/evidence=%s", configured, evidence), func(t *testing.T) {
+				rig := newPrivateRig(t)
+				if configured {
+					rig.deps.sessionAccess = bus.NewDispatchSessionAccess(rig.harness.client)
+				}
+				const token = "legacy-or-mismatched-evidence"
+				answer := sessionAnswer(privIntruder, "outside@example.com", rig.caller.JKT())
+				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"INFRA"}
+				if evidence == "another session" {
+					answer.SessionUse = &oauthwire.NumberedUse{
+						Kind: oauthwire.UseRecord, Session: "another-session", Principal: new("account:other"),
+						TokenUse: oauthwire.TokenUse{
+							Person: new(answer.Person), Service: new(answer.Service),
+							ProjectScope: new(answer.ProjectScope), Projects: new([]string{"INFRA"}),
+						},
+					}
+				}
+				rig.broker.Says(token, answer)
+				requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the standalone registration")
+				entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
+				credential, known := entry.ReceivingCredential()
+				if err != nil || !found || !known || credential.Person != "outside@example.com" ||
+					credential.SessionUse != nil || entry.Receiving.Settled {
+					t.Fatalf("standalone registration lost or settled its credential: %+v found=%t err=%v", entry, found, err)
+				}
+			})
+		}
 	}
 }
 
@@ -624,7 +717,7 @@ func TestAServiceClaimOnATokensRegistrationNeedsNoReceivingStorage(t *testing.T)
 			}
 			entry, _ := rig.deps.sessions.Lookup(privIntruder)
 			credential, known := entry.ReceivingCredential()
-			if !known || !credential.Equal(listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
+			if !known || !credential.Equal(bus.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}) {
 				t.Errorf("the claim left the registration %+v, want the credential its token registered with", entry)
 			}
 		})
@@ -636,14 +729,14 @@ func TestAServiceClaimKeepsTheScopeAndCredentialOfATokensRegistration(t *testing
 	const missing, role = "ses_no_such_session", "lead-reviewer"
 	rig := newPrivateRig(t)
 	ctx := testwait.Context(t)
-	registered := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
-	uses, judged := make(chan listenerwire.SessionCredential, 8), make(chan listenerwire.SessionCredential, 1)
+	registered := bus.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
+	uses, judged := make(chan bus.SessionCredential, 8), make(chan bus.SessionCredential, 1)
 	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		if request.Item == nil {
 			uses <- request.Credential.Clone()
 			return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 		}
-		var credential listenerwire.SessionCredential
+		var credential bus.SessionCredential
 		if request.Credential != nil {
 			credential = request.Credential.Clone()
 		}
@@ -756,8 +849,16 @@ func TestAKnownSessionRecordDoesNotAuthorizeACurrentReceivingCredential(t *testi
 	listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
 	})
-	token := rig.namedToken(privIntruder, "INFRA")
-	requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the receiving registration")
+	token := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA")
+	sources := json.RawMessage(`{"kind":"sessions","sessions":["original-session"]}`)
+	body, err := json.Marshal(listenerwire.SubscribeRequest{
+		SessionID: privIntruder, Topics: []string{}, SelfSubscribed: true, TranscriptSources: sources,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(body)), http.StatusOK, "the receiving registration")
 	view := func(sessionID string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+sessionID+"?view="+listenerwire.SessionAccessView, nil)
@@ -766,18 +867,27 @@ func TestAKnownSessionRecordDoesNotAuthorizeACurrentReceivingCredential(t *testi
 		rig.mux.ServeHTTP(response, request)
 		return response
 	}
-	read := func() listenerwire.SessionAccessRegistration {
+	read := func() bus.SessionAccessRegistration {
 		t.Helper()
 		response := view(privIntruder)
 		requireStatus(t, response, http.StatusOK, "Dispatch's authenticated receiving-credential read")
-		var registration listenerwire.SessionAccessRegistration
+		var registration bus.SessionAccessRegistration
 		if err := json.Unmarshal(response.Body.Bytes(), &registration); err != nil {
 			t.Fatal(err)
 		}
 		return registration
 	}
-	if current := read(); current.Credential == nil || current.Registration == "" {
-		t.Fatalf("the live registration has no authenticated credential identity: %+v", current)
+	current := read()
+	want := &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("listener-fixture-principal"),
+		TokenUse: oauthwire.TokenUse{
+			Person: new("outside@example.com"), Service: new(""), ProjectScope: new("person"), Projects: new([]string{"INFRA"}),
+		},
+	}
+	if current.Credential == nil || current.Registration == "" || !reflect.DeepEqual(current.Credential.SessionUse, want) ||
+		current.RegisteredAt == 0 || current.TranscriptSourcesAt != current.RegisteredAt ||
+		string(current.TranscriptSources) != string(sources) {
+		t.Fatalf("the live registration lost exact credential evidence or transcript provenance: %+v", current)
 	}
 	requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+privIntruder, ""), http.StatusOK, "the clean stop")
 	if historical := read(); historical.Credential != nil || historical.Registration != "" {

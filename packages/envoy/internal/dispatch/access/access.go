@@ -126,22 +126,23 @@ var visibleProjectsForCredential = `
 // Bind the authenticated credential with CredentialArgument, not a recorded writer.
 func ResolveArgumentSQL(parameter string) string {
 	return `(select jsonb_build_object(
-		'person', credential.person, 'session', credential.session,
+		'person', credential.person, 'session', credential.session, 'session_proven', coalesce(credential.session_proven, false),
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'every_project', resolved.every_project,
 		'private', resolved.private,
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
 		from jsonb_to_record(` + parameter + `::jsonb)
-			as credential(person text, session text, broker boolean, agent boolean, listed text[])
+			as credential(person text, session text, session_proven boolean, broker boolean, agent boolean, listed text[])
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
 			as resolved(sees, restricted, private, keep_list, every_project))`
 }
 
 type visibilityCredential struct {
-	Person  *string  `json:"person"`
-	Session *string  `json:"session"`
-	Broker  bool     `json:"broker"`
-	Agent   bool     `json:"agent"`
-	Listed  []string `json:"listed"`
+	Person        *string  `json:"person"`
+	Session       *string  `json:"session"`
+	SessionProven bool     `json:"session_proven"`
+	Broker        bool     `json:"broker"`
+	Agent         bool     `json:"agent"`
+	Listed        []string `json:"listed"`
 }
 
 // CredentialArgument binds the credential facts that ResolveArgumentSQL needs, without deciding access.
@@ -154,9 +155,9 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 }
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
-// in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
-// "every_project", "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which
-// passes every clause.
+// in the shape of "the visibility argument": {"person", "session", "session_proven", "open", "all",
+// "sees", "every_project", "private", "lists"}. "all" is the server's own viewer (model.ServerViewer),
+// which passes every clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
 // row whose key is NULL, makes a comparison NULL; a NULL clause passes no row in a positive WHERE,
@@ -166,7 +167,7 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 func clause(name, sql string) string { return fragment(name, "coalesce("+sql+", false)") }
 
 // ViewerFlag is one boolean member of the visibility argument viewerParam binds - "all", "open",
-// "every_project" or "private" - false where it is absent. It is the one spelling of that read,
+// "every_project", "private" or "session_proven" - false where it is absent. It is the one spelling of that read,
 // which refs' rules share.
 func ViewerFlag(viewerParam, flag string) string {
 	return fmt.Sprintf(`coalesce((%s::jsonb->>'%s')::boolean, false)`, viewerParam, flag)
@@ -190,13 +191,27 @@ func ViewerProjects(viewerParam string) string {
 // viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
 // be null, so it stands only where a null keeps the row out. The rule of a table that copies rows about a repository, such as
 // events, reads what every project names, so there the statement runs as the owner of the tables; as a request's role it
-// keeps those rows out.
+// keeps those rows out. An entry that waits for a session's private-project use passes its own writer: the viewer's person,
+// or its session where the credential proves it.
 func StoredRowReadable(table, alias, viewerParam string) string {
+	return storedRowReadable(table, alias, viewerParam, store.SessionUseViewerMarksSQL(ViewerPerson(viewerParam), provenSession(viewerParam)))
+}
+
+func provenSession(viewerParam string) string {
+	return "(case when " + ViewerFlag(viewerParam, "session_proven") + " then " + viewerParam + "::jsonb->>'session' end)"
+}
+
+func provenSessionMarks(viewerParam string) string {
+	return store.SessionUseViewerMarksSQL("null::text", provenSession(viewerParam))
+}
+
+func storedRowReadable(table, alias, viewerParam, marks string) string {
 	projects, open := ViewerProjects(viewerParam), ViewerFlag(viewerParam, "open")
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
 		Projects:                projects,
 		Open:                    open,
 		Parties:                 "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
+		Marks:                   marks,
 		ClosedRepositories:      store.ClosedRepositoriesSQL(projects, open),
 		HiddenNamedRepositories: store.HiddenNamedRepositoriesSQL(projects, open),
 	})
@@ -209,21 +224,22 @@ func StoredRowReadable(table, alias, viewerParam string) string {
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
 // a comparison with it is null and passes no row, and sees and lists are never null.
 type visibilityArgument struct {
-	Person       *string  `json:"person"`
-	Session      *string  `json:"session"`
-	Open         bool     `json:"open"`
-	All          bool     `json:"all"`
-	Sees         []string `json:"sees"`
-	EveryProject bool     `json:"every_project"`
-	Private      bool     `json:"private"`
-	Lists        []string `json:"lists"`
+	Person        *string  `json:"person"`
+	Session       *string  `json:"session"`
+	SessionProven bool     `json:"session_proven"`
+	Open          bool     `json:"open"`
+	All           bool     `json:"all"`
+	Sees          []string `json:"sees"`
+	EveryProject  bool     `json:"every_project"`
+	Private       bool     `json:"private"`
+	Lists         []string `json:"lists"`
 }
 
 // VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
-// clause of this file: its person and session (null where it names none), whether it is open and
-// whether it is the server's own (all), the projects it sees and whether they are every project,
-// whether any project is private, and the projects its credential's list names (Viewer.Lists, which
-// ListsClause reads).
+// clause of this file: its person and session (null where it names none), whether its credential
+// proves that session, whether it is open and whether it is the server's own (all), the projects it
+// sees and whether they are every project, whether any project is private, and the projects its
+// credential's list names (Viewer.Lists, which ListsClause reads).
 func VisibilityArgument(viewer model.Viewer) []byte {
 	argument := visibilityArgument{
 		Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, EveryProject: viewer.EveryProject,
@@ -234,6 +250,7 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	}
 	if viewer.Session != "" {
 		argument.Session = &viewer.Session
+		argument.SessionProven = viewer.SessionProven
 	}
 	if argument.Sees == nil {
 		argument.Sees = []string{}
@@ -463,6 +480,7 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 	}
 	if actor.Kind == "session" && actor.ID != "" {
 		credential.Session = &actor.ID
+		credential.SessionProven = actor.Credential.Session == actor.ID
 	}
 	return credential, nil
 }
@@ -493,7 +511,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	var viewer model.Viewer
+	viewer := model.Viewer{SessionProven: credential.SessionProven}
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
 	}

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -208,7 +207,7 @@ func TestAPostReachesTheRolesHolderThatItsWriterSees(t *testing.T) {
 
 func TestACredentialOfSeveralProjectsReachesTheHoldersOfThoseAlone(t *testing.T) {
 	t.Parallel()
-	broker := ciphertokentest.NewStubBroker(t)
+	broker := newCanonicalUseBroker(t)
 	rig := newMessageRecipientRig(t, messageRecipientOptions{broker: broker})
 	seedExec(t, rig.database, "a second private project", `
 		insert into projects (key, name, default_assignee, owner, visibility) values ('SEALED', 'Sealed', 'alice', 'alice', 'private')

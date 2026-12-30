@@ -19,9 +19,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -56,11 +56,11 @@ const (
 
 type messageRecipientOptions struct {
 	everythingPublic, relay bool
-	broker                  *ciphertokentest.StubBroker
+	broker                  *canonicalUseBroker
 	queue                   AgentPublisher
 	stream                  agentstream.Source
 	// registered are more sessions that the listener knows, each with the credential of its registration.
-	registered map[string]listenerwire.SessionCredential
+	registered map[string]envoybus.SessionCredential
 	// wholeAnswers takes off the time limits that leave a part out of an answer on a loaded machine.
 	wholeAnswers bool
 }
@@ -182,13 +182,13 @@ func newMessageRecipientRig(t *testing.T, options messageRecipientOptions) *mess
 			rig.accessReads.Add(1)
 			credential, found := options.registered[sessionID]
 			if projects, placed := recipientProjects[sessionID]; placed {
-				credential, found = listenerwire.SessionCredential{Person: recipientInsider, Projects: projects, Broker: true}, true
+				credential, found = envoybus.SessionCredential{Person: recipientInsider, Projects: projects, Broker: true}, true
 			}
 			if !found {
 				w.WriteHeader(http.StatusNotFound)
 				return true
 			}
-			WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+			WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 				SessionID: sessionID, Registration: "registration-of-" + sessionID, Credential: &credential,
 			})
 		}

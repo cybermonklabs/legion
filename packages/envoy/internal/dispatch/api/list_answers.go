@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -170,7 +171,16 @@ func listAnswerSight(ctx context.Context) string {
 	}
 	_, _ = fmt.Fprintf(digest, "open=%t\nrestricted=%t\nheld_to=%q\nevery_project=%t\n",
 		viewer.Open, viewer.Restricted, viewer.HeldTo, viewer.EveryProject)
+	digest.Write([]byte(listAnswerMarks(viewer)))
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+func listAnswerMarks(viewer model.Viewer) string {
+	session := ""
+	if viewer.SessionProven {
+		session = viewer.Session
+	}
+	return fmt.Sprintf("person=%q\nsession=%q\n", viewer.Person, session)
 }
 
 func (s *server) listETag(hash hash.Hash, trees bool) string {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -22,7 +23,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 		{"session_id":"s2","title":"full","capabilities":["btw","aside","steer"],"last_seen":200},
 		{"session_id":"s3","title":"unbound","capabilities":["btw","aside","steer"],"last_seen":100}
 	]`
-	credentials := map[string]listenerwire.SessionCredential{
+	credentials := map[string]envoybus.SessionCredential{
 		"s1": {Person: accessRestricted, Projects: []string{"FRAMES"}, Broker: true, HeldTo: "FRAMES"},
 		"s2": {Person: accessOwner, Projects: []string{"FRAMES"}, Broker: true},
 		"s3": {Projects: []string{"FRAMES"}, Broker: true, HeldTo: "FRAMES"},
@@ -48,7 +49,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return true
 			}
-			WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+			WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 				SessionID: sessionID, Registration: "registration-of-" + sessionID, Credential: &credential,
 			})
 			return true

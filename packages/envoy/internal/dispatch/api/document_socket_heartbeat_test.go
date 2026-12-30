@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -41,7 +40,7 @@ import (
 )
 
 type documentSocketTokenRig struct {
-	broker          *ciphertokentest.StubBroker
+	broker          *canonicalUseBroker
 	verifier        *ciphertoken.Verifier
 	database        *store.Store
 	statements      *poolStatements
@@ -106,7 +105,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 		rig.database, rig.broker, rig.verifier = rig.tokens.database, rig.tokens.broker, rig.tokens.deps.BrokerTokens
 		identityCache = rig.tokens.deps.IdentityCache
 	} else {
-		rig.broker = ciphertokentest.NewStubBroker(t)
+		rig.broker = newCanonicalUseBroker(t)
 		rig.database = storetest.TracedStore(t, storetest.Open(t), tracer)
 		rig.verifier = stubBrokerTokens(t, rig.broker, verifierOptions...)(rig.database)
 	}

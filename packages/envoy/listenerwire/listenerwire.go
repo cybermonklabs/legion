@@ -311,6 +311,7 @@ type SubscribeRequest struct {
 	Plugin            string             `json:"plugin,omitempty"`
 	PluginVersion     string             `json:"plugin_version,omitempty"`
 	ClientInstanceID  string             `json:"client_instance_id,omitempty"`
+	TranscriptSources json.RawMessage    `json:"transcript_sources,omitempty"`
 	Delivery          *SubscribeDelivery `json:"delivery,omitempty"`
 	HolderEpochs      map[string]uint64  `json:"holder_epochs,omitempty"`
 }

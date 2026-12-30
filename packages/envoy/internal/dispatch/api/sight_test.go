@@ -556,9 +556,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 }
 
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
-// that sees every row, one hash for two people who see the same projects alike, and another for a
-// viewer that sees others, for a restricted member and for a credential held to one project, and
-// keys a request that carries no viewer apart from all of them.
+// that sees every row, and one hash for two credentials of one person that see the same projects
+// alike and prove no session. It names another for another person, for nobody, for a session that
+// its credential proves, for a viewer that sees others, for a restricted member and for a credential
+// held to one project, and keys a request that carries no viewer apart from all of them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
 	sight := func(viewer model.Viewer) string {
@@ -568,16 +569,19 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 		t.Errorf("a viewer that sees every row is keyed %q, want no sight", open)
 	}
 	one := sight(model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}})
-	if same := sight(model.Viewer{Person: "bob", Session: "s1", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}); same != one {
-		t.Errorf("two people who see A and B alike are keyed %q and %q, want one key", one, same)
+	if same := sight(model.Viewer{Person: "alice", Session: "s1", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}); same != one {
+		t.Errorf("two credentials of one person who sees A and B alike are keyed %q and %q, want one key", one, same)
 	}
 	keyed := map[string]string{"": "every row"}
 	for _, viewer := range []struct{ name, key string }{
 		{"A and B", one},
-		{"A and B, which are every project", sight(model.Viewer{Open: true, AnyPrivate: true, EveryProject: true, Sees: []string{"A", "B"}})},
-		{"A alone", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}})},
-		{"A and B, restricted", sight(model.Viewer{Restricted: true, Sees: []string{"A", "B"}})},
-		{"A and B, held to A", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}, HeldTo: "A"})},
+		{"A and B, another person", sight(model.Viewer{Person: "bob", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}})},
+		{"A and B, nobody", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}})},
+		{"A and B, a proven session", sight(model.Viewer{Person: "alice", Session: "s1", SessionProven: true, Open: true, AnyPrivate: true, Sees: []string{"A", "B"}})},
+		{"A and B, which are every project", sight(model.Viewer{Person: "alice", Open: true, AnyPrivate: true, EveryProject: true, Sees: []string{"A", "B"}})},
+		{"A alone", sight(model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"A"}})},
+		{"A and B, restricted", sight(model.Viewer{Person: "alice", Restricted: true, Sees: []string{"A", "B"}})},
+		{"A and B, held to A", sight(model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}, HeldTo: "A"})},
 		{"no viewer", listAnswerSight(context.WithValue(context.Background(), expectsLostReader{}, new(atomic.Pointer[string])))},
 	} {
 		if other, taken := keyed[viewer.key]; taken {

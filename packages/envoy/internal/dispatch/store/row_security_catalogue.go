@@ -92,6 +92,8 @@ func sharedCatalogueTargetPredicate(classes RowSecurityList, name string) (strin
 		}
 		return pgx.Identifier{name}.Sanitize()
 	}
+	// The catalogue's rows are the deployment's own, so none of them waits for a session.
+	table.Undecided = false
 	copies := rowSecurityTargetPredicate(table, column, sharedCatalogueViewer)
 	return sharedCatalogueReader + " and " + sharedCatalogueNames(`"to_kind"`, `"to_id"`) + " and " + owned + " and " + copies, nil
 }
@@ -184,7 +186,7 @@ func SharedCatalogueMigrations() ([]SharedCatalogueMigration, error) {
 	tables := append(slices.Clone(sharedCatalogueRelations), "graph_nodes")
 	slices.Sort(tables)
 	for index, table := range tables {
-		policies, err := sharedCataloguePolicies(RowSecurityClasses, table)
+		policies, err := sharedCataloguePolicies(beforeSessionUseRegistry, table)
 		if err != nil {
 			return nil, err
 		}

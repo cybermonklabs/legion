@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -290,17 +291,17 @@ func TestLimitedMemberGroupAccessAcrossTransports(t *testing.T) {
 						sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 						switch sessionID {
 						case bobSession:
-							WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+							WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 								SessionID:    bobSession,
 								Registration: "reg-bob",
-								Credential:   &listenerwire.SessionCredential{Person: "bob@example.com", Projects: []string{"VAULT"}, Broker: true, HeldTo: "VAULT"},
+								Credential:   &envoybus.SessionCredential{Person: "bob@example.com", Projects: []string{"VAULT"}, Broker: true, HeldTo: "VAULT"},
 							})
 							return
 						case carolSession:
-							WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+							WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 								SessionID:    carolSession,
 								Registration: "reg-carol",
-								Credential:   &listenerwire.SessionCredential{Person: "carol@example.com", Projects: []string{"VAULT"}, Broker: true, HeldTo: "VAULT"},
+								Credential:   &envoybus.SessionCredential{Person: "carol@example.com", Projects: []string{"VAULT"}, Broker: true, HeldTo: "VAULT"},
 							})
 							return
 						}

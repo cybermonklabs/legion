@@ -405,9 +405,10 @@ func TestTwoPeopleWhoSeeEverythingShareOneKeptCommentList(t *testing.T) {
 	}
 }
 
-// While a project is private, full members share a kept list with whoever sees the same projects, and a limited member
-// shares none. Each answer is the one that the same reader gets where nothing is kept: on a first read, after more was
-// written, and once a member has lost the project. A reader's entity tag gets 304 for that reader alone.
+// While a project is private, a kept list is one person's: another person with the same projects finds none, and the
+// person's own token finds the one that their browser kept. Each answer is the one that the same reader gets where nothing
+// is kept: on a first read, after more was written, and once a member has lost the project. A reader's entity tag gets 304
+// for that reader alone.
 func TestACommentListIsSharedOnlyByReadersWhoSeeTheSameProjects(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -415,11 +416,13 @@ func TestACommentListIsSharedOnlyByReadersWhoSeeTheSameProjects(t *testing.T) {
 	issue := rig.issue(t, brokerTestProject, "A public issue", nil)
 	rig.makePrivate(t)
 	const insider, member, outsider, neighbour, limited, limitedToo = brokerTestPerson, "dora", "bob", "erin", "carol", "frank"
+	const outsidersToken = "bob's personal token"
 	seedMember(t, rig.database, rig.deps, member, "full", privateTestProject)
 	seedMember(t, rig.database, rig.deps, outsider, "full", "")
 	seedMember(t, rig.database, rig.deps, neighbour, "full", "")
 	seedMember(t, rig.database, rig.deps, limited, "restricted", brokerTestProject)
 	seedMember(t, rig.database, rig.deps, limitedToo, "restricted", brokerTestProject)
+	token := mintPersonalToken(t, rig.handler, outsider, "laptop", nil).Token
 
 	write := hiddenWriterWrites(t, rig)
 	comments := "/api/v1/issues/" + issue + "/comments"
@@ -427,67 +430,88 @@ func TestACommentListIsSharedOnlyByReadersWhoSeeTheSameProjects(t *testing.T) {
 	seedStatusComment(t, rig.database, issue, "- "+hidden+" moved from `todo` to `done` (`include_children`)")
 	awaitBackgroundWrites(t, rig.served)
 
-	alone := func(login string) []byte {
+	get := func(reader, etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		if reader != outsidersToken {
+			return listRead(t, rig.handler, comments, listReadOptions{login: reader, trees: true, gzip: true, etag: etag})
+		}
+		request := httptest.NewRequest(http.MethodGet, comments, nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set(displayTreesHeader, "1")
+		request.Header.Set("Accept-Encoding", "gzip")
+		request.Header.Set("If-None-Match", etag)
+		return rig.serve(request)
+	}
+	alone := func(reader string) []byte {
 		t.Helper()
 		lists, answers := rig.served.commentLists, rig.served.listAnswers
 		rig.served.commentLists, rig.served.listAnswers = newCommentListCache(commentListCacheBytes), newListAnswerCache(listAnswerCacheBytes)
 		defer func() { rig.served.commentLists, rig.served.listAnswers = lists, answers }()
-		return commentListBody(t, listRead(t, rig.handler, comments, listReadOptions{login: login, trees: true, gzip: true}), login+"'s read with nothing kept")
+		return commentListBody(t, get(reader, ""), reader+"'s read with nothing kept")
 	}
 	etags := map[string]string{}
-	read := func(login string, inside bool, when string) (before, after *commentList) {
+	read := func(reader string, inside bool, when string) (before, after *commentList, added int) {
 		t.Helper()
-		what := login + "'s read " + when
+		what, login := reader+"'s read "+when, reader
+		if reader == outsidersToken {
+			login = outsider
+		}
 		key := commentListKeyFor(t, rig.served, issue, login)
 		before = rig.served.commentLists.get(key)
-		response := listRead(t, rig.handler, comments, listReadOptions{login: login, trees: true, gzip: true, etag: etags[login]})
+		_, held, _ := commentListCacheHolds(rig.served.commentLists)
+		response := get(reader, etags[reader])
+		_, holds, _ := commentListCacheHolds(rig.served.commentLists)
 		answer := commentListBody(t, response, what)
-		if own := alone(login); !bytes.Equal(answer, own) {
+		if own := alone(reader); !bytes.Equal(answer, own) {
 			t.Fatalf("%s answers other bytes than a read with nothing kept:\n\tread:  %s\n\talone: %s", what, answer, own)
 		}
 		namesWriter, namesIssue := namesHiddenWriter(string(answer)) != "", strings.Contains(string(answer), hidden)
 		if namesWriter != inside || namesIssue != inside {
 			t.Fatalf("%s names the hidden writer: %t, and the hidden issue: %t, want %t for both: %s", what, namesWriter, namesIssue, inside, answer)
 		}
-		etags[login] = response.Header().Get("ETag")
-		return before, rig.served.commentLists.get(key)
+		etags[reader] = response.Header().Get("ETag")
+		return before, rig.served.commentLists.get(key), holds - held
 	}
 
 	readers := []struct {
-		login  string
+		name   string
 		inside bool
 		shares string
 	}{
-		{insider, true, ""}, {member, true, insider}, {outsider, false, ""}, {neighbour, false, outsider}, {limited, false, ""}, {limitedToo, false, ""},
+		{insider, true, ""}, {member, true, ""}, {outsider, false, ""}, {neighbour, false, ""}, {outsidersToken, false, outsider},
+		{limited, false, ""}, {limitedToo, false, ""},
 	}
 	for _, reader := range readers {
-		before, after := read(reader.login, reader.inside, "first")
+		before, after, added := read(reader.name, reader.inside, "first")
 		switch {
-		case reader.shares == "" && before != nil:
-			t.Fatalf("%s's first read found a list that another reader's read kept", reader.login)
-		case reader.shares != "" && (before == nil || !slices.Equal(before.rows, after.rows)):
-			t.Fatalf("%s's first read did not answer the rows that %s's read kept", reader.login, reader.shares)
+		case reader.shares == "" && (before != nil || added != 1):
+			t.Fatalf("%s's first read found a list that another reader's read kept: %t, and added %d lists, want none found and one added",
+				reader.name, before != nil, added)
+		case reader.shares != "" && (before == nil || added != 0 || !slices.Equal(before.rows, after.rows)):
+			t.Fatalf("%s's first read did not answer the rows that %s's read kept, or added a list of its own (%d)", reader.name, reader.shares, added)
 		}
 	}
 	write(http.MethodPost, comments, map[string]any{"body": "One more of the hidden writer's."}, http.StatusCreated)
 	awaitBackgroundWrites(t, rig.served)
 	for _, reader := range readers {
-		if before, after := read(reader.login, reader.inside, "after one more comment"); !sharesRows(before, after) {
-			t.Fatalf("%s's read after one more comment was not built from the list the server kept", reader.login)
+		if before, after, added := read(reader.name, reader.inside, "after one more comment"); added != 0 || !sharesRows(before, after) {
+			t.Fatalf("%s's read after one more comment was not built from the list the server kept, or added a list (%d)", reader.name, added)
 		}
 	}
 	for _, reader := range readers {
 		for _, given := range readers {
-			response := listRead(t, rig.handler, comments, listReadOptions{login: reader.login, trees: true, gzip: true, etag: etags[given.login]})
-			if (response.Code == http.StatusNotModified) != (reader.login == given.login) {
-				t.Errorf("%s's read with %s's entity tag: status=%d", reader.login, given.login, response.Code)
+			response := get(reader.name, etags[given.name])
+			if (response.Code == http.StatusNotModified) != (reader.name == given.name) {
+				t.Errorf("%s's read with %s's entity tag: status=%d", reader.name, given.name, response.Code)
 			}
 		}
 	}
 
+	whileInside := rig.served.commentLists.get(commentListKeyFor(t, rig.served, issue, member))
 	seedExec(t, rig.database, "take the private project from the member", `delete from project_access where project_key = $1 and principal = $2`, privateTestProject, member)
-	if before, after := read(member, false, "once she lost the private project"); before == nil || !slices.Equal(before.rows, after.rows) {
-		t.Fatal("the read of the member who lost the private project did not answer the rows that the outsiders share")
+	if before, after, added := read(member, false, "once she lost the private project"); before != nil || added != 1 || sharesRows(whileInside, after) {
+		t.Fatalf("the read of the member who lost the private project found a kept list: %t, added %d, and kept a row from before: %t, want a list of its own",
+			before != nil, added, sharesRows(whileInside, after))
 	}
 	delete(etags, insider)
 	read(insider, true, "once the member lost the private project")

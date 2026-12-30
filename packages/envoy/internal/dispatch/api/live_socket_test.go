@@ -787,7 +787,7 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	resolutions := clocktest.New(time.Now())
 	opened := resolutions.Now()
 	answer := newPrivacyAnswer(t, resolutions)
-	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held(), privacyAnswer: answer}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held(), privacyAnswer: answer, privacyHubConfigured: true}, nil)
 	check := rig.served.deps.CredentialCheck
 	minted := mintAgentToken(t, rig.handler)
 	requireHeldOpen(t, answer, rig.database)

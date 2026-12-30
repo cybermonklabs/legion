@@ -53,7 +53,21 @@ func serveListenerAccessAs(t *testing.T, uri, seed, adminURI string, database *d
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session-access connection to close", service.Close) })
-	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, requests, authorize, outbox.ProjectedSummary)
+	floor, err := envoybus.ConnectSessionUseFloor(t.Name()+"-floor", []string{uri}, testnats.SeedOnly(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testwait.Returns(t, "the session-use floor connection to close", floor.Close) })
+	answer, err := envoybus.ConnectPrivacyAnswer(t.Name()+"-privacy", []string{uri}, testnats.SeedOnly(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testwait.Returns(t, "the privacy-answer connection to close", answer.Close) })
+	uses := &dispatchapi.SessionUseService{
+		Store: database, Floor: floor, PrivacyAnswer: &privacyanswer.Guard{Client: answer},
+		BrokerConfigured: true, PrivacyHubAbsent: false, DatabaseGeneration: database.Pool.SessionUseGeneration,
+	}
+	stop, err := dispatchapi.ServeListenerSessionAccess(t.Context(), service, database, requests, authorize, outbox.ProjectedSummary, uses)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +485,7 @@ func occupyPublicTransportReports(t *testing.T, rig *privateRig, fault *publicTr
 			// A report that began before can hold a slot still, and the service then turns one of these away.
 			for {
 				_, err := rig.deps.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{
-					Session: fmt.Sprintf("occupied-report-%d", index), Credential: &listenerwire.SessionCredential{Person: "alice"},
+					Session: fmt.Sprintf("occupied-report-%d", index), Credential: &bus.SessionCredential{Person: "alice"},
 				})
 				if err == nil || err.Error() != "session access busy" {
 					return
@@ -483,7 +497,7 @@ func occupyPublicTransportReports(t *testing.T, rig *privateRig, fault *publicTr
 		testwait.Receive(t, "one of sixteen occupied use-report slots", fault.arrived)
 	}
 	if _, err := rig.deps.sessionAccess.Request(testwait.Context(t), bus.DispatchSessionAccessRequest{
-		Session: "busy-probe", Credential: &listenerwire.SessionCredential{Person: "alice"},
+		Session: "busy-probe", Credential: &bus.SessionCredential{Person: "alice"},
 	}); err == nil || err.Error() != "session access busy" {
 		t.Errorf("saturated report service answered %v, want session access busy", err)
 	}
@@ -965,7 +979,7 @@ func exercisePrivateReportFailure(t *testing.T, rig *privateRig, database *dispa
 	response = httptest.NewRecorder()
 	rig.mux.ServeHTTP(response, request)
 	requireStatus(t, response, http.StatusOK, "Dispatch reading the receiving credential during a failed use report")
-	var registration listenerwire.SessionAccessRegistration
+	var registration bus.SessionAccessRegistration
 	if err := json.Unmarshal(response.Body.Bytes(), &registration); err != nil {
 		t.Fatal(err)
 	}
@@ -1601,7 +1615,7 @@ func TestDispatchProjectsContentOnlyIntoClusterSessionAccessAnswers(t *testing.T
 	})
 	item.PayloadSummary = "INFRA-1 private session title"
 	request := bus.DispatchSessionAccessRequest{Session: "someone-elses-session",
-		Credential: &listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true}, Item: &item}
+		Credential: &bus.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA"}, Broker: true}, Item: &item}
 	for _, row := range []struct {
 		name, subject, reply string
 		allowed              bool

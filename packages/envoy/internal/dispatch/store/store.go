@@ -192,6 +192,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		roles:       options.roles,
 		poolSizes:   sizes,
 		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
+		generation:  generationOf(config.ConnConfig),
 	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
@@ -216,7 +217,9 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
-	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
+	generation := &databaseGeneration{}
+	generation.watch(config.ConnConfig)
+	config.ConnConfig.AfterConnect = generation.opened
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }

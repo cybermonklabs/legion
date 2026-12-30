@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -23,15 +24,12 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// sessionFinding is what one person gets of a session. Written is how a message to it from an issue that the person
-// sees ends.
 type sessionFinding struct {
 	Listed, Conversation bool
 	Written              string
 }
 
-// standInListener answers what Dispatch asks a listener about sessions, and takes each message for one of them.
-func standInListener(t *testing.T, sessions map[string]listenerwire.SessionCredential) string {
+func standInListener(t *testing.T, sessions map[string]bus.SessionCredential) string {
 	t.Helper()
 	info := func(session string) listenerwire.SessionInfo {
 		return listenerwire.SessionInfo{SessionID: session, State: "live", Title: "A session", Capabilities: []string{rigDeliveryMode}}
@@ -58,7 +56,7 @@ func standInListener(t *testing.T, sessions map[string]listenerwire.SessionCrede
 		case !known:
 			status, answer = http.StatusNotFound, map[string]string{"error": contracts.NoLiveSession + " " + session}
 		case r.URL.Query().Get("view") == listenerwire.SessionAccessView:
-			answer = listenerwire.SessionAccessRegistration{SessionID: session, Registration: "a-registration", Credential: &credential}
+			answer = bus.SessionAccessRegistration{SessionID: session, Registration: "a-registration", Credential: &credential}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -84,10 +82,29 @@ func TestSessionTransportABrokenInEdgeOnlyHidesASession(t *testing.T) {
 
 		sent = "sent"
 	)
-	heldToPriv := listenerwire.SessionCredential{Person: limited, Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
-	heldToInfra := listenerwire.SessionCredential{Person: rigHuman, Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}
-	ofNoProject := listenerwire.SessionCredential{Person: rigHuman, Broker: true}
-	registered := map[string]listenerwire.SessionCredential{provenInPriv: heldToPriv, provenInNone: ofNoProject, knownInInfra: heldToInfra}
+	heldToPriv := bus.SessionCredential{Person: limited, Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
+	heldToInfra := bus.SessionCredential{Person: rigHuman, Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}
+	ofNoProject := bus.SessionCredential{Person: rigHuman, Broker: true}
+	registered := map[string]bus.SessionCredential{provenInPriv: heldToPriv, provenInNone: ofNoProject, knownInInfra: heldToInfra}
+	provenPriv := heldToPriv.Clone()
+	provenPriv.SessionUse = &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: provenInPriv, Principal: new("edge-grant-fixture-principal"),
+		TokenUse: oauthwire.TokenUse{
+			Person: new(limited), Service: new(""), ProjectScope: new("named"), Projects: new([]string{"PRIV"}),
+		},
+	}
+	provenInfra := heldToInfra.Clone()
+	provenInfra.SessionUse = &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: knownInInfra, Principal: new("edge-grant-fixture-principal"),
+		TokenUse: oauthwire.TokenUse{
+			Person: new(rigHuman), Service: new(""), ProjectScope: new("named"), Projects: new([]string{"INFRA"}),
+		},
+	}
+	provenNone := ofNoProject.Clone()
+	provenNone.SessionUse = &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: provenInNone, Principal: new("edge-grant-fixture-principal"),
+		TokenUse: oauthwire.TokenUse{Person: new(rigHuman), Service: new(""), ProjectScope: new("person")},
+	}
 
 	database := seedPostWriters(t, privOwner)
 	dispatchstoretest.CompleteSessionHistory(t, database)
@@ -155,7 +172,7 @@ func TestSessionTransportABrokenInEdgeOnlyHidesASession(t *testing.T) {
 			t.Errorf("the edge's report of %s is answered %s, want %s", session, got, want)
 		}
 	}
-	clusterReports := func(t *testing.T, session string, credential listenerwire.SessionCredential) {
+	clusterReports := func(t *testing.T, session string, credential bus.SessionCredential) {
 		t.Helper()
 		answer, err := bus.NewDispatchSessionAccess(clusterListener).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: session, Credential: &credential})
 		if err != nil || !answer.Allowed {
@@ -182,7 +199,6 @@ func TestSessionTransportABrokenInEdgeOnlyHidesASession(t *testing.T) {
 			return response
 		}
 		var found sessionFinding
-		// The list of agents answers no limited member.
 		if person != limited {
 			agents := call(http.MethodGet, "/api/v1/agents", nil)
 			requireStatus(t, agents, http.StatusOK, person+" lists the agents")
@@ -255,13 +271,13 @@ func TestSessionTransportABrokenInEdgeOnlyHidesASession(t *testing.T) {
 
 	for _, row := range []struct {
 		name, session string
-		proof         listenerwire.SessionCredential
+		proof         bus.SessionCredential
 		proven        map[string]sessionFinding
 	}{
-		{"the credential that the edge reported", provenInPriv, heldToPriv, map[string]sessionFinding{
+		{"the credential that the edge reported", provenInPriv, provenPriv, map[string]sessionFinding{
 			limited: {Conversation: true, Written: sent}, outsider: nothing[outsider], member: {Listed: true, Conversation: true},
 		}},
-		{"a credential of no project", provenInNone, ofNoProject, map[string]sessionFinding{
+		{"a credential of no project", provenInNone, provenNone, map[string]sessionFinding{
 			limited: nothing[limited], outsider: {Listed: true, Written: sent}, member: {Listed: true, Conversation: true},
 		}},
 	} {
@@ -276,7 +292,7 @@ func TestSessionTransportABrokenInEdgeOnlyHidesASession(t *testing.T) {
 	}
 
 	t.Run("a known session of INFRA", func(t *testing.T) {
-		clusterReports(t, knownInInfra, heldToInfra)
+		clusterReports(t, knownInInfra, provenInfra)
 		requireFindings(t, "before the edge's report", knownInInfra, map[string]sessionFinding{
 			limited: nothing[limited], outsider: {Listed: true, Conversation: true, Written: sent}, member: {Listed: true, Conversation: true},
 		})

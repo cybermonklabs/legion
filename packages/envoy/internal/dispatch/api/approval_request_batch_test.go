@@ -214,7 +214,7 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 		store:         traced,
 		identity:      headerIdentity(database),
 		settle:        time.Hour,
-		privacyAnswer: answer,
+		privacyAnswer: answer, privacyHubConfigured: true,
 	})
 	requireHeldOpen(t, answer, database)
 	first := createInteractionIssue(t, handler, "APPRC", "Warm the session record", "A spec")

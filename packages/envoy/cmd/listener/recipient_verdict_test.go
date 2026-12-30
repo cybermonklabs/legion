@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person string, projects ...string) string {
@@ -32,6 +32,15 @@ func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person st
 	token := sessionID + ":" + person + ":" + strings.Join(projects, ",")
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
 	answer.Projects = slices.Sorted(slices.Values(projects))
+	raw := oauthwire.TokenUse{
+		Person: new(answer.Person), Service: new(answer.Service), ProjectScope: new(answer.ProjectScope),
+	}
+	if answer.Projects != nil {
+		raw.Projects = new(slices.Clone(answer.Projects))
+	}
+	answer.SessionUse = &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: sessionID, Principal: new("listener-fixture-principal"), TokenUse: raw,
+	}
 	rig.broker.Says(token, answer)
 	return token
 }
@@ -92,7 +101,16 @@ func TestAStaleUseReportCannotReplaceANewerReceivingRegistration(t *testing.T) {
 				})
 			}
 			waitForSecond()
-			expected := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
+			expected := bus.SessionCredential{
+				Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true,
+				SessionUse: &oauthwire.NumberedUse{
+					Kind: oauthwire.UseRecord, Session: privIntruder, Principal: new("listener-fixture-principal"),
+					TokenUse: oauthwire.TokenUse{
+						Person: new("outside@example.com"), Service: new(""),
+						ProjectScope: new("person"), Projects: new([]string{"INFRA", "PRIV"}),
+					},
+				},
+			}
 			before, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
 			credential, known := before.ReceivingCredential()
 			if err != nil || !found || !known || !credential.Equal(expected) || before.Receiving.Settled {

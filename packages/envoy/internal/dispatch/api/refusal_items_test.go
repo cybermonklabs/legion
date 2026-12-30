@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -428,10 +429,10 @@ func TestASessionOutsideProjectRefusalIsWithheldOnceTheSessionIsHidden(t *testin
 			w.WriteHeader(http.StatusNotFound)
 			return true
 		}
-		WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+		WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 			SessionID:    quotedSession,
 			Registration: "current-" + quotedSession,
-			Credential:   &listenerwire.SessionCredential{Person: outsider, Projects: []string{}, Broker: true},
+			Credential:   &envoybus.SessionCredential{Person: outsider, Projects: []string{}, Broker: true},
 		})
 		return true
 	})

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -25,7 +24,7 @@ func TestSessionTransportCountsProverAndRequestWriterUse(t *testing.T) {
 	database := storetest.Open(t)
 	storetest.CompleteSessionHistory(t, database)
 	seedPeople(t, database, "alice", "bob@example.com", "carol@example.com", "dave")
-	broker := ciphertokentest.NewStubBroker(t)
+	broker := newCanonicalUseBroker(t)
 	caller := newBrokerCaller(t)
 	source := agentstream.NewMemory()
 	rig := newLiveSocketRig(t, testServerOptions{

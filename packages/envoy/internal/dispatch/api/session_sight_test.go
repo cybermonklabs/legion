@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -52,10 +53,10 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return true
 		}
-		WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+		WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 			SessionID:    sessionID,
 			Registration: "current-" + sessionID,
-			Credential:   &listenerwire.SessionCredential{Person: sightOutsider, Projects: []string{}, Broker: true},
+			Credential:   &envoybus.SessionCredential{Person: sightOutsider, Projects: []string{}, Broker: true},
 		})
 		return true
 	})
@@ -394,10 +395,10 @@ func TestSessionTransportRecipientDeliveryErrorStaysInProject(t *testing.T) {
 		if r.URL.Query().Get("view") != listenerwire.SessionAccessView {
 			return false
 		}
-		WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+		WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 			SessionID:    recipient,
 			Registration: "current-recipient",
-			Credential:   &listenerwire.SessionCredential{Person: sightOutsider, Projects: []string{}, Broker: true},
+			Credential:   &envoybus.SessionCredential{Person: sightOutsider, Projects: []string{}, Broker: true},
 		})
 		return true
 	})

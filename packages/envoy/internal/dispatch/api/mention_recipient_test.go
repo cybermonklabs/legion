@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -23,7 +24,6 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (rig *messageRecipientRig) mentionAttempts(t *testing.T, commentID string) []model.CommentDelivery {
@@ -546,7 +546,7 @@ func TestAnAnswerThatNamesALimitedPersonsSessionIsRefusedWhileEveryProjectIsPubl
 	const session = "session-of-a-limited-person"
 	rig := newMessageRecipientRig(t, messageRecipientOptions{
 		everythingPublic: true,
-		registered:       map[string]listenerwire.SessionCredential{session: {Person: recipientLimited, Projects: []string{"OPEN"}, Broker: true}},
+		registered:       map[string]envoybus.SessionCredential{session: {Person: recipientLimited, Projects: []string{"OPEN"}, Broker: true}},
 	})
 	seedMember(t, rig.database, rig.storeDeps(), recipientLimited, "restricted", "OPEN")
 	for issue, want := range map[string]int{rig.vaultIssue: http.StatusForbidden, rig.issue: http.StatusOK} {

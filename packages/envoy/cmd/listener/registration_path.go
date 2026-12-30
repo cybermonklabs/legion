@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"maps"
@@ -56,6 +57,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	}
 	entry, state := d.sessions.Lookup(body.SessionID)
 	if state != session.Live || entry.MachineID != machineID {
+		return registeredSession{}, nil, nil
+	}
+	if !bytes.Equal(entry.TranscriptSources, listenerwire.CanonicalTranscriptSources(body.TranscriptSources)) {
 		return registeredSession{}, nil, nil
 	}
 	if credential := receivingFromContext(ctx); credential != nil {

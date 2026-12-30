@@ -47,10 +47,11 @@ func repairsJoinedSources(name string, table RowSecurityTable) bool {
 		!slices.Contains(retainedDocumentRevisionTables, name)
 }
 
+// reachesJoinedSource reads the registry from before the stage of the sessions' uses, whose columns no fill reaches.
 func reachesJoinedSource(name string) bool {
 	return slices.Contains(liveRowSecurityReached, name) || len(joinedGains[name]) != 0 ||
-		slices.ContainsFunc(RowSecurityClasses[name].edges(), func(edge RowSecurityParent) bool {
-			return len(joinedGains[edge.Table]) != 0 && RowSecurityClasses.gives(edge)
+		slices.ContainsFunc(beforeSessionUseRegistry[name].edges(), func(edge RowSecurityParent) bool {
+			return len(joinedGains[edge.Table]) != 0 && beforeSessionUseRegistry.gives(edge)
 		})
 }
 
@@ -66,7 +67,7 @@ func joinedRowSecurityKeyFills(existing []keyFill) (retain, repair []keyFill) {
 		}
 	}
 	order = slices.DeleteFunc(order, func(name string) bool {
-		return !repairsJoinedSources(name, RowSecurityClasses[name]) || !reachesJoinedSource(name)
+		return !repairsJoinedSources(name, beforeSessionUseRegistry[name]) || !reachesJoinedSource(name)
 	})
 	seen := map[string]bool{}
 	var add func(string)
@@ -77,10 +78,10 @@ func joinedRowSecurityKeyFills(existing []keyFill) (retain, repair []keyFill) {
 		seen[name] = true
 		follows := false
 		for _, other := range order {
-			if len(RowSecurityClasses.passesTo(name, other)) != 0 {
+			if len(beforeSessionUseRegistry.passesTo(name, other)) != 0 {
 				add(other)
 			}
-			follows = follows || len(RowSecurityClasses.passesTo(other, name)) != 0
+			follows = follows || len(beforeSessionUseRegistry.passesTo(other, name)) != 0
 		}
 		if follows {
 			retain = append(retain, keyFill{table: name, progress: name + joinedRetentionSuffix, run: fillJoinedSources(name, true)})
@@ -169,11 +170,11 @@ func joinedSourceLineage(name, alias string, path []string) string {
 	if slices.Contains(liveRowSecurityReached, name) {
 		conditions = append(conditions, undeliveredLineage(name, alias, nil))
 	}
-	for index, edge := range RowSecurityClasses[name].edges() {
+	for index, edge := range beforeSessionUseRegistry[name].edges() {
 		above := fmt.Sprintf("gained_%d_%d", len(path), index)
 		below := "true"
 		if !slices.Contains(joinedGains[name], edge) {
-			if len(joinedGains[edge.Table]) == 0 || !RowSecurityClasses.gives(edge) {
+			if len(joinedGains[edge.Table]) == 0 || !beforeSessionUseRegistry.gives(edge) {
 				continue
 			}
 			below = joinedSourceLineage(edge.Table, above, path)

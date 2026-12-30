@@ -64,6 +64,13 @@ func accessTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/access/session-uses", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: emptySessionUseBatch(), As: tourBearer(tour.serviceTokens.mintAs(t, tourAccessAccount))}
+			},
+			RefusesUndeclared: true,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/membership", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{

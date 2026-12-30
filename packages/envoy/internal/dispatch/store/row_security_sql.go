@@ -35,6 +35,9 @@ type RowSecurityViewer struct {
 	// ClosedRepositories and HiddenNamedRepositories yield, as text[], the repositories that the source rule closes to
 	// this viewer and those that a project hidden from it names. A table that takes the source rule needs both.
 	ClosedRepositories, HiddenNamedRepositories string
+	// Marks yields, as text[], the marks of undecided sessions that this viewer passes (SessionUseViewerMarksSQL). Only the
+	// list of second projects is compared with them. An empty one passes none, so the writer of a marked row misses it too.
+	Marks string
 	// Anonymous excludes caller-owned search history, and each row that needs a repository list, without requiring
 	// owner-run helper privileges.
 	Anonymous bool
@@ -70,6 +73,23 @@ func (v RowSecurityViewer) seesProjects(keys string) string {
 	}
 	return v.whileAllPublic(keys) + "((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest((" + v.Projects + ")::text[]) k) ?& " + keys +
 		" and array_position(" + keys + ", null) is null)"
+}
+
+// seesDecidedProjects is seesProjects for a list that can hold marks of undecided sessions. A reader passes the marks of
+// its own entries, and a reader of every project passes each mark, but no other reserved key.
+func (v RowSecurityViewer) seesDecidedProjects(keys string) string {
+	projects, marks := "("+v.Projects+")::text[]", v.Marks
+	if marks == "" {
+		marks = "'{}'"
+	}
+	marks = "(" + marks + ")::text[]"
+	if v.FewRows {
+		return v.whileAllPublic(keys) + keys + " <@ (" + projects + " || " + marks + ") or ('" + EveryProjectTarget + "' = any(" + projects +
+			") and public.session_use_unmarked(" + keys + ") <@ " + projects + ")"
+	}
+	held := func(keys string) string { return "(select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(" + keys + ") k)" }
+	return v.whileAllPublic(keys) + "(" + held(projects+" || "+marks) + " ?& " + keys + " and array_position(" + keys + ", null) is null) or ((select '" +
+		EveryProjectTarget + "' = any(" + projects + ")) and " + held(projects) + " ?& public.session_use_unmarked(" + keys + ") and array_position(" + keys + ", null) is null)"
 }
 
 // RowSecurityColumns describes the stored protection columns from the canonical inventory.
@@ -179,7 +199,9 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 	target := column(table.TargetColumn())
 	guard := target + " = '' or " + viewer.seesProject(target)
 	if table.EachTarget {
-		guard = viewer.seesProjects(target)
+		if guard = viewer.seesProjects(target); table.Undecided {
+			guard = viewer.seesDecidedProjects(target)
+		}
 	}
 	if table.EveryProjectReader {
 		guard += " or ('" + EveryProjectTarget + "' = any(" + target + ") and (" + viewer.Open + ") and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[])))"

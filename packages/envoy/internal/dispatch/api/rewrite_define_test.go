@@ -25,6 +25,7 @@ import (
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -121,10 +122,10 @@ type rewriteListener struct {
 	lookupsHeld  int
 	sendHold     <-chan struct{}
 	sendArrived  chan<- struct{}
-	credential   *listenerwire.SessionCredential
+	credential   *envoybus.SessionCredential
 }
 
-func (l *rewriteListener) register(credential listenerwire.SessionCredential) {
+func (l *rewriteListener) register(credential envoybus.SessionCredential) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.credential = &credential
@@ -190,7 +191,7 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 				listener.mu.Unlock()
 			}
 			if credential != nil && r.URL.Query().Get("view") == listenerwire.SessionAccessView {
-				WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+				WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 					SessionID: askWriter, Registration: "the-writers-registration", Credential: credential,
 				})
 				return

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -290,7 +289,7 @@ func newIdentityRig(t *testing.T) *identityRig {
 
 func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 	t.Helper()
-	broker := ciphertokentest.NewStubBroker(t)
+	broker := newCanonicalUseBroker(t)
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: envoyURL,
 		brokerTokens: func(database *store.Store) *ciphertoken.Verifier {

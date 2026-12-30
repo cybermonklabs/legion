@@ -36,6 +36,7 @@ var requestRowViewer = RowSecurityViewer{
 	AllPublic:               "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
 	ClosedRepositories:      "(select public." + viewerClosedRepositories + "())",
 	HiddenNamedRepositories: "(select public." + viewerHiddenNamedRepositories + "())",
+	Marks:                   "(select public.dispatch_viewer_marks())",
 }
 
 func requestReadSQL(name, parameters, arguments, returns, settings, body string) string {

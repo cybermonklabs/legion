@@ -10,14 +10,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -27,9 +26,9 @@ const (
 )
 
 var (
-	outsideCredential = listenerwire.SessionCredential{Person: outsidePerson, Projects: []string{"CELLAR"}, Broker: true, HeldTo: "CELLAR"}
-	vaultCredential   = listenerwire.SessionCredential{Person: recipientInsider, Projects: []string{"VAULT"}, Broker: true, HeldTo: "VAULT"}
-	unheldCredential  = listenerwire.SessionCredential{Person: recipientInsider, Broker: true}
+	outsideCredential = envoybus.SessionCredential{Person: outsidePerson, Projects: []string{"CELLAR"}, Broker: true, HeldTo: "CELLAR"}
+	vaultCredential   = envoybus.SessionCredential{Person: recipientInsider, Projects: []string{"VAULT"}, Broker: true, HeldTo: "VAULT"}
+	unheldCredential  = envoybus.SessionCredential{Person: recipientInsider, Broker: true}
 )
 
 func edgeSessionID(number int) string {
@@ -38,17 +37,17 @@ func edgeSessionID(number int) string {
 
 type edgeReportRig struct {
 	*messageRecipientRig
-	broker *ciphertokentest.StubBroker
+	broker *canonicalUseBroker
 	caller *brokerCaller
 	stream *agentstream.Memory
 }
 
 // newEdgeReportRig knows one session for each credential, edgeSessionID(0) and up, and Dispatch has no row of any. One
 // tuple of an issue of OPEN names each of them.
-func newEdgeReportRig(t *testing.T, options messageRecipientOptions, credentials ...listenerwire.SessionCredential) *edgeReportRig {
+func newEdgeReportRig(t *testing.T, options messageRecipientOptions, credentials ...envoybus.SessionCredential) *edgeReportRig {
 	t.Helper()
-	rig := &edgeReportRig{broker: ciphertokentest.NewStubBroker(t), caller: newBrokerCaller(t), stream: agentstream.NewMemory()}
-	options.broker, options.stream, options.registered = rig.broker, rig.stream, map[string]listenerwire.SessionCredential{}
+	rig := &edgeReportRig{broker: newCanonicalUseBroker(t), caller: newBrokerCaller(t), stream: agentstream.NewMemory()}
+	options.broker, options.stream, options.registered = rig.broker, rig.stream, map[string]envoybus.SessionCredential{}
 	for number, credential := range credentials {
 		options.registered[edgeSessionID(number)] = credential
 	}
@@ -75,28 +74,44 @@ func (rig *edgeReportRig) nameInTuples(t *testing.T, session string, count int) 
 		from generate_series(1, $3::integer) n`, rig.issue, session, count)
 }
 
-func (rig *edgeReportRig) report(t *testing.T, session string, credential listenerwire.SessionCredential, atEdge bool) {
+func (rig *edgeReportRig) report(t *testing.T, session string, credential envoybus.SessionCredential, atEdge bool) {
 	t.Helper()
-	answer, err := listenerSessionAccess(t.Context(), rig.database, nil, envoybus.SessionAccessRequest{Session: session, Credential: &credential, AtEdge: atEdge})
+	proof := credential
+	if credential.Broker { proof.SessionUse = edgeFixtureSessionUse(session, credential) }
+	answer, err := listenerSessionAccess(t.Context(), rig.database, nil,
+		envoybus.SessionAccessRequest{Session: session, Credential: &proof, AtEdge: atEdge}, rig.served.deps.SessionUses)
 	if err != nil || !answer.Allowed || answer.Settled == atEdge {
 		t.Fatalf("a report of %s, at an edge %t, is answered %+v (%v), want it allowed, and settled only for a listener in the cluster", session, atEdge, answer, err)
 	}
 }
 
 // callAs is the session's own request to Dispatch with a broker token of credential.
-func (rig *edgeReportRig) callAs(t *testing.T, session string, credential listenerwire.SessionCredential) {
+func (rig *edgeReportRig) callAs(t *testing.T, session string, credential envoybus.SessionCredential) {
 	t.Helper()
 	answer := liveNamedToken(rig.caller.jkt)
 	answer.Session, answer.Person, answer.Projects = session, credential.Person, credential.Projects
 	if credential.HeldTo == "" {
 		answer.ProjectScope = ciphertoken.ProjectScopePerson
 	}
+	answer.SessionUse = edgeFixtureSessionUse(session, credential)
 	token := "the token of " + session
 	rig.broker.Says(token, answer)
 	response := httptest.NewRecorder()
 	rig.handler.ServeHTTP(response, rig.caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s calls Dispatch: %d %s", session, response.Code, response.Body.String())
+	}
+}
+
+func edgeFixtureSessionUse(session string, credential envoybus.SessionCredential) *oauthwire.NumberedUse {
+	projects := slices.Clone(credential.Projects)
+	if projects == nil { projects = []string{} }
+	scope := ciphertoken.ProjectScopePerson
+	if credential.HeldTo != "" { scope = ciphertoken.ProjectScopeNamed }
+	return &oauthwire.NumberedUse{
+		Kind: oauthwire.UseRecord, Session: session, Principal: new("edge-fixture-principal"),
+		TokenUse: oauthwire.TokenUse{Person: new(credential.Person), Service: new(""), HeldFor: new(""),
+			ProjectScope: &scope, Projects: &projects},
 	}
 }
 
@@ -197,10 +212,10 @@ func wantReading(t *testing.T, who string, got, want sessionReading) {
 
 func TestALyingEdgeGivesTheReadersOfItsProjectNothing(t *testing.T) {
 	t.Parallel()
-	inCluster := func(credential listenerwire.SessionCredential) func(*edgeReportRig, *testing.T, string) {
+	inCluster := func(credential envoybus.SessionCredential) func(*edgeReportRig, *testing.T, string) {
 		return func(rig *edgeReportRig, t *testing.T, session string) { rig.report(t, session, credential, false) }
 	}
-	ownCall := func(credential listenerwire.SessionCredential) func(*edgeReportRig, *testing.T, string) {
+	ownCall := func(credential envoybus.SessionCredential) func(*edgeReportRig, *testing.T, string) {
 		return func(rig *edgeReportRig, t *testing.T, session string) { rig.callAs(t, session, credential) }
 	}
 	rows := []struct {
@@ -215,7 +230,7 @@ func TestALyingEdgeGivesTheReadersOfItsProjectNothing(t *testing.T) {
 		{name: "a new session that its own call places in VAULT", proves: ownCall(vaultCredential), inVault: true},
 		{name: "a new session that its own call leaves without a project", proves: ownCall(unheldCredential)},
 	}
-	rig := newEdgeReportRig(t, messageRecipientOptions{}, slices.Repeat([]listenerwire.SessionCredential{vaultCredential}, 2*len(rows))...)
+	rig := newEdgeReportRig(t, messageRecipientOptions{}, slices.Repeat([]envoybus.SessionCredential{vaultCredential}, 2*len(rows))...)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			readings := map[bool]map[string]sessionReading{}
@@ -288,12 +303,12 @@ func TestASecondPersonAtAnEdgeEndsTheSolePerson(t *testing.T) {
 	rig := newEdgeReportRig(t, messageRecipientOptions{}, outsideCredential)
 	storetest.CompleteSessionHistory(t, rig.database)
 	session := edgeSessionID(0)
-	rig.report(t, session, listenerwire.SessionCredential{Person: outsidePerson, Broker: true}, false)
+	rig.report(t, session, envoybus.SessionCredential{Person: outsidePerson, Broker: true}, false)
 	alone := rig.reading(t, outsidePerson, session)
 	if alone.Title != registeredTitle || !alone.Conversation {
 		t.Fatalf("the sole person of the session gets %+v, want its title and its conversation", alone)
 	}
-	rig.report(t, session, listenerwire.SessionCredential{Person: "grace@d.example", Projects: []string{"CELLAR"}, Broker: true, HeldTo: "CELLAR"}, true)
+	rig.report(t, session, envoybus.SessionCredential{Person: "grace@d.example", Projects: []string{"CELLAR"}, Broker: true, HeldTo: "CELLAR"}, true)
 	wantSessionUse(t, rig.database, session, "", "", "", "CELLAR")
 	rig.wantOnlyReported(t, session, false)
 	wantReading(t, "the first person, once another used the session at an edge,", rig.reading(t, outsidePerson, session), sessionReading{Title: notListed})
@@ -314,10 +329,10 @@ func TestOnlyABrokerCredentialProvesAReportedSession(t *testing.T) {
 			}
 		}},
 		{"a cluster listener's report with the shared token", func(rig *edgeReportRig, t *testing.T, session string) {
-			rig.report(t, session, listenerwire.SessionCredential{}, false)
+			rig.report(t, session, envoybus.SessionCredential{}, false)
 		}},
 	}
-	rig := newEdgeReportRig(t, messageRecipientOptions{}, slices.Repeat([]listenerwire.SessionCredential{outsideCredential}, len(rows))...)
+	rig := newEdgeReportRig(t, messageRecipientOptions{}, slices.Repeat([]envoybus.SessionCredential{outsideCredential}, len(rows))...)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			session := edgeSessionID(index)
@@ -337,7 +352,7 @@ func TestAMessageSentInPublicStaysOutOfTheProjectThatAnEdgeReported(t *testing.T
 	t.Parallel()
 	rows := []struct {
 		name             string
-		credential       listenerwire.SessionCredential
+		credential       envoybus.SessionCredential
 		provenAfterwards bool
 		session, message string
 	}{
@@ -346,7 +361,7 @@ func TestAMessageSentInPublicStaysOutOfTheProjectThatAnEdgeReported(t *testing.T
 		{name: "proven in CELLAR once it is private", credential: outsideCredential, provenAfterwards: true},
 		{name: "proven in VAULT once it is private", credential: vaultCredential, provenAfterwards: true},
 	}
-	credentials := make([]listenerwire.SessionCredential, len(rows))
+	credentials := make([]envoybus.SessionCredential, len(rows))
 	for index, row := range rows {
 		credentials[index] = row.credential
 	}
@@ -493,7 +508,7 @@ func TestAWriteToAReportedSessionWaitsForItsProof(t *testing.T) {
 
 func TestAnEdgesReportBlocksNoWriteToAProvenSession(t *testing.T) {
 	t.Parallel()
-	openCredential := listenerwire.SessionCredential{Person: recipientInsider, Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"}
+	openCredential := envoybus.SessionCredential{Person: recipientInsider, Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"}
 	rig := newEdgeReportRig(t, messageRecipientOptions{relay: true}, openCredential)
 	session := edgeSessionID(0)
 	rig.report(t, session, openCredential, false)
@@ -551,7 +566,7 @@ func TestAnOperatorEndsTheMarkOfAReportedSession(t *testing.T) {
 
 func TestAnAnswerThatNamesAReportedSessionIsStoredAndReachesItOnce(t *testing.T) {
 	t.Parallel()
-	openCredential := listenerwire.SessionCredential{Person: "grace@d.example", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"}
+	openCredential := envoybus.SessionCredential{Person: "grace@d.example", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"}
 	rig := newEdgeReportRig(t, messageRecipientOptions{}, outsideCredential, openCredential)
 	reader, outsider := edgeSessionID(0), edgeSessionID(1)
 	rig.report(t, reader, outsideCredential, true)
@@ -591,7 +606,7 @@ func TestTheReadersOfAnEdgesProjectLoseTheTuplesOfABusySession(t *testing.T) {
 		{"a cluster listener's report", func(rig *edgeReportRig, t *testing.T, session string) { rig.report(t, session, vaultCredential, false) }},
 		{"the session's own call", func(rig *edgeReportRig, t *testing.T, session string) { rig.callAs(t, session, vaultCredential) }},
 	}
-	rig := newEdgeReportRig(t, messageRecipientOptions{}, slices.Repeat([]listenerwire.SessionCredential{vaultCredential}, len(rows))...)
+	rig := newEdgeReportRig(t, messageRecipientOptions{}, slices.Repeat([]envoybus.SessionCredential{vaultCredential}, len(rows))...)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			session := edgeSessionID(index)

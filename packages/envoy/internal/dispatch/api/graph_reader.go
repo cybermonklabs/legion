@@ -193,7 +193,7 @@ func requestViewerIn(ctx context.Context) (*lazyViewer, bool) {
 func storeViewerOf(viewer model.Viewer) store.Viewer {
 	return store.Viewer{
 		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Person: viewer.Person, Session: viewer.Session,
-		HeldTo: viewer.HeldTo, Open: viewer.Open,
+		SessionProven: viewer.SessionProven, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	}
 }
 

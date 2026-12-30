@@ -2,8 +2,10 @@ package bus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -12,35 +14,173 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
+
+func exactSessionCredential() bus.SessionCredential {
+	projects, ownProjects := []string{"Raw", "SCOPE"}, []string{"Own"}
+	return bus.SessionCredential{
+		Person: "alice", Projects: []string{"SCOPE"}, Broker: true, HeldTo: "SCOPE",
+		SessionUse: &oauthwire.NumberedUse{
+			Number: 7, Kind: oauthwire.UseRecord, Session: "receiving", Principal: new("original-principal"),
+			TokenUse: oauthwire.TokenUse{
+				Person: new("Alice"), Service: new("service"), HeldFor: new("Original Holder"),
+				ProjectScope: new("person"), Projects: &projects, FirstTokenAt: new(time.Unix(1, 2).UTC()),
+			},
+			Principals: []string{"first", "second"}, UseNumber: new(int64(3)), CoveredBy: []int64{4, 5},
+			Own: &oauthwire.OwnSessionUse{
+				Number: 6, Kind: oauthwire.OwnUseRecord, Session: "own-session", SessionSHA256: new("original-hash"),
+				Person: new("own-person"), Projects: &ownProjects, Unresolved: true,
+				TranscriptSources: json.RawMessage(`["source"]`), Registration: new("registration"),
+				RegisteredAt: new(int64(8)), TranscriptSourcesAt: new(int64(9)),
+			},
+		},
+	}
+}
+
+func TestSessionCredentialClonesAndComparesEveryExactFact(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*bus.SessionCredential)
+	}{
+		{"person", func(c *bus.SessionCredential) { c.Person = "bob" }},
+		{"projects", func(c *bus.SessionCredential) { c.Projects[0] = "OTHER" }},
+		{"broker", func(c *bus.SessionCredential) { c.Broker = false }},
+		{"held to", func(c *bus.SessionCredential) { c.HeldTo = "OTHER" }},
+		{"absent use", func(c *bus.SessionCredential) { c.SessionUse = nil }},
+		{"number", func(c *bus.SessionCredential) { c.SessionUse.Number++ }},
+		{"kind", func(c *bus.SessionCredential) { c.SessionUse.Kind = oauthwire.BeforeRecords }},
+		{"session", func(c *bus.SessionCredential) { c.SessionUse.Session = "other" }},
+		{"principal", func(c *bus.SessionCredential) { *c.SessionUse.Principal = "other" }},
+		{"raw person", func(c *bus.SessionCredential) { *c.SessionUse.Person = "alice" }},
+		{"service", func(c *bus.SessionCredential) { *c.SessionUse.Service = "other" }},
+		{"held for", func(c *bus.SessionCredential) { *c.SessionUse.HeldFor = "Other Holder" }},
+		{"project scope", func(c *bus.SessionCredential) { *c.SessionUse.ProjectScope = "named" }},
+		{"raw projects", func(c *bus.SessionCredential) { (*c.SessionUse.Projects)[0] = "OTHER" }},
+		{"first token", func(c *bus.SessionCredential) { *c.SessionUse.FirstTokenAt = time.Unix(2, 3).UTC() }},
+		{"principals", func(c *bus.SessionCredential) { c.SessionUse.Principals[0] = "other" }},
+		{"use number", func(c *bus.SessionCredential) { *c.SessionUse.UseNumber++ }},
+		{"covered by", func(c *bus.SessionCredential) { c.SessionUse.CoveredBy[0]++ }},
+		{"absent own", func(c *bus.SessionCredential) { c.SessionUse.Own = nil }},
+		{"own number", func(c *bus.SessionCredential) { c.SessionUse.Own.Number++ }},
+		{"own kind", func(c *bus.SessionCredential) { c.SessionUse.Own.Kind = oauthwire.OwnRestoreClosed }},
+		{"own session", func(c *bus.SessionCredential) { c.SessionUse.Own.Session = "other" }},
+		{"own hash", func(c *bus.SessionCredential) { *c.SessionUse.Own.SessionSHA256 = "other" }},
+		{"own person", func(c *bus.SessionCredential) { *c.SessionUse.Own.Person = "other" }},
+		{"own projects", func(c *bus.SessionCredential) { (*c.SessionUse.Own.Projects)[0] = "OTHER" }},
+		{"own unresolved", func(c *bus.SessionCredential) { c.SessionUse.Own.Unresolved = false }},
+		{"own sources", func(c *bus.SessionCredential) { c.SessionUse.Own.TranscriptSources[2] = 'S' }},
+		{"own registration", func(c *bus.SessionCredential) { *c.SessionUse.Own.Registration = "other" }},
+		{"own registered at", func(c *bus.SessionCredential) { *c.SessionUse.Own.RegisteredAt++ }},
+		{"own sources at", func(c *bus.SessionCredential) { *c.SessionUse.Own.TranscriptSourcesAt++ }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			original, want := exactSessionCredential(), exactSessionCredential()
+			for _, cloned := range []bus.SessionCredential{
+				original.Clone(), bus.SessionCredential(envoybus.SessionCredential(original).Clone()),
+			} {
+				public, publicClone := envoybus.SessionCredential(original), envoybus.SessionCredential(cloned)
+				if !reflect.DeepEqual(cloned, want) || !original.Equal(cloned) || !cloned.Equal(original) ||
+					!public.Equal(publicClone) || !publicClone.Equal(public) {
+					t.Fatal("an unchanged deep copy lost credential facts")
+				}
+				row.change(&cloned)
+				if !reflect.DeepEqual(original, want) {
+					t.Fatalf("changing the clone changed the original: %+v", original)
+				}
+				publicClone = envoybus.SessionCredential(cloned)
+				if original.Equal(cloned) || cloned.Equal(original) || public.Equal(publicClone) || publicClone.Equal(public) {
+					t.Fatal("different credential facts compared equal")
+				}
+			}
+		})
+	}
+}
+
+func TestSessionCredentialPreservesNullableEvidence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		left, right *oauthwire.NumberedUse
+	}{
+		{"absent use", nil, &oauthwire.NumberedUse{}},
+		{"absent holder", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{HeldFor: new("")}}},
+		{"absent projects", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{Projects: new([]string(nil))}}},
+		{"null and empty projects", &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{Projects: new([]string(nil))}}, &oauthwire.NumberedUse{TokenUse: oauthwire.TokenUse{Projects: new([]string{})}}},
+		{"null and empty principals", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{Principals: []string{}}},
+		{"null and empty coverage", &oauthwire.NumberedUse{}, &oauthwire.NumberedUse{CoveredBy: []int64{}}},
+		{"absent own projects", &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{}}, &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{Projects: new([]string(nil))}}},
+		{"null and empty own projects", &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{Projects: new([]string(nil))}}, &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{Projects: new([]string{})}}},
+		{"null and empty sources", &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{}}, &oauthwire.NumberedUse{Own: &oauthwire.OwnSessionUse{TranscriptSources: json.RawMessage{}}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			left, right := bus.SessionCredential{SessionUse: row.left}, bus.SessionCredential{SessionUse: row.right}
+			publicLeft, publicRight := envoybus.SessionCredential(left), envoybus.SessionCredential(right)
+			if left.Equal(right) || right.Equal(left) || publicLeft.Equal(publicRight) || publicRight.Equal(publicLeft) {
+				t.Fatal("distinct nullable evidence compared equal")
+			}
+			for _, credential := range []bus.SessionCredential{left, right} {
+				for _, cloned := range []bus.SessionCredential{
+					credential.Clone(), bus.SessionCredential(envoybus.SessionCredential(credential).Clone()),
+				} {
+					if !reflect.DeepEqual(cloned, credential) || !cloned.Equal(credential) {
+						t.Fatal("cloning changed nullable evidence")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSessionAuthorizationErrorsKeepTheirPublicIdentity(t *testing.T) {
+	t.Parallel()
+	if envoybus.ErrAuthorizationAnswerMissing != bus.ErrAuthorizationAnswerMissing ||
+		envoybus.ErrItemUndecided != bus.ErrItemUndecided ||
+		!errors.Is(bus.ErrItemUndecided, bus.ErrAuthorizationAnswerMissing) {
+		t.Fatal("public authorization errors lost their canonical identities")
+	}
+}
 
 func TestSessionAccessWaitsForTheServiceAndPropagatesItsFailure(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
+	service, err := envoybus.ConnectSessionAccess(t.Name(), []string{client.Connection().ConnectedUrl()}, testnats.SeedOnly(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(service.Close)
+	credential := exactSessionCredential()
 	arrived, release := make(chan struct{}, 1), make(chan struct{})
-	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+	stop, err := service.Serve(t.Context(), func(ctx context.Context, request envoybus.SessionAccessRequest) (envoybus.SessionAccessAnswer, error) {
+		if request.Session != "receiving" || request.AtEdge || request.Item != nil || request.Credential == nil ||
+			!reflect.DeepEqual(bus.SessionCredential(*request.Credential), credential) {
+			t.Errorf("public handler lost exact credential evidence: %+v", request)
+		}
 		arrived <- struct{}{}
 		select {
 		case <-release:
 		case <-ctx.Done():
-			return bus.DispatchSessionAccessAnswer{}, ctx.Err()
+			return envoybus.SessionAccessAnswer{}, ctx.Err()
 		}
-		return bus.DispatchSessionAccessAnswer{}, errors.New("the transaction did not commit")
+		return envoybus.SessionAccessAnswer{}, errors.New("the transaction did not commit")
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
-	if err := client.Connection().Flush(); err != nil {
-		t.Fatal(err)
-	}
+	testwait.Until(t, "the public service's subscription to reach the hub", func() (int, bool) {
+		subscriptions := testnats.Subscriptions(t, client.Connection(), bus.DispatchSessionAccessSubject)
+		return len(subscriptions), len(subscriptions) != 0
+	})
 	answered := make(chan error, 1)
 	go func() {
-		_, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &listenerwire.SessionCredential{Person: "alice@example.com"}})
+		_, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &credential})
 		answered <- err
 	}()
 	testwait.Receive(t, "the session access request", arrived)
@@ -60,14 +200,12 @@ func TestAnAbsentSessionAccessServiceNeverAuthorizes(t *testing.T) {
 	client := keptClient(t)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
 	defer cancel()
-	answer, err := bus.NewDispatchSessionAccess(client).Request(ctx, bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &listenerwire.SessionCredential{}})
+	answer, err := bus.NewDispatchSessionAccess(client).Request(ctx, bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &bus.SessionCredential{}})
 	if err == nil || answer.Allowed {
 		t.Fatalf("absent service answered %+v, %v; want no authorization", answer, err)
 	}
 }
 
-// TestSessionAccessPoolsAreBoundedApart: sixteen requests of one pool wait at Dispatch. The seventeenth is refused, and each
-// other pool still answers. Control: give an edge's requests the slots of the cluster's.
 func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 	t.Parallel()
 	type pool struct{ atEdge, item bool }
@@ -99,7 +237,7 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 			}
 			cluster, edge := bus.NewDispatchSessionAccess(client), bus.NewEdgeDispatchSessionAccess(client, "edge-a")
 			ask := func(ctx context.Context, from pool, id string) (bus.DispatchSessionAccessAnswer, error) {
-				request := bus.DispatchSessionAccessRequest{Session: id, Credential: &listenerwire.SessionCredential{Person: "alice"}}
+				request := bus.DispatchSessionAccessRequest{Session: id, Credential: &bus.SessionCredential{Person: "alice"}}
 				if from.item {
 					request.Item = &contracts.Envelope{Source: "dispatch"}
 				}
@@ -144,8 +282,6 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 	}
 }
 
-// TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone: what a request says of itself changes nothing. Control: read
-// AtEdge from the request's body, or answer an edge with the whole answer.
 func TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)

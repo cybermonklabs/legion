@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,10 +28,10 @@ func sessionAdmissionFixture(t *testing.T) (*sightFixture, *broadcastListener, *
 			return false
 		}
 		lookups.Add(1)
-		WriteJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{
+		WriteJSON(w, http.StatusOK, envoybus.SessionAccessRegistration{
 			SessionID:    sessionAdmissionRecipient,
 			Registration: "registration-before-mutation",
-			Credential:   &listenerwire.SessionCredential{Person: sightOutsider, Projects: []string{sightHidden}, Broker: true},
+			Credential:   &envoybus.SessionCredential{Person: sightOutsider, Projects: []string{sightHidden}, Broker: true},
 		})
 		return true
 	})

@@ -8,11 +8,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestListenerSessionUseCommitsBeforeAcknowledgementAndAuthorizationIsNotUse(t *testing.T) {
@@ -20,24 +20,28 @@ func TestListenerSessionUseCommitsBeforeAcknowledgementAndAuthorizationIsNotUse(
 	_, database, _ := newTestServer(t, testServerOptions{})
 	seedSessionProjects(t, database, "FIRST", "SECOND")
 	ctx := context.Background()
-	first := listenerwire.SessionCredential{Person: "alice", Projects: []string{"FIRST"}, Broker: true, HeldTo: "FIRST"}
+	first := envoybus.SessionCredential{Person: "alice", Projects: []string{"FIRST"}, Broker: true, HeldTo: "FIRST"}
+	first.SessionUse = &oauthwire.NumberedUse{Kind: oauthwire.UseRecord, Session: "listener-only-user",
+		Principal: new("principal-first"), TokenUse: oauthwire.TokenUse{Person: new("alice"), Projects: &first.Projects, ProjectScope: new("named")}}
 	authorize := func(context.Context, store.Queryer, model.Actor, contracts.Envelope) (bool, error) { return true, nil }
 	request := envoybus.SessionAccessRequest{Session: "listener-only-user", Credential: &first}
-	answer, err := listenerSessionAccess(ctx, database, authorize, request)
+	answer, err := listenerSessionAccess(ctx, database, authorize, request, nil)
 	if err != nil || !answer.Allowed {
 		t.Fatalf("report answer %+v, %v", answer, err)
 	}
 	wantSessionUse(t, database, request.Session, "FIRST", "broker", "alice", "FIRST")
-	second := listenerwire.SessionCredential{Person: "bob", Projects: []string{"SECOND"}, Broker: true, HeldTo: "SECOND"}
+	second := envoybus.SessionCredential{Person: "bob", Projects: []string{"SECOND"}, Broker: true, HeldTo: "SECOND"}
+	second.SessionUse = &oauthwire.NumberedUse{Kind: oauthwire.UseRecord, Session: "listener-only-user",
+		Principal: new("principal-second"), TokenUse: oauthwire.TokenUse{Person: new("bob"), Projects: &second.Projects, ProjectScope: new("named")}}
 	request.Credential = &second
 	request.Item = &contracts.Envelope{Source: "dispatch"}
-	answer, err = listenerSessionAccess(ctx, database, authorize, request)
+	answer, err = listenerSessionAccess(ctx, database, authorize, request, nil)
 	if err != nil || !answer.Allowed {
 		t.Fatalf("authorization answer %+v, %v", answer, err)
 	}
 	wantSessionUse(t, database, request.Session, "FIRST", "broker", "alice", "FIRST")
 	request.Item = nil
-	answer, err = listenerSessionAccess(ctx, database, authorize, request)
+	answer, err = listenerSessionAccess(ctx, database, authorize, request, nil)
 	if err != nil || !answer.Allowed {
 		t.Fatalf("second report answer %+v, %v", answer, err)
 	}
@@ -158,5 +162,27 @@ func TestAListenerItemIsProjectedForTheReceiverItsContextHolds(t *testing.T) {
 				t.Errorf("the projection answers %+v, %v; want the payload as it is and in_reply_to omitted %t", projection, err, row.omitted)
 			}
 		})
+	}
+}
+
+func TestListenerPayloadComparisonIgnoresOnlyRoutingFacts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		body string
+		want string
+	}{
+		{`null`, `null`},
+		{`["entry"]`, `["entry"]`},
+		{`"entry"`, `"entry"`},
+		{`{"body":"entry","result_sources":["PRIVATE"],"event_projects":["PRIVATE"]}`, `{"body":"entry"}`},
+	} {
+		got, err := listenerPayloadWithoutRoutingFacts(json.RawMessage(row.body))
+		if err != nil {
+			t.Errorf("payload %s: %v", row.body, err)
+			continue
+		}
+		if _, same, err := encodeUnlessSame(got, json.RawMessage(row.want)); err != nil || !same {
+			t.Errorf("payload %s compares as %s, %v; want %s", row.body, got, err, row.want)
+		}
 	}
 }

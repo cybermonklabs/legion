@@ -315,6 +315,7 @@ type testServerOptions struct {
 	listenerRosterUncached       bool
 	notices                      *pglisten.Hub
 	privacyAnswer                *privacyanswer.Guard
+	privacyHubConfigured         bool
 	outboxPublisher              outbox.Publisher
 	ciRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
@@ -626,6 +627,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	deps.Notices = options.notices
 	deps.PrivacyAnswer = options.privacyAnswer
+	deps.PrivacyHubAbsent = !options.privacyHubConfigured
+	deps.SessionUses = &SessionUseService{
+		Store: database, BrokerConfigured: options.brokerTokens != nil, PrivacyAnswer: options.privacyAnswer,
+		PrivacyHubAbsent: !options.privacyHubConfigured, DatabaseGeneration: database.Pool.SessionUseGeneration,
+		Clock: serverClock, Log: options.logger,
+	}
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}

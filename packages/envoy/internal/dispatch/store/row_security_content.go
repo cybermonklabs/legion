@@ -340,6 +340,8 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 		table.CustomKeyColumns = slices.Clone(table.CustomKeyColumns)
 		table.CopyChanges = slices.Clone(table.CopyChanges)
 		table.KeyOrder = slices.Clone(table.KeyOrder)
+		table.SessionOrigins = slices.Clone(table.SessionOrigins)
+		table.WordColumns = slices.Clone(table.WordColumns)
 		classes[name] = table
 	}
 	return classes

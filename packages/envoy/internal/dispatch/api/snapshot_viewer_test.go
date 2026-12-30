@@ -110,9 +110,10 @@ func TestAReadGoesOnWithTheViewerOfItsSnapshot(t *testing.T) {
 	}
 }
 
-// TestAKeptCommentListHoldsNothingThatOneReaderGainedDuringTheRead: two people outside a private project share a kept
-// list. One of them is let in between the gate and the snapshot of a read that brings it up to date. Their own answer
-// names the private issue, and the other's next answer does not.
+// TestAKeptCommentListHoldsNothingThatOneReaderGainedDuringTheRead: a person outside a private project has a kept list.
+// They are let in between the gate and the snapshot of a read that brings it up to date, and lose the project again. The
+// answer in between names the private issue. Their next one, which goes on from the list that they had outside, does not,
+// and neither does that of another person outside.
 func TestAKeptCommentListHoldsNothingThatOneReaderGainedDuringTheRead(t *testing.T) {
 	t.Parallel()
 	const neighbour, hiddenMove, shownMove = "erin@example.com", "moved from `triage` to `done`", "moved from `in_progress` to `done`"
@@ -126,16 +127,33 @@ func TestAKeptCommentListHoldsNothingThatOneReaderGainedDuringTheRead(t *testing
 	storeLegacyStatusComment(t, rig, f.issue, fmt.Sprintf(
 		"Dispatch changed the issues below, because alice's status change of %s passed `include_children`. %s\n\n- %s %s (`include_children`)\n- %s %s (`include_children`)",
 		f.issue, statusChangeRuleSentence, child, hiddenMove, f.issue, shownMove))
+	keptOutside := func() commentListKey {
+		t.Helper()
+		key := commentListKeyFor(t, rig.served, f.issue, snapshotReader)
+		key.trees = false
+		return key
+	}
+	outside := keptOutside()
+	if rig.served.commentLists.get(outside) == nil {
+		t.Fatal("the server kept no list that the read across the change brings up to date, so the read proves nothing")
+	}
 	across := hook.readAcross(t, rig, path, func() {
 		seedMember(t, rig.database, rig.deps, snapshotReader, "full", privateTestProject)
 	}).Body.String()
 	if !strings.Contains(across, child) {
 		t.Fatalf("the reader who gained %s before the snapshot reads no %s, so the list proves nothing: %s", privateTestProject, child, across)
 	}
-	outside := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, neighbour)
-	requireTaken(t, "the other person's read", outside, http.StatusOK)
-	if body := outside.Body.String(); strings.Contains(body, child) || strings.Contains(body, hiddenMove) || !strings.Contains(body, shownMove) {
-		t.Errorf("a person outside %s, who shares the kept list, reads %s", privateTestProject, body)
+	seedExec(t, rig.database, "take the private project from the reader again",
+		`delete from project_access where project_key = $1 and principal = $2`, privateTestProject, snapshotReader)
+	if again := keptOutside(); again != outside {
+		t.Fatalf("the reader who lost %s again is keyed %+v, want the key %+v that they had before, so their next read proves nothing", privateTestProject, again, outside)
+	}
+	for _, reader := range []string{snapshotReader, neighbour} {
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader)
+		requireTaken(t, reader+"'s read from outside", answer, http.StatusOK)
+		if body := answer.Body.String(); strings.Contains(body, child) || strings.Contains(body, hiddenMove) || !strings.Contains(body, shownMove) {
+			t.Errorf("%s, who is outside %s, reads %s", reader, privateTestProject, body)
+		}
 	}
 }
 

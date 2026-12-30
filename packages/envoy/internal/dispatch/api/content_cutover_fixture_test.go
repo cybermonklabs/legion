@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -313,7 +312,7 @@ func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveW
 		}
 	}))
 	testcleanup.Add(lifetime, listenerServer.Close)
-	broker := ciphertokentest.NewStubBroker(lifetime)
+	broker := newCanonicalUseBroker(lifetime)
 	issuer := newServiceTokenIssuer(lifetime)
 	verifier := issuer.discoveredVerifier(t)
 	stand := modeltest.New(lifetime,

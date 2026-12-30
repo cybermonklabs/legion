@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const accessChangeBound = 10 * time.Second
@@ -145,8 +145,16 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	ask := func() error {
 		_, err := bus.NewDispatchSessionAccess(listener).Request(t.Context(), bus.DispatchSessionAccessRequest{
-			Session:    "ses_of_the_roles",
-			Credential: &listenerwire.SessionCredential{Person: "alice", Projects: []string{"VAULT"}, Broker: true},
+			Session: "ses_of_the_roles",
+			Credential: &bus.SessionCredential{
+				Person: "alice", Projects: []string{"VAULT"}, Broker: true,
+				SessionUse: &oauthwire.NumberedUse{
+					Kind: oauthwire.UseRecord, Session: "ses_of_the_roles", Principal: new("visibility-fixture-principal"),
+					TokenUse: oauthwire.TokenUse{
+						Person: new("alice"), Service: new(""), ProjectScope: new("person"), Projects: new([]string{"VAULT"}),
+					},
+				},
+			},
 		})
 		return err
 	}

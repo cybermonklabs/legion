@@ -56,14 +56,14 @@ func RowSecurityMainTableMigrations() ([]RowSecurityMigration, error) {
 	up, down := map[string]string{}, map[string]string{}
 	for _, name := range serverWorkTables {
 		var err error
-		if up[name], err = rowSecurityPolicySQL(RowSecurityClasses, name); err != nil {
+		if up[name], err = rowSecurityPolicySQL(beforeSessionUseRegistry, name); err != nil {
 			return nil, err
 		}
-		if down[name], err = closedPolicies(RowSecurityClasses, name); err != nil {
+		if down[name], err = closedPolicies(beforeSessionUseRegistry, name); err != nil {
 			return nil, err
 		}
 	}
-	migrations, err := RowSecurityClasses.reversedTableMigrations(serverWorkPolicies, up, down)
+	migrations, err := beforeSessionUseRegistry.reversedTableMigrations(serverWorkPolicies, up, down)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func RowSecurityMainTableMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	after, err := runReads(RowSecurityClasses)
+	after, err := runReads(beforeSessionUseRegistry)
 	if err != nil {
 		return nil, err
 	}

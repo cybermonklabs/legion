@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -50,7 +49,7 @@ func TestOnlyListenerAccountsCanReportSessionUseAndOnlyDispatchCanAnswer(t *test
 	require.NoError(t, err)
 	t.Cleanup(stop)
 	require.NoError(t, dispatch.Connection().Flush())
-	answer, err := bus.NewDispatchSessionAccess(listener).Request(testnats.Context(t), bus.DispatchSessionAccessRequest{Session: "access-session", Credential: &listenerwire.SessionCredential{Person: "alice@example.com"}})
+	answer, err := bus.NewDispatchSessionAccess(listener).Request(testnats.Context(t), bus.DispatchSessionAccessRequest{Session: "access-session", Credential: &bus.SessionCredential{Person: "alice@example.com"}})
 	require.NoError(t, err)
 	require.True(t, answer.Allowed)
 	intruder, refusals := streamNamesConnection(t, server.URL(), sessionSeed, "session")
@@ -161,7 +160,7 @@ func TestABrokenInEdgeReadsNoAnswerButItsOwnAndNoContent(t *testing.T) {
 			})
 			ask := func(person, event string) bus.DispatchSessionAccessRequest {
 				return bus.DispatchSessionAccessRequest{Session: "a-session-of-nobodys", Item: &contracts.Envelope{Source: "dispatch", EventID: event},
-					Credential: &listenerwire.SessionCredential{Person: person, Projects: []string{"PRIV"}, Broker: true}}
+					Credential: &bus.SessionCredential{Person: person, Projects: []string{"PRIV"}, Broker: true}}
 			}
 
 			for machine, own := range edgeAccessMachines {
@@ -251,7 +250,7 @@ func TestABrokenInEdgeReportsASessionsUseAsItselfAlone(t *testing.T) {
 			require.NoError(t, hub.admin.Flush())
 			report := func(session string) []byte {
 				body, err := json.Marshal(bus.DispatchSessionAccessRequest{Session: session,
-					Credential: &listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true}})
+					Credential: &bus.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true}})
 				require.NoError(t, err)
 				return body
 			}
