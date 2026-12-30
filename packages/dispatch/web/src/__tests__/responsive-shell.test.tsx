@@ -491,9 +491,9 @@ test("the Open agents button, an open agent's grip and open beside, and a pane's
     shape: "square-plus",
     text: "",
   });
-  expect(
-    drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))
-  ).toEqual({ shape: "square-plus", text: "" });
+  expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
+    { shape: "square-plus", text: "" }
+  );
 
   cleanup();
   renderShellAt(1024, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
