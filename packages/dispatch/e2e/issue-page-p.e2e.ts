@@ -1046,6 +1046,10 @@ test("the press that ends a title edit reaches the control under it @phone", asy
           status,
           `the press out of a ${lines}-line title's edit at ${width} px did not reach the status`
         ).toHaveAttribute("aria-expanded", "true");
+        await expect(
+          listOf(status).getByRole("option", { selected: true }),
+          `the press out of a ${lines}-line title's edit at ${width} px left the focus outside the list`
+        ).toBeFocused();
         await page.keyboard.press("Escape");
 
         if (width === DESKTOP.width && lines === 3) {

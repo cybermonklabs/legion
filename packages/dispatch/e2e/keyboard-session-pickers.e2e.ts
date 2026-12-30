@@ -197,11 +197,12 @@ test("the arrows move a header picker's choice without switching the session, an
   }
 });
 
-for (const [row, way, leave] of [
-  [12, "Tab", (page: Page) => page.keyboard.press("Tab")],
+for (const [row, way, focused, leave] of [
+  [12, "Tab", "Thinking level", (page: Page) => page.keyboard.press("Tab")],
   [
     13,
     "a click elsewhere on the page",
+    "Model",
     async (page: Page) => {
       const elsewhere = await page.getByTestId("agent-thread-empty").boundingBox();
       if (elsewhere === null) throw new Error("the page draws no empty thread to click");
@@ -226,6 +227,7 @@ for (const [row, way, leave] of [
       await step(page, model, "anthropic/model-b");
       await leave(page);
       await expect(page.getByRole("listbox")).toHaveCount(0);
+      await expect(page.getByRole("combobox", { name: focused })).toBeFocused();
       await expect(shownModel).toHaveText("anthropic/model-a");
       await expect(status).toHaveCount(0);
       expect(await sentSwitches()).toEqual([]);
