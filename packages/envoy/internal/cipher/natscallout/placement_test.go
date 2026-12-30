@@ -48,6 +48,13 @@ var storeOperatorUsers = map[string]map[string]string{
 	},
 }
 
+// readerAccounts is the account of each diagnostic reader's user at the session step, written by hand
+// apart from the declaration.
+var readerAccounts = map[string]string{
+	"jsread-notifications": "READER_NOTIFICATIONS", "jsread-mailboxes": "READER_MAILBOXES", "jsread-roleleases": "READER_ROLELEASES",
+	"jsread-rolesuccession": "READER_ROLESUCCESSION", "jsread-store": "READER_STORE",
+}
+
 // firstKinds are the kinds that ParseKinds wants named before another may be.
 var firstKinds = map[string][]string{
 	"listener": {"session"}, "webhook-listener": {"session"}, "edge-listener": {"session"}, "dispatch": {"session"},
@@ -152,6 +159,16 @@ func serviceOccupant(kind config.NATSServiceKind) natslayout.Occupant {
 	return natslayout.Occupant{Kind: string(kind), User: config.NATSService{Kind: kind}.User()}
 }
 
+// movedOccupant is the occupant an entry of kind's client presents as at a step once its kind has
+// changed over: serviceOccupant, but for the diagnostic reader, whose service user is refused then,
+// the reader of the global account's stores.
+func movedOccupant(kind config.NATSServiceKind) natslayout.Occupant {
+	if kind == config.NATSJSRead {
+		return natslayout.Occupant{Kind: natsgrant.KindJSRead, User: "jsread-notifications"}
+	}
+	return serviceOccupant(kind)
+}
+
 // request is the authorization request of occupant's client from a server whose tags are tags: a
 // session's token and proof, ClickHouse's JWT, or the platform token of the rig's entry of the
 // occupant's kind beside its CONNECT user.
@@ -209,21 +226,21 @@ func audience(user *jwt.UserClaims) string {
 // The step that a request's server names in its tags chooses where its client is placed. With no
 // step tag, or with the private-projects tag alone, the client is placed in the configured
 // account, whatever kinds have changed over. A step tag, alone or beside the private-projects tag,
-// places the client of a kind that has changed over as that step declares: a JetStream reader in the
-// reader account of the global account's stores, a listener in CLIENTS and a session in SESSION. A
+// places the client of a kind that has changed over as that step declares: the step-down's user in
+// the reader account of the global account's stores, a listener in CLIENTS and a session in SESSION. A
 // tag under the step prefix that names no step this release carries, and two step tags, are refused
 // layout_unknown whatever the client: no server is answered under a step that its render does not
 // declare.
 func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	t.Parallel()
-	listener, jsread := serviceOccupant(config.NATSListener), serviceOccupant(config.NATSJSRead)
-	r := newPlacementRig(t, config.NATSListener, config.NATSJSRead)
-	r.deps.Changed = changed(t, "session", "daemon", "listener", "jsread")
+	listener, stepdown := serviceOccupant(config.NATSListener), serviceOccupant(config.NATSStepDown)
+	r := newPlacementRig(t, config.NATSListener, config.NATSStepDown)
+	r.deps.Changed = changed(t, "session", "daemon", "listener", "stepdown")
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	everyone := func(account string) map[natslayout.Occupant]string {
-		return map[natslayout.Occupant]string{listener: account, jsread: account, sessionOccupant: account}
+		return map[natslayout.Occupant]string{listener: account, stepdown: account, sessionOccupant: account}
 	}
-	own := map[natslayout.Occupant]string{listener: "CLIENTS", jsread: "READER_NOTIFICATIONS", sessionOccupant: "SESSION"}
+	own := map[natslayout.Occupant]string{listener: "CLIENTS", stepdown: "READER_NOTIFICATIONS", sessionOccupant: "SESSION"}
 	for _, row := range []struct {
 		name string
 		tags []string
@@ -238,7 +255,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 		{"two-step-tags", []string{sessionTag, sessionTag}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, occupant := range []natslayout.Occupant{listener, jsread, sessionOccupant} {
+			for _, occupant := range []natslayout.Occupant{listener, stepdown, sessionOccupant} {
 				if row.want == nil {
 					r.refusedAs(t, "layout_unknown", occupant, row.tags...)
 					continue
@@ -251,9 +268,10 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 
 // At a server with a step, each kind stays in the global account until the setting names it, and
 // naming it moves that kind alone: for each kind of the reviewed list, with it and the kinds that
-// have to go before it named, those are placed in their own accounts and every other client in $G.
-// The users the list places whatever the setting names are in their accounts throughout: a reader
-// or an operator of one store account, and the hold's census user.
+// have to go before it named, those are placed in their own accounts and every other client in $G,
+// but for a reader of one store account, which has a place in its own account alone and is refused
+// before. The users the list places whatever the setting names are in their accounts throughout: an
+// operator of one store account, and the hold's census user.
 func TestAKindStaysInTheGlobalAccountUntilTheSettingNamesIt(t *testing.T) {
 	t.Parallel()
 	for step, tag := range stepTags {
@@ -266,11 +284,16 @@ func TestAKindStaysInTheGlobalAccountUntilTheSettingNamesIt(t *testing.T) {
 			placedWith := func(words ...string) {
 				r.deps.Changed = changed(t, words...)
 				for _, row := range rows {
+					occupant := natslayout.Occupant{Kind: row.Kind, User: row.User}
 					want := "$G"
-					if row.Always || slices.Contains(words, row.Kind) {
+					switch {
+					case row.Always || slices.Contains(words, row.Kind):
 						want = row.Account
+					case row.Kind == natsgrant.KindJSRead:
+						r.refusedAs(t, "reader_user_not_placed", occupant, tag)
+						continue
 					}
-					require.Equal(t, want, r.account(t, natslayout.Occupant{Kind: row.Kind, User: row.User}, tag), "%+v while the setting names %q", row, words)
+					require.Equal(t, want, r.account(t, occupant, tag), "%+v while the setting names %q", row, words)
 				}
 			}
 			placedWith()
@@ -333,27 +356,76 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	})
 }
 
-// The one jsread entry admits the diagnostic reader of each store account: at a server with a step
-// each has the reader's grant in its store's reader account, whatever kinds have changed over. At a
-// server without one there is no such account, so each is refused and none is placed beside the
-// stores that the user service reads; a reader of no declared store account is refused as unlisted.
-func TestTheReaderOfEachStoreAccountIsPlacedOnlyWhereAStepDeclaresIt(t *testing.T) {
+// A jsread entry, a service's and an agent's alike, admits service and the reader's user of each
+// store account, but never both at one time. The readers have changed over once the server names a
+// layout step and the setting names jsread. Before that, which one of the two alone does not end,
+// service reads the stores where they stand and each reader's user is refused. After it each
+// reader's user has the reader's grant in the reader account of its store, and service is refused:
+// it would answer one account's streams as though they were all, so the refusal names the users to
+// ask with instead. A reader of no store account is refused as unlisted.
+func TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts(t *testing.T) {
 	t.Parallel()
-	r := newPlacementRig(t, config.NATSJSRead)
-	r.setPhase(t, natsgrant.OperatorPhaseReleased)
-	readers := map[string]string{
-		"jsread-mailboxes": "READER_MAILBOXES", "jsread-roleleases": "READER_ROLELEASES",
-		"jsread-rolesuccession": "READER_ROLESUCCESSION", "jsread-store": "READER_STORE",
+	readers := natslayout.JSReadUsers()
+	require.ElementsMatch(t, slices.Collect(maps.Keys(readerAccounts)), readers)
+	reader := func(user string) natslayout.Occupant {
+		return natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user}
 	}
-	for user, account := range readers {
-		occupant := natslayout.Occupant{Kind: natsgrant.KindJSRead, User: user}
-		decision, answered, refused := r.placed(t, occupant, sessionTag)
-		require.Nil(t, refused, user)
-		require.Equal(t, account, answered.Audience, user)
-		require.Equal(t, natsgrant.JSRead(), decision.Grant, user)
-		r.refusedAs(t, "reader_user_not_placed", occupant)
+	holders := map[string]string{
+		"a-service": "system:serviceaccount:example-readers:stream-viewer",
+		"an-agent":  "system:serviceaccount:example-agents:agent-7",
 	}
-	r.refusedAs(t, labelServiceNotListed, natslayout.Occupant{Kind: natsgrant.KindJSRead, User: "jsread-nosuch"}, sessionTag)
+	var entries []string
+	for _, account := range holders {
+		entries = append(entries, "jsread/-/*="+account)
+	}
+	services, err := config.ParseNATSServices(strings.Join(entries, " "), boot.Settings{})
+	require.NoError(t, err)
+	for name, account := range holders {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Now()
+			r := newPlacementRig(t, config.NATSJSRead)
+			r.setPhase(t, natsgrant.OperatorPhaseReleased)
+			r.services = services
+			r.deps.ServiceToken = serviceTokens(map[string]platformToken{"jsread-token": {account: account, issued: now, expiry: now.Add(time.Hour)}})
+			requireReads := func(t *testing.T, user, in string, tags ...string) {
+				t.Helper()
+				decision, answered, refused := r.placed(t, reader(user), tags...)
+				require.Nil(t, refused, "%s from a server tagged %q was refused", user, tags)
+				require.Equal(t, in, answered.Audience, user)
+				require.Equal(t, natsgrant.JSRead(), decision.Grant, user)
+				require.Equal(t, "jsread/"+account, decision.Name, user)
+			}
+			for _, before := range []struct {
+				name    string
+				tags    []string
+				setting string
+				in      string
+			}{
+				{"no step and no setting", nil, "", placementAccount},
+				{"the setting alone", nil, "jsread", placementAccount},
+				{"the step alone", []string{sessionTag}, "stepdown", "$G"},
+			} {
+				t.Run(before.name, func(t *testing.T) {
+					r.deps.Changed = changed(t, before.setting)
+					for _, user := range readers {
+						r.refusedAs(t, "reader_user_not_placed", reader(user), before.tags...)
+					}
+					requireReads(t, "service", before.in, before.tags...)
+				})
+			}
+			t.Run("the step and the setting", func(t *testing.T) {
+				r.deps.Changed = changed(t, "jsread")
+				r.refusedAs(t, "reader_user_required", reader("service"), sessionTag)
+				_, _, refused := r.placed(t, reader("service"), sessionTag)
+				for _, user := range readers {
+					require.Contains(t, refused.Reason, user)
+					requireReads(t, user, readerAccounts[user], sessionTag)
+				}
+				r.refusedAs(t, labelServiceNotListed, reader("jsread-nosuch"), sessionTag)
+			})
+		})
+	}
 }
 
 // undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
@@ -783,7 +855,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	for _, kind := range kinds {
 		if admitted := admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare}); len(admitted) > 0 {
 			grants[string(kind)] = admitted
-			occupants[string(kind)] = serviceOccupant(kind)
+			occupants[string(kind)] = movedOccupant(kind)
 		}
 	}
 	operations := reviewed.SupportedOperations()

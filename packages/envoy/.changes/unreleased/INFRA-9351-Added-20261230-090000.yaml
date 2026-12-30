@@ -11,8 +11,11 @@ body: |-
   Dispatch without `session`, or `topology` without `jsread`. At a server without the step the setting
   changes nothing.
 
-  One `jsread` entry admits a reader user for each account that holds stores, `jsread-mailboxes`,
-  `jsread-roleleases`, `jsread-rolesuccession` and `jsread-store` beside `service`.
+  A `jsread` entry admits `service` as before until the setting names `jsread`. From then on, at a
+  server with the step, it admits one user for each account that holds stores, `jsread-notifications`
+  for `$G`, `jsread-mailboxes`, `jsread-roleleases`, `jsread-rolesuccession` and `jsread-store`, and
+  refuses `service` with `reader_user_required`, so every client of a `jsread` entry has to change its
+  user name then.
   The `topology` kind may also write the first value of the privacy answer.
   `envoy-broker native-sessions` prints how many sessions have the path `native`.
 

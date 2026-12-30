@@ -58,8 +58,8 @@ const (
 type Occupant struct{ Kind, User string }
 
 // Placement is the account a step places an occupant in. Always is whether it sits there whatever
-// kinds have changed over: a user of the render, which stays in the global account, and one that no
-// hub without a layout has, which has no place there to stay in.
+// kinds have changed over: a user of the render, which stays in the global account, and the held
+// operator's user of one store account and the hold's census, which the hold admits and no changeover.
 type Placement struct {
 	Occupant
 	Account string
@@ -303,26 +303,25 @@ var operatorUsers = OperatorUsers()
 // IsOperatorUser reports whether user is the operator user of a store account.
 func IsOperatorUser(user string) bool { return slices.Contains(operatorUsers, user) }
 
-// ReaderUser is the CONNECT user of the diagnostic reader of storeAccount's streams: the kind's own
-// user for the global account, whose streams it reads on a hub with no layout too, and
-// jsread-<word> for every other.
+// ReaderUser is the CONNECT user of the diagnostic reader of storeAccount's streams.
 func ReaderUser(storeAccount string) string {
-	if storeAccount == GlobalAccount {
-		return natscred.ServiceUser
-	}
 	return natscred.ReaderUserPrefix + AccountWord(storeAccount)
 }
 
-// ReaderUsers are the diagnostic readers' users of every store account.
-func ReaderUsers() []string {
-	var users []string
-	for _, account := range storeAccountNames() {
-		users = append(users, ReaderUser(account))
+// JSReadUsers are the diagnostic readers' users of every store account, the global one among them.
+// Whoever wants every stream of a hub whose readers have changed over reads as each of them in
+// turn, since each sees one account's streams and natscred.ServiceUser is refused there. Before the
+// changeover it is the other way round: these users are refused, and natscred.ServiceUser reads the
+// stores where they stand.
+func JSReadUsers() []string {
+	users := StoreAccountWords()
+	for i, word := range users {
+		users[i] = natscred.ReaderUserPrefix + word
 	}
 	return users
 }
 
-var readerUsers = ReaderUsers()
+var readerUsers = JSReadUsers()
 
 // IsReaderUser reports whether user is the diagnostic reader's user of a store account.
 func IsReaderUser(user string) bool { return slices.Contains(readerUsers, user) }
