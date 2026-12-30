@@ -1853,12 +1853,12 @@ The first successful subscription for a receive term sets relay ownership (`sess
 Ending the receive term clears ownership (`sessionRelays.setOwned(false)`).
 A receive term ends when its lease term does, or when the pod leaves the durable to wait it out (`leaveDurable`), which a policy correction that goes unanswered or crosses a reconnect also does.
 A health probe or rebind that keeps the durable leaves relay ownership as it is; a rebind updates the binding evidence.
-Before receiving, the pod waits out a push binding unless the lease record carries `stale_binding` and the durable has this build's policy.
+Before receiving, the pod waits out a push binding unless the lease record carries `stale_binding` and the durable has this build's policy at an address of this listener.
 After a reconnect in place, another policy or another deliver subject ends the pod's subscription and relay ownership; it waits again under the same lease.
 On a replaced connection (`resubscribe`, `keepsDurable`), another policy or a push binding on another subject ends them in the same way.
 There, an unbound durable with this build's policy is bound again on the subject that it names, and the term goes on.
 Without a reconnect, the active holder can correct another build's policy without ending its subscription.
-For an unbound durable under another build's policy, the holder proves a subscription on a new deliver subject before moving the durable to it while correcting the policy.
+For an unbound durable under another build's policy, or at an address that is not under this listener's reply prefix, the holder proves a subscription on a new deliver subject before moving the durable to it while correcting the policy.
 The [two-build rules](../cmd/listener/README.md#two-builds-of-the-listener) describe the wait for outstanding messages and the fallback when NATS still refuses that move after 10 s and the durable stays unbound.
 
 The durable's read cannot tell two subscribers on one deliver subject apart.
