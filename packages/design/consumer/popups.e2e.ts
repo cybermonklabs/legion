@@ -153,6 +153,20 @@ for (const width of [1440, 390]) {
       });
     }
 
+    test("a letter pressed in an open dialog runs no page shortcut", async ({ page }) => {
+      await open(page, width);
+      const presses = page.getByTestId("page-shortcuts");
+      await activate(button(page, "Open dialog"));
+      const dialog = page.getByRole("dialog", { name: "Preferences" });
+      await button(dialog, "Close preferences").focus();
+      await page.keyboard.press("j");
+      await expect(presses, "the dialog leaked j to the page shortcut").toHaveText("0");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await page.keyboard.press("j");
+      await expect(presses, "the shortcut resumes after dismissal").toHaveText("1");
+    });
+
     test("a dialog holds focus and gives it back; an AlertDialog opens on Cancel", async ({
       page,
     }) => {

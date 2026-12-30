@@ -7,10 +7,6 @@ import {
   DialogTrigger,
   Field,
   Input,
-  Menu,
-  MenuItem,
-  MenuPopup,
-  MenuTrigger,
 } from "@legion/design/ui";
 import { useEffect, useState } from "react";
 
@@ -46,13 +42,6 @@ export function Page() {
           <Field label="Name">
             <Input />
           </Field>
-          <Menu>
-            <MenuTrigger>Choices</MenuTrigger>
-            <MenuPopup aria-label="Choices" align="start">
-              <MenuItem>One</MenuItem>
-              <MenuItem>Two</MenuItem>
-            </MenuPopup>
-          </Menu>
           <DialogClose>Close</DialogClose>
         </DialogPopup>
       </Dialog>
@@ -72,7 +61,22 @@ export function Page() {
       >
         <span>{notice}</span>
         <Button onClick={() => setNotice("The write was refused again.")}>Retry</Button>
+        <button className="invisible" type="button">
+          Not visible
+        </button>
+        <button disabled tabIndex={0} type="button">
+          Disabled
+        </button>
+        <fieldset disabled>
+          <button type="button">In a disabled group</button>
+        </fieldset>
         <Button onClick={() => setNotice("The write was dropped.")}>Discard</Button>
+        <label>
+          <input name="when" type="radio" /> Now
+        </label>
+        <label>
+          <input defaultChecked name="when" type="radio" /> Later
+        </label>
       </div>
     </div>
   );

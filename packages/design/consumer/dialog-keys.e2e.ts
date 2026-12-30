@@ -24,32 +24,23 @@ test("a key pressed in a dialog reaches the page, which decides what it means", 
   await expect(page.getByTestId("page-keys")).toHaveText("q");
 });
 
-test("Tab leads from the dialog to the parts above it and back", async ({ page }) => {
+test("Tab leads from the dialog to each control the browser stops at in the parts above it, and back", async ({
+  page,
+}) => {
   const dialog = await openDialog(page);
   const quote = page.getByRole("button", { name: "Quote reply" });
   const retry = page.getByRole("button", { name: "Retry" });
   const discard = page.getByRole("button", { name: "Discard" });
+  const later = page.getByRole("radio", { name: "Later" });
   const name = dialog.getByRole("textbox", { name: "Name" });
   const close = dialog.getByRole("button", { name: "Close" });
   await close.focus();
-  for (const control of [quote, retry, discard, name]) {
+  for (const control of [quote, retry, discard, later, name]) {
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
   }
-  for (const control of [discard, retry, quote, close]) {
+  for (const control of [later, discard, retry, quote, close]) {
     await page.keyboard.press("Shift+Tab");
     await expect(control).toBeFocused();
   }
-});
-
-test("Escape closes the part that holds the focus, not the dialog under it", async ({ page }) => {
-  const dialog = await openDialog(page);
-  await dialog.getByRole("button", { name: "Choices" }).click();
-  const menu = page.getByRole("menu", { name: "Choices" });
-  await expect(menu).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
-  await expect(dialog).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
 });

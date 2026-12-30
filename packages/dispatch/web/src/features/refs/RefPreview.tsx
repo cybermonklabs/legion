@@ -28,6 +28,7 @@ import {
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
+import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -716,6 +717,8 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     const onKeyDown = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
+        const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
+        if (part !== null && !part.contains(state.target.anchor)) return;
         event.stopPropagation();
         closeRefPreview();
       }
@@ -733,12 +736,12 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
         closeRefPreview();
       }
     };
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("click", closeRefPreview);
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       detachTriggers();
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("click", closeRefPreview);
       document.removeEventListener("scroll", onScroll, { capture: true });
       closeRefPreview();

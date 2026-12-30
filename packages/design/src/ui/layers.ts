@@ -99,16 +99,17 @@ const ABOVE_MODAL = [
   '[class~="z-(--layer-popup-in-modal)"]',
   '[style*="--layer-popup-in-modal"]',
 ].join(",");
-const IN_TAB_ORDER = ':not([tabindex="-1"])';
-const FOCUSABLE = [
+const TAB_STOPS = [
   "a[href]",
-  "button:not(:disabled)",
-  "input:not(:disabled)",
-  "select:not(:disabled)",
-  "textarea:not(:disabled)",
+  "button",
+  "input",
+  "select",
+  "textarea",
+  "details > summary:first-of-type",
+  '[contenteditable]:not([contenteditable="false"])',
   "[tabindex]",
 ]
-  .map((control) => `${control}${IN_TAB_ORDER}`)
+  .map((control) => `${control}:not([tabindex="-1"])`)
   .join(",");
 
 const openModals = new Set<HTMLElement>();
@@ -129,33 +130,54 @@ export function watchModals(watcher: () => void): () => void {
   };
 }
 
-function focusablesIn(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+function stopOfItsGroup(control: HTMLElement, backwards: boolean): boolean {
+  if (!(control instanceof HTMLInputElement) || control.type !== "radio" || control.name === "") {
+    return true;
+  }
+  const group = [
+    ...document.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)'),
+  ].filter((radio) => radio.name === control.name && radio.form === control.form);
+  const stop =
+    group.find((radio) => radio === focused()) ??
+    group.find((radio) => radio.checked) ??
+    group.at(backwards ? -1 : 0);
+  return stop === control;
+}
+
+function tabStopsIn(root: HTMLElement, backwards: boolean): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(TAB_STOPS)].filter(
     (control) =>
-      (control.offsetWidth > 0 || control.offsetHeight > 0) && control.closest("[hidden]") === null
+      !control.matches(":disabled") &&
+      control.closest("[inert]") === null &&
+      control.checkVisibility({ visibilityProperty: true }) &&
+      stopOfItsGroup(control, backwards)
   );
 }
 
-function aboveModal(modal: HTMLElement): HTMLElement[] {
+function stopsAbove(modal: HTMLElement, backwards: boolean): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(ABOVE_MODAL)]
     .filter((part) => !modal.contains(part) && part.closest(PANEL) === null)
-    .flatMap(focusablesIn);
+    .flatMap((part) => tabStopsIn(part, backwards));
 }
 
-export function nextAcrossModal(
+export function moveAcrossModal(
   modal: HTMLElement,
   active: HTMLElement,
   backwards: boolean
-): HTMLElement | null {
-  const inModal = focusablesIn(modal);
-  const above = aboveModal(modal);
-  if (above.length === 0) return null;
-  const ring = [...inModal, ...above];
-  const at = ring.indexOf(active);
-  if (at === -1) return null;
-  const next = ring[(at + (backwards ? -1 : 1) + ring.length) % ring.length] ?? null;
-  const crosses = modal.contains(active) !== (next !== null && modal.contains(next));
-  return crosses || !modal.contains(active) ? next : null;
+): boolean {
+  const above = stopsAbove(modal, backwards);
+  if (above.length === 0) return false;
+  const stops = [...tabStopsIn(modal, backwards), ...above];
+  const at = stops.indexOf(active);
+  if (at === -1) return false;
+  const ahead = [...stops.slice(at + 1), ...stops.slice(0, at)];
+  if (backwards) ahead.reverse();
+  if (modal.contains(active) && ahead[0] !== undefined && modal.contains(ahead[0])) return false;
+  for (const stop of ahead) {
+    stop.focus();
+    if (focused() === stop) break;
+  }
+  return true;
 }
 
 function keepTabInTheRing(event: globalThis.KeyboardEvent): void {
@@ -163,10 +185,7 @@ function keepTabInTheRing(event: globalThis.KeyboardEvent): void {
   const modal = innermostModal();
   const active = focused();
   if (modal === null || active === null) return;
-  const next = nextAcrossModal(modal, active, event.shiftKey);
-  if (next === null) return;
-  event.preventDefault();
-  next.focus();
+  if (moveAcrossModal(modal, active, event.shiftKey)) event.preventDefault();
 }
 
 export function holdModal(modal: HTMLElement): () => void {

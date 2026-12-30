@@ -52,8 +52,11 @@ This package has no `AGENTS.md`.
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
 
-- While a modal is open, the innermost open modal owns the focus, Escape and the page's keys: Tab moves through its own controls and through the parts that stand above it and back, Escape closes the part that holds the focus, and the modal hands a key to its owner, which answers the modal's keys alone while it is open.
-  A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it: it carries `aria-live` so that a screen reader still reads it, it follows the modal in the Tab order, and the focus returns into the modal when the control that held it goes.
+- While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
+  Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
+  Escape closes the part that holds the focus, after a preview of something inside that part.
+  The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
+  A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it: it stands in an `aria-live` element that is there before the modal opens, so that a screen reader still reads it.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.

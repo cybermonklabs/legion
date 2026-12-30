@@ -610,6 +610,34 @@ test("Escape closes the open card", async () => {
   }
 });
 
+test("Escape closes the card of a reference in the panel that holds the focus, and reaches no other key handler", async () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const heard: string[] = [];
+  const view = render(
+    // biome-ignore lint/a11y/noStaticElementInteractions: it stands for a page that answers keys.
+    <div data-anchored-panel="" onKeyDown={(event) => heard.push(event.key)}>
+      <Harness />
+    </div>
+  );
+  try {
+    act(() => screen.getByRole("link", { name: "first" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(heard).toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(heard).toEqual(["Escape"]);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
 test("Escape goes to an open menu, and leaves the open card open", async () => {
   const getIssue = mockIssues();
   jest.useFakeTimers();

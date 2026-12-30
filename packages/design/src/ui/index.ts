@@ -84,7 +84,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { holdModal, innermostModal, nextAcrossModal, usePopupLayer, watchModals } from "./layers";
+export { holdModal, innermostModal, moveAcrossModal, usePopupLayer, watchModals } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
